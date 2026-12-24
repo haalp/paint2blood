@@ -1,0 +1,1044 @@
+// Written by paint2blood draft. Edits here are overwritten.
+/// What JavaScript does that Blood does differently. Drafts call these; replace them as you tidy a draft.
+/// A string that may hold half of a surrogate pair is kept as its UTF-16 units. Where JavaScript would go on
+/// with a missing value that Blood has no place for, these trap, so `check` reports a crash and not a match.
+namespace ecma
+
+fn error(kind: str) -> paint.Raise { paint.Raise { kind: kind.clone() } }
+
+/// What an array made with a size holds until it is filled. Using one as a value traps.
+const HOLE: u64 = 0x7FF8_0000_0000_0B1D
+fn hole() -> f64 { std.f64.from_bits(HOLE) }
+fn is_hole(x: f64) -> bool { x != x && std.f64.to_bits(x) & 0x7FFF_FFFF_FFFF_FFFF == HOLE }
+
+/// Where a position points, or the length when nothing is there.
+fn spot(i: f64, len: u64) -> u64 { if i >= 0.0 && i < len.to_f64() && std.f64.floor(i) == i { i.to_u64() } else { len } }
+/// A position whose element is used as an object: a missing one is a TypeError.
+pub fn row(i: f64, len: u64) -> u64 fails { paint.Raise } {
+    let at = spot(i, len)
+    if at == len { fail error("TypeError") }
+    at
+}
+
+pub fn at<T: Clone>(xs: Vec<T>, i: f64) -> T { xs[spot(i, xs.len())].clone() }
+/// A number that has to be there.
+pub fn value(xs: Vec<f64>, i: f64) -> f64 {
+    let x = xs[spot(i, xs.len())]
+    assert !is_hole(x)
+    x
+}
+/// A number for arithmetic and comparison, where undefined counts as NaN.
+pub fn num(xs: Vec<f64>, i: f64) -> f64 {
+    let at = spot(i, xs.len())
+    if at == xs.len() { std.f64.NAN } else { plain(xs[at]) }
+}
+/// A number to keep in a variable, although it may be missing.
+pub fn peek(xs: Vec<f64>, i: f64) -> f64 {
+    let at = spot(i, xs.len())
+    if at == xs.len() { hole() } else { xs[at] }
+}
+/// What such a variable holds, where undefined and NaN would differ.
+pub fn sure(x: f64) -> f64 {
+    assert !is_hole(x)
+    x
+}
+/// The result of arithmetic, in which a missing number has become NaN.
+pub fn plain(x: f64) -> f64 { if x == x { x } else { std.f64.NAN } }
+pub fn flag(xs: Vec<bool>, i: f64) -> bool {
+    let at = spot(i, xs.len())
+    at < xs.len() && xs[at]
+}
+pub fn maybe<T: Clone>(xs: Vec<T>, i: f64) -> Option<T> {
+    let at = spot(i, xs.len())
+    if at == xs.len() { .None } else { .Some(xs[at].clone()) }
+}
+pub fn maybe_number(xs: Vec<f64>, i: f64) -> Option<f64> {
+    let at = spot(i, xs.len())
+    if at == xs.len() || is_hole(xs[at]) { .None } else { .Some(xs[at]) }
+}
+/// An element taken from an array of numbers, which may have been missing in it.
+pub fn solid(x: Option<f64>) -> Option<f64> { if x is .Some(v) { if is_hole(v) { return .None } }
+    x }
+fn from_end(i: f64, len: u64) -> f64 { if whole(i) < 0.0 { whole(i) + len.to_f64() } else { whole(i) } }
+pub fn at_end<T: Clone>(xs: Vec<T>, i: f64) -> Option<T> { maybe(xs, from_end(i, xs.len())) }
+
+/// What the types say can't be missing here.
+pub fn must<T: Clone>(x: Option<T>) -> T {
+    let xs: Vec<T> = []
+    if x is .Some(v) { xs.push(v.clone()) }
+    xs[0].clone()
+}
+pub fn holds<T: std.Eq>(x: Option<T>, y: T) -> bool { if x is .Some(v) { v == y } else { false } }
+
+pub fn put<T: Clone>(mut xs: Vec<T>, i: f64, x: T) {
+    if i == xs.len().to_f64() { xs.push(x.clone()) } else { xs[spot(i, xs.len())] = x.clone() }
+}
+/// Setting a number past the end leaves holes before it.
+pub fn put_number(mut xs: Vec<f64>, i: f64, x: f64) {
+    if i < xs.len().to_f64() { xs[spot(i, xs.len())] = x } else {
+        assert i == std.f64.floor(i) && i < 100_000_000.0
+        while xs.len().to_f64() < i { xs.push(hole()) }
+        xs.push(x)
+    }
+}
+
+/// A size given to Array().
+fn size(n: f64) -> u64 fails { paint.Raise } {
+    if !(n >= 0.0 && n <= 4_294_967_295.0 && n == std.f64.floor(n)) { fail error("RangeError") }
+    n.to_u64()
+}
+pub fn filled<T: Clone>(n: f64, x: T) -> Vec<T> fails { paint.Raise } {
+    let out: Vec<T> = []
+    for _i in 0..size(n)? { out.push(x.clone()) }
+    out
+}
+pub fn holes(n: f64) -> Vec<f64> fails { paint.Raise } { filled(n, hole())? }
+/// How many items Array.from makes for a length.
+pub fn count(n: f64) -> u64 fails { paint.Raise } { if n != n || n < 1.0 { 0 } else { size(std.f64.floor(n))? } }
+
+/// A number cut to a whole one; NaN becomes 0.
+fn whole(x: f64) -> f64 { if x != x { 0.0 } else { std.f64.trunc(x) } }
+fn clamp(x: f64, len: u64) -> u64 {
+    let n = whole(x)
+    if n <= 0.0 { 0 } else if n >= len.to_f64() { len } else { n.to_u64() }
+}
+/// A position that counts from the end when it is negative.
+fn relative(x: f64, len: u64) -> u64 { clamp(from_end(x, len), len) }
+
+fn cut<T: Clone>(xs: Vec<T>, from: u64, to: u64) -> Vec<T> {
+    let out: Vec<T> = []
+    for i in from..std.num.max(from, to) { out.push(xs[i].clone()) }
+    out
+}
+/// slice()
+pub fn part<T: Clone>(xs: Vec<T>, from: f64, to: f64) -> Vec<T> { cut(xs, relative(from, xs.len()), relative(to, xs.len())) }
+pub fn splice<T: Clone>(mut xs: Vec<T>, from: f64, count: f64, more: Vec<T>) {
+    let start = relative(from, xs.len())
+    let end = start + clamp(count, xs.len() - start)
+    let out = cut(xs, 0, start)
+    for x in more { out.push(x.clone()) }
+    for x in cut(xs, end, xs.len()) { out.push(x.clone()) }
+    xs = out
+}
+/// shift() and pop()
+pub fn first<T: Clone>(mut xs: Vec<T>) -> Option<T> {
+    let x = maybe(xs, 0.0)
+    xs = part(xs, 1.0, std.f64.INFINITY)
+    x
+}
+pub fn last<T: Clone>(mut xs: Vec<T>) -> Option<T> {
+    let x = at_end(xs, -1.0)
+    if x.is_some() { xs = part(xs, 0.0, -1.0) }
+    x
+}
+pub fn front<T: Clone>(mut xs: Vec<T>, more: Vec<T>) { splice(mut xs, 0.0, 0.0, more) }
+/// Setting the length to a smaller one.
+pub fn shrink<T: Clone>(mut xs: Vec<T>, n: f64) fails { paint.Raise } {
+    assert size(n)? <= xs.len()
+    xs = part(xs, 0.0, n)
+}
+pub fn backward<T: Clone>(xs: Vec<T>) -> Vec<T> {
+    let out: Vec<T> = []
+    for i in 0..xs.len() { out.push(xs[xs.len() - 1 - i].clone()) }
+    out
+}
+pub fn flat<T: Clone>(xs: Vec<Vec<T>>) -> Vec<T> {
+    let out: Vec<T> = []
+    for x in xs { for y in x { out.push(y.clone()) } }
+    out
+}
+pub fn copied<T: Clone>(xs: Vec<T>) -> Vec<T> { cut(xs, 0, xs.len()) }
+pub fn index_of<T: std.Eq>(xs: Vec<T>, x: T) -> f64 {
+    for i in 0..xs.len() { if xs[i] == x { return i.to_f64() } }
+    -1.0
+}
+pub fn last_index_of<T: std.Eq>(xs: Vec<T>, x: T) -> f64 {
+    for i in 0..xs.len() { if xs[xs.len() - 1 - i] == x { return (xs.len() - 1 - i).to_f64() } }
+    -1.0
+}
+pub fn index_of_number(xs: Vec<f64>, x: f64) -> f64 {
+    for i in 0..xs.len() { if xs[i] == x { return i.to_f64() } }
+    -1.0
+}
+pub fn last_index_of_number(xs: Vec<f64>, x: f64) -> f64 {
+    for i in 0..xs.len() { if xs[xs.len() - 1 - i] == x { return (xs.len() - 1 - i).to_f64() } }
+    -1.0
+}
+/// includes() finds NaN, and indexOf() doesn't.
+pub fn has_number(xs: Vec<f64>, x: f64) -> bool {
+    for y in xs { if x == y || (x != x && y != y && !is_hole(y)) { return true } }
+    false
+}
+
+/// A constant Map or object: the last of two equal keys counts.
+pub fn pick<T: Clone>(keys: [str], values: [T], x: str) -> Option<T> {
+    for i in 0..keys.len() { if keys[keys.len() - 1 - i] == x { return .Some(values[keys.len() - 1 - i].clone()) } }
+    .None
+}
+pub fn pick_number<T: Clone>(keys: [f64], values: [T], x: f64) -> Option<T> {
+    for i in 0..keys.len() { if keys[keys.len() - 1 - i] == x { return .Some(values[keys.len() - 1 - i].clone()) } }
+    .None
+}
+/// Every object also has a few properties of its own, which this can't give back.
+pub fn pick_property<T: Clone>(keys: [str], values: [T], x: str) -> Option<T> {
+    let found = pick(keys, values, x)
+    if found.is_none() {
+        for name in ["constructor", "toString", "valueOf", "toLocaleString", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable", "__proto__",
+            "__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__"] { assert x != name }
+    }
+    found
+}
+
+pub fn largest(xs: Vec<f64>) -> f64 {
+    let out = std.f64.NEG_INFINITY
+    for x in xs { out = std.f64.maximum(out, x) }
+    plain(out)
+}
+pub fn smallest(xs: Vec<f64>) -> f64 {
+    let out = std.f64.INFINITY
+    for x in xs { out = std.f64.minimum(out, x) }
+    plain(out)
+}
+pub fn truthy(x: f64) -> bool { x == x && x != 0.0 }
+pub fn is_integer(x: f64) -> bool { std.f64.is_finite(x) && std.f64.floor(x) == x }
+pub fn is_safe(x: f64) -> bool { is_integer(x) && std.f64.abs(x) <= 9_007_199_254_740_991.0 }
+/// Math.round: halves go up.
+pub fn round(x: f64) -> f64 {
+    if !std.f64.is_finite(x) { return x }
+    let down = std.f64.floor(x)
+    let out = if x - down >= 0.5 { down + 1.0 } else { down }
+    if out == 0.0 { std.f64.copysign(0.0, x) } else { out }
+}
+pub fn sign(x: f64) -> f64 { if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { x } }
+
+/// Whole powers that a number holds exactly. Others can differ from JavaScript in the last digit, so they trap.
+pub fn power(a: f64, b: f64) -> f64 {
+    if b == 0.0 { return 1.0 }
+    if a != a || b != b { return std.f64.NAN }
+    if b == 1.0 || (a == 1.0 && std.f64.is_finite(b)) { return a }
+    if a == 0.0 && b > 0.0 { return if b % 2.0 == 1.0 { a } else { 0.0 } }
+    if a < 0.0 && std.f64.is_finite(a) && std.f64.is_finite(b) && !is_integer(b) { return std.f64.NAN }
+    assert is_integer(a) && is_integer(b) && b > 0.0
+    if a == 1.0 || a == -1.0 { return if b % 2.0 == 0.0 { 1.0 } else { a } }
+    let out: f64 = 1.0
+    let left = b
+    while left > 0.0 {
+        out *= a
+        left -= 1.0
+        assert std.f64.abs(out) <= 9_007_199_254_740_992.0
+    }
+    out
+}
+/// Any power, for a port with a tolerance.
+pub fn near_power(a: f64, b: f64) -> f64 { if b != b || (std.f64.abs(a) == 1.0 && std.f64.is_infinite(b)) { std.f64.NAN } else { std.f64.pow(a, b) } }
+
+/// The low 32 bits, which is all that bitwise operators see.
+pub fn uint32(x: f64) -> u32 {
+    if !std.f64.is_finite(x) { return 0 }
+    let rest = std.f64.trunc(x) % 4_294_967_296.0
+    (if rest < 0.0 { rest + 4_294_967_296.0 } else { rest }).to_u64().to_u32()
+}
+pub fn int32(x: f64) -> i32 { uint32(x).to_i32() }
+pub fn bit_and(a: f64, b: f64) -> f64 { (int32(a) & int32(b)).to_f64() }
+pub fn bit_or(a: f64, b: f64) -> f64 { (int32(a) | int32(b)).to_f64() }
+pub fn bit_xor(a: f64, b: f64) -> f64 { (int32(a) ^ int32(b)).to_f64() }
+pub fn bit_not(a: f64) -> f64 { (~int32(a)).to_f64() }
+pub fn shl(a: f64, b: f64) -> f64 { (uint32(a) << (uint32(b) & 31)).to_i32().to_f64() }
+pub fn shr(a: f64, b: f64) -> f64 { (int32(a) >> (uint32(b) & 31).to_i32()).to_f64() }
+pub fn shr_unsigned(a: f64, b: f64) -> f64 { (uint32(a) >> (uint32(b) & 31)).to_f64() }
+pub fn leading_zeros(x: f64) -> f64 { uint32(x).leading_zeros().to_f64() }
+@overflow(wrap)
+pub fn multiply(a: f64, b: f64) -> f64 { (int32(a) * int32(b)).to_f64() }
+
+/// String(x)
+pub fn show(x: f64) -> str {
+    assert !is_hole(x)
+    if x != x { return "NaN" }
+    if x == 0.0 { return "0" }
+    if x < 0.0 { return "-${show(-x)}" }
+    if std.f64.is_infinite(x) { return "Infinity" }
+    // Split the shortest form into its digits and the position of the decimal point.
+    let shortest = std.json.encode(x)
+    let digits = ""
+    let point: i64 = 0
+    let seen = false
+    let exponent: i64 = 0
+    for i in 0..shortest.len() {
+        let b = shortest.byte(i)
+        if b == 'e' {
+            exponent = std.num.parse_i64(shortest[i + 1..shortest.len()].clone().replace("+", "")) ?? 0
+            break
+        }
+        if b == '.' { seen = true } else {
+            digits.push_byte(b)
+            if !seen { point += 1 }
+        }
+    }
+    point += exponent
+    while digits.starts_with("0") {
+        digits = digits[1..digits.len()].clone()
+        point -= 1
+    }
+    while digits.ends_with("0") { digits = digits[0..digits.len() - 1].clone() }
+    let n = digits.len().to_i64()
+    if point > 0 && point <= 21 {
+        if n <= point { return "$digits${"0".repeat((point - n).to_u64())}" }
+        return "${digits[0..point.to_u64()]}.${digits[point.to_u64()..digits.len()]}"
+    }
+    if point > -6 && point <= 0 { return "0.${"0".repeat((-point).to_u64())}$digits" }
+    let power = point - 1
+    let end = "e${if power < 0 { "-" } else { "+" }}${std.num.max(power, -power)}"
+    if n == 1 { return "$digits$end" }
+    "${digits[0..1]}.${digits[1..digits.len()]}$end"
+}
+
+/// toFixed: halves go away from zero.
+pub fn fixed(x: f64, digits: f64) -> str fails { paint.Raise } {
+    let d = whole(digits)
+    if d < 0.0 || d > 100.0 { fail error("RangeError") }
+    if !(std.f64.abs(x) < 1e21) { return show(x) }
+    assert d <= 18.0
+    std.text.fmt_f64_fixed(if x == 0.0 { 0.0 } else { x }, d.to_u64())
+}
+
+const DIGITS: str = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+/// toString with a base. A fraction in another base than ten traps.
+pub fn digits(x: f64, base: f64) -> str fails { paint.Raise } {
+    let b = whole(base)
+    if b < 2.0 || b > 36.0 { fail error("RangeError") }
+    if b == 10.0 || !std.f64.is_finite(x) { return show(x) }
+    assert is_safe(x)
+    let rest = std.f64.abs(x).to_u64()
+    let back: Vec<u64> = []
+    while rest > 0 || back.is_empty() {
+        back.push(rest % b.to_u64())
+        rest = rest / b.to_u64()
+    }
+    let out = if x < 0.0 { "-" } else { "" }
+    for i in 0..back.len() { out.push_byte(DIGITS.byte(back[back.len() - 1 - i])) }
+    out
+}
+
+/// What \s and trim() mean.
+pub fn is_space(c: u32) -> bool {
+    c == 32 || (c >= 9 && c <= 13) || c == 160 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 ||
+        c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000 || c == 0xFEFF
+}
+fn trimmed(s: str, left: bool, right: bool) -> str {
+    let from = if left { s.len() } else { 0 }
+    let to = if right { 0 } else { s.len() }
+    let seen = false
+    for (at, c) in s.char_indices() {
+        if is_space(c) { continue }
+        if left && !seen { from = at }
+        seen = true
+        if right { to = at + std.text.from_scalar(c).len() }
+    }
+    if seen { s[from..to].clone() } else { "" }
+}
+pub fn trim(s: str) -> str { trimmed(s, true, true) }
+pub fn trim_start(s: str) -> str { trimmed(s, true, false) }
+pub fn trim_end(s: str) -> str { trimmed(s, false, true) }
+
+/// How many decimal digits start at a byte.
+fn run(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && s.byte(i) >= '0' && s.byte(i) <= '9' { i += 1 }
+    i - from
+}
+/// The longest decimal number at the start, as parseFloat reads it, and where it ends.
+fn decimal(s: str) -> (f64, u64) {
+    let minus = s.starts_with("-")
+    let i: u64 = if minus || s.starts_with("+") { 1 } else { 0 }
+    if s[i..s.len()].starts_with("Infinity") { return (if minus { std.f64.NEG_INFINITY } else { std.f64.INFINITY }, i + 8) }
+    let before = run(s, i)
+    let end = i + before
+    let after: u64 = 0
+    if end < s.len() && s.byte(end) == '.' {
+        after = run(s, end + 1)
+        if before + after > 0 { end += 1 + after }
+    }
+    if before + after == 0 { return (std.f64.NAN, 0) }
+    let text = if before == 0 { "0${s[i..end]}" } else { s[i..end].clone() }
+    if text.ends_with(".") { text.push("0") }
+    if end < s.len() && (s.byte(end) == 'e' || s.byte(end) == 'E') {
+        let at = end + 1
+        if at < s.len() && (s.byte(at) == '-' || s.byte(at) == '+') { at += 1 }
+        let more = run(s, at)
+        if more > 0 {
+            text.push("e")
+            text.push(s[(if s.byte(end + 1) == '+' { at } else { end + 1 })..at + more])
+            end = at + more
+        }
+    }
+    let size = std.num.parse_f64(text) ?? std.f64.NAN
+    assert size == size
+    (if minus { -size } else { size }, end)
+}
+pub fn parse_float(s: str) -> f64 {
+    let (x, _) = decimal(trim_start(s))
+    x
+}
+fn digit(b: u8) -> u64 {
+    if b >= '0' && b <= '9' { return (b - '0').to_u64() }
+    if b >= 'a' && b <= 'z' { return (b - 'a').to_u64() + 10 }
+    if b >= 'A' && b <= 'Z' { (b - 'A').to_u64() + 10 } else { 99 }
+}
+/// Digits in a base from a byte on: the number, and where they end. Too many to be exact trap, except in base ten.
+fn based(s: str, from: u64, base: u64) -> (f64, u64) {
+    let i = from
+    let out: f64 = 0.0
+    while i < s.len() && digit(s.byte(i)) < base {
+        out = out * base.to_f64() + digit(s.byte(i)).to_f64()
+        i += 1
+    }
+    if i == from { return (std.f64.NAN, i) }
+    if out > 9_007_199_254_740_991.0 {
+        assert base == 10
+        out = std.num.parse_f64(s[from..i]) ?? std.f64.NAN
+        assert out == out
+    }
+    (out, i)
+}
+pub fn parse_int(text: str, base: f64) -> f64 {
+    let s = trim_start(text)
+    let minus = s.starts_with("-")
+    let from: u64 = if minus || s.starts_with("+") { 1 } else { 0 }
+    let b = int32(base).to_i64()
+    if b != 0 && (b < 2 || b > 36) { return std.f64.NAN }
+    let hex = s[from..s.len()].starts_with("0x") || s[from..s.len()].starts_with("0X")
+    if hex && (b == 0 || b == 16) {
+        from += 2
+        b = 16
+    }
+    let (x, _) = based(s, from, if b == 0 { 10 } else { b.to_u64() })
+    if minus { -x } else { x }
+}
+/// Number(s)
+pub fn number(text: str) -> f64 {
+    let s = trim(text)
+    if s.is_empty() { return 0.0 }
+    let base: u64 = if s.starts_with("0x") || s.starts_with("0X") { 16 } else if s.starts_with("0o") || s.starts_with("0O") { 8 }
+        else if s.starts_with("0b") || s.starts_with("0B") { 2 } else { 0 }
+    let (x, end) = if base > 0 { based(s, 2, base) } else { decimal(s) }
+    if end == s.len() { x } else { std.f64.NAN }
+}
+
+pub fn units(s: str) -> Vec<u16> { std.utf16.utf8_to_utf16(s) }
+/// Back to text. Half a surrogate pair has no place in a str, so it traps.
+pub fn text(u: Vec<u16>) -> str {
+    assert is_well_formed(u)
+    well_formed(u)
+}
+pub fn all_units(xs: Vec<str>) -> Vec<Vec<u16>> { [units(x) for x in xs] }
+pub fn all_text(xs: Vec<Vec<u16>>) -> Vec<str> { [text(x) for x in xs] }
+pub fn some_units(x: Option<str>) -> Option<Vec<u16>> { if x is .Some(s) { .Some(units(s)) } else { .None } }
+pub fn some_text(x: Option<Vec<u16>>) -> Option<str> { if x is .Some(u) { .Some(text(u)) } else { .None } }
+pub fn well_formed(u: Vec<u16>) -> str { std.utf16.utf16_to_utf8_lossy(u) }
+pub fn is_well_formed(u: Vec<u16>) -> bool {
+    let open = false
+    for c in u {
+        if open != (c >= 0xDC00 && c < 0xE000) { return false }
+        open = c >= 0xD800 && c < 0xDC00
+    }
+    !open
+}
+
+/// The length of a string.
+pub fn length(s: str) -> f64 {
+    let n: u64 = 0
+    for c in s.chars() { n += if c > 0xFFFF { 2 } else { 1 } }
+    n.to_f64()
+}
+/// The unit at a position to compare with, or -1 when there is none.
+pub fn unit(u: Vec<u16>, i: f64) -> f64 {
+    let at = spot(i, u.len())
+    if at == u.len() { -1.0 } else { u[at].to_f64() }
+}
+/// Whether the character at a position is this string.
+pub fn is_unit(u: Vec<u16>, i: f64, other: Vec<u16>) -> bool {
+    let at = spot(i, u.len())
+    at < u.len() && other.len() == 1 && other[0] == u[at]
+}
+/// s[i]
+pub fn char(u: Vec<u16>, i: f64) -> Vec<u16> { [u[spot(i, u.len())]] }
+pub fn maybe_char(u: Vec<u16>, i: f64) -> Option<Vec<u16>> {
+    let at = spot(i, u.len())
+    if at == u.len() { .None } else { .Some([u[at]]) }
+}
+pub fn char_at(u: Vec<u16>, i: f64) -> Vec<u16> { maybe_char(u, whole(i)) ?? [] }
+pub fn char_at_end(u: Vec<u16>, i: f64) -> Option<Vec<u16>> { maybe_char(u, from_end(i, u.len())) }
+pub fn char_code(u: Vec<u16>, i: f64) -> f64 {
+    let at = spot(whole(i), u.len())
+    if at == u.len() { std.f64.NAN } else { u[at].to_f64() }
+}
+pub fn code_point(u: Vec<u16>, i: f64) -> Option<f64> {
+    let at = spot(whole(i), u.len())
+    if at == u.len() { return .None }
+    let c = u[at].to_u32()
+    if c >= 0xD800 && c < 0xDC00 && at + 1 < u.len() && u[at + 1] >= 0xDC00 && u[at + 1] < 0xE000 {
+        return .Some((0x10000 + ((c - 0xD800) << 10) + (u[at + 1].to_u32() - 0xDC00)).to_f64())
+    }
+    .Some(c.to_f64())
+}
+pub fn from_codes(codes: Vec<f64>) -> Vec<u16> { [(uint32(c) & 0xFFFF).to_u16() for c in codes] }
+pub fn from_point(c: f64) -> Vec<u16> fails { paint.Raise } {
+    if !is_integer(c) || c < 0.0 || c > 1_114_111.0 { fail error("RangeError") }
+    if c < 65_536.0 { return from_codes([c]) }
+    units(std.text.from_scalar(c.to_u64().to_u32()))
+}
+pub fn substring(u: Vec<u16>, from: f64, to: f64) -> Vec<u16> {
+    let a = clamp(from, u.len())
+    let b = clamp(to, u.len())
+    cut(u, std.num.min(a, b), std.num.max(a, b))
+}
+pub fn substr(u: Vec<u16>, from: f64, count: f64) -> Vec<u16> {
+    let start = relative(from, u.len())
+    cut(u, start, start + clamp(count, u.len() - start))
+}
+fn matches(u: Vec<u16>, at: u64, part: Vec<u16>) -> bool {
+    if at + part.len() > u.len() { return false }
+    for i in 0..part.len() { if u[at + i] != part[i] { return false } }
+    true
+}
+pub fn find(u: Vec<u16>, part: Vec<u16>, from: f64) -> f64 {
+    let i = clamp(from, u.len())
+    while i + part.len() <= u.len() {
+        if matches(u, i, part) { return i.to_f64() }
+        i += 1
+    }
+    -1.0
+}
+pub fn find_last(u: Vec<u16>, part: Vec<u16>) -> f64 {
+    if part.len() > u.len() { return -1.0 }
+    let last = u.len() - part.len()
+    for i in 0..last + 1 { if matches(u, last - i, part) { return (last - i).to_f64() } }
+    -1.0
+}
+pub fn starts_with(u: Vec<u16>, part: Vec<u16>, from: f64) -> bool { matches(u, clamp(from, u.len()), part) }
+pub fn ends_with(u: Vec<u16>, part: Vec<u16>, to: f64) -> bool {
+    let end = clamp(to, u.len())
+    part.len() <= end && matches(u, end - part.len(), part)
+}
+/// Strings are ordered by their UTF-16 units: below 0, 0 or above 0.
+pub fn order(a: Vec<u16>, b: Vec<u16>) -> f64 {
+    for i in 0..std.num.min(a.len(), b.len()) { if a[i] != b[i] { return a[i].to_f64() - b[i].to_f64() } }
+    a.len().to_f64() - b.len().to_f64()
+}
+fn times(n: f64, len: u64) -> u64 fails { paint.Raise } {
+    let count = whole(n)
+    if count < 0.0 || std.f64.is_infinite(count) { fail error("RangeError") }
+    if len == 0 { return 0 }
+    assert count * len.to_f64() < 100_000_000.0
+    count.to_u64()
+}
+pub fn repeat(s: str, n: f64) -> str fails { paint.Raise } { s.repeat(times(n, s.len())?) }
+pub fn repeat_units(u: Vec<u16>, n: f64) -> Vec<u16> fails { paint.Raise } {
+    let out: Vec<u16> = []
+    for _i in 0..times(n, u.len())? { add(mut out, u) }
+    out
+}
+fn padding(len: u64, to: f64, by: Vec<u16>) -> Vec<u16> {
+    let out: Vec<u16> = []
+    if by.is_empty() { return out }
+    let gap = whole(to) - len.to_f64()
+    assert gap < 100_000_000.0
+    while out.len().to_f64() < gap { out.push(by[out.len() % by.len()]) }
+    out
+}
+pub fn pad_start(u: Vec<u16>, to: f64, by: Vec<u16>) -> Vec<u16> {
+    let out = padding(u.len(), to, by)
+    add(mut out, u)
+    out
+}
+pub fn pad_end(u: Vec<u16>, to: f64, by: Vec<u16>) -> Vec<u16> {
+    let out = u.clone()
+    add(mut out, padding(u.len(), to, by))
+    out
+}
+pub fn joined(parts: Vec<Vec<u16>>, gap: Vec<u16>) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for i in 0..parts.len() {
+        if i > 0 { add(mut out, gap) }
+        add(mut out, parts[i])
+    }
+    out
+}
+pub fn add(mut u: Vec<u16>, more: Vec<u16>) { for c in more { u.push(c) } }
+/// The characters a string is spread into.
+pub fn chars(s: str) -> Vec<str> { [std.text.from_scalar(c) for c in s.chars()] }
+pub fn split_units(u: Vec<u16>) -> Vec<Vec<u16>> {
+    let out: Vec<Vec<u16>> = []
+    for c in u { out.push([c]) }
+    out
+}
+pub fn split(s: str, gap: str) -> Vec<str> { if gap.is_empty() { all_text(split_units(units(s))) } else { [x.clone() for x in s.split(gap)] } }
+/// A replacement in which $ has no meaning of its own.
+pub fn literal(to: str) -> str {
+    assert !to.contains("$$")
+    to.clone()
+}
+pub fn replace(s: str, from: str, to: str) -> str {
+    let .Some(at) = first_at(s, from) else { return s.clone() }
+    "${s[0..at]}$to${s[at + from.len()..s.len()]}"
+}
+fn first_at(s: str, part: str) -> Option<u64> { try { .Some(s.find(part)?) } catch { std.NotFound => .None } }
+pub fn replace_all(s: str, from: str, to: str) -> str {
+    if !from.is_empty() { return s.replace(from, to) }
+    // It also goes between the halves of a pair.
+    let out = units(to)
+    for c in units(s) {
+        out.push(c)
+        add(mut out, units(to))
+    }
+    text(out)
+}
+
+/// Letters whose other case is newer than Unicode 17.
+fn recent(c: u32) -> bool {
+    (c >= 0x1DF40 && c < 0x1DF80) || c == 0x277 || c == 0x27C || c == 0xA7DD || c == 0xA7E2 || c == 0xAB4B || c == 0xAB4C || c == 0xAB6C || c == 0xAB6D
+}
+/// Capitals of more than one character, which std leaves alone.
+fn capitals(c: u32) -> str {
+    if c >= 0x1F80 && c <= 0x1FAF {
+        let base: u32 = if c < 0x1F90 { 0x1F08 } else if c < 0x1FA0 { 0x1F28 } else { 0x1F68 }
+        return "${std.text.from_scalar(base + (c & 7))}\u{399}"
+    }
+    match c {
+        0xDF => "SS",
+        0x149 => "\u{2BC}N",
+        0x1F0 => "J\u{30C}",
+        0x390 | 0x1FD3 => "\u{399}\u{308}\u{301}",
+        0x3B0 | 0x1FE3 => "\u{3A5}\u{308}\u{301}",
+        0x587 => "\u{535}\u{552}",
+        0x1E96 => "H\u{331}",
+        0x1E97 => "T\u{308}",
+        0x1E98 => "W\u{30A}",
+        0x1E99 => "Y\u{30A}",
+        0x1E9A => "A\u{2BE}",
+        0x1F50 => "\u{3A5}\u{313}",
+        0x1F52 => "\u{3A5}\u{313}\u{300}",
+        0x1F54 => "\u{3A5}\u{313}\u{301}",
+        0x1F56 => "\u{3A5}\u{313}\u{342}",
+        0x1FB2 => "\u{1FBA}\u{399}",
+        0x1FB3 | 0x1FBC => "\u{391}\u{399}",
+        0x1FB4 => "\u{386}\u{399}",
+        0x1FB6 => "\u{391}\u{342}",
+        0x1FB7 => "\u{391}\u{342}\u{399}",
+        0x1FC2 => "\u{1FCA}\u{399}",
+        0x1FC3 | 0x1FCC => "\u{397}\u{399}",
+        0x1FC4 => "\u{389}\u{399}",
+        0x1FC6 => "\u{397}\u{342}",
+        0x1FC7 => "\u{397}\u{342}\u{399}",
+        0x1FD2 => "\u{399}\u{308}\u{300}",
+        0x1FD6 => "\u{399}\u{342}",
+        0x1FD7 => "\u{399}\u{308}\u{342}",
+        0x1FE2 => "\u{3A5}\u{308}\u{300}",
+        0x1FE4 => "\u{3A1}\u{313}",
+        0x1FE6 => "\u{3A5}\u{342}",
+        0x1FE7 => "\u{3A5}\u{308}\u{342}",
+        0x1FF2 => "\u{1FFA}\u{399}",
+        0x1FF3 | 0x1FFC => "\u{3A9}\u{399}",
+        0x1FF4 => "\u{38F}\u{399}",
+        0x1FF6 => "\u{3A9}\u{342}",
+        0x1FF7 => "\u{3A9}\u{342}\u{399}",
+        0xFB00 => "FF",
+        0xFB01 => "FI",
+        0xFB02 => "FL",
+        0xFB03 => "FFI",
+        0xFB04 => "FFL",
+        0xFB05 | 0xFB06 => "ST",
+        0xFB13 => "\u{544}\u{546}",
+        0xFB14 => "\u{544}\u{535}",
+        0xFB15 => "\u{544}\u{53B}",
+        0xFB16 => "\u{54E}\u{546}",
+        0xFB17 => "\u{544}\u{53D}",
+        _ => "",
+    }
+}
+pub fn upper(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        let more = capitals(c)
+        if more.is_empty() { out.push_char(if recent(c) { c } else { std.text.upper_char(c) }) } else { out.push(more) }
+    }
+    out
+}
+/// Whether a character next to a capital sigma is a letter. Marks that the rule skips trap.
+fn letter(c: u32) -> bool {
+    let s = std.text.from_scalar(c)
+    if s != upper(s) || s != std.text.lower(s) { return true }
+    assert is_space(c) || (c >= '0' && c <= '9') || c == ',' || c == '-' || c == '_' || c == '/' || c == '"' || c == '!' || c == '?' || c == '(' || c == ')'
+    false
+}
+pub fn lower(s: str) -> str {
+    let out = ""
+    let all: Vec<str> = chars(s)
+    let codes: Vec<u32> = []
+    for c in s.chars() {
+        let code: u32 = c
+        codes.push(code)
+    }
+    for i in 0..codes.len() {
+        let c = codes[i]
+        if c == 0x130 { out.push("i\u{307}") }
+        else if c == 0x3A3 {
+            let last = i > 0 && letter(codes[i - 1]) && (i + 1 == codes.len() || !letter(codes[i + 1]))
+            out.push(if last { "\u{3C2}" } else { "\u{3C3}" })
+        } else { out.push(if recent(c) { all[i].clone() } else { std.text.lower(all[i]) }) }
+    }
+    out
+}
+
+/// The same for strings that may hold half of a pair, which has no other case.
+fn recased(u: Vec<u16>, up: bool) -> Vec<u16> {
+    let out: Vec<u16> = []
+    let from: u64 = 0
+    for i in 0..u.len() + 1 {
+        let half = i < u.len() && u[i] >= 0xD800 && u[i] < 0xE000
+        let paired = half && (if u[i] < 0xDC00 { i + 1 < u.len() && u[i + 1] >= 0xDC00 && u[i + 1] < 0xE000 } else { i > 0 && u[i - 1] >= 0xD800 && u[i - 1] < 0xDC00 })
+        if i < u.len() && (!half || paired) { continue }
+        let run = text(cut(u, from, i))
+        add(mut out, units(if up { upper(run) } else { lower(run) }))
+        if i < u.len() { out.push(u[i]) }
+        from = i + 1
+    }
+    out
+}
+pub fn upper_units(u: Vec<u16>) -> Vec<u16> { recased(u, true) }
+pub fn lower_units(u: Vec<u16>) -> Vec<u16> { recased(u, false) }
+
+/// A sort that keeps equal items in order, as JavaScript's does. `after` gives what the comparison function gives.
+pub fn sorted_by<T: Clone>(xs: Vec<T>, after: |T, T| -> f64) -> Vec<T> {
+    let out = copied(xs)
+    let width: u64 = 1
+    while width < out.len() {
+        let next: Vec<T> = []
+        let start: u64 = 0
+        while start < out.len() {
+            let middle = std.num.min(start + width, out.len())
+            let end = std.num.min(middle + width, out.len())
+            let i = start
+            let j = middle
+            while i < middle || j < end {
+                let left = j == end
+                if i < middle && j < end {
+                    let by = after(out[i], out[j])
+                    // Without an answer the order depends on the engine.
+                    assert by == by
+                    left = by <= 0.0
+                }
+                if left {
+                    next.push(out[i].clone())
+                    i += 1
+                } else {
+                    next.push(out[j].clone())
+                    j += 1
+                }
+            }
+            start = end
+        }
+        out = next
+        width = width * 2
+    }
+    out
+}
+pub fn ascending(xs: Vec<f64>) -> Vec<f64> { sorted_by(xs) { a, b => if a == b { 0.0 } else { a - b } } }
+pub fn descending(xs: Vec<f64>) -> Vec<f64> { sorted_by(xs) { a, b => if a == b { 0.0 } else { b - a } } }
+/// sort() without a function orders everything as strings.
+pub fn sorted_units(xs: Vec<Vec<u16>>) -> Vec<Vec<u16>> { sorted_by(xs) { a, b => order(a, b) } }
+pub fn sorted_text(xs: Vec<str>) -> Vec<str> { all_text(sorted_units(all_units(xs))) }
+pub fn sorted_numbers(xs: Vec<f64>) -> Vec<f64> { sorted_by(xs) { a, b => order(units(show(a)), units(show(b))) } }
+
+/// One step of a regular expression. Jumps count from the step itself.
+struct Step { kind: StepKind, to: i64, other: i64, negated: bool, ranges: Vec<(u32, u32)> }
+@derive(Copy, std.Eq)
+enum StepKind { Set, Split, Jump, Save, Start, End, Edge, Inside, Done }
+
+fn step(kind: StepKind, to: i64, other: i64) -> Step { Step { kind, to, other, negated: false, ranges: [] } }
+fn one_of(ranges: Vec<(u32, u32)>, negated: bool) -> Step { Step { kind: .Set, to: 0, other: 0, negated, ranges: ranges.clone() } }
+
+/// A pattern being read. The adapter has made sure that everything in it is known here.
+struct Reader { p: Vec<u16>, i: u64, groups: i64, lines: bool, all: bool, blind: bool }
+
+fn next_is(r: Reader, c: u16) -> bool { r.i < r.p.len() && r.p[r.i] == c }
+fn eat(mut r: Reader, c: u16) -> bool {
+    if !next_is(r, c) { return false }
+    r.i += 1
+    true
+}
+
+const LAST: u32 = 0xFFFF
+fn complement(ranges: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    let from: u32 = 0
+    for x in ranges {
+        if x.0 > from { out.push((from, x.0 - 1)) }
+        from = x.1 + 1
+    }
+    if from <= LAST { out.push((from, LAST)) }
+    out
+}
+/// \d, \s, \w and their opposites, in rising order.
+fn family(c: u16) -> Vec<(u32, u32)> {
+    match c {
+        'd' => [(48, 57)],
+        'w' => [(48, 57), (65, 90), (95, 95), (97, 122)],
+        's' => [(9, 13), (32, 32), (160, 160), (0x1680, 0x1680), (0x2000, 0x200A), (0x2028, 0x2029), (0x202F, 0x202F), (0x205F, 0x205F), (0x3000, 0x3000), (0xFEFF, 0xFEFF)],
+        'D' => complement(family('d')),
+        'W' => complement(family('w')),
+        'S' => complement(family('s')),
+        _ => [],
+    }
+}
+/// What follows a backslash: a family of characters, or one.
+fn escaped(mut r: Reader) -> Vec<(u32, u32)> {
+    let c = r.p[r.i]
+    r.i += 1
+    let many = family(c)
+    if !many.is_empty() { return many }
+    let digits: u64 = if c == 'u' { 4 } else if c == 'x' { 2 } else { 0 }
+    let code: u32 = match c {
+        'n' => 10,
+        'r' => 13,
+        't' => 9,
+        'f' => 12,
+        'v' => 11,
+        '0' => 0,
+        _ => c.to_u32(),
+    }
+    if digits > 0 {
+        code = 0
+        for k in 0..digits { code = code * 16 + digit(r.p[r.i + k].to_u8()).to_u32() }
+        r.i += digits
+    }
+    [(code, code)]
+}
+fn class(mut r: Reader) -> Step {
+    let negated = eat(mut r, '^')
+    let out: Vec<(u32, u32)> = []
+    while !eat(mut r, ']') {
+        let low = member(mut r)
+        if low.len() == 1 && low[0].0 == low[0].1 && next_is(r, '-') && r.p[r.i + 1] != ']' {
+            r.i += 1
+            let high = member(mut r)
+            out.push((low[0].0, high[0].0))
+        } else { for x in low { out.push(x) } }
+    }
+    one_of(out, negated)
+}
+fn member(mut r: Reader) -> Vec<(u32, u32)> {
+    if eat(mut r, 92) { return if eat(mut r, 'b') { [(8, 8)] } else { escaped(mut r) } }
+    let c = r.p[r.i].to_u32()
+    r.i += 1
+    [(c, c)]
+}
+
+fn choice(mut r: Reader) -> Vec<Step> {
+    let out = sequence(mut r)
+    while eat(mut r, '|') {
+        let more = sequence(mut r)
+        let all: Vec<Step> = [step(.Split, 1, out.len().to_i64() + 2)]
+        for x in out { all.push(x.clone()) }
+        all.push(step(.Jump, more.len().to_i64() + 1, 0))
+        for x in more { all.push(x.clone()) }
+        out = all
+    }
+    out
+}
+fn sequence(mut r: Reader) -> Vec<Step> {
+    let out: Vec<Step> = []
+    while r.i < r.p.len() && !next_is(r, '|') && !next_is(r, ')') {
+        let c = r.p[r.i]
+        r.i += 1
+        if c == '^' || c == '$' {
+            out.push(step(if c == '^' { .Start } else { .End }, 0, 0))
+            continue
+        }
+        if c == 92 && (next_is(r, 'b') || next_is(r, 'B')) {
+            out.push(step(if next_is(r, 'b') { .Edge } else { .Inside }, 0, 0))
+            r.i += 1
+            continue
+        }
+        for x in repeated(mut r, atom(mut r, c)) { out.push(x.clone()) }
+    }
+    out
+}
+fn atom(mut r: Reader, c: u16) -> Vec<Step> {
+    if c == '.' { return [one_of(if r.all { [] } else { [(10, 10), (13, 13), (0x2028, 0x2029)] }, true)] }
+    if c == '[' { return [class(mut r)] }
+    if c == 92 { return [one_of(escaped(mut r), false)] }
+    if c != '(' { return [one_of([(c.to_u32(), c.to_u32())], false)] }
+    if eat(mut r, '?') {
+        r.i += 1  // the colon
+        let inner = choice(mut r)
+        r.i += 1
+        return inner
+    }
+    r.groups += 1
+    let group = r.groups
+    let out: Vec<Step> = [step(.Save, group * 2, 0)]
+    for x in choice(mut r) { out.push(x.clone()) }
+    r.i += 1
+    out.push(step(.Save, group * 2 + 1, 0))
+    out
+}
+fn count_here(mut r: Reader) -> u64 {
+    let n: u64 = 0
+    while r.i < r.p.len() && r.p[r.i] >= '0' && r.p[r.i] <= '9' {
+        n = n * 10 + (r.p[r.i] - '0').to_u64()
+        r.i += 1
+    }
+    n
+}
+fn repeated(mut r: Reader, body: Vec<Step>) -> Vec<Step> {
+    let least: u64 = 1
+    let most: u64 = 1
+    let endless = false
+    if eat(mut r, '*') {
+        least = 0
+        endless = true
+    } else if eat(mut r, '+') { endless = true }
+    else if eat(mut r, '?') { least = 0 }
+    else if eat(mut r, '{') {
+        least = count_here(mut r)
+        most = least
+        if eat(mut r, ',') { if next_is(r, '}') { endless = true } else { most = count_here(mut r) } }
+        r.i += 1
+    } else { return body.clone() }
+    let lazy = eat(mut r, '?')
+    let out: Vec<Step> = []
+    for _i in 0..least { for x in body { out.push(x.clone()) } }
+    let size = body.len().to_i64()
+    if endless {
+        out.push(branch(lazy, size + 2))
+        for x in body { out.push(x.clone()) }
+        out.push(step(.Jump, -size - 1, 0))
+        return out
+    }
+    for i in least..most {
+        out.push(branch(lazy, (size + 1) * (most - i).to_i64()))
+        for x in body { out.push(x.clone()) }
+    }
+    out
+}
+fn branch(lazy: bool, past: i64) -> Step { if lazy { step(.Split, past, 1) } else { step(.Split, 1, past) } }
+
+struct Program { steps: Vec<Step>, slots: u64, lines: bool, blind: bool }
+fn program(pattern: str, flags: str) -> Program {
+    let r = Reader { p: units(pattern), i: 0, groups: 0, lines: flags.contains("m"), all: flags.contains("s"), blind: flags.contains("i") }
+    let steps = choice(mut r)
+    steps.push(step(.Done, 0, 0))
+    Program { steps, slots: (r.groups.to_u64() + 1) * 2, lines: r.lines, blind: r.blind }
+}
+
+fn within(c: u32, ranges: Vec<(u32, u32)>) -> bool {
+    for x in ranges { if c >= x.0 && c <= x.1 { return true } }
+    false
+}
+fn accepts(x: Step, unit: u16, blind: bool) -> bool {
+    let c = unit.to_u32()
+    let found = within(c, x.ranges)
+    // The adapter allows the i flag only with ASCII in the pattern.
+    if blind && !found && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) { found = within(c ^ 32, x.ranges) }
+    found != x.negated
+}
+fn is_word(u: Vec<u16>, i: u64) -> bool { i < u.len() && within(u[i].to_u32(), family('w')) }
+fn at_edge(u: Vec<u16>, i: u64) -> bool { (i > 0 && is_word(u, i - 1)) != is_word(u, i) }
+fn line_end(c: u16) -> bool { c == 10 || c == 13 || c == 0x2028 || c == 0x2029 }
+
+const UNSET: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+/// Where a match starting exactly here ends, and where its groups are; empty when there is none.
+fn match_at(p: Program, u: Vec<u16>, from: u64) -> Vec<u64> {
+    let first = Vec.filled(p.slots, UNSET)
+    first[0] = from
+    let waiting: Vec<(i64, u64, Vec<u64>)> = [(0i64, from, first)]
+    while !waiting.is_empty() {
+        let (pc, i, slots) = waiting.pop() catch { std.NotFound => return [] }
+        while true {
+            let x = p.steps[pc.to_u64()].clone()
+            if x.kind == .Done {
+                slots[1] = i
+                return slots
+            }
+            if x.kind == .Set {
+                if i >= u.len() || !accepts(x, u[i], p.blind) { break }
+                i += 1
+                pc += 1
+            } else if x.kind == .Split {
+                waiting.push((pc + x.other, i, slots.clone()))
+                pc += x.to
+            } else if x.kind == .Jump { pc += x.to }
+            else if x.kind == .Save {
+                slots[x.to.to_u64()] = i
+                pc += 1
+            } else {
+                let fine = match x.kind {
+                    .Start => i == 0 || (p.lines && line_end(u[i - 1])),
+                    .End => i == u.len() || (p.lines && line_end(u[i])),
+                    .Edge => at_edge(u, i),
+                    _ => !at_edge(u, i),
+                }
+                if !fine { break }
+                pc += 1
+            }
+        }
+    }
+    []
+}
+/// Every match, or only the first without the g flag, each as the places where it and its groups start and end.
+pub fn found(pattern: str, flags: str, u: Vec<u16>) -> Vec<Vec<u64>> {
+    let p = program(pattern, flags)
+    let out: Vec<Vec<u64>> = []
+    let i: u64 = 0
+    while i <= u.len() {
+        let one = match_at(p, u, i)
+        if one.is_empty() {
+            i += 1
+            continue
+        }
+        i = if one[1] == one[0] { one[1] + 1 } else { one[1] }
+        out.push(one)
+        if !flags.contains("g") { break }
+    }
+    out
+}
+pub fn between(u: Vec<u16>, from: u64, to: u64) -> Vec<u16> { cut(u, from, to) }
+/// What a group matched. One that took no part is undefined.
+pub fn group(u: Vec<u16>, one: Vec<u64>, n: u64) -> Vec<u16> {
+    assert one[n * 2] != UNSET
+    cut(u, one[n * 2], one[n * 2 + 1])
+}
+/// The same for $1, where undefined becomes nothing.
+pub fn group_text(u: Vec<u16>, one: Vec<u64>, n: u64) -> Vec<u16> { if one[n * 2] == UNSET { [] } else { group(u, one, n) } }
+pub fn tests(pattern: str, flags: str, u: Vec<u16>) -> bool { !found(pattern, flags, u).is_empty() }
+pub fn search(pattern: str, flags: str, u: Vec<u16>) -> f64 {
+    let all = found(pattern, flags, u)
+    if all.is_empty() { -1.0 } else { all[0][0].to_f64() }
+}
+/// match() with the g flag.
+pub fn all_found(pattern: str, flags: str, u: Vec<u16>) -> Option<Vec<Vec<u16>>> {
+    let all = found(pattern, flags, u)
+    if all.is_empty() { .None } else { .Some([group(u, one, 0) for one in all]) }
+}
+pub fn split_by(u: Vec<u16>, pattern: str, flags: str) -> Vec<Vec<u16>> {
+    let p = program(pattern, flags)
+    if u.is_empty() { return if match_at(p, u, 0).is_empty() { [u.clone()] } else { [] } }
+    let out: Vec<Vec<u16>> = []
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < u.len() {
+        let one = match_at(p, u, i)
+        if one.is_empty() || one[1] == from {
+            i += 1
+            continue
+        }
+        out.push(cut(u, from, i))
+        from = one[1]
+        i = from
+    }
+    out.push(cut(u, from, u.len()))
+    out
+}
