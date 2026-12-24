@@ -60,9 +60,17 @@ function readRegex(source, flags) {
       if (c === "^" || c === "$") { if (/[*+?{]/.test(source[i] ?? "")) no("a repeated edge"); continue }
       if (c === "\\") { c = escape(); if (c === "b" || c === "B") continue }
       else if (c === "[") {
-        while (source[i] !== "]") if (source[i++] === "\\" && escape() === "B") no("\\B in a class")
+        const member = () => {
+          if (source[i++] !== "\\") return ""
+          const c = escape()
+          return c === "B" ? no("\\B in a class") : /[dswDSW]/.test(c) ? "many" : ""
+        }
+        if (source[i] === "^") i++
+        while (source[i] !== "]") {
+          const many = member()
+          if (source[i] === "-" && source[i + 1] !== "]") { i++; if (member() || many) no("such a range") }
+        }
         i++
-        if (/\\[dswDSW]-[^\]]|-\\[dswDSW]/.test(source)) no("such a range")
       } else if (c === "(") {
         if (source[i] === "?") { if (source[i + 1] !== ":") no("(?" + source[i + 1]); i += 2 } else groups++
         least = choice()
@@ -87,6 +95,7 @@ function readRegex(source, flags) {
 function lower(p, f, tools) {
   const { ts, checker } = p, K = ts.SyntaxKind, F = ts.TypeFlags
   const variables = new Map() // symbol -> { name, type }
+  const stands = new Map() // a parameter of a called function -> its argument
   const taken = new Set(RESERVED)
   let temporaries = 0, changed = false
   let pre // statements to run before the current one, or undefined where nothing may be moved there
@@ -151,6 +160,8 @@ function lower(p, f, tools) {
   const sure = n => (n.t === "f64" && maybeHole(n) ? node("call", "sure", "f64", [n]) : settled(n))
   const kept = (v, n) => {
     if (n.k === "at" && !n.v && n.t === "f64" && !n.counted) n = { ...n, v: "peek", hole: true }
+    // A character is kept as one that may be missing, unless a variable of the function's own points at it.
+    if (n.k === "at" && !n.v && n.t === "text" && n.a[0].t === "text" && !n.near) n = { ...n, v: "maybe", t: "Option<text>" }
     if (n.t === "f64" && maybeHole(n) && !v.hole) { v.hole = true; changed = true }
     return settled(n)
   }
@@ -199,7 +210,9 @@ function lower(p, f, tools) {
     const at = num(e.argumentExpression)
     if (isString(on.t)) {
       if (mode === "row" || mode === "num") mode = ""
-      return node("at", mode, mode === "maybe" ? "Option<text>" : "text", [units(on), at])
+      const i = strip(e.argumentExpression)
+      return Object.assign(node("at", mode, mode === "maybe" ? "Option<text>" : "text", [units(on), at]),
+        { near: ts.isIdentifier(i) && !ts.isParameter(symbolOf(i)?.valueDeclaration ?? i) })
     }
     if (!isVec(on.t)) cannot(`an element of ${on.t || "an object"}`)
     let of = inner(on.t)
@@ -295,13 +308,13 @@ function lower(p, f, tools) {
       if (!t || x.dotDotDotToken) cannot(`a call to ${target.name}`)
       let given = args[i]
       if (given && x.initializer && (given.k === "none" || isOption(given.t))) cannot("undefined given for a default")
-      if (!given && x.initializer) {
-        const d = strip(x.initializer)
-        if (!ts.isLiteralExpression(d) && !(ts.isPrefixUnaryExpression(d) && ts.isLiteralExpression(d.operand)) && ![K.TrueKeyword, K.FalseKeyword].includes(d.kind)) cannot("a default that is worked out")
-        given = ex(d)
-      }
-      return fit(given ? sure(given) : node("none", "", "none"), t)
+      if (!given && x.initializer) given = apart(() => ex(x.initializer))
+      const n = fit(given ? sure(given) : node("none", "", "none"), t)
+      // Defaults further on can use this one.
+      if (i + 1 < params.length && ts.isIdentifier(x.name)) stands.set(checker.getSymbolAtLocation(x.name), n)
+      return n
     })
+    for (const x of params) stands.delete(checker.getSymbolAtLocation(x.name))
     const t = tools.resultKind(p, checker.getSignatureFromDeclaration(target.node).getReturnType())
     return node("own", `${target.module}.${target.name}`, t || cannot(`a call to ${target.name}`), all)
   }
@@ -324,13 +337,21 @@ function lower(p, f, tools) {
     if (isOption(n.t)) return node("and", "", "bool", [node("not", "", "bool", [node("isnone", "", "bool", [n])]), truth(node("must", "", inner(n.t), [n]))])
     cannot(`${n.t || n.k} as a condition`)
   }
+  /** match() used only to see whether there is one. */
+  const matching = e => {
+    if (!ts.isCallExpression(e) || !ts.isPropertyAccessExpression(e.expression) || e.expression.name.text !== "match" || e.arguments.length !== 1) return
+    const pattern = regex(e.arguments[0])
+    return pattern && node("call", "regex.test", "bool", [...pattern.nodes, units(receiver(e.expression.expression))])
+  }
   const isLogic = e => ts.isBinaryExpression(e) && [K.AmpersandAmpersandToken, K.BarBarToken].includes(e.operatorToken.kind)
   /** An expression as a condition. */
   const condition = e => {
     const s = strip(e)
     if (isLogic(s)) return node(s.operatorToken.kind === K.BarBarToken ? "or" : "and", "", "bool", [condition(s.left), apart(() => condition(s.right))])
     if (ts.isPrefixUnaryExpression(s) && s.operator === K.ExclamationToken) return node("not", "", "bool", [condition(s.operand)])
-    return truth(ts.isElementAccessExpression(s) ? element(s, ["f64", "bool"].includes(kindAt(s)) ? "num" : "maybe") : ex(s, "num"))
+    const match = matching(s)
+    if (match) return match
+    return truth(ts.isElementAccessExpression(s) ? element(s, ["f64", "bool"].includes(kindAt(s)) ? "num" : "maybe") : ts.isIdentifier(s) ? maybe(s) : ex(s, "num"))
   }
   /** Something that may not run at all, so nothing in it can be moved ahead. */
   const apart = make => {
@@ -396,7 +417,9 @@ function lower(p, f, tools) {
       }
     }
     // A missing number equals nothing but another missing one, as NaN does.
-    let a = ex(l, "num"), b = ex(r, a.k === "at" && a.v === "num" ? "" : "num")
+    const side = (x, mode) => (ts.isIdentifier(x) && isOption(variables.get(symbolOf(x))?.type ?? "") ? maybe(x) : ex(x, mode))
+    let a = side(l, "num"), b = side(r, a.k === "at" && a.v === "num" ? "" : "num")
+    if (isOption(a.t) && isOption(b.t) && !nullable(r)) b = must(b)
     if (maybeHole(a) && maybeHole(b)) a = sure(a)
     if (isOption(a.t) && isOption(b.t)) cannot("two values compared that may both be missing")
     if (isOption(b.t)) [a, b] = [b, a]
@@ -549,11 +572,13 @@ function lower(p, f, tools) {
     if (ts.isVariableDeclaration(up) && ts.isIdentifier(up.name)) { widen(declare(up.name), "Vec<?>") }
     cannot("an array of holes")
   }
-  const resultOf = up => { // `const x = new Array(n)` that is returned: any[] says nothing by itself
+  const resultOf = up => { // `const x = new Array(n)`, whose type any[] says nothing, by what is put in it or returned
     if (!ts.isVariableDeclaration(up) || !ts.isIdentifier(up.name)) return ""
     const s = checker.getSymbolAtLocation(up.name)
     let found = ""
     const look = n => {
+      if (ts.isBinaryExpression(n) && n.operatorToken.kind === K.EqualsToken && ts.isElementAccessExpression(n.left) && ts.isIdentifier(n.left.expression) &&
+        symbolOf(n.left.expression) === s && kindAt(n.right) === "f64") found ||= "Vec<f64>"
       if (ts.isReturnStatement(n) && n.expression && ts.isIdentifier(strip(n.expression)) && symbolOf(strip(n.expression)) === s) found = tools.resultKind(p, checker.getSignatureFromDeclaration(f.node).getReturnType())
       ts.forEachChild(n, look)
     }
@@ -668,6 +693,11 @@ function lower(p, f, tools) {
       if (n > 1 && pattern.repeats) cannot("a group that repeats")
       const g = callback(to, Array(n).fill("text"))
       return node("replace", "", "text", [s, whole, fit(shown(g.body), "text"), ...g.names.flatMap((x, i) => [node("name", x.name, x.t), group(i, true)])])
+    }
+    if (ts.isIdentifier(to) && ownFunction(to)) {
+      if (ownFunction(to).node.parameters.length !== 1) cannot("a callback that takes more arguments")
+      const g = callback(to, ["str"])
+      return node("replace", "", "text", [s, whole, fit(shown(g.body), "text"), node("name", g.names[0].name, "str"), fit(group(0, true), "str")])
     }
     let by = string(ex(to))
     if (by.k === "str" && by.v.includes("$")) {
@@ -860,6 +890,7 @@ function lower(p, f, tools) {
     if (ts.isIdentifier(e)) {
       if (e.text === "undefined") return node("none", "", "none")
       const s = symbolOf(e), v = variables.get(s)
+      if (stands.has(s)) return plain(stands.get(s)) ? stands.get(s) : cannot("a default that is worked out")
       if (v) {
         const n = node("name", v.name, v.type)
         n.hole = v.hole
@@ -999,7 +1030,9 @@ function lower(p, f, tools) {
     const list = Array.isArray(out) ? out : [out]
     // What push(), sort() and reverse() give back is read from the changed array itself, once.
     const itself = before.length === 1 && before[0].k !== "let" && isVec(before[0].a[0].t) ? 1 : 0
-    for (const name of roots) if (times(node("", "", "", list), name) > itself) cannot(`${name} used and changed in one statement`)
+    // What a statement sets is only named by it, not read.
+    const target = name => list.filter(n => (n.k === "set" || n.k === "do") && root(n.a[0]) === name).length
+    for (const name of roots) if (times(node("", "", "", list), name) > itself + target(name)) cannot(`${name} used and changed in one statement`)
     return [before, out]
   }
   const simple = make => { const [before, out] = whole(make); return [...before, ...out] }
@@ -1031,7 +1064,6 @@ function lower(p, f, tools) {
     const known = kindAt(d.name)
     const v = declare(d.name, d.type || !d.initializer ? known : "")
     if (!d.initializer) {
-      if (v.type === "?") cannot(`${d.name.text}, whose type isn't clear`)
       return [node("let", v.name, v.type, [])]
     }
     const value = kept(v, nullable(d.initializer) ? maybe(d.initializer) : ex(d.initializer))
@@ -1060,7 +1092,8 @@ function lower(p, f, tools) {
     }
     if (ts.isThrowStatement(s)) {
       const e = strip(s.expression)
-      if (!ts.isNewExpression(e) || !ts.isIdentifier(e.expression)) cannot("a throw of something else than a new error")
+      const lib = () => symbolOf(e.expression)?.declarations?.every(d => p.program.isSourceFileDefaultLibrary(d.getSourceFile()))
+      if (!(ts.isNewExpression(e) || (ts.isCallExpression(e) && /^\w*Error$/.test(e.expression.getText()) && lib())) || !ts.isIdentifier(e.expression)) cannot("a throw of something else than a new error")
       return [node("throw", e.expression.text)]
     }
     if (ts.isIfStatement(s)) {
