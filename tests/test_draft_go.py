@@ -278,6 +278,39 @@ func Arrays(n int) int {
 	return a[0]*100 + b[0] + zero[1][0] + zero[0][1] + len(a)
 }
 
+func Grouped(xs []int) int {
+	by := make(map[int][]int)
+	for _, x := range xs {
+		by[x%3] = append(by[x%3], x)
+	}
+	return len(by)*1000 + len(by[0])*10 + len(by[-1])
+}
+
+func Kinds(kind string) string {
+	n, err := strconv.Atoi(kind)
+	if err != nil {
+		if len(kind) > 3 {
+			return "word " + kind
+		}
+		return kind
+	}
+	return strconv.Itoa(n + 1)
+}
+
+func Sums(n int) (total int) {
+	grid := make([][]int, 4)
+	for i := range grid {
+		grid[i] = make([]int, 3)
+		grid[i][i%3] = n
+	}
+	for _, line := range grid {
+		for _, x := range line {
+			total += x
+		}
+	}
+	return total
+}
+
 func Counts(s string) int {
 	seen := map[rune]int{}
 	for _, r := range s {

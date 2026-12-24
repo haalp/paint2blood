@@ -106,6 +106,20 @@ test "slices that share memory and change are refused" {
     assert written(args, [given, put_first("c"), gives(int("1"))]).starts_with("cannot: slices that share memory and change")
 }
 
+test "a loop's variable shares memory only inside the loop" {
+    let rows = "Vec<Vec<i64>>"
+    let args: Vec<rules.Param> = [param("p", LIST)]
+    let fresh = part("set", [new("a", rows), node("make", "", rows, [int("3")])])
+    let write = part("set", [node("index", "", LIST, [name("a", rows), int("0")]), node("make", "", LIST, [int("3")])])
+    let read = part("set", [new("t", "i64"), node("index", "", "i64", [name("row", LIST), int("0")])])
+    let over = part("range", [name("a", rows), part("skip", []), new("row", LIST), part("block", [read])])
+    assert written(args, [fresh.clone(), write.clone(), over, gives(int("1"))]).contains("for row in a {")
+    let inside = part("range", [name("a", rows), part("skip", []), new("row", LIST), part("block", [write.clone()])])
+    assert written(args, [fresh.clone(), inside, gives(int("1"))]).starts_with("cannot: slices that share memory and change")
+    let kept = part("range", [name("a", rows), part("skip", []), new("row", LIST), part("block", [part("set", [new("c", LIST), name("row", LIST)]), put_first("c")])])
+    assert written(args, [fresh, kept, gives(int("1"))]).starts_with("cannot: slices that share memory and change")
+}
+
 test "an append that could write into another slice is refused" {
     let args: Vec<rules.Param> = [param("p", LIST)]
     let fresh = part("set", [new("a", LIST), node("make", "", LIST, [int("3")])])

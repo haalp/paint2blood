@@ -5,6 +5,8 @@ namespace sharing
 struct Seen {
     /// Pairs of variables that may share memory.
     pairs: Vec<(str, str)>,
+    /// A loop's variable, what it goes over, and what the loop's body sets: they share only in there.
+    loops: Vec<(str, str, Vec<str>)>,
     /// A variable kept in another and not used again: nothing is shared unless it shared before.
     moves: Vec<(str, str)>,
     written: Set<str>,
@@ -133,7 +135,7 @@ fn walk(n: draft_go.Node, mut s: Seen) fails { draft.Cannot } {
         },
         "range" => {
             if n.a[2].k == "new" && refers(n.a[2].t) {
-                for r in sources(n.a[0]) { s.pairs.push((n.a[2].v.clone(), r.clone())) }
+                for r in sources(n.a[0]) { s.loops.push((n.a[2].v.clone(), r.clone(), set_in(n.a[3]))) }
             }
             appends(n.a[0], false, .None, mut s)?
             s.later.push(n.clone())
@@ -202,6 +204,17 @@ fn walk(n: draft_go.Node, mut s: Seen) fails { draft.Cannot } {
 
 fn drop_last(mut s: Seen) { let _last = s.later.pop() catch { std.NotFound => return } }
 
+fn set_in(n: draft_go.Node) -> Vec<str> {
+    let out = [root(t) for t in draft_go.targets(n)]
+    for x in n.a { for name in set_in(x) { out.push(name.clone()) } }
+    out
+}
+
+fn paired(name: str, pairs: Vec<(str, str)>) -> bool {
+    for p in pairs { if p.0 == name || p.1 == name { return true } }
+    false
+}
+
 /// Every variable that may share memory with this one, itself included.
 fn group(name: str, pairs: Vec<(str, str)>) -> Vec<str> {
     let out: Vec<str> = [name.clone()]
@@ -218,23 +231,31 @@ fn group(name: str, pairs: Vec<(str, str)>) -> Vec<str> {
 
 pub fn check(tree: draft_go.Node, params: Vec<str>) fails { draft.Cannot } {
     let s = Seen {
-        pairs: [], moves: [], written: Set.new(), grown: Set.new(), parts: Set.new(), params: params.clone(), declared: Map.new(), later: [],
+        pairs: [], loops: [], moves: [], written: Set.new(), grown: Set.new(), parts: Set.new(), params: params.clone(), declared: Map.new(), later: [],
     }
     walk(tree, mut s)?
-    // A move from something that is shared is no move.
+    // A move from something that is shared is no move, and a loop's variable that is kept outlives its loop.
     let more = true
     while more {
         more = false
         let left: Vec<(str, str)> = []
         for x in s.moves {
-            let shared = false
-            for p in s.pairs { if p.0 == x.1 || p.1 == x.1 { shared = true } }
-            if shared {
+            if paired(x.1, s.pairs) {
                 s.pairs.push(x.clone())
                 more = true
             } else { left.push(x.clone()) }
         }
         s.moves = left
+        let rest: Vec<(str, str, Vec<str>)> = []
+        for x in s.loops {
+            let shared = paired(x.0, s.pairs) || paired(x.0, s.moves) || x.2.contains(x.0)
+            for name in group(x.1, s.pairs) { if x.2.contains(name) { shared = true } }
+            if shared {
+                s.pairs.push((x.0.clone(), x.1.clone()))
+                more = true
+            } else { rest.push(x.clone()) }
+        }
+        s.loops = rest
     }
     for p in s.pairs {
         if p.0 == p.1 && s.written.contains(p.0) { fail draft.Cannot { why: "parts of ${p.0} that share memory and change" } }

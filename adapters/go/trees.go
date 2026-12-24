@@ -234,6 +234,11 @@ func (m *maker) name(o types.Object) string {
 		return name
 	}
 	name := o.Name()
+	for _, c := range name {
+		if c > 127 {
+			no("the name %s", name)
+		}
+	}
 	for i := 2; m.taken[squeeze(name)]; i++ {
 		name = o.Name() + "_" + strconv.Itoa(i)
 	}

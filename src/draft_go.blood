@@ -251,7 +251,7 @@ fn library(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     let all = std.text.join(a, ", ")
     let first = if a.is_empty() { "" } else { tight(expr(n.a[0], mut m)?) }
     let direct = match name {
-        "strings.Index" | "strings.IndexAny, _" => "index",
+        "strings.Index" => "index",
         "strings.LastIndex" => "last_index",
         "strings.IndexByte" => "index_byte",
         "strings.IndexRune" => "index_rune",
@@ -321,7 +321,6 @@ fn library(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
 fn call(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     let name = n.v.clone()
     if name == "len" {
-        let of = n.a[0].t.clone()
         return code("${tight(expr(n.a[0], mut m)?)}.len().to_i64()")
     }
     if name == "min" || name == "max" {
@@ -559,7 +558,7 @@ fn set(to: Node, value: Node, depth: u64, mut m: Maker) -> str fails { draft.Can
         return out
     }
     let adds = value.k == "call" && (value.v == "append" || value.v == "append...")
-    if adds && same(to, value.a[0]) {
+    if adds && same(to, value.a[0]) && !(to.k == "index" && to.a[0].t.starts_with("Map<")) {
         let on = place(to, mut m)?
         let itself = false
         for i in 1..value.a.len() { if mentions(value.a[i], root(to)) { itself = true } }
@@ -759,7 +758,7 @@ fn choice(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
         out.push("${if begun { " else " } else { gap }}if ${std.text.join(tests, " || ")} {\n$body$gap}")
         begun = true
     }
-    if !begun { return "$out${block(Node { k: "block", v: "", t: "", a: [] }, depth, mut m)?}${other.replace("\n    ", "\n").trim()}\n" }
+    if !begun { return if n.a.len() > 1 { "$out${block(n.a[1].a[1], depth, mut m)?}" } else { out } }
     if !other.is_empty() { out.push(" else {\n$other$gap}") }
     out.push("\n")
     out
@@ -799,7 +798,8 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
             let handler = n.a[2].clone()
             if handler.a.len() == 1 && handler.a[0].k == "fail" && handler.a[0].v == "error" { return put(n.a[0], value, n.t, false, depth, mut m)? }
             let inner = block(handler, depth + 2, mut m)?
-            let caught = "try { $value } catch {\n$gap    paint.Raise { kind } => {\n$gap        if kind != \"error\" { fail paint.Raise { kind } }\n$inner$gap    },\n$gap}"
+            let kind = fresh("kind", mut m)
+            let caught = "try { $value } catch {\n$gap    paint.Raise { kind: $kind } => {\n$gap        if $kind != \"error\" { fail paint.Raise { kind: $kind } }\n$inner$gap    },\n$gap}"
             put(n.a[0], caught, n.t, false, depth, mut m)?
         },
         "lookup" => {
