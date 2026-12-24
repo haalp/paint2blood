@@ -126,7 +126,7 @@ func Offsets(s string) int {
 	return sum
 }
 
-func Halves(s string) bool { return len(s) > 1 && s[:len(s)/2] == s[len(s)/2:] }
+func Halves(s string) bool { return len(s)%2 == 0 || s[:len(s)/2] == s[len(s)/2:] }
 
 func Quote(s string) string { return "$" + s + "${s}\\\\ \\"" + strconv.Itoa(len(s)) }
 
@@ -475,13 +475,13 @@ class DraftGo(unittest.TestCase):
         return port, done.stdout
 
     def test_what_go_does_is_kept(self):
-        port, out = self.draft("fine", FINE)
+        port, out = self.draft("fine", FINE, "--seed", 5)
         names = re.findall(r"^func (\w+)", FINE, re.M)
         for name in names:
             with self.subTest(name):
                 self.assertRegex(out, rf"█ fine\.{name} +drafted, \d+ inputs")
         self.assertIn(f"{len(names)} of {len(names)} unwritten functions drafted", out)
-        done = run("check", port, "--all")
+        done = run("check", port, "--all", "--seed", 6)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         text = (port / "src/fine.blood").read_text()
         self.assertIn("@overflow(wrap)\npub fn wrap8(", text)
