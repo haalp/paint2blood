@@ -1,4 +1,4 @@
-# Paint it Blood 🩸
+# paint2blood 🩸
 
 **Paint your code in blood.** Point it at a Python project. It finds the pure
 functions, writes the [Blood](https://github.com/anomalyco/blood) package around
@@ -15,7 +15,7 @@ Blood version gave the same answers as the Python one.
 You need Python 3.10+ and [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22).
 
 ```sh
-git clone https://github.com/haalp/paint-it-blood && cd paint-it-blood
+git clone https://github.com/haalp/paint2blood && cd paint2blood
 python3 plugin/skills/paint/paint.py check examples/textkit/port
 ```
 
@@ -37,8 +37,8 @@ Now break something in `examples/textkit/port/src/textkit.blood` and run it agai
 With Claude Code, install the skill from the repository root and ask it to paint a folder:
 
 ```sh
-claude plugin marketplace add haalp/paint-it-blood
-claude plugin install paint-it-blood
+claude plugin marketplace add haalp/paint2blood
+claude plugin install paint2blood
 ```
 
 For another agent, copy `plugin/skills/paint/` into its skills folder.

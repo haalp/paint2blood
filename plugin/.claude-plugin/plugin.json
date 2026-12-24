@@ -1,5 +1,5 @@
 {
-  "name": "paint-it-blood",
+  "name": "paint2blood",
   "description": "Port the pure functions of a Python project to Blood and check each one against the original.",
   "version": "0.1.0",
   "author": {"name": "haalp"},
