@@ -25,9 +25,9 @@ about even on 3. The median is 1.3x, from 0.1x to 29.6x.
 | `serializeNumber` | 17.4 ns | 204.4 ns | 0.1x |
 
 - Small math functions gain most. Much of a 15 ns call in Node is the call itself.
-- 25 of the 28 slower ones only join short strings, such as the terminal colors. Node can join strings lazily and copies nothing until
+- 24 of the 28 slower ones only join short strings, such as the terminal colors. Node can join strings lazily and copies nothing until
   they are read; the Blood port always builds the result.
-- `pad`, `compareStrings` and `serializeNumber` copy JavaScript's rules step by step and haven't been tuned.
+- `pad`, `compareStrings`, `trimEnd` and `serializeNumber` copy JavaScript's rules step by step and haven't been tuned.
 
 ## What was easy to get wrong
 
