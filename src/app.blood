@@ -122,8 +122,8 @@ fn scan(src: str, language: str, scratch: str) needs { std.sys.Env, std.sys.Fs, 
     let items = rules.judge(facts(src, language, scratch)?, language)
     for i in items {
         if i.reason.is_empty() {
-            let kinds = std.text.join([p.kind.clone() for p in i.f.params], ", ")
-            say("░ ${i.key}($kinds) -> ${i.f.returns}")?
+            let types = std.text.join([kinds.blood(kinds.read(p.kind)) for p in i.f.params], ", ")
+            say("░ ${i.key}($types) -> ${kinds.blood(kinds.read(i.f.returns))}")?
         } else {
             say("· ${i.key}: ${i.reason}")?
         }
@@ -157,7 +157,12 @@ fn check_domains(domains: std.json.Value, items: Vec<rules.Item>) fails { Stop }
                 if values[k] is .Object { keys: names, .. } {
                     for n in 0..names.len() {
                         let found = false
-                        for p in i.f.params { if p.name == names[n] { found = true } }
+                        for p in i.f.params {
+                            if p.name != names[n] { continue }
+                            found = true
+                            let why = fuzz.domain_problem(kinds.read(p.kind), values[k].get(names[n]) ?? .Null)
+                            if !why.is_empty() { fail Stop { message: "paint.json's domain for ${p.name} of ${keys[k]}: $why" } }
+                        }
                         if !found { known = false }
                     }
                 }
@@ -435,6 +440,17 @@ fn copy_sources(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError
     }
 }
 
+/// The first type in a signature that `draft` doesn't know yet, or "".
+fn draftable(f: rules.Function) -> str {
+    let all = [p.kind.clone() for p in f.params]
+    all.push(f.returns.clone())
+    for kind in all {
+        let k = kinds.read(kind)
+        if !kinds.plain(k) { return "the type ${kinds.blood(k)} yet" }
+    }
+    ""
+}
+
 /// Translate the functions nobody has written yet, and keep the translations that build and match.
 /// All of it happens in a copy (outside the port, as Blood refuses a package inside a .blood directory); the port gets only what is kept, at the end.
 fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
@@ -471,7 +487,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     let d = Drafts { bodies: Map.new(), notes: Map.new(), waiting: Set.new() }
     for i in p.items {
         if !i.reason.is_empty() { continue }
-        known.insert(i.key.clone(), i.f.clone())
+        if draftable(i.f).is_empty() { known.insert(i.key.clone(), i.f.clone()) }
         if draft.unwritten(std.sys.Fs.read_text(port_file(port, i))?, prime.function_name(i.f.name)) { d.waiting.insert(i.key.clone()) }
     }
     if d.waiting.len() == 0 {
@@ -481,7 +497,8 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     for i in p.items {
         if !d.waiting.contains(i.key) { continue }
         let .Some(b) = trees.lookup(i.key) else { continue }
-        let why = b.problem.clone()
+        let why = draftable(i.f)
+        if why.is_empty() { why = b.problem.clone() }
         if why.is_empty() {
             try {
                 d.bodies.insert(i.key.clone(), if go_trees.get_view(i.key) is .Some(g) { draft_go.body(i, g.body, known)? }

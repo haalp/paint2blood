@@ -42,27 +42,135 @@ pub fn limits(kind: str) -> (i64, i64) {
     }
 }
 
-/// One value of a type. Small `n` gives edge cases, larger `n` random values.
-fn sample(kind: str, mut rng: std.rand.Rng, domain: std.json.Value, n: u64) -> str {
-    if kind.starts_with("Vec<") {
-        let low = bound(domain, "length", 0).as_u64() ?? 0
-        let high = bound(domain, "length", 1).as_u64() ?? 8
-        let size = if n == 0 || high <= low { low } else { between(mut rng, low, high) }
-        let items: Vec<str> = []
-        for _i in 0..size {
-            let at = 99 + rng.below(40)  // past the edge cases
-            items.push(sample(kind[4..kind.len() - 1], mut rng, domain, at))
-        }
-        return "[${std.text.join(items, ", ")}]"
-    }
-    if kind.starts_with("Option<") {
-        if n % 5 == 0 { return "null" }
-        return sample(kind[7..kind.len() - 1], mut rng, domain, n)
-    }
-    if kind == "bool" { return if rng.below(2) == 0 { "true" } else { "false" } }
+/// The domain of what is inside a value: its own when there is one, and otherwise the one around it.
+fn inner(domain: std.json.Value, key: str, i: u64, name: str) -> std.json.Value {
+    let own = domain.get(key) ?? .Null
+    if key == "parts" { own = own.at(i) ?? .Null }
+    if key == "fields" { own = own.get(name) ?? .Null }
+    if own.is_object() { own } else { domain.clone() }
+}
+
+/// Edge cases of the parts of a tuple or record meet in different pairs; past the edge cases all are random.
+fn shifted(mut rng: std.rand.Rng, n: u64, i: u64) -> u64 {
+    if i == 0 { n } else if n < PAST { (n * (i + 2) + i) % PAST } else { PAST + rng.below(40) }
+}
+
+const PAST: u64 = 99
+
+/// What is wrong with a domain for a type, or "".
+pub fn domain_problem(k: kinds.Kind, domain: std.json.Value) -> str {
     let values = domain.get("values") ?? .Null
-    if values.is_array() && values.len() > 0 {
-        let v = values.at(rng.below(values.len())) ?? .Null
+    for i in 0..values.len() {
+        let v = values.at(i) ?? .Null
+        if !fits_some(k, v) { return "the value ${v.encode()} fits no part of ${kinds.blood(k)}" }
+    }
+    inner_problem(k, domain)
+}
+
+fn fits_some(k: kinds.Kind, v: std.json.Value) -> bool {
+    if k.shape == .Scalar || k.shape == .Choice { return verdict.fits_kind(k, v) }
+    for p in k.parts { if fits_some(p, v) { return true } }
+    false
+}
+
+/// Whether `parts`, `fields` or `keys` name something that isn't there.
+fn inner_problem(k: kinds.Kind, domain: std.json.Value) -> str {
+    let parts = domain.get("parts") ?? .Null
+    let fields = domain.get("fields") ?? .Null
+    let keys = domain.get("keys") ?? .Null
+    if !parts.is_null() && !fitting(k, .Tuple, parts.len()) { return "${kinds.blood(k)} has no tuple of ${parts.len()} parts" }
+    if !keys.is_null() && !fitting(k, .Table, 2) { return "${kinds.blood(k)} has no keys" }
+    if fields is .Object { keys: names, .. } {
+        for i in 0..names.len() { if !has_field(k, names[i]) { return "${kinds.blood(k)} has no field ${names[i]}" } }
+    }
+    for i in 0..k.parts.len() {
+        let below: std.json.Value = match k.shape {
+            .Tuple => parts.at(i) ?? .Null,
+            .Record => fields.get(k.names[i]) ?? .Null,
+            .Table => if i == 0 { keys.clone() } else { .Null },
+            _ => domain.clone(),
+        }
+        if below.is_object() {
+            let why = domain_problem(k.parts[i], below)
+            if !why.is_empty() { return why }
+        }
+    }
+    ""
+}
+
+fn fitting(k: kinds.Kind, shape: kinds.Shape, size: u64) -> bool {
+    if k.shape == shape && k.parts.len() == size { return true }
+    for p in k.parts { if fitting(p, shape, size) { return true } }
+    false
+}
+
+fn has_field(k: kinds.Kind, name: str) -> bool {
+    if k.names.contains(name) && k.shape == .Record { return true }
+    for p in k.parts { if has_field(p, name) { return true } }
+    false
+}
+
+fn length(mut rng: std.rand.Rng, domain: std.json.Value, n: u64) -> u64 {
+    let low = bound(domain, "length", 0).as_u64() ?? 0
+    let high = bound(domain, "length", 1).as_u64() ?? 8
+    if n == 0 || high <= low { low } else { between(mut rng, low, high) }
+}
+
+/// One value of a type. Small `n` gives edge cases, larger `n` random values.
+fn sample(k: kinds.Kind, mut rng: std.rand.Rng, domain: std.json.Value, n: u64) -> str {
+    match k.shape {
+        .List => {
+            let items: Vec<str> = []
+            for _i in 0..length(mut rng, domain, n) {
+                let at = PAST + rng.below(40)
+                items.push(sample(k.parts[0], mut rng, domain, at))
+            }
+            return "[${std.text.join(items, ", ")}]"
+        },
+        .Table => {
+            let size = length(mut rng, domain, n)
+            let keys: Set<str> = Set.new()
+            let items: Vec<str> = []
+            // A narrow domain may not have that many different keys.
+            for _i in 0..size * 4 {
+                if items.len() == size { break }
+                let at = PAST + rng.below(40)
+                let key = sample(k.parts[0], mut rng, inner(domain, "keys", 0, ""), at)
+                if keys.insert(key.clone()) { items.push("[$key, ${sample(k.parts[1], mut rng, domain, at + 1)}]") }
+            }
+            return "[${std.text.join(items, ", ")}]"
+        },
+        .Maybe => {
+            if n % 5 == 0 { return "null" }
+            return sample(k.parts[0], mut rng, domain, n)
+        },
+        .Tuple => {
+            let items: Vec<str> = []
+            for i in 0..k.parts.len() {
+                let at = shifted(mut rng, n, i)
+                items.push(sample(k.parts[i], mut rng, inner(domain, "parts", i, ""), at))
+            }
+            return "[${std.text.join(items, ", ")}]"
+        },
+        .Record => {
+            let items: Vec<str> = []
+            for i in 0..k.parts.len() {
+                let at = shifted(mut rng, n, i)
+                items.push("${std.json.encode(k.names[i])}: ${sample(k.parts[i], mut rng, inner(domain, "fields", 0, k.names[i]), at)}")
+            }
+            return "{${std.text.join(items, ", ")}}"
+        },
+        _ => {},
+    }
+    let kind = k.name.clone()
+    if kind == "bool" { return if rng.below(2) == 0 { "true" } else { "false" } }
+    // A domain around a tuple or record may hold values for its other parts too.
+    let values = [v.clone() for v in choices(domain) if verdict.fits_kind(k, v)]
+    if k.shape == .Choice && values.is_empty() {
+        return std.json.encode(k.names[if n < k.names.len() { n } else { rng.below(k.names.len()) }].clone())
+    }
+    if values.len() > 0 {
+        let v = values[rng.below(values.len())].clone()
         if kind == "f64" || kind == "f32" { return float(v.as_f64() ?? 0.0) }
         return v.encode()
     }
@@ -90,6 +198,12 @@ fn sample(kind: str, mut rng: std.rand.Rng, domain: std.json.Value, n: u64) -> s
     std.json.encode(text)
 }
 
+fn choices(domain: std.json.Value) -> Vec<std.json.Value> {
+    let all = domain.get("values") ?? .Null
+    if !all.is_array() { return [] }
+    [all.at(i) ?? .Null for i in 0..all.len()]
+}
+
 /// Up to `count` distinct argument lists.
 pub fn cases(item: rules.Item, domains: std.json.Value, count: u64, seed: u64) -> Vec<Vec<str>> {
     let own = seed
@@ -97,6 +211,7 @@ pub fn cases(item: rules.Item, domains: std.json.Value, count: u64, seed: u64) -
     let rng = std.rand.seeded(own)
     let seen: Set<str> = Set.new()
     let chosen: Vec<Vec<str>> = []
+    let types = [kinds.read(p.kind) for p in item.f.params]
     for n in 0..count * 4 {
         if chosen.len() == count { break }
         let args: Vec<str> = []
@@ -104,7 +219,7 @@ pub fn cases(item: rules.Item, domains: std.json.Value, count: u64, seed: u64) -
             // Shift the edge cases per argument, so they meet each other in different pairs.
             let at = if i == 0 { n } else { (n * (i + 2) + i) % (count + 1) }
             let domain = domains.get(item.f.params[i].name) ?? .Null
-            args.push(sample(item.f.params[i].kind, mut rng, domain, at))
+            args.push(sample(types[i], mut rng, domain, at))
         }
         if seen.insert(std.text.join(args, ", ")) { chosen.push(args) }
     }

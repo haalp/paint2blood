@@ -79,6 +79,26 @@ fn signature_problem(f: Function) -> str {
     ""
 }
 
+/// Records get their Blood names from the original's, and two of them must not get the same one.
+/// `seen` holds the records of the functions before this one.
+fn record_problem(f: Function, mut seen: Map<str, str>) -> str {
+    let found: Vec<kinds.Kind> = []
+    for p in f.params { kinds.records(kinds.read(p.kind), mut found) }
+    kinds.records(kinds.read(f.returns), mut found)
+    for r in found {
+        let fields: Set<str> = Set.new()
+        for n in r.names {
+            if !fields.insert(prime.function_name(n)) { return "the type ${r.name} has two fields that would both be ${prime.function_name(n)}" }
+        }
+        let name = kinds.record_name(r.name)
+        let shape = "${r.name} ${std.text.join(r.names, " ")} ${std.text.join([kinds.blood(p) for p in r.parts], " ")}"
+        if seen.lookup(name) is .Some(other) {
+            if other != shape { return "the type ${r.name} would share the Blood name $name with another" }
+        } else { seen.insert(name, shape) }
+    }
+    ""
+}
+
 fn body_problem(f: Function, lib: Library) -> str {
     for u in f.uses {
         if u.what == "outer" { return "changes outer variables" }
@@ -110,8 +130,10 @@ pub fn judge(facts: Facts, language: str) -> Vec<Item> {
     let lib = library(language)
     let items: Vec<Item> = []
     let at: Map<str, u64> = Map.new()
+    let named: Map<str, str> = Map.new()
     for f in facts.functions {
         let reason = signature_problem(f)
+        if reason.is_empty() { reason = record_problem(f, mut named) }
         if reason.is_empty() { reason = body_problem(f, lib) }
         let key = "${f.module}.${f.name}"
         let calls: Vec<str> = []
