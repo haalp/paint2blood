@@ -45,11 +45,12 @@ Paste this into your coding agent:
 Set up paint2blood from https://github.com/haalp/paint2blood, read its skill, and paint src/mylib.
 ```
 
-By hand, it's four commands:
+By hand, it's five commands, or four if your project isn't Python:
 
 ```sh
 paint2blood scan  src/mylib          # what can be painted, and why the rest can't
 paint2blood prime src/mylib blood/   # typed stubs and all the JSON glue
+paint2blood draft blood/             # Python only: write the simple bodies, keep what matches
 paint2blood check blood/             # build, compare, redraw blood/map.svg
 paint2blood bench blood/             # check, then time both versions
 ```
@@ -63,6 +64,28 @@ pub fn parse_port(s: str) -> i64 fails { paint.Raise } {
 ```
 
 Your bodies are never overwritten. New functions get new stubs on the next run.
+
+`draft` translates the Python functions it knows how to, builds them, and compares each with the original. One that doesn't
+compile or gives another answer goes back to a stub, with the reason, and so does whatever calls it. The rest is yours to write.
+On folders of [TheAlgorithms/Python](https://github.com/TheAlgorithms/Python) at commit
+[`9059f70`](https://github.com/TheAlgorithms/Python/tree/9059f70e80e3be3c987b9e7c20d63f5053b0d440), with Python 3.13 and
+`draft PORT --seed 5 --cases 100 --timeout 2`:
+
+| Folder | Stubs | Drafted and matching | Drafted, not checked |
+|---|---:|---:|---:|
+| `maths` | 216 | 114 | 11 |
+| `conversions` | 66 | 42 | 4 |
+| `strings` | 63 | 34 | 6 |
+| `bit_manipulation` | 49 | 39 | 1 |
+| `dynamic_programming` | 32 | 14 | 3 |
+| `boolean_algebra` | 15 | 8 | 5 |
+| `searches` | 14 | 7 | 0 |
+
+"Not checked" means too few usable inputs to tell; give those a domain in `paint.json` and run `check`. Checking all of it again
+with 300 inputs and two other seeds found three functions, all in `maths`, that overflow 64 bits on an input the first run missed.
+
+Powers, sines and sums of floats can differ from Python in the last digit, so `draft` leaves them out unless `paint.json` sets a
+`tolerance`. With `1e-9`, `maths` goes from 114 to 160. Dicts, sets, classes, `try` and nested functions aren't translated.
 
 ## A real library
 
@@ -134,7 +157,7 @@ functions needs that language, so each one has a small [adapter](adapters/). Sup
 - "Pure" is a guess from the source. `scan` misses side effects hidden behind other objects.
 - Matching on sampled inputs isn't a proof.
 - Rust functions are copied out with their module's constants and `std` imports. One that needs more of its crate is set aside, with the compiler's reason.
-- It checks ports. It doesn't write them, or switch your project over to them.
+- `draft` writes only simple functions, and only from Python. Nothing switches your project over to the port.
 - Blood is pre-alpha and changes often. This was tested with 0.0.22 on Linux x86-64.
 
 ## Tests

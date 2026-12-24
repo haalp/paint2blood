@@ -12,7 +12,13 @@ description: Port the pure functions of a Python, Go, TypeScript or Rust project
 2. Run `paint2blood prime SRC PORT`. This writes a Blood package with one
    typed stub per function. `src/app.blood` and `src/paint.blood` in it are
    generated: don't edit them.
-3. Read `blood guide` and `blood guide std` once. Then write the bodies in
+3. If the project is Python, run `paint2blood draft PORT` before writing anything. It writes
+   the bodies it can translate and keeps those that match. For each stub left (`░`) it says why:
+   what it can't translate, or an input where its translation differs. A `▒` draft had too few usable
+   inputs: read it, give it a domain (step 6), and don't count it as painted. `src/py.blood` holds
+   the helpers drafts call; `draft` overwrites it. Powers, sines and sums of floats are left out unless
+   `paint.json` sets a `tolerance`; run `draft` again after setting one, or after writing a body that others call.
+4. Read `blood guide` and `blood guide std` once. Then write the remaining bodies in
    `PORT/src/<module>.blood`, callees first, several at a time.
    - Raise an exception as `fail paint.Raise { kind: "ValueError" }`, using the class
      name the original raises. A Go `error` or a Rust `Err` is `kind: "error"`.
@@ -25,14 +31,14 @@ description: Port the pure functions of a Python, Go, TypeScript or Rust project
    - TypeScript strings count UTF-16 units: a character above U+FFFF is two.
    - `Math.round` rounds halves up; Blood's `trim` cuts only ASCII spaces.
    - Names become snake_case: `parsePort` is `parse_port`.
-4. Run `paint2blood check PORT`. For each function that differs, the output
+5. Run `paint2blood check PORT`. For each function that differs, the output
    gives a failing call and both answers. Fix the Blood body, then rerun with the
    printed `--seed`, then once without it.
-5. If the original hangs, overflows or gives too few distinct results, set a
+6. If the original hangs, overflows or gives too few distinct results, set a
    domain in `PORT/paint.json` and tell the user which inputs it leaves out:
    `"domains": {"module.function": {"n": {"range": [0, 92]}}}`.
    `values` lists exact choices, `length` bounds a list, and `"whole": true` keeps a
    TypeScript `number` to integers. Set `tolerance` only
    for floats, and explain why.
-6. Finish with `paint2blood bench PORT --all`, and report the timings with their losses. Report the painted, differing and
+7. Finish with `paint2blood bench PORT --all`, and report the timings with their losses. Report the painted, differing and
    unpaintable counts as printed. Never call a function painted unless `check` did.
