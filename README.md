@@ -1,4 +1,4 @@
-<h1><img src="assets/logo.svg" alt="paint2blood" width="620"></h1>
+<h1><img src="assets/logo.png" alt="paint2blood" width="100%"></h1>
 
 **Paint your code in blood.** Point it at a Python project. It finds the pure
 functions, writes the [Blood](https://github.com/anomalyco/blood) package around
