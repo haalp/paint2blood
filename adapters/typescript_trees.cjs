@@ -7,6 +7,44 @@
 class Cannot extends Error {}
 const cannot = why => { throw new Cannot(why) }
 
+// The types that bodies are translated with; facts knows more (tuples, maps, records), which draft leaves out.
+
+/** The Blood type for a TypeScript type, or "". */
+function kind({ ts, checker }, type) {
+  const F = ts.TypeFlags
+  if (type.flags & F.Number) return "f64"
+  if (type.flags & F.String) return "str"
+  if (type.flags & F.Boolean) return "bool"
+  if (type.isUnion()) {
+    const rest = type.types.filter(t => !(t.flags & (F.Null | F.Undefined)))
+    if (rest.length < type.types.length) {
+      const inner = kindOfParts({ ts, checker }, rest)
+      return inner && !inner.startsWith("Option<") ? `Option<${inner}>` : ""
+    }
+    return kindOfParts({ ts, checker }, rest)
+  }
+  if (checker.isArrayType(type)) {
+    const inner = kind({ ts, checker }, checker.getTypeArguments(type)[0])
+    return inner && `Vec<${inner}>`
+  }
+  return ""
+}
+
+function kindOfParts(c, parts) {
+  const F = c.ts.TypeFlags
+  if (parts.length === 1) return kind(c, parts[0])
+  return parts.length === 2 && parts.every(t => t.flags & F.BooleanLiteral) ? "bool" : ""
+}
+
+/** A result may be a narrower type than an input: a union of literals is still a string or a number. */
+function resultKind(c, type) {
+  const F = c.ts.TypeFlags, parts = type.isUnion() ? type.types : [type]
+  if (parts.every(t => t.flags & (F.StringLike))) return "str"
+  if (parts.every(t => t.flags & (F.NumberLike))) return "f64"
+  if (parts.every(t => t.flags & (F.BooleanLike))) return "bool"
+  return kind(c, type)
+}
+
 const node = (k, v = "", t = "", a = []) => ({ k, v, t, a })
 const inner = t => t.slice(t.indexOf("<") + 1, -1)
 const isVec = t => t.startsWith("Vec<"), isOption = t => t.startsWith("Option<")
@@ -110,7 +148,7 @@ function lower(p, f, tools) {
     if (s && s.flags & ts.SymbolFlags.Alias) s = checker.getAliasedSymbol(s)
     return s
   }
-  const kindAt = e => { const t = checker.getTypeAtLocation(e); return t.flags & F.Any ? "" : tools.resultKind(p, t) }
+  const kindAt = e => { const t = checker.getTypeAtLocation(e); return t.flags & F.Any ? "" : resultKind(p, t) }
   const parts = e => { const t = checker.getTypeAtLocation(e); return t.isUnion() ? t.types : [t] }
   const has = (e, flag) => parts(e).some(t => t.flags & flag)
   const nullable = e => has(e, F.Null | F.Undefined)
@@ -304,7 +342,7 @@ function lower(p, f, tools) {
     const params = target.node.parameters
     if (args.length > params.length) cannot("a call with too many arguments")
     const all = params.map((x, i) => {
-      const t = tools.kind(p, checker.getTypeAtLocation(x))
+      const t = kind(p, checker.getTypeAtLocation(x))
       if (!t || x.dotDotDotToken) cannot(`a call to ${target.name}`)
       let given = args[i]
       if (given && x.initializer && (given.k === "none" || isOption(given.t))) cannot("undefined given for a default")
@@ -315,7 +353,7 @@ function lower(p, f, tools) {
       return n
     })
     for (const x of params) stands.delete(checker.getSymbolAtLocation(x.name))
-    const t = tools.resultKind(p, checker.getSignatureFromDeclaration(target.node).getReturnType())
+    const t = resultKind(p, checker.getSignatureFromDeclaration(target.node).getReturnType())
     return node("own", `${target.module}.${target.name}`, t || cannot(`a call to ${target.name}`), all)
   }
 
@@ -561,7 +599,7 @@ function lower(p, f, tools) {
   /** Array(n) and new Array(n), and Array(a, b). */
   const created = (e, args) => {
     const context = kindAt(e)
-    const known = context || (e.typeArguments?.length ? `Vec<${tools.kind(p, checker.getTypeFromTypeNode(e.typeArguments[0]))}>` : "")
+    const known = context || (e.typeArguments?.length ? `Vec<${kind(p, checker.getTypeFromTypeNode(e.typeArguments[0]))}>` : "")
     if (args.length === 0) return node("list", "", known || "Vec<?>")
     if (args.length > 1) return list(args)
     const size = num(args[0])
@@ -579,7 +617,7 @@ function lower(p, f, tools) {
     const look = n => {
       if (ts.isBinaryExpression(n) && n.operatorToken.kind === K.EqualsToken && ts.isElementAccessExpression(n.left) && ts.isIdentifier(n.left.expression) &&
         symbolOf(n.left.expression) === s && kindAt(n.right) === "f64") found ||= "Vec<f64>"
-      if (ts.isReturnStatement(n) && n.expression && ts.isIdentifier(strip(n.expression)) && symbolOf(strip(n.expression)) === s) found = tools.resultKind(p, checker.getSignatureFromDeclaration(f.node).getReturnType())
+      if (ts.isReturnStatement(n) && n.expression && ts.isIdentifier(strip(n.expression)) && symbolOf(strip(n.expression)) === s) found = resultKind(p, checker.getSignatureFromDeclaration(f.node).getReturnType())
       ts.forEachChild(n, look)
     }
     look(f.node.body)
@@ -1213,10 +1251,10 @@ function lower(p, f, tools) {
     return [...before, node("let", tag.v, on.t, [on]), ...(out.a.length ? out.a : [])]
   }
 
-  const result = tools.resultKind(p, checker.getSignatureFromDeclaration(f.node).getReturnType())
+  const result = resultKind(p, checker.getSignatureFromDeclaration(f.node).getReturnType())
   if (!result) cannot("the type it returns")
   const params = f.node.parameters.map(x => {
-    const t = tools.kind(p, checker.getTypeAtLocation(x))
+    const t = kind(p, checker.getTypeAtLocation(x))
     if (!t || !ts.isIdentifier(x.name)) cannot("a parameter of another type")
     return { v: declare(x.name, t), t }
   })
@@ -1245,7 +1283,8 @@ function lower(p, f, tools) {
   cannot("a type that keeps growing")
 }
 
-exports.trees = (p, tools) => {
+exports.trees = p => {
+  const tools = {}
   // The functions that may give back undefined where a number is expected.
   tools.holey = new Set()
   let lines, known

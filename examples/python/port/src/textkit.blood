@@ -112,3 +112,9 @@ pub fn simplify(a: i64, b: i64) -> Vec<i64> fails { paint.Raise } {
     if b < 0 { d = -d }
     [a / d, b / d]
 }
+
+pub fn overlap(a: Span, b: Span) -> Option<Span> fails { paint.Raise } {
+    let start = std.num.max(a.start, b.start)
+    let end = std.num.min(a.end, b.end)
+    if start < end { .Some(Span { start, end }) } else { .None }
+}

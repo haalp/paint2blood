@@ -2,6 +2,7 @@
 package kit
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -68,6 +69,18 @@ func Initials(name string) string {
 
 func Label(name string, tries int) string {
 	return fmt.Sprintf("%s#%d %08x", name, tries, checksum(name))
+}
+
+// MinMax fails on an empty slice.
+func MinMax(xs []int) (low, high int, err error) {
+	if len(xs) == 0 {
+		return 0, 0, errors.New("no numbers")
+	}
+	low, high = xs[0], xs[0]
+	for _, x := range xs[1:] {
+		low, high = min(low, x), max(high, x)
+	}
+	return low, high, nil
 }
 
 func Stamp(name string) string { return name + time.Now().String() }

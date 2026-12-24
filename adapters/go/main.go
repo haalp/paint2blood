@@ -15,6 +15,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -48,19 +50,124 @@ func fail(args ...any) {
 	os.Exit(1)
 }
 
-// kind is the Blood type for a Go type, or "" when there is none.
-func kind(e ast.Expr) string {
+var plainName = regexp.MustCompile(`^[\w./-]+$`)
+
+// kind describes a Go type as ../README.md says, or "" when nothing fits. The type is read as file f of package k
+// spells it; open holds the named types being described, because one that contains itself has no kind.
+func (p *project) kind(k *pkg, f *ast.File, e ast.Expr, open ...*ast.TypeSpec) string {
 	switch t := e.(type) {
 	case *ast.Ident:
+		if k.types[t.Name] != nil {
+			return p.named(k, k.types[t.Name], open)
+		}
 		return scalars[t.Name]
+	case *ast.SelectorExpr:
+		if x, ok := t.X.(*ast.Ident); ok {
+			if of := p.imported(importsOf(f)[x.Name]); of != nil && of.types[t.Sel.Name] != nil {
+				return p.named(of, of.types[t.Sel.Name], open)
+			}
+		}
 	case *ast.ParenExpr:
-		return kind(t.X)
+		return p.kind(k, f, t.X, open...)
 	case *ast.ArrayType:
-		if inner := kind(t.Elt); inner != "" && t.Len == nil {
+		if inner := p.kind(k, f, t.Elt, open...); inner != "" && t.Len == nil {
 			return "Vec<" + inner + ">"
+		}
+	case *ast.MapType:
+		key, inner := p.kind(k, f, t.Key, open...), p.kind(k, f, t.Value, open...)
+		if inner != "" && (key == "str" || len(key) > 1 && len(key) < 4 && (key[0] == 'i' || key[0] == 'u')) {
+			return "Map<" + key + ", " + inner + ">"
 		}
 	}
 	return ""
+}
+
+// named is the kind of a type the project declares: a struct with only exported fields, or what else it stands for.
+func (p *project) named(k *pkg, s *declared, open []*ast.TypeSpec) string {
+	if s.spec.TypeParams != nil || slices.Contains(open, s.spec) {
+		return ""
+	}
+	open = append(slices.Clone(open), s.spec)
+	t, ok := s.spec.Type.(*ast.StructType)
+	if !ok {
+		return p.kind(k, s.file, s.spec.Type, open...)
+	}
+	fields := []string{}
+	for _, field := range t.Fields.List {
+		inner := p.kind(k, s.file, field.Type, open...)
+		if inner == "" || len(field.Names) == 0 {
+			return ""
+		}
+		for _, n := range field.Names {
+			if !n.IsExported() || !plainName.MatchString(n.Name) {
+				return ""
+			}
+			fields = append(fields, n.Name+": "+inner)
+		}
+	}
+	name := k.module + "." + s.spec.Name.Name
+	if len(fields) == 0 || !plainName.MatchString(name) {
+		return ""
+	}
+	return name + "{" + strings.Join(fields, ", ") + "}"
+}
+
+// imported is the project's package with an import path, or nil.
+func (p *project) imported(path string) *pkg {
+	for _, k := range p.pkgs {
+		if rel, err := filepath.Rel(p.root, k.dir); err == nil && path != "" && path == strings.TrimSuffix(p.path+"/"+filepath.ToSlash(rel), "/.") {
+			return k
+		}
+	}
+	return nil
+}
+
+func importsOf(f *ast.File) map[string]string {
+	imports := map[string]string{}
+	for _, i := range f.Imports {
+		path, _ := strconv.Unquote(i.Path.Value)
+		name := path[strings.LastIndex(path, "/")+1:]
+		if i.Name != nil {
+			name = i.Name.Name
+		}
+		imports[name] = path
+	}
+	return imports
+}
+
+// spell writes a type for the generated file, which imports each package under a name of its own.
+func spell(f *ast.File, e ast.Expr, imports map[string]string) string {
+	switch t := e.(type) {
+	case *ast.SelectorExpr:
+		path := importsOf(f)[t.X.(*ast.Ident).Name]
+		if imports[path] == "" {
+			imports[path] = "__p2bPkg" + strconv.Itoa(len(imports))
+		}
+		return imports[path] + "." + t.Sel.Name
+	case *ast.ParenExpr:
+		return spell(f, t.X, imports)
+	case *ast.ArrayType:
+		return "[]" + spell(f, t.Elt, imports)
+	case *ast.MapType:
+		return "map[" + spell(f, t.Key, imports) + "]" + spell(f, t.Value, imports)
+	}
+	return e.(*ast.Ident).Name
+}
+
+// results lists a function's result types without a trailing error, and says whether there was one.
+func results(d *ast.FuncDecl) ([]ast.Expr, bool) {
+	out := []ast.Expr{}
+	if d.Type.Results != nil {
+		for _, field := range d.Type.Results.List {
+			for range max(1, len(field.Names)) {
+				out = append(out, field.Type)
+			}
+		}
+	}
+	if len(out) > 1 && isError(out[len(out)-1]) {
+		return out[:len(out)-1], true
+	}
+	return out, false
 }
 
 func isError(e ast.Expr) bool {
@@ -68,7 +175,13 @@ func isError(e ast.Expr) bool {
 	return ok && id.Name == "error"
 }
 
+type declared struct {
+	spec *ast.TypeSpec
+	file *ast.File
+}
+
 type pkg struct {
+	types           map[string]*declared
 	dir, module     string
 	functions       map[string]bool
 	vars, constants map[string]bool
@@ -140,7 +253,7 @@ func load(src string) *project {
 			if module == "." {
 				module = f.Name.Name
 			}
-			byDir[dir] = &pkg{dir: dir, module: module, functions: map[string]bool{}, vars: map[string]bool{}, constants: map[string]bool{}}
+			byDir[dir] = &pkg{dir: dir, module: module, types: map[string]*declared{}, functions: map[string]bool{}, vars: map[string]bool{}, constants: map[string]bool{}}
 			p.pkgs = append(p.pkgs, byDir[dir])
 		}
 		byDir[dir].files = append(byDir[dir].files, f)
@@ -159,6 +272,9 @@ func load(src string) *project {
 					}
 				case *ast.GenDecl:
 					for _, s := range d.Specs {
+						if t, ok := s.(*ast.TypeSpec); ok {
+							k.types[t.Name.Name] = &declared{t, f}
+						}
 						if v, ok := s.(*ast.ValueSpec); ok {
 							for _, n := range v.Names {
 								if d.Tok == token.CONST {
@@ -183,15 +299,7 @@ func nested(dir string) bool {
 
 // uses lists what a body touches outside itself, in reading order.
 func (p *project) uses(k *pkg, f *ast.File, d *ast.FuncDecl) []Use {
-	imports := map[string]string{}
-	for _, i := range f.Imports {
-		path, _ := strconv.Unquote(i.Path.Value)
-		name := path[strings.LastIndex(path, "/")+1:]
-		if i.Name != nil {
-			name = i.Name.Name
-		}
-		imports[name] = path
-	}
+	imports := importsOf(f)
 	local, params := map[string]bool{}, map[string]bool{}
 	for _, field := range d.Type.Params.List {
 		for _, n := range field.Names {
@@ -287,14 +395,19 @@ func (p *project) uses(k *pkg, f *ast.File, d *ast.FuncDecl) []Use {
 				if x, ok := fun.X.(*ast.Ident); ok && !local[x.Name] && (imports[x.Name] == "sort" ||
 					imports[x.Name] == "slices" && (strings.HasPrefix(fun.Sel.Name, "Sort") || fun.Sel.Name == "Reverse")) {
 					target = "sort"
+				} else if ok && !local[x.Name] && imports[x.Name] == "maps" && (fun.Sel.Name == "Copy" || fun.Sel.Name == "DeleteFunc") {
+					target = "copy"
 				}
 			}
-			if (target == "copy" || target == "clear" || target == "sort") && len(n.Args) > 0 {
+			if (target == "copy" || target == "clear" || target == "delete" || target == "sort") && len(n.Args) > 0 {
 				written(&ast.IndexExpr{X: n.Args[0]})
 			}
 		case *ast.SelectorExpr:
 			if x, ok := n.X.(*ast.Ident); ok && !local[x.Name] && imports[x.Name] != "" {
 				path := imports[x.Name]
+				if of := p.imported(path); of != nil && of.types[n.Sel.Name] != nil {
+					return false // a type touches nothing
+				}
 				if path == "unsafe" {
 					note("unsafe", "", "")
 				} else if path == p.path || strings.HasPrefix(path, p.path+"/") {
@@ -367,19 +480,18 @@ func facts(src string) {
 				if name == "_" {
 					name = "arg" + strconv.Itoa(len(fn.Params))
 				}
-				fn.Params = append(fn.Params, Param{name, kind(field.Type)})
+				fn.Params = append(fn.Params, Param{name, p.kind(k, f, field.Type)})
 			}
 		}
-		if r := d.Type.Results; r != nil {
-			types := []ast.Expr{}
-			for _, field := range r.List {
-				for range max(1, len(field.Names)) {
-					types = append(types, field.Type)
-				}
-			}
-			if len(types) == 1 || len(types) == 2 && isError(types[1]) {
-				fn.Returns = kind(types[0])
-			}
+		kinds := []string{}
+		types, _ := results(d)
+		for _, t := range types {
+			kinds = append(kinds, p.kind(k, f, t))
+		}
+		if len(kinds) == 1 {
+			fn.Returns = kinds[0]
+		} else if len(kinds) > 1 && !slices.Contains(kinds, "") {
+			fn.Returns = "(" + strings.Join(kinds, ", ") + ")"
 		}
 		found = append(found, fn)
 	})
@@ -391,38 +503,126 @@ func facts(src string) {
 
 // The generated file: decodes arguments, calls the function, encodes the reply.
 const harness = `
+// Tuples come as lists, maps as lists of pairs and structs as objects. Only leaves go through encoding/json, as
+// plain values, so that methods such as MarshalJSON are never called.
 func __p2bDecode(raw []byte, v __reflect.Value) error {
-	if v.Kind() != __reflect.Slice {
-		return __json.Unmarshal(raw, v.Addr().Interface())
-	}
 	var items []__json.RawMessage
-	if err := __json.Unmarshal(raw, &items); err != nil {
-		return err
-	}
-	v.Set(__reflect.MakeSlice(v.Type(), len(items), len(items)))
-	for i := range items {
-		if err := __p2bDecode(items[i], v.Index(i)); err != nil {
+	switch v.Kind() {
+	case __reflect.Slice, __reflect.Map:
+		if err := __json.Unmarshal(raw, &items); err != nil {
 			return err
 		}
+	case __reflect.Struct:
+		fields := map[string]__json.RawMessage{}
+		if err := __json.Unmarshal(raw, &fields); err != nil {
+			return err
+		}
+		for i := 0; i < v.NumField(); i++ {
+			if err := __p2bDecode(fields[v.Type().Field(i).Name], v.Field(i)); err != nil {
+				return err
+			}
+		}
+		return nil
+	case __reflect.String:
+		var x string
+		err := __json.Unmarshal(raw, &x)
+		v.SetString(x)
+		return err
+	case __reflect.Bool:
+		v.SetBool(string(raw) == "true")
+		return nil
+	case __reflect.Float32, __reflect.Float64:
+		x, err := __strconv.ParseFloat(string(raw), v.Type().Bits())
+		v.SetFloat(x)
+		return err
+	case __reflect.Uint, __reflect.Uint8, __reflect.Uint16, __reflect.Uint32, __reflect.Uint64:
+		x, err := __strconv.ParseUint(string(raw), 10, v.Type().Bits())
+		v.SetUint(x)
+		return err
+	default:
+		x, err := __strconv.ParseInt(string(raw), 10, v.Type().Bits())
+		v.SetInt(x)
+		return err
+	}
+	if v.Kind() == __reflect.Slice {
+		v.Set(__reflect.MakeSlice(v.Type(), len(items), len(items)))
+		for i := range items {
+			if err := __p2bDecode(items[i], v.Index(i)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	v.Set(__reflect.MakeMap(v.Type()))
+	for i := range items {
+		var pair []__json.RawMessage
+		if err := __json.Unmarshal(items[i], &pair); err != nil {
+			return err
+		}
+		key, value := __reflect.New(v.Type().Key()).Elem(), __reflect.New(v.Type().Elem()).Elem()
+		if err := __p2bDecode(pair[0], key); err != nil {
+			return err
+		}
+		if err := __p2bDecode(pair[1], value); err != nil {
+			return err
+		}
+		v.SetMapIndex(key, value)
 	}
 	return nil
 }
 
-func __p2bEncode(v __reflect.Value) (any, bool) {
-	switch v.Kind() {
-	case __reflect.Slice:
-		out := make([]any, v.Len())
+func __p2bEncode(v __reflect.Value) (string, bool) {
+	list := func(n int, item func(i int) (string, bool)) (string, bool) {
+		out := make([]string, n)
 		for i := range out {
 			var ok bool
-			if out[i], ok = __p2bEncode(v.Index(i)); !ok {
-				return nil, false
+			if out[i], ok = item(i); !ok {
+				return "", false
 			}
 		}
-		return out, true
-	case __reflect.String:
-		return v.String(), __utf8.ValidString(v.String())
+		return __strings.Join(out, ","), true
 	}
-	return v.Interface(), true
+	var leaf any
+	switch v.Kind() {
+	case __reflect.Slice:
+		text, ok := list(v.Len(), func(i int) (string, bool) { return __p2bEncode(v.Index(i)) })
+		return "[" + text + "]", ok
+	case __reflect.Map:
+		pairs := []string{}
+		for _, key := range v.MapKeys() {
+			a, ok := __p2bEncode(key)
+			b, fine := __p2bEncode(v.MapIndex(key))
+			if !ok || !fine {
+				return "", false
+			}
+			pairs = append(pairs, "["+a+","+b+"]")
+		}
+		__sort.Strings(pairs) // Go gives them in a different order each time
+		return "[" + __strings.Join(pairs, ",") + "]", true
+	case __reflect.Struct:
+		text, ok := list(v.NumField(), func(i int) (string, bool) {
+			text, ok := __p2bEncode(v.Field(i))
+			return __strconv.Quote(v.Type().Field(i).Name) + ":" + text, ok
+		})
+		return "{" + text + "}", ok
+	case __reflect.String:
+		if !__utf8.ValidString(v.String()) {
+			return "", false
+		}
+		leaf = v.String()
+	case __reflect.Bool:
+		leaf = v.Bool()
+	case __reflect.Float32:
+		leaf = float32(v.Float())
+	case __reflect.Float64:
+		leaf = v.Float()
+	case __reflect.Uint, __reflect.Uint8, __reflect.Uint16, __reflect.Uint32, __reflect.Uint64:
+		leaf = v.Uint()
+	default:
+		leaf = v.Int()
+	}
+	text, err := __json.Marshal(leaf)
+	return string(text), err == nil
 }
 
 func __p2bArg[T any](raw []__json.RawMessage, i int) (out T) {
@@ -433,16 +633,36 @@ func __p2bArg[T any](raw []__json.RawMessage, i int) (out T) {
 	return out
 }
 
-func __p2bReply(value any, err error) string {
+func __p2bReply(err error, values ...any) string {
 	if err != nil {
 		return "{\"error\":\"error\"}"
 	}
-	if plain, ok := __p2bEncode(__reflect.ValueOf(value)); ok {
-		if text, err := __json.Marshal(map[string]any{"ok": plain}); err == nil {
-			return string(text)
+	out := make([]string, len(values))
+	for i, v := range values {
+		var ok bool
+		if out[i], ok = __p2bEncode(__reflect.ValueOf(v)); !ok {
+			return "{\"skip\":\"not JSON\"}"
 		}
 	}
-	return "{\"skip\":\"not JSON\"}"
+	if len(out) == 1 {
+		return "{\"ok\":" + out[0] + "}"
+	}
+	return "{\"ok\":[" + __strings.Join(out, ",") + "]}"
+}
+
+// __p2bWatch makes a call, and reports the argument it changed, if it did.
+func __p2bWatch(names string, call func() string, args ...any) string {
+	before := make([]string, len(args))
+	for i, a := range args {
+		before[i], _ = __p2bEncode(__reflect.ValueOf(a))
+	}
+	reply := __p2bSafe(call)
+	for i, a := range args {
+		if after, ok := __p2bEncode(__reflect.ValueOf(a)); !ok || after != before[i] {
+			return "{\"changes\":" + __strconv.Quote(__strings.Fields(names)[i]) + "}"
+		}
+	}
+	return reply
 }
 
 func __p2bSafe(call func() string) (reply string) {
@@ -527,11 +747,7 @@ func prepare(root, work string) {
 	p := load(root)
 	for _, k := range p.pkgs {
 		var calls, times strings.Builder
-		print := func(e ast.Expr) string { // the parameter's own type, spelled as in the source
-			start, end := p.fset.Position(e.Pos()), p.fset.Position(e.End())
-			data, _ := os.ReadFile(start.Filename)
-			return string(data[start.Offset:end.Offset])
-		}
+		imports := map[string]string{}
 		n := 0
 		for _, f := range k.files {
 			for _, decl := range f.Decls {
@@ -540,49 +756,62 @@ func prepare(root, work string) {
 					continue
 				}
 				n++
-				var types []string
+				var types, names []string
 				for _, field := range d.Type.Params.List {
-					for range max(1, len(field.Names)) {
-						types = append(types, print(field.Type))
+					for i := range max(1, len(field.Names)) {
+						types = append(types, spell(f, field.Type, imports))
+						names = append(names, "_")
+						if len(field.Names) > 0 {
+							names[len(names)-1] = field.Names[i].Name
+						}
 					}
 				}
-				args, fields, loads, sent := []string{}, []string{}, []string{}, []string{}
+				args, fields, loads, lets, sent := []string{}, []string{}, []string{}, []string{}, []string{}
 				for i, t := range types {
-					args = append(args, fmt.Sprintf("__p2bArg[%s](r.Args, %d)", t, i))
+					args = append(args, fmt.Sprintf("__p2bA%d", i))
 					fields = append(fields, fmt.Sprintf("a%d %s", i, t))
 					loads = append(loads, fmt.Sprintf("__p2bArg[%s](r.Args, %d)", t, i))
+					lets = append(lets, fmt.Sprintf("\t\t__p2bA%d := %s\n", i, loads[i]))
 					sent = append(sent, fmt.Sprintf("x.a%d", i))
 				}
-				result := d.Type.Results.List
-				two := d.Type.Results.NumFields() == 2
-				fmt.Fprintf(&calls, "\tcase %q:\n\t\treturn __p2bSafe(func() string {\n", d.Name.Name)
-				if two {
-					fmt.Fprintf(&calls, "\t\t\tv, err := %s(%s)\n\t\t\treturn __p2bReply(v, err)\n\t\t})\n", d.Name.Name, strings.Join(args, ", "))
-				} else {
-					fmt.Fprintf(&calls, "\t\t\treturn __p2bReply(%s(%s), nil)\n\t\t})\n", d.Name.Name, strings.Join(args, ", "))
+				returned, fails := results(d)
+				var values, outputs, kept []string
+				for i, t := range returned {
+					values = append(values, fmt.Sprintf("__p2bV%d", i))
+					outputs = append(outputs, fmt.Sprintf("r%d %s", i, spell(f, t, imports)))
+					kept = append(kept, fmt.Sprintf("kept[i].r%d", i))
 				}
-				blank := ""
-				if two {
-					blank = ", _"
+				given, failure := strings.Join(args, ", "), "nil"
+				taken := strings.Join(values, ", ")
+				if fails {
+					taken, failure = taken+", __p2bErr", "__p2bErr"
+					kept = append(kept, "_")
 				}
+				fmt.Fprintf(&calls, "\tcase %q:\n%s\t\treturn __p2bWatch(%q, func() string {\n\t\t\t%s := %s(%s)\n\t\t\treturn __p2bReply(%s, %s)\n\t\t}, %s)\n",
+					d.Name.Name, strings.Join(lets, ""), strings.Join(names, " "), taken, d.Name.Name, given, failure, strings.Join(values, ", "), given)
 				fmt.Fprintf(&times, `	case %q:
 		type input struct{ %s }
+		type output struct{ %s }
 		inputs := []input{}
 		for _, r := range batch {
 			inputs = append(inputs, input{%s})
 		}
-		kept := make([]%s, len(inputs))
+		kept := make([]output, len(inputs))
 		return __p2bLoop(len(inputs), func() {
 			for i := range inputs {
 				x := &inputs[i]
-				kept[i]%s = %s(%s)
+				%s = %s(%s)
 			}
 		})
-`, d.Name.Name, strings.Join(fields, "; "), strings.Join(loads, ", "), print(result[0].Type), blank, d.Name.Name, strings.Join(sent, ", "))
+`, d.Name.Name, strings.Join(fields, "; "), strings.Join(outputs, "; "), strings.Join(loads, ", "), strings.Join(kept, ", "), d.Name.Name, strings.Join(sent, ", "))
 			}
 		}
 		if n == 0 {
 			continue
+		}
+		var extra strings.Builder
+		for path, name := range imports {
+			fmt.Fprintf(&extra, "\t%s %q\n", name, path)
 		}
 		code := "package " + k.files[0].Name.Name + `
 
@@ -592,10 +821,13 @@ import (
 	__fmt "fmt"
 	__os "os"
 	__reflect "reflect"
+	__sort "sort"
+	__strconv "strconv"
+	__strings "strings"
 	__testing "testing"
 	__time "time"
 	__utf8 "unicode/utf8"
-)
+` + extra.String() + `)
 ` + harness + "\nfunc __p2bCall(r __p2bRequest) string {\n\tswitch r.Name {\n" + calls.String() + "\t}\n\treturn \"{\\\"skip\\\":\\\"unknown\\\"}\"\n}\n" +
 			"\nfunc __p2bTime(batch []__p2bRequest) float64 {\n\tswitch batch[0].Name {\n" + times.String() + "\t}\n\treturn 0\n}\n"
 		file := binary(work, k.module) + ".go"

@@ -3,3 +3,10 @@ namespace paint
 
 // The original's failure: an exception's class name such as ValueError, or error or panic in Go and Rust.
 pub struct Raise { kind: str }
+
+// lib.Version of the original
+pub struct lib.Version {
+    pub major: u32,
+    pub minor: u32,
+    pub patch: u32,
+}

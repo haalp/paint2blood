@@ -37,3 +37,35 @@ test "only results that fit can be compared" {
     assert !usable("i64", "{\"ok\":9223372036854775808}")?
     assert !usable("i64", "{\"skip\":\"\"}")?
 }
+
+fn equal(kind: str, a: str, b: str) -> bool { same(kind, json(a), json(b), 0.0) }
+
+test "every part of a tuple and field of a record counts" {
+    assert equal("(i64, str)", "[1,\"a\"]", "[1,\"a\"]")
+    assert !equal("(i64, i64)", "[1,2]", "[2,1]")
+    assert !equal("(i64, i64)", "[1,2]", "[1,2,3]")
+    let point = "m.P{x: f64, name: Option<str>}"
+    assert equal(point, "{\"x\":1,\"name\":null}", "{\"name\":null,\"x\":1.0}")
+    assert !equal(point, "{\"x\":1,\"name\":null}", "{\"x\":1,\"name\":\"\"}")
+    assert !equal(point, "{\"x\":1,\"name\":null}", "{\"x\":1}")
+    assert !equal(point, "{\"x\":1}", "{\"x\":1}")
+}
+
+test "maps are equal in any order, with the same keys" {
+    let kind = "Map<str, (i64, f64)>"
+    assert equal(kind, "[[\"a\",[1,2]],[\"b\",[3,4]]]", "[[\"b\",[3,4]],[\"a\",[1,2]]]")
+    assert !equal(kind, "[[\"a\",[1,2]],[\"b\",[3,4]]]", "[[\"a\",[1,2]]]")
+    assert !equal(kind, "[[\"a\",[1,2]]]", "[[\"b\",[1,2]]]")
+    assert !equal(kind, "[[\"a\",[1,2]]]", "[[\"a\",[2,1]]]")
+    assert !equal(kind, "[[\"a\",[1,2]],[\"a\",[1,2]]]", "[[\"a\",[1,2]]]")
+    assert canonical(kinds.read(kind), json("[[\"b\",[3,4]],[\"a\",[1,2]]]")) == "[[\"a\",[1,2]],[\"b\",[3,4]]]"
+}
+
+test "what doesn't fit a type isn't compared" {
+    assert !fits("(i64, i64)", json("[1]"))
+    assert !fits("(i64, u8)", json("[1,256]"))
+    assert !fits("Map<i64, str>", json("[[\"1\",\"a\"]]"))
+    assert !fits("Map<str, i64>", json("{\"a\":1}"))
+    assert !fits("m.P{x: i64}", json("{\"x\":1,\"y\":2}"))
+    assert !fits("str{\"a\", \"b\"}", json("\"c\""))
+}

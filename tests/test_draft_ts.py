@@ -289,7 +289,7 @@ class DraftTypeScript(unittest.TestCase):
             port = root / "port"
             run("prime", root / "kit.ts", port)
             shutil.copy(ROOT / "examples/typescript/port/paint.json", port)
-            self.assertIn("7 of 7 unwritten functions drafted", run("draft", port).stdout)
+            self.assertIn("7 of 8 unwritten functions drafted", run("draft", port).stdout)
             self.assertIn("7 painted, 0 differ", run("check", port, "--all").stdout)
 
 

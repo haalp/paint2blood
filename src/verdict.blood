@@ -28,33 +28,97 @@ fn digits(kind: str, v: std.json.Value) -> Option<str> {
 }
 
 /// Whether the original's own result can be written in the port's type.
-pub fn fits(kind: str, v: std.json.Value) -> bool {
-    if kind.starts_with("Option<") { return v.is_null() || fits(kind[7..kind.len() - 1], v) }
-    if kind.starts_with("Vec<") {
-        if !v.is_array() { return false }
-        for i in 0..v.len() {
-            if !fits(kind[4..kind.len() - 1], v.at(i) ?? .Null) { return false }
-        }
-        return true
+pub fn fits(kind: str, v: std.json.Value) -> bool { fits_kind(kinds.read(kind), v) }
+
+pub fn fits_kind(k: kinds.Kind, v: std.json.Value) -> bool {
+    match k.shape {
+        .Maybe => return v.is_null() || fits_kind(k.parts[0], v),
+        .List => {
+            if !v.is_array() { return false }
+            for i in 0..v.len() { if !fits_kind(k.parts[0], v.at(i) ?? .Null) { return false } }
+            return true
+        },
+        .Tuple => {
+            if !v.is_array() || v.len() != k.parts.len() { return false }
+            for i in 0..v.len() { if !fits_kind(k.parts[i], v.at(i) ?? .Null) { return false } }
+            return true
+        },
+        .Table => {
+            if !v.is_array() { return false }
+            let keys: Set<str> = Set.new()
+            for i in 0..v.len() {
+                let pair = v.at(i) ?? .Null
+                if !pair.is_array() || pair.len() != 2 { return false }
+                let key = pair.at(0) ?? .Null
+                if !fits_kind(k.parts[0], key) || !fits_kind(k.parts[1], pair.at(1) ?? .Null) || !keys.insert(key.encode()) { return false }
+            }
+            return true
+        },
+        .Record => {
+            if !v.is_object() || v.len() != k.names.len() { return false }
+            for i in 0..k.names.len() {
+                let .Some(value) = field(v, k.names[i]) else { return false }
+                if !fits_kind(k.parts[i], value) { return false }
+            }
+            return true
+        },
+        .Choice => return k.names.contains(v.as_str() ?? "") && v.is_str(),
+        .Scalar => {},
     }
+    let kind = k.name.clone()
     if fuzz.whole(kind) { return digits(kind, v).is_some() }
     if kind == "f64" || kind == "f32" { return v.as_f64().is_some() }
     if kind == "bool" { return v.is_bool() }
     v.is_str()
 }
 
-pub fn same(kind: str, a: std.json.Value, b: std.json.Value, tolerance: f64) -> bool {
-    if kind.starts_with("Option<") {
+/// The pairs of a map by the text of their keys.
+fn by_key(v: std.json.Value) -> Map<str, std.json.Value> {
+    let out: Map<str, std.json.Value> = Map.new()
+    for i in 0..v.len() {
+        let pair = v.at(i) ?? .Null
+        out.insert((pair.at(0) ?? .Null).encode(), pair.at(1) ?? .Null)
+    }
+    out
+}
+
+pub fn same(kind: str, a: std.json.Value, b: std.json.Value, tolerance: f64) -> bool { same_kind(kinds.read(kind), a, b, tolerance) }
+
+/// Whether two results are equal. The order of a map's keys doesn't count.
+fn same_kind(k: kinds.Kind, a: std.json.Value, b: std.json.Value, tolerance: f64) -> bool {
+    if k.shape == .Maybe {
         if a.is_null() || b.is_null() { return a.is_null() && b.is_null() }
-        return same(kind[7..kind.len() - 1], a, b, tolerance)
+        return same_kind(k.parts[0], a, b, tolerance)
     }
-    if kind.starts_with("Vec<") {
-        if !a.is_array() || !b.is_array() || a.len() != b.len() { return false }
-        for i in 0..a.len() {
-            if !same(kind[4..kind.len() - 1], a.at(i) ?? .Null, b.at(i) ?? .Null, tolerance) { return false }
-        }
-        return true
+    if k.shape != .Scalar && k.shape != .Choice && k.shape != .List && (!fits_kind(k, a) || !fits_kind(k, b)) { return false }
+    match k.shape {
+        .List => {
+            if !a.is_array() || !b.is_array() || a.len() != b.len() { return false }
+            for i in 0..a.len() { if !same_kind(k.parts[0], a.at(i) ?? .Null, b.at(i) ?? .Null, tolerance) { return false } }
+            return true
+        },
+        .Tuple => {
+            for i in 0..k.parts.len() { if !same_kind(k.parts[i], a.at(i) ?? .Null, b.at(i) ?? .Null, tolerance) { return false } }
+            return true
+        },
+        .Table => {
+            let (xs, ys) = (by_key(a), by_key(b))
+            if xs.len() != ys.len() { return false }
+            for key in xs.keys_view() {
+                let .Some(y) = ys.lookup(key) else { return false }
+                if !same_kind(k.parts[1], xs.lookup(key) ?? .Null, y, tolerance) { return false }
+            }
+            return true
+        },
+        .Record => {
+            for i in 0..k.names.len() {
+                if !same_kind(k.parts[i], a.get(k.names[i]) ?? .Null, b.get(k.names[i]) ?? .Null, tolerance) { return false }
+            }
+            return true
+        },
+        _ => {},
     }
+    let kind = k.name.clone()
     if fuzz.whole(kind) {
         let .Some(x) = digits(kind, a) else { return false }
         let .Some(y) = digits(kind, b) else { return false }
@@ -68,6 +132,35 @@ pub fn same(kind: str, a: std.json.Value, b: std.json.Value, tolerance: f64) -> 
         return tolerance > 0.0 && std.f64.abs(x - y) <= tolerance * largest
     }
     a == b
+}
+
+/// A result's text with maps in the order of their keys, so that equal results have equal texts.
+fn canonical(k: kinds.Kind, v: std.json.Value) -> str {
+    if v.is_null() { return "null" }
+    match k.shape {
+        .Maybe => canonical(k.parts[0], v),
+        .List => "[${std.text.join([canonical(k.parts[0], v.at(i) ?? .Null) for i in 0..v.len()], ",")}]",
+        .Tuple => "[${std.text.join([canonical(k.parts[i], v.at(i) ?? .Null) for i in 0..v.len()], ",")}]",
+        .Record => "{${std.text.join(["${std.json.encode(k.names[i])}:${canonical(k.parts[i], v.get(k.names[i]) ?? .Null)}" for i in 0..k.names.len()], ",")}}",
+        .Table => {
+            let pairs: Vec<str> = []
+            for i in 0..v.len() {
+                let pair = v.at(i) ?? .Null
+                pairs.push("[${(pair.at(0) ?? .Null).encode()},${canonical(k.parts[1], pair.at(1) ?? .Null)}]")
+            }
+            pairs.sort()
+            "[${std.text.join(pairs, ",")}]"
+        },
+        _ => v.encode(),
+    }
+}
+
+/// Whether a type has only a few values, such as yes or no.
+fn few(k: kinds.Kind) -> bool {
+    if k.shape == .Choice || k.name == "bool" { return true }
+    if k.shape != .Maybe && k.shape != .Tuple && k.shape != .Record { return false }
+    for p in k.parts { if !few(p) { return false } }
+    true
 }
 
 fn field(reply: std.json.Value, name: str) -> Option<std.json.Value> {
@@ -87,6 +180,14 @@ pub fn judge(item: rules.Item, inputs: Vec<Vec<str>>, wants: Vec<str>, gots: Vec
     let compared: u64 = 0
     let skipped: u64 = 0
     let outcomes: Set<str> = Set.new()
+    for w in wants {
+        if field(std.json.Value.parse(w)?, "changes") is .Some(name) {
+            row.status = .No
+            row.detail = "changes its argument ${name.as_str() ?? ""}"
+            return row
+        }
+    }
+    let returns = kinds.read(item.f.returns)
     for i in 0..gots.len() {
         let want = std.json.Value.parse(wants[i])?
         let got = std.json.Value.parse(gots[i])?
@@ -98,11 +199,11 @@ pub fn judge(item: rules.Item, inputs: Vec<Vec<str>>, wants: Vec<str>, gots: Vec
         }
         let agree = false
         if field(want, "ok") is .Some(value) {
-            if !fits(item.f.returns, value) {
+            if !fits_kind(returns, value) {
                 skipped += 1
                 continue
             }
-            if field(got, "ok") is .Some(mine) { agree = same(item.f.returns, value, mine, tolerance) }
+            if field(got, "ok") is .Some(mine) { agree = same_kind(returns, value, mine, tolerance) }
         } else if field(want, "error") is .Some(error) {
             let kind = error.as_str() ?? ""
             // A trap in Blood is what a panic is in Go and Rust.
@@ -117,11 +218,11 @@ pub fn judge(item: rules.Item, inputs: Vec<Vec<str>>, wants: Vec<str>, gots: Vec
             return row
         }
         compared += 1
-        outcomes.insert(want.encode())
+        outcomes.insert(if field(want, "ok") is .Some(value) { "{\"ok\":${canonical(returns, value)}}" } else { want.encode() })
     }
-    // Yes-or-no arguments have few combinations; the generator finds them all.
+    // Yes-or-no arguments and choices have few combinations; the generator finds them all.
     let small = true
-    for p in item.f.params { if p.kind != "bool" && p.kind != "Option<bool>" { small = false } }
+    for p in item.f.params { if !few(kinds.read(p.kind)) { small = false } }
     if compared < 16 && !small {
         row.detail = "only $compared usable inputs ($skipped skipped); widen its domain"
         return row

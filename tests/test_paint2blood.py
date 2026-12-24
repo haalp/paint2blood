@@ -55,12 +55,12 @@ class Command(unittest.TestCase):
         self.assertIn("░ textkit.first_above(Vec<i64>, i64) -> Option<i64>", out)
         self.assertIn("· textkit.roll: depends on random", out)
         self.assertLess(out.index("textkit.gcd("), out.index("textkit.simplify("))
-        self.assertIn("11 of 13", out)
+        self.assertIn("12 of 14", out)
 
     def test_example_is_painted(self):
         done = run("check", self.port, "--all")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn("11 painted, 0 differ", done.stdout)
+        self.assertIn("12 painted, 0 differ", done.stdout)
         self.assertIn("93% painted", (self.port / "map.svg").read_text())
 
     def test_wrong_ports_are_caught(self):
@@ -71,6 +71,7 @@ class Command(unittest.TestCase):
                 ("clamp", 'if low > high { fail paint.Raise { kind: "ValueError" } }',
                  'if low > high { fail paint.Raise { kind: "TypeError" } }'),
                 ("is_palindrome", "codes[n - 1 - i]", "codes[n - i]"),
+                ("overlap", "Span { start, end }", "Span { start, end: b.end }"),
                 ("run_lengths", "run = 0\n        }", "run = 1\n        }")):
             with self.subTest(name):
                 kept = self.source.read_text()
@@ -173,10 +174,10 @@ class Draft(unittest.TestCase):
         out = self.draft()
         # Python's integers can grow past 64 bits on the way; the port written by hand avoids the last step.
         self.assertRegex(out, r"░ textkit\.fibonacci .*fibonacci\(92\).*integer_overflow")
-        self.assertIn("10 of 11 unwritten functions drafted and matching the original, 0 drafted but not checked", out)
+        self.assertIn("10 of 12 unwritten functions drafted and matching the original, 0 drafted but not checked", out)
         # Another seed, and the ordinary check.
-        self.assertIn("10 painted, 0 differ, 0 too few inputs, 1 not written", run("check", self.port, "--seed", 9).stdout)
-        self.assertIn("0 of 1 unwritten", self.draft())
+        self.assertIn("10 painted, 0 differ, 0 too few inputs, 2 not written", run("check", self.port, "--seed", 9).stdout)
+        self.assertIn("0 of 2 unwritten", self.draft())
 
     def test_python_corners(self):
         self.prime((ROOT / "tests/tricks.py").read_text(), "tricks.py")
@@ -250,19 +251,47 @@ class Draft(unittest.TestCase):
         self.assertIn("draft reads only Python, Go and TypeScript so far, not rust", done.stderr)
 
 
+class Scan(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_typescript_writes_through_a_pattern(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d, "a.ts")
+            path.write_text("export function swap(a: number[]): number[] { [a[0], a[1]] = [a[1], a[0]]; return a }\n"
+                            "export function set(a: number[]): number { ({ x: a[0] } = { x: 3 }); return a[0] }\n"
+                            "export function fine(a: number, b: number): number { [a, b] = [b, a]; return a - b }\n")
+            out = run("scan", path).stdout
+        self.assertIn("· a.swap: changes its argument a", out)
+        self.assertIn("· a.set: changes its argument a", out)
+        self.assertIn("░ a.fine(f64, f64) -> f64", out)
+
+    @unittest.skipUnless(shutil.which("go"), "needs go")
+    def test_two_names_that_become_one(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d, "src")
+            root.mkdir()
+            (root / "go.mod").write_text("module m\n\ngo 1.21\n")
+            (root / "a.go").write_text("package m\n\nfunc Twice(n int) int { return n * 2 }\n\nfunc twice(n int) int { return n + n }\n")
+            done = run("prime", root, pathlib.Path(d, "port"))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn("gets the same Blood name as", run("scan", root).stdout)
+
+
 class Languages(unittest.TestCase):
     """Each example port is right, and a change to it is caught."""
 
     CASES = {
-        "go": ("kit", 6, [("checksum", ".wrapping_mul(16_777_619)", ".wrapping_mul(16_777_617)"),
+        "go": ("kit", 7, [("MinMax", "(low, high)\n}", "(high, low)\n}"),
+                          ("checksum", ".wrapping_mul(16_777_619)", ".wrapping_mul(16_777_617)"),
                           ("ParsePort", "n > 65_535", "n > 65_536"),
                           ("Largest", "let best = xs[0]", "if xs.is_empty() { return 0 }\n    let best = xs[0]"),
                           ("RunLengths", "j - i < 255", "j - i < 9")]),
-        "typescript": ("kit", 7, [("truncate", "used += 1\n        }\n        out", "}\n        out"),
+        "typescript": ("kit", 8, [("tally", "+ 1.0) }\n    counts", "+ 1.0) }\n    counts.remove(\"b\")\n    counts"),
+                                  ("truncate", "used += 1\n        }\n        out", "}\n        out"),
                                   ("toHex", 'kind: "RangeError"', 'kind: "Error"'),
                                   ("roundHalfUp", ">= 0.5", "> 0.5"),
                                   ("average", "return .None", "return .Some(0.0)")]),
-        "rust": ("lib", 6, [("mix", "y >> 27", "y >> 28"), ("parse_hex", "n > 4_294_967_295", "n > 4_294_967_294"),
+        "rust": ("lib", 7, [("bump", "minor: v.minor + 1, patch: 0", "minor: v.minor + 1, patch: v.patch"),
+                            ("mix", "y >> 27", "y >> 28"), ("parse_hex", "n > 4_294_967_295", "n > 4_294_967_294"),
                             ("window_sum", "xs[i] +", "(if i < xs.len() { xs[i] } else { 0 }) +"),
                             ("most_common", "> longest", ">= longest")]),
     }

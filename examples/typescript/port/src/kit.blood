@@ -78,3 +78,9 @@ pub fn distance(a: str, b: str) -> f64 fails { paint.Raise } {
 pub fn either(a: bool, b: Option<bool>) -> bool fails { paint.Raise } {
     a != (b ?? false)
 }
+
+pub fn tally(words: Vec<str>) -> Map<str, f64> fails { paint.Raise } {
+    let counts: Map<str, f64> = Map.new()
+    for word in words { counts.insert(word.clone(), (counts.lookup(word) ?? 0.0) + 1.0) }
+    counts
+}

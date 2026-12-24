@@ -1,0 +1,24 @@
+namespace kinds
+
+test "kinds become Blood types" {
+    assert blood(read("i64")) == "i64"
+    assert blood(read("Vec<Option<str>>")) == "Vec<Option<str>>"
+    assert blood(read("Map<str, (i64, Vec<f64>)>")) == "Map<str, (i64, Vec<f64>)>"
+    assert blood(read("Option<a/b.point{x: f64, tags: Map<str, i64>}>")) == "Option<a_b.Point>"
+    assert blood(read("(str{\"a,}\", \"\\\"\"}, bool)")) == "(str, bool)"
+    assert blood(read("m.Map{a: i64}")) == "m.Map_"
+}
+
+test "records and choices keep what is in them" {
+    let k = read("g.Line{from: g.Point{x: f64}, kind: str{\"a,}\", \"\\\"\"}}")
+    assert k.names == ["from", "kind"]
+    assert k.parts[1].names == ["a,}", "\""]
+    let found: Vec<Kind> = []
+    records(k, mut found)
+    assert [r.name.clone() for r in found] == ["g.Point", "g.Line"]
+}
+
+test "only scalars, lists and options are plain" {
+    assert plain(read("Vec<Option<i64>>"))
+    for k in ["(i64, i64)", "Vec<Map<str, i64>>", "Option<m.P{x: i64}>", "str{\"a\"}"] { assert !plain(read(k)) }
+}

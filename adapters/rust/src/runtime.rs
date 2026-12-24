@@ -82,6 +82,25 @@ mod p2b {
     impl<T: Arg> Arg for Vec<T> { fn arg(v: &Json) -> Vec<T> { match v { Json::List(l) => l.iter().map(T::arg).collect(), _ => panic!() } } }
     impl<T: Arg> Arg for Option<T> { fn arg(v: &Json) -> Option<T> { match v { Json::Null => None, _ => Some(T::arg(v)) } } }
 
+    impl<K: Arg + std::hash::Hash + Eq, V: Arg> Arg for std::collections::HashMap<K, V> { fn arg(v: &Json) -> Self { pairs(v) } }
+    impl<K: Arg + Ord, V: Arg> Arg for std::collections::BTreeMap<K, V> { fn arg(v: &Json) -> Self { pairs(v) } }
+    fn pairs<K: Arg, V: Arg, M: FromIterator<(K, V)>>(v: &Json) -> M {
+        match v { Json::List(l) => l.iter().map(|p| (K::arg(p.at(0)), V::arg(p.at(1)))).collect(), _ => panic!() }
+    }
+    macro_rules! tuples { ($($($t:ident $i:tt),+;)*) => { $(
+        impl<$($t: Arg),+> Arg for ($($t),+) { fn arg(v: &Json) -> Self { ($($t::arg(v.at($i))),+) } }
+        impl<$($t: Reply),+> Reply for ($($t),+) {
+            fn put(&self, out: &mut String) -> bool {
+                let mut ok = true;
+                $( out.push(if $i == 0 { '[' } else { ',' }); ok &= self.$i.put(out); )+
+                out.push(']');
+                ok
+            }
+        }
+    )* } }
+    tuples!(A 0, B 1; A 0, B 1, C 2; A 0, B 1, C 2, D 3; A 0, B 1, C 2, D 3, E 4; A 0, B 1, C 2, D 3, E 4, F 5;
+        A 0, B 1, C 2, D 3, E 4, F 5, G 6; A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7;);
+
     pub trait Reply { fn put(&self, out: &mut String) -> bool; }
     macro_rules! shown { ($($t:ty)*) => { $( impl Reply for $t { fn put(&self, out: &mut String) -> bool { out.push_str(&self.to_string()); true } } )* } }
     shown!(i8 i16 i32 i64 isize u8 u16 u32 u64 usize bool);
@@ -108,6 +127,21 @@ mod p2b {
             ok
         }
     }
+    fn put_pairs<'a, K: Reply + 'a, V: Reply + 'a>(all: impl Iterator<Item = (&'a K, &'a V)>, out: &mut String) -> bool {
+        out.push('[');
+        let mut ok = true;
+        for (i, (k, v)) in all.enumerate() {
+            out.push_str(if i > 0 { ",[" } else { "[" });
+            ok &= k.put(out);
+            out.push(',');
+            ok &= v.put(out);
+            out.push(']');
+        }
+        out.push(']');
+        ok
+    }
+    impl<K: Reply, V: Reply> Reply for std::collections::HashMap<K, V> { fn put(&self, out: &mut String) -> bool { put_pairs(self.iter(), out) } }
+    impl<K: Reply, V: Reply> Reply for std::collections::BTreeMap<K, V> { fn put(&self, out: &mut String) -> bool { put_pairs(self.iter(), out) } }
     impl<T: Reply> Reply for Vec<T> { fn put(&self, out: &mut String) -> bool { self.as_slice().put(out) } }
     impl<T: Reply> Reply for Option<T> { fn put(&self, out: &mut String) -> bool { match self { None => { out.push_str("null"); true } Some(x) => x.put(out) } } }
 

@@ -9,7 +9,7 @@ time ROOT WORK      call one function on all requests, over and over; print its 
 import ast, builtins, importlib, json, math, os, pathlib, re, string, sys, time
 
 SCALARS = {"int": "i64", "float": "f64", "str": "str", "bool": "bool"}
-MUTATORS = {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse"}
+MUTATORS = {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse", "update", "setdefault", "popitem"}
 SKIP_DIRS = {"tests", "test", "venv", "node_modules", "build", "dist"}
 
 
@@ -36,6 +36,181 @@ def kind(node):
     return ""
 
 
+class Types:
+    """The kinds of annotations, with the dicts, tuples, literals and record classes of a whole project."""
+
+    def __init__(self, project):
+        self.homes = {module: homes for module, *_, homes in project}
+        self.classes = {module: classes for module, *_, classes, _ in project}
+        self.open = []  # the classes being described: one that contains itself has no kind
+
+    def home(self, module, name):
+        """Where a class is defined, following imports: (module, name), or None."""
+        for _ in range(9):
+            if name in self.classes.get(module, {}):
+                return module, name
+            if name not in self.homes.get(module, {}):
+                return None
+            module, name = self.homes[module][name]
+
+    def comes_from(self, module, node, origins, name):
+        """Whether a node is `name` imported from one of the standard modules."""
+        homes = self.homes[module]
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            return node.attr == name and homes.get(node.value.id, ("", "x")) in [(o, "") for o in origins]
+        return isinstance(node, ast.Name) and homes.get(node.id) in [(o, name) for o in origins]
+
+    def kind(self, module, node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            try:
+                node = ast.parse(node.value, mode="eval").body
+            except SyntaxError:
+                return ""
+        if isinstance(node, ast.Name) and self.home(module, node.id):
+            return self.record(*self.home(module, node.id))
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+            for one, other in ((node.left, node.right), (node.right, node.left)):
+                if isinstance(other, ast.Constant) and other.value is None:
+                    return self.maybe(self.kind(module, one))
+        if not isinstance(node, ast.Subscript):
+            return kind(node)
+        typing = ("typing", "typing_extensions")
+        def named(*names):
+            return any(isinstance(node.value, ast.Name) and node.value.id == n or self.comes_from(module, node.value, typing, n) for n in names)
+        items = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
+        if named("Literal"):
+            texts = [x.value for x in items if isinstance(x, ast.Constant) and type(x.value) is str]
+            return "str{" + ", ".join(json.dumps(t) for t in texts) + "}" if len(texts) == len(items) else ""
+        inner = [self.kind(module, x) for x in items]
+        if not all(inner):
+            return ""
+        if named("list", "List") and len(inner) == 1:
+            return f"Vec<{inner[0]}>"
+        if named("Optional") and len(inner) == 1:
+            return self.maybe(inner[0])
+        if named("dict", "Dict") and len(inner) == 2 and inner[0] in ("str", "i64"):
+            return f"Map<{inner[0]}, {inner[1]}>"
+        if named("tuple", "Tuple") and len(inner) > 1:
+            return f"({', '.join(inner)})"
+        return ""
+
+    def maybe(self, inner):
+        return f"Option<{inner}>" if inner and not inner.startswith("Option<") else ""
+
+    def record(self, module, name):
+        """The kind of a dataclass, NamedTuple or TypedDict that is nothing but its fields, or ""."""
+        node, key = self.classes[module][name], (module, name)
+        if key in self.open or not re.fullmatch(r"[\w.-]+", module + name, re.ASCII):
+            return ""
+        makers = [d.func if isinstance(d, ast.Call) else d for d in node.decorator_list]
+        options = [k.arg for d in node.decorator_list if isinstance(d, ast.Call) for k in d.keywords]
+        data = len(makers) == 1 and self.comes_from(module, makers[0], ("dataclasses",), "dataclass") and not node.bases and "init" not in options
+        based = not makers and len(node.bases) == 1 and any(
+            self.comes_from(module, node.bases[0], ("typing", "typing_extensions"), n) for n in ("NamedTuple", "TypedDict"))
+        methods = {n.name for n in node.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        if not (data or based) or node.keywords or any(m.startswith(("__init", "__new", "__post_init", "__set", "__get", "__del")) for m in methods):
+            return ""
+        fields = []
+        self.open.append(key)
+        for n in node.body:
+            if not isinstance(n, ast.AnnAssign):
+                continue
+            if isinstance(n.annotation, ast.Subscript) and self.comes_from(module, n.annotation.value, ("typing",), "ClassVar"):
+                continue
+            inner = self.kind(module, n.annotation)
+            if not inner or n.target.id.startswith("__") or not n.target.id.isascii() \
+                    or isinstance(n.value, ast.Call) and any(k.arg == "init" for k in n.value.keywords):
+                fields = []
+                break
+            fields.append(f"{n.target.id}: {inner}")
+        self.open.pop()
+        return f"{module}.{name}{{{', '.join(fields)}}}" if fields else ""
+
+
+def shape(text):
+    """A kind taken apart: its name, then what is inside it. A record's fields are pairs, a choice is a str."""
+    tokens = re.findall(r'"(?:[^"\\]|\\.)*"|[<>(){},:]|[^<>(){},:"\s]+', text)
+    def group(end):
+        out = []
+        while tokens[0] != end:
+            out.append(one())
+            if tokens[0] == ",":
+                tokens.pop(0)
+        tokens.pop(0)
+        return out
+    def one():
+        name = tokens.pop(0)
+        if name == "(":
+            return ["()", *group(")")]
+        if tokens and tokens[0] == "<":
+            tokens.pop(0)
+            return [name, *group(">")]
+        if tokens and tokens[0] == "{":
+            tokens.pop(0)
+            if name == "str":
+                while tokens.pop(0) != "}":
+                    pass
+                return [name]
+            fields = []
+            while tokens[0] != "}":
+                field = tokens.pop(0)
+                tokens.pop(0)
+                fields.append((field, one()))
+                if tokens[0] == ",":
+                    tokens.pop(0)
+            tokens.pop(0)
+            return ["{}", name, fields]
+        return [name]
+    return one()
+
+
+def class_of(name):
+    module, _, own = name.rpartition(".")
+    return getattr(importlib.import_module(module), own)
+
+
+def is_typed_dict(made):
+    return isinstance(made, type) and issubclass(made, dict)
+
+
+def build(k, v):
+    """The Python value for a decoded one: maps come as pairs, tuples as lists, records as objects."""
+    if k[0] == "Vec":
+        return [build(k[1], x) for x in v]
+    if k[0] == "Option":
+        return None if v is None else build(k[1], v)
+    if k[0] == "Map":
+        return {build(k[1], a): build(k[2], b) for a, b in v}
+    if k[0] == "()":
+        return tuple(build(p, x) for p, x in zip(k[1:], v))
+    if k[0] == "{}":
+        made, fields = class_of(k[1]), {name: build(p, v[name]) for name, p in k[2]}
+        return fields if is_typed_dict(made) else made(**fields)
+    return v
+
+
+def flat(k, v):
+    """The reverse of `build`. Raises ValueError for a value that isn't of its kind."""
+    if k[0] == "Option":
+        return None if v is None else flat(k[1], v)
+    if k[0] == "Vec" and isinstance(v, (list, tuple)):
+        return [flat(k[1], x) for x in v]
+    if k[0] == "Map" and isinstance(v, dict):
+        return [[flat(k[1], a), flat(k[2], b)] for a, b in v.items()]
+    if k[0] == "()" and isinstance(v, tuple) and len(v) == len(k) - 1:
+        return [flat(p, x) for p, x in zip(k[1:], v)]
+    if k[0] == "{}":
+        made, names = class_of(k[1]), [name for name, _ in k[2]]
+        if is_typed_dict(made):
+            if type(v) is dict and set(v) == set(names):
+                return {name: flat(p, v[name]) for name, p in k[2]}
+        elif type(v) is made and set(getattr(v, "__dict__", names)) == set(names):
+            return {name: flat(p, getattr(v, name)) for name, p in k[2]}
+    if k[0] in ("Vec", "Map", "()", "{}") or isinstance(v, (list, tuple, dict)):
+        raise ValueError(v)
+    return v
+
+
 def root_name(n):
     """The name at the start of x[0][1], or None."""
     while isinstance(n, ast.Subscript):
@@ -43,7 +218,14 @@ def root_name(n):
     return n.id if isinstance(n, ast.Name) else None
 
 
-def uses(node, params, imports, variables, functions):
+def owner(n):
+    """The name at the start of x[0].y, or None."""
+    while isinstance(n, (ast.Subscript, ast.Attribute)):
+        n = n.value
+    return n.id if isinstance(n, ast.Name) else None
+
+
+def uses(node, params, imports, variables, functions, records=()):
     """What the body touches outside itself, in reading order."""
     stored = {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
     local, out = set(params) | stored, []
@@ -57,15 +239,18 @@ def uses(node, params, imports, variables, functions):
         elif isinstance(n, (ast.Import, ast.ImportFrom)):
             note("import")
         elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in MUTATORS \
-                and root_name(n.func.value) in params:
-            note("mutates", root_name(n.func.value))
-        elif isinstance(n, ast.Subscript) and isinstance(n.ctx, (ast.Store, ast.Del)) and root_name(n) in params:
-            note("mutates", root_name(n))
-        elif isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name) and params.get(n.target.id, "").startswith("Vec<"):
+                and owner(n.func.value) in params:
+            note("mutates", owner(n.func.value))
+        elif isinstance(n, (ast.Subscript, ast.Attribute)) and isinstance(n.ctx, (ast.Store, ast.Del)) and owner(n) in params:
+            note("mutates", owner(n))
+        elif isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name) \
+                and re.match(r"(Option<)?(Vec<|Map<|[^<(]*{)", params.get(n.target.id, "")):
             note("mutates", n.target.id)
         elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id not in local:
             if n.id in functions:
                 note("function", n.id)
+            elif n.id in records:
+                pass  # making a plain record touches nothing
             elif n.id in imports:
                 note("module", n.id, imports[n.id])
             elif n.id in variables:
@@ -341,7 +526,7 @@ class Trees:
 
 
 def trees(src):
-    for module, _, functions, _, constants, names, classes in modules(src, []):
+    for module, _, functions, _, constants, names, classes, _ in modules(src, []):
         for name, node in functions.items():
             maker = Trees(module, names, functions, constants, classes, node)
             try:
@@ -353,7 +538,8 @@ def trees(src):
 
 def modules(src, skipped):
     """Each module under SRC: name, imports, functions, variables, constants with one simple value,
-    and what each imported name is (its module, and its name there or ""), and the names of its classes."""
+    and what each imported name is (its module, and its name there or ""), its classes by name, and the imported
+    names again with relative imports resolved."""
     src = pathlib.Path(src).resolve()
     root = root_of(src)
     files = [src] if src.is_file() else sorted(
@@ -386,7 +572,13 @@ def modules(src, skipped):
                     if x not in variables and x.isupper() and not isinstance(n, ast.AugAssign) and n.value and len(stored) == 1:
                         constants[x] = n.value
                 variables |= stored
-        yield module, imports, functions, variables, constants, names, {n.name for n in parsed.body if isinstance(n, ast.ClassDef)}
+        package = module.split(".") if parts[-1] == "__init__" and len(parts) > 1 else list(parts[:-1])
+        homes = {}
+        for name, (origin, own) in names.items():
+            level = len(origin) - len(origin.lstrip("."))
+            above = package[:len(package) - level + 1] if level else []
+            homes[name] = (".".join([*above, *filter(None, [origin[level:]])]), own)
+        yield module, imports, functions, variables, constants, names, {n.name: n for n in parsed.body if isinstance(n, ast.ClassDef)}, homes
 
 
 def root_of(src):
@@ -396,7 +588,10 @@ def root_of(src):
 
 def facts(src):
     found, skipped = [], []
-    for module, imports, functions, variables, *_ in modules(src, skipped):
+    project = list(modules(src, skipped))
+    types = Types(project)
+    for module, imports, functions, variables, *_ in project:
+        records = {n for n in imports if types.home(module, n) and types.record(*types.home(module, n))}
         for name, node in functions.items():
             a = node.args
             trouble = ""
@@ -406,11 +601,11 @@ def facts(src):
                 trouble = "has a decorator"
             elif a.vararg or a.kwarg or a.kwonlyargs:
                 trouble = "uses *args, **kwargs or keyword-only arguments"
-            params = [{"name": x.arg, "kind": kind(x.annotation) if x.annotation else ""} for x in a.posonlyargs + a.args]
+            params = [{"name": x.arg, "kind": types.kind(module, x.annotation) if x.annotation else ""} for x in a.posonlyargs + a.args]
             found.append({"module": module, "name": name, "line": node.lineno, "trouble": trouble,
                           "lines": node.end_lineno - node.lineno + 1, "params": params,
-                          "returns": kind(node.returns) if node.returns else "",
-                          "uses": uses(node, {p["name"]: p["kind"] for p in params}, imports, variables, functions)})
+                          "returns": types.kind(module, node.returns) if node.returns else "",
+                          "uses": uses(node, {p["name"]: p["kind"] for p in params}, imports, variables, functions, records)})
     json.dump({"root": str(root_of(src)), "functions": found, "skipped": skipped}, sys.stdout)
 
 def find_modules(root):
@@ -423,10 +618,12 @@ def find_modules(root):
         sys.path.append(str(above))
 
 
-def prepare(root):
+def prepare(root, work):
     channel = os.fdopen(os.dup(1), "w", encoding="utf-8")
     os.dup2(2, 1)
     functions, problems = [json.loads(line) for line in sys.stdin], {}
+    kinds = {f"{f['module']}.{f['name']}": {"params": [[p["name"], p["kind"]] for p in f["params"]], "returns": f["returns"]} for f in functions}
+    pathlib.Path(work, "kinds.json").write_text(json.dumps(kinds))
     find_modules(root)
     for module in dict.fromkeys(f["module"] for f in functions):
         try:
@@ -439,29 +636,52 @@ def prepare(root):
     channel.close()
 
 
-def run(root):
+def signature(work, request):
+    """The shapes of a function's arguments, by name, and of its result."""
+    found = json.loads(pathlib.Path(work, "kinds.json").read_text())[f"{request['module']}.{request['name']}"]
+    return [(name, shape(k)) for name, k in found["params"]], shape(found["returns"])
+
+
+def run(root, work):
     channel = os.fdopen(os.dup(1), "w", encoding="utf-8")
     os.dup2(2, 1)  # stray prints in the project must not corrupt replies
     find_modules(root)
+    params = None
     for line in sys.stdin.buffer:
         request = json.loads(line)
+        if params is None:  # all requests are for one function
+            params, returns = signature(work, request)
+        call = getattr(importlib.import_module(request["module"]), request["name"])
+        args = [build(k, v) for (_, k), v in zip(params, request["args"])]
+        before = [json.dumps(flat(k, v)) for (_, k), v in zip(params, args)]
         try:
-            value = getattr(importlib.import_module(request["module"]), request["name"])(*request["args"])
+            value = call(*args)
             try:
-                reply = json.dumps({"ok": value}, allow_nan=False)
+                reply = json.dumps({"ok": flat(returns, value)}, allow_nan=False)
             except (TypeError, ValueError):
                 reply = json.dumps({"skip": repr(value)[:80]})
         except Exception as error:
             reply = json.dumps({"error": type(error).__name__})
+        for (name, k), v, sent in zip(params, args, before):
+            if not same_text(k, v, sent):
+                reply = json.dumps({"changes": name})
         channel.write(reply + "\n")
         channel.flush()
 
 
-def clock(root):
+def same_text(k, v, sent):
+    try:
+        return json.dumps(flat(k, v)) == sent
+    except (TypeError, ValueError):
+        return False
+
+
+def clock(root, work):
     find_modules(root)
     requests = [json.loads(line) for line in sys.stdin.buffer]
     call = getattr(importlib.import_module(requests[0]["module"]), requests[0]["name"])
-    inputs, best, began, passes = [r["args"] for r in requests], float("inf"), time.perf_counter(), 0
+    params, _ = signature(work, requests[0])
+    inputs, best, began, passes = [[build(k, v) for (_, k), v in zip(params, r["args"])] for r in requests], float("inf"), time.perf_counter(), 0
     while passes < 5 or time.perf_counter() - began < 0.2:
         start = time.perf_counter_ns()
         kept = [call(*args) for args in inputs]
@@ -470,4 +690,4 @@ def clock(root):
 
 
 if __name__ == "__main__":
-    {"facts": facts, "trees": trees, "prepare": prepare, "run": run, "time": clock}[sys.argv[1]](sys.argv[2])
+    {"facts": facts, "trees": trees, "prepare": prepare, "run": run, "time": clock}[sys.argv[1]](*sys.argv[2:])

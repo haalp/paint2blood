@@ -40,6 +40,12 @@ export function distance(a: string, b: string): number {
 
 export const either = (a: boolean, b: boolean | null) => a !== (b ?? false)
 
+export function tally(words: string[]): Map<string, number> {
+  const counts = new Map<string, number>()
+  for (const word of words) counts.set(word, (counts.get(word) ?? 0) + 1)
+  return counts
+}
+
 export function roll(sides: number): number {
   return Math.floor(Math.random() * sides) + 1
 }

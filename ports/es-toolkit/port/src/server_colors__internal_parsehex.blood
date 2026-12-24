@@ -1,0 +1,18 @@
+namespace server_colors__internal_parsehex
+
+// server/colors/_internal/parseHex.parseHex, line 20 of the original
+pub fn parse_hex(hex: str) -> (f64, f64, f64) fails { paint.Raise } {
+    let from: u64 = if hex.starts_with("#") { 1 } else { 0 }
+    let n = hex.len() - from
+    if n != 3 && n != 6 { return (0.0, 0.0, 0.0) }
+    let digits: [f64; 6] = [0.0; 6]
+    for i in 0..n {
+        let c = hex.byte(from + i)
+        digits[i] = if c >= '0' && c <= '9' { (c - 48).to_f64() }
+            else if c >= 'a' && c <= 'f' { (c - 87).to_f64() }
+            else if c >= 'A' && c <= 'F' { (c - 55).to_f64() }
+            else { return (0.0, 0.0, 0.0) }
+    }
+    if n == 3 { return (digits[0] * 17.0, digits[1] * 17.0, digits[2] * 17.0) }
+    (digits[0] * 16.0 + digits[1], digits[2] * 16.0 + digits[3], digits[4] * 16.0 + digits[5])
+}

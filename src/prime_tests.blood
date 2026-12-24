@@ -11,3 +11,31 @@ test "names become Blood names" {
     assert module_namespace("internal/patchid") == "internal_patchid"
     assert module_namespace("app") == "app_"
 }
+
+test "stubs and records are written as Blood" {
+    let f = rules.Function {
+        module: "a/geo", name: "moveTo", line: 1, trouble: "", lines: 1, uses: [],
+        params: [rules.Param { name: "p", kind: "a/geo.Point{newX: f64}" }, rules.Param { name: "side", kind: "str{\"l\", \"r\"}" }],
+        returns: "Map<str, (i64, a/geo.Point{newX: f64})>",
+    }
+    let item = rules.Item { f, key: "a/geo.moveTo", reason: "", calls: [] }
+    assert stub(item).contains("pub fn move_to(p: Point, side: str) -> Map<str, (i64, Point)> fails")
+    let text = shared([item])
+    assert text.contains("pub struct a_geo.Point {\n    pub new_x: f64,\n}")
+    assert text.split("struct a_geo.Point").len() == 2
+}
+
+fn named(module: str, name: str) -> rules.Item {
+    let f = rules.Function {
+        module: module.clone(), name: name.clone(), line: 1, trouble: "", lines: 1, uses: [],
+        params: [rules.Param { name: "n", kind: "i64" }], returns: "i64",
+    }
+    rules.Item { f, key: "$module.$name", reason: "", calls: [] }
+}
+
+test "a second function with the same Blood name is set aside" {
+    let found = clashes([named("dynamic", "lpsRec"), named("dynamic", "LpsRec"), named("other", "LpsRec"), named("Dynamic", "f")])
+    assert found.len() == 2
+    assert found.lookup("dynamic.LpsRec") == .Some("gets the same Blood name as dynamic.lpsRec")
+    assert found.lookup("Dynamic.f") == .Some("its module gets the same Blood name as dynamic")
+}

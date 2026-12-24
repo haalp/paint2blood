@@ -72,3 +72,13 @@ pub fn label(name: str, tries: i64) -> str fails { paint.Raise } {
     for k in 0..8 { out.push_byte(std.enc.hex_digit_lower((sum >> (28 - 4 * k)) & 15)) }
     out
 }
+
+pub fn min_max(xs: Vec<i64>) -> (i64, i64) fails { paint.Raise } {
+    if xs.is_empty() { fail paint.Raise { kind: "error" } }
+    let (low, high) = (xs[0], xs[0])
+    for x in xs {
+        low = std.num.min(low, x)
+        high = std.num.max(high, x)
+    }
+    (low, high)
+}

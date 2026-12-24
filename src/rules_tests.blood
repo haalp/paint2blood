@@ -57,3 +57,12 @@ test "callees come first, and cycles end" {
     let items = judge(Facts { root: "/", functions: [c, a, b], skipped: [] }, "python")
     assert [i.f.name.clone() for i in items] == ["b", "a", "c"]
 }
+
+test "two records can't share a Blood name" {
+    let first = Function { params: [Param { name: "p", kind: "m.point{x: i64}" }], ..function("f", []) }
+    let same = Function { params: [Param { name: "p", kind: "Vec<m.point{x: i64}>" }], ..function("g", []) }
+    let other = Function { params: [Param { name: "p", kind: "m.Point{x: i64}" }], ..function("h", []) }
+    assert reasons([first, same, other]) == ["", "", "the type m.Point would share the Blood name m.Point with another"]
+    let fields = Function { returns: "m.Q{aB: i64, a_b: i64}", ..function("f", []) }
+    assert reasons([fields]) == ["the type m.Q has two fields that would both be a_b"]
+}

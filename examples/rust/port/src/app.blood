@@ -19,6 +19,13 @@ struct Args4 { a0: Vec<f64> }
 @derive(std.Json)
 struct Args5 { a0: Vec<str> }
 
+struct Args6 { a0: lib.Version, a1: str }
+
+fn p2b_args6(p2b_body: str) -> Args6 fails { std.json.Bad } {
+    let p2b_v = std.json.Value.parse(p2b_body)?
+    Args6 { a0: p2b_read0((p2b_v.get("a0") ?? .Null))?, a1: std.json.decode<str>((p2b_v.get("a1") ?? .Null).encode())? }
+}
+
 fn p2b_dispatch(p2b_op: str, p2b_body: str) -> str fails { paint.Raise, std.json.Bad } {
     if p2b_op == "lib.adler32" {
         let p2b_a: Args0 = std.json.decode(p2b_body)?
@@ -38,11 +45,21 @@ fn p2b_dispatch(p2b_op: str, p2b_body: str) -> str fails { paint.Raise, std.json
     }
     if p2b_op == "lib.median" {
         let p2b_a: Args4 = std.json.decode(p2b_body)?
-        return std.json.encode(lib.median(p2b_a.a0)?)
+        let p2b_out = ""
+        let p2b_result = lib.median(p2b_a.a0)?
+        p2b_write1(mut p2b_out, p2b_result)
+        return p2b_out
     }
     if p2b_op == "lib.most_common" {
         let p2b_a: Args5 = std.json.decode(p2b_body)?
         return std.json.encode(lib.most_common(p2b_a.a0)?)
+    }
+    if p2b_op == "lib.bump" {
+        let p2b_a: Args6 = p2b_args6(p2b_body)?
+        let p2b_out = ""
+        let p2b_result = lib.bump(p2b_a.a0, p2b_a.a1)?
+        p2b_write0(mut p2b_out, p2b_result)
+        return p2b_out
     }
     fail paint.Raise { kind: "UnknownFunction" }
 }
@@ -138,6 +155,21 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         }
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
+    if p2b_op == "lib.bump" {
+        let p2b_inputs: Vec<Args6> = []
+        for p2b_b in p2b_bodies { p2b_inputs.push(p2b_args6(p2b_b)?) }
+        let p2b_began = std.sys.Clock.now()
+        let p2b_best: u64 = std.u64.MAX
+        let p2b_passes: u64 = 0
+        while p2b_passes < 5 || std.sys.Clock.now() - p2b_began < 200_000_000 {
+            let p2b_start = std.sys.Clock.now()
+            let p2b_kept: Vec<lib.Version> = Vec.with_capacity(p2b_inputs.len())
+            for p2b_a in p2b_inputs { p2b_kept.push(lib.bump(p2b_a.a0, p2b_a.a1)?) }
+            p2b_best = std.num.min(p2b_best, std.sys.Clock.now() - p2b_start)
+            p2b_passes += 1
+        }
+        return p2b_best.to_f64() / p2b_inputs.len().to_f64()
+    }
     0.0
 }
 
@@ -169,4 +201,27 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Clock }
         } else { std.sys.Stdio.write_out("${p2b_reply(line)?}\n")? }
     }
     if timing { std.sys.Stdio.write_out("{\"ns\":${p2b_time(op, bodies)?}}\n")? }
+}
+
+fn p2b_read0(p2b_v: std.json.Value) -> lib.Version fails { std.json.Bad } {
+    lib.Version { major: std.json.decode<u32>((p2b_v.get("major") ?? .Null).encode())?, minor: std.json.decode<u32>((p2b_v.get("minor") ?? .Null).encode())?, patch: std.json.decode<u32>((p2b_v.get("patch") ?? .Null).encode())? }
+}
+
+fn p2b_write0(mut p2b_out: str, p2b_x: lib.Version) {
+    p2b_out.push("{\"major\":")
+    p2b_out.push(std.json.encode(p2b_x.major))
+    p2b_out.push(",\"minor\":")
+    p2b_out.push(std.json.encode(p2b_x.minor))
+    p2b_out.push(",\"patch\":")
+    p2b_out.push(std.json.encode(p2b_x.patch))
+    p2b_out.push("}")
+}
+
+fn p2b_read1(p2b_v: std.json.Value) -> Option<f64> fails { std.json.Bad } {
+    if p2b_v.is_null() { return .None }
+    .Some(std.json.decode<f64>(p2b_v.encode())?)
+}
+
+fn p2b_write1(mut p2b_out: str, p2b_x: Option<f64>) {
+    if p2b_x is .Some(p2b_y) { p2b_out.push(if std.f64.is_finite(p2b_y) { std.json.encode(p2b_y) } else { "\"not finite\"" }) } else { p2b_out.push("null") }
 }
