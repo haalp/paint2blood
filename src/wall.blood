@@ -1,0 +1,61 @@
+/// The map: an SVG wall with one block per function, wider for longer ones.
+namespace wall
+
+const ALL: [verdict.Status; 5] = [.Painted, .Wrong, .Weak, .Bare, .No]
+
+fn paint(s: verdict.Status) -> str {
+    match s { .Painted => "#d73441", .Wrong => "#e8a33d", .Weak => "#8f4a50", .Bare => "#4a4442", .No => "#262120" }
+}
+
+fn ink(s: verdict.Status) -> str {
+    match s { .Painted => "#0d0b0b", .Wrong => "#0d0b0b", .Weak => "#faf7f5", .Bare => "#faf7f5", .No => "#a09a97" }
+}
+
+fn escape(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#x27;")
+}
+
+pub fn draw(rows: Vec<verdict.Row>) -> str {
+    let width: u64 = 860
+    let height: u64 = 34
+    let x: u64 = 20
+    let y: u64 = 74
+    let total: u64 = 0
+    let done: u64 = 0
+    let blocks = ""
+    for r in rows {
+        total += r.lines
+        if r.status == .Painted { done += r.lines }
+        let name = r.key.clone()
+        while name.contains(".") { name = name[(name.find(".") ?? 0) + 1..name.len()].clone() }
+        let w = std.num.max(std.text.char_count(name) * 7 + 14, std.num.min(240, r.lines * 9))
+        if x + w > width - 20 && x > 20 {
+            x = 20
+            y += height + 6
+        }
+        blocks.push("<g><title>${escape("${r.key}: ${verdict.label(r.status)}. ${r.detail}")}</title>")
+        blocks.push("<rect x=\"$x\" y=\"$y\" width=\"$w\" height=\"$height\" rx=\"3\" fill=\"${paint(r.status)}\"/>")
+        blocks.push("<text x=\"${x + 6}\" y=\"${y + 21}\" font-size=\"11\" fill=\"${ink(r.status)}\">${escape(name)}</text></g>")
+        x += w + 6
+    }
+    let bottom = y + height + 30
+    let at: u64 = 20
+    for s in ALL {
+        let present = false
+        for r in rows { if r.status == s { present = true } }
+        if present {
+            let label = verdict.label(s)
+            blocks.push("<rect x=\"$at\" y=\"${bottom - 10}\" width=\"11\" height=\"11\" rx=\"2\" fill=\"${paint(s)}\"/>")
+            blocks.push("<text x=\"${at + 17}\" y=\"$bottom\" font-size=\"12\" fill=\"#a09a97\">$label</text>")
+            at += 40 + label.len() * 7
+        }
+    }
+    let percent = if total == 0 { 0 } else { done * 100 / total }
+    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 $width ${bottom + 20}\" "
+    out.push("font-family=\"ui-monospace, Menlo, Consolas, monospace\" role=\"img\">")
+    out.push("<title>$percent% of function lines painted</title><rect width=\"100%\" height=\"100%\" rx=\"8\" fill=\"#0d0b0b\"/>")
+    out.push("<text x=\"20\" y=\"46\" font-size=\"24\" font-weight=\"700\" fill=\"#d73441\">$percent% painted</text>")
+    out.push("<text x=\"${width - 20}\" y=\"46\" font-size=\"12\" text-anchor=\"end\" fill=\"#a09a97\">")
+    out.push("$done of $total function lines</text>$blocks</svg>\n")
+    out
+}

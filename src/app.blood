@@ -1,0 +1,251 @@
+/// paint2blood: port a project's pure functions to Blood and check each against the original.
+namespace app
+
+/// A problem to show the user, without a trace.
+pub struct Stop { pub message: str }
+
+const HELP: str = r#"usage: paint2blood scan SRC          list what can be painted, and why the rest can't
+       paint2blood prime SRC PORT    write typed Blood stubs and the JSON glue
+       paint2blood check PORT        build, compare with the original, draw PORT/map.svg
+
+check options:
+  --seed N       repeat an earlier run
+  --cases N      inputs per function (default 300)
+  --timeout N    seconds per function (default 20)
+  --all          also fail when a function isn't written yet
+
+It runs the project it checks: use it only on code you trust.
+"#
+
+@derive(Copy)
+struct Options { seed: Option<u64>, cases: u64, timeout: u64, all: bool }
+
+fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$text\n")? }
+
+fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? fallback.clone() }
+
+/// The command that starts the adapter for a source tree. Python is the only one so far.
+fn adapter() -> Vec<str> needs { std.sys.Env } {
+    [env_or("PYTHON", "python3"), "${env_or("PAINT2BLOOD_HOME", ".")}/adapters/python.py"]
+}
+
+fn facts(src: str, scratch: str) -> rules.Facts
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad, Stop } {
+    if !std.sys.Fs.exists(src)? { fail Stop { message: "$src does not exist" } }
+    let argv = adapter()
+    argv.push("facts")
+    argv.push(src.clone())
+    let ran = child.run(argv, "", scratch, 120)?
+    if !ran.ok { fail Stop { message: "the adapter failed on $src\n${ran.err.trim()}" } }
+    let found: rules.Facts = std.json.decode(ran.out)?
+    for s in found.skipped { std.sys.Stdio.eprintln("paint2blood: skipped $s") }
+    found
+}
+
+fn paintable(items: Vec<rules.Item>) -> Vec<rules.Item> { [i.clone() for i in items if i.reason.is_empty()] }
+
+fn scan(src: str, scratch: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError, std.json.Bad, Stop } {
+    let items = rules.judge(facts(src, scratch)?)
+    for i in items {
+        if i.reason.is_empty() {
+            let kinds = std.text.join([p.kind.clone() for p in i.f.params], ", ")
+            say("░ ${i.key}($kinds) -> ${i.f.returns}")?
+        } else {
+            say("· ${i.key}: ${i.reason}")?
+        }
+    }
+    say("\n${paintable(items).len()} of ${items.len()} functions can be painted.")?
+}
+
+fn start(src: str, port: str, scratch: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError, std.json.Bad, std.Malformed, Stop } {
+    let ready = paintable(rules.judge(facts(src, scratch)?))
+    if ready.is_empty() { fail Stop { message: "nothing to paint; scan shows why" } }
+    let added = prime.write_port(port, ready)?
+    if !std.sys.Fs.exists("$port/paint.json")? {
+        let source = std.json.encode(std.path.relative(port, src))
+        std.sys.write_text("$port/paint.json", "{\n  \"source\": $source,\n  \"tolerance\": 0,\n  \"domains\": {}\n}\n")?
+    }
+    if !std.sys.Fs.exists("$port/.gitignore")? { std.sys.write_text("$port/.gitignore", ".blood/\npainted\n")? }
+    say("Wrote $added stubs for ${ready.len()} functions in $port")?
+}
+
+fn check_domains(domains: std.json.Value, items: Vec<rules.Item>) fails { Stop } {
+    if domains is .Object { keys, values } {
+        for k in 0..keys.len() {
+            let known = false
+            for i in items {
+                if i.key != keys[k] { continue }
+                known = true
+                if values[k] is .Object { keys: names, .. } {
+                    for n in 0..names.len() {
+                        let found = false
+                        for p in i.f.params { if p.name == names[n] { found = true } }
+                        if !found { known = false }
+                    }
+                }
+            }
+            if !known { fail Stop { message: "paint.json has a domain for an unknown function or argument: ${keys[k]}" } }
+        }
+    }
+}
+
+/// The original's replies, one line per input.
+fn ask_original(item: rules.Item, inputs: Vec<Vec<str>>, root: str, scratch: str, seconds: u64) -> Vec<str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Stop } {
+    let module = std.json.encode(item.f.module)
+    let name = std.json.encode(item.f.name)
+    let input = ""
+    for args in inputs { input.push("{\"module\":$module,\"name\":$name,\"args\":[${std.text.join(args, ", ")}]}\n") }
+    let argv = adapter()
+    argv.push("run")
+    argv.push(root.clone())
+    let ran = child.run(argv, input, scratch, seconds)?
+    if ran.timed_out {
+        fail Stop { message: "the original ${item.key} took over ${seconds}s; give it a smaller domain in paint.json" }
+    }
+    let replies = ran.out.lines()
+    if replies.len() != inputs.len() { fail Stop { message: "the original ${item.key} stopped its process\n${ran.err.trim()}" } }
+    replies
+}
+
+/// The port's replies. A crash or hang is charged to the input that caused it; three are enough evidence.
+fn ask_port(binary: str, item: rules.Item, inputs: Vec<Vec<str>>, scratch: str, seconds: u64) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let replies: Vec<str> = []
+    let crashes: u64 = 0
+    while replies.len() < inputs.len() && crashes < 3 {
+        let input = ""
+        for k in replies.len()..inputs.len() {
+            let args = inputs[k].view_of()
+            input.push("${item.key}\t{${std.text.join(["\"a$i\":${args[i]}" for i in 0..args.len()], ",")}}\n")
+        }
+        let ran = child.run([binary.clone()], input, scratch, seconds)?
+        // Only whole lines count.
+        let end = match std.bytes.rfind_byte(ran.out, '\n') { .Some(at) => at + 1, .None => 0 }
+        for line in ran.out[0..end].lines() { replies.push(line.clone()) }
+        if replies.len() < inputs.len() {
+            crashes += 1
+            let why = if ran.timed_out { "no reply in ${seconds}s" } else {
+                let first = ran.err.trim().lines()
+                if first.is_empty() { "crashed" } else { "crashed: ${first[0]}" }
+            }
+            replies.push("{\"crash\":${std.json.encode(why)}}")
+        }
+    }
+    replies
+}
+
+fn pad(text: str, width: u64) -> str {
+    let out = text.clone()
+    for _i in std.text.char_count(text)..width { out.push(" ") }
+    out
+}
+
+fn check(port: str, o: Options) -> u8 needs { std.sys.Host }
+    fails { std.sys.IoError, std.json.Bad, std.Malformed, std.os.Errno, Stop } {
+    let config_path = "$port/paint.json"
+    if !std.sys.Fs.exists(config_path)? { fail Stop { message: "$config_path is missing; run prime first" } }
+    let config = std.json.Value.parse(std.sys.Fs.read_text(config_path)?)?
+    let source = (config.get("source") ?? .Null).as_str() ?? ""
+    if source.is_empty() { fail Stop { message: "$config_path has no source" } }
+    let scratch = "$port/.blood/paint2blood"
+    let found = facts(std.path.normalize(std.path.join(port, source)), scratch)?
+    let items = rules.judge(found)
+    let ready = paintable(items)
+    if ready.is_empty() { fail Stop { message: "nothing to paint; scan shows why" } }
+    let domains = config.get("domains") ?? .Null
+    check_domains(domains, ready)?
+    let tolerance = (config.get("tolerance") ?? .Null).as_f64() ?? 0.0
+    prime.write_port(port, ready)?
+    let binary = "$port/painted"
+    if std.sys.Fs.exists(binary)? { std.sys.Fs.remove(binary)? }
+    let build = std.sys.command(env_or("BLOOD", "blood"))
+    build.args = ["build", "-o", binary.clone()]
+    build.cwd = port.clone()
+    let built = try { std.sys.Process.run_status(build)? } catch {
+        std.sys.IoError { .. } => fail Stop { message: "blood is not on PATH; see https://github.com/anomalyco/blood" },
+    }
+    if !std.sys.Fs.exists(binary)? { fail Stop { message: "blood build failed\n${built.stdout}${built.stderr}" } }
+    let seed = match o.seed { .Some(s) => s, .None => std.rand.below(4_294_967_296)? }
+    let began = std.sys.Clock.now()
+    let rows: Vec<verdict.Row> = []
+    for item in items {
+        if !item.reason.is_empty() {
+            rows.push(verdict.Row { key: item.key.clone(), lines: item.f.lines, status: .No, detail: item.reason.clone() })
+            continue
+        }
+        let inputs = fuzz.cases(item, domains.get(item.key) ?? .Null, o.cases, seed)
+        let wants = ask_original(item, inputs, found.root, scratch, o.timeout)?
+        let gots = ask_port(binary, item, inputs, scratch, o.timeout)?
+        rows.push(verdict.judge(item, inputs, wants, gots, tolerance)?)
+    }
+    let counts = Vec.filled(5, 0u64)
+    for r in rows {
+        let at: u64 = match r.status { .Painted => 0, .Wrong => 1, .Weak => 2, .Bare => 3, .No => 4 }
+        let mark = match r.status { .Painted => "█", .Wrong => "✗", .Weak => "▒", .Bare => "░", .No => "·" }
+        counts[at] += 1
+        say("$mark ${pad(r.key, 32)} ${pad(verdict.label(r.status), 17)} ${r.detail}")?
+    }
+    std.sys.write_text("$port/map.svg", wall.draw(rows))?
+    let took = ""
+    took.push_f64((std.sys.Clock.now() - began).to_f64() / 1_000_000_000.0, 1)
+    say("\n${counts[0]} painted, ${counts[1]} differ, ${counts[2]} too few inputs, ${counts[3]} not written, ${counts[4]} can't be painted. Seed $seed, ${took}s.")?
+    if counts[1] + counts[2] > 0 || (o.all && counts[3] > 0) { 1 } else { 0 }
+}
+
+fn number(args: Vec<str>, i: u64) -> u64 fails { Stop } {
+    let text = args.get_cloned(i) ?? ""
+    try { std.num.parse_u64(text)? } catch { _ => fail Stop { message: "${args[i - 1]} needs a whole number" } }
+}
+
+fn run(args: Vec<str>) -> u8 needs { std.sys.Host }
+    fails { std.sys.IoError, std.json.Bad, std.Malformed, std.os.Errno, Stop } {
+    let o = Options { seed: .None, cases: 300, timeout: 20, all: false }
+    let words: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "-h" || a == "--help" {
+            std.sys.Stdio.write_out(HELP)?
+            return 0
+        }
+        if a == "--all" { o.all = true }
+        else if a == "--seed" || a == "--cases" || a == "--timeout" {
+            i += 1
+            let n = number(args, i)?
+            if a == "--seed" { o.seed = .Some(n) } else if n == 0 { fail Stop { message: "$a must be above 0" } }
+            else if a == "--cases" { o.cases = n } else { o.timeout = n }
+        } else if a.starts_with("-") { fail Stop { message: "unknown option $a" } }
+        else { words.push(a) }
+        i += 1
+    }
+    let scratch = "${env_or("TMPDIR", "/tmp")}/paint2blood-${std.sys.Process.pid()}"
+    defer { try { std.sys.Fs.remove_tree(scratch)? } catch { std.sys.IoError { .. } => {} } }  // only a leftover temp directory
+    if words.len() == 2 && words[0] == "scan" {
+        scan(std.sys.Fs.resolve(words[1])?, scratch)?
+        return 0
+    }
+    if words.len() == 3 && words[0] == "prime" {
+        start(std.sys.Fs.resolve(words[1])?, std.sys.Fs.resolve(words[2])?, scratch)?
+        return 0
+    }
+    if words.len() == 2 && words[0] == "check" { return check(std.sys.Fs.resolve(words[1])?, o)? }
+    std.sys.Stdio.eprintln(HELP)
+    2
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let problem = try { return run(std.os.args())? } catch {
+            Stop { message } => message,
+            std.sys.IoError { kind, path } => "$path: ${std.sys.IoKind.message(kind)}",
+            std.json.Bad { .. } => "unreadable JSON, in paint.json or from the adapter",
+            std.Malformed { .. } => "a file is not UTF-8 text",
+            std.os.Errno { .. } => "no random seed available; pass --seed",
+        }
+        std.sys.Stdio.eprintln("paint2blood: $problem")
+        1
+    }
+}

@@ -1,0 +1,33 @@
+namespace fuzz
+
+fn item(kinds: Vec<str>) -> rules.Item {
+    let params = [rules.Param { name: k.clone(), kind: k.clone() } for k in kinds]
+    rules.Item {
+        key: "m.f", reason: "", calls: [],
+        f: rules.Function { module: "m", name: "f", line: 1, trouble: "", lines: 1, params, returns: "i64", uses: [] },
+    }
+}
+
+test "every input is valid for its type and distinct" (seed: u64) {
+    let kinds: Vec<str> = ["i64", "f64", "str", "bool", "Vec<f64>", "Option<Vec<str>>"]
+    let seen: Set<str> = Set.new()
+    for args in cases(item(kinds), .Null, 200, seed) {
+        for i in 0..kinds.len() { assert verdict.fits(kinds[i], std.json.Value.parse(args[i])?) }
+        assert seen.insert(std.text.join(args, ", "))
+    }
+    assert seen.len() == 200
+}
+
+test "a seed repeats a run" {
+    assert cases(item(["str", "i64"]), .Null, 50, 7) == cases(item(["str", "i64"]), .Null, 50, 7)
+    assert cases(item(["str", "i64"]), .Null, 50, 7) != cases(item(["str", "i64"]), .Null, 50, 8)
+}
+
+test "domains are kept" (seed: u64) {
+    let domains = std.json.Value.parse("{\"i64\":{\"range\":[3,9]},\"Vec<i64>\":{\"length\":[2,2],\"values\":[5]}}")?
+    for args in cases(item(["i64", "Vec<i64>"]), domains, 7, seed) {
+        let n = std.num.parse_i64(args[0])?
+        assert n >= 3 && n <= 9
+        assert args[1] == "[5, 5]"
+    }
+}

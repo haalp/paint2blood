@@ -1,0 +1,24 @@
+namespace verdict
+
+fn json(text: str) -> std.json.Value { std.json.Value.parse(text) ?? .Null }
+
+test "types matter when comparing" {
+    assert same("i64", json("1"), json("1"), 0.0)
+    assert !same("i64", json("1"), json("1.0"), 0.0)
+    assert !same("bool", json("true"), json("1"), 0.0)
+    assert !same("Vec<i64>", json("[1]"), json("[1, 2]"), 0.0)
+    assert same("Option<str>", json("null"), json("null"), 0.0)
+    assert !same("Option<str>", json("null"), json("\"\""), 0.0)
+    assert same("f64", json("1.0"), json("1"), 0.0)
+    assert !same("f64", json("0.30000000000000004"), json("0.3"), 0.0)
+    assert same("f64", json("0.30000000000000004"), json("0.3"), 0.000000001)
+}
+
+test "results outside the port's type don't fit" {
+    assert fits("i64", json("9223372036854775807"))
+    assert !fits("i64", json("9223372036854775808"))
+    assert !fits("i64", json("1.0"))
+    assert !fits("i64", json("true"))
+    assert !fits("Vec<str>", json("[1]"))
+    assert fits("Vec<Option<i64>>", json("[1, null]"))
+}

@@ -1,0 +1,124 @@
+/// Which functions can be painted. An adapter reports facts about the source; the decisions are here.
+namespace rules
+
+@derive(std.Json)
+pub struct Param { pub name: str, pub kind: str }
+
+/// Something a body touches outside itself. `what` is one of outer, generator, import, mutates,
+/// function, module, constant, variable, builtin.
+@derive(std.Json)
+pub struct Use { pub what: str, pub name: str, pub origin: str }
+
+@derive(std.Json)
+pub struct Function {
+    pub module: str,
+    pub name: str,
+    pub line: u64,
+    pub trouble: str,
+    pub lines: u64,
+    pub params: Vec<Param>,
+    pub returns: str,
+    pub uses: Vec<Use>,
+}
+
+@derive(std.Json)
+pub struct Facts { pub root: str, pub functions: Vec<Function>, pub skipped: Vec<str> }
+
+/// A function with its verdict: `reason` is empty when it can be painted.
+pub struct Item { pub f: Function, pub key: str, pub reason: str, pub calls: Vec<str> }
+
+const PURE_MODULES: [str; 12] = [
+    "math", "string", "re", "itertools", "functools", "collections", "bisect", "heapq", "operator",
+    "unicodedata", "typing", "__future__",
+]
+
+const IMPURE_BUILTINS: [str; 14] = [
+    "open", "print", "input", "exec", "eval", "compile", "globals", "locals", "setattr", "delattr",
+    "id", "hash", "__import__", "vars",
+]
+
+fn listed(names: [str], name: str) -> bool {
+    for n in names {
+        if n == name { return true }
+    }
+    false
+}
+
+fn signature_problem(f: Function) -> str {
+    if !f.trouble.is_empty() { return f.trouble.clone() }
+    for p in f.params {
+        if p.kind.is_empty() { return "argument ${p.name} has a missing or unsupported type" }
+    }
+    if f.params.is_empty() { return "takes no input" }
+    if f.returns.is_empty() { return "return type is missing or unsupported" }
+    ""
+}
+
+fn body_problem(f: Function) -> str {
+    for u in f.uses {
+        if u.what == "outer" { return "changes outer variables" }
+        if u.what == "generator" { return "is a generator or coroutine" }
+        if u.what == "import" { return "imports inside the function" }
+        if u.what == "mutates" { return "changes its argument ${u.name}" }
+        if u.what == "builtin" && listed(IMPURE_BUILTINS, u.name) { return "uses ${u.name}" }
+        if u.what == "module" && !listed(PURE_MODULES, u.origin) { return "depends on ${u.origin}" }
+        if u.what == "variable" { return "reads the module variable ${u.name}" }
+    }
+    ""
+}
+
+fn index_of(items: Vec<Item>, module: str, name: str) -> Option<u64> {
+    for i in 0..items.len() {
+        if items[i].f.name == name && items[i].f.module == module { return .Some(i) }
+    }
+    .None
+}
+
+fn visit(items: Vec<Item>, i: u64, mut state: Vec<u8>, mut order: Vec<u64>) {
+    if state[i] != 0 { return }
+    state[i] = 1
+    for callee in items[i].calls {
+        if index_of(items, items[i].f.module, callee) is .Some(j) { visit(items, j, mut state, mut order) }
+    }
+    order.push(i)
+}
+
+/// Judge every function, and put callees before their callers.
+pub fn judge(facts: Facts) -> Vec<Item> {
+    let items: Vec<Item> = []
+    for f in facts.functions {
+        let reason = signature_problem(f)
+        if reason.is_empty() { reason = body_problem(f) }
+        let calls: Vec<str> = []
+        for u in f.uses {
+            if u.what == "function" && u.name != f.name && !calls.contains(u.name) { calls.push(u.name.clone()) }
+        }
+        calls.sort()
+        items.push(Item { key: "${f.module}.${f.name}", f: f.clone(), reason, calls })
+    }
+    // An unpaintable callee makes its callers unpaintable.
+    let changed = true
+    while changed {
+        changed = false
+        for i in 0..items.len() {
+            if !items[i].reason.is_empty() { continue }
+            let blame = ""
+            for callee in items[i].calls {
+                if index_of(items, items[i].f.module, callee) is .Some(j) {
+                    if !items[j].reason.is_empty() {
+                        blame = callee.clone()
+                        break
+                    }
+                }
+            }
+            if !blame.is_empty() {
+                items[i].reason = "calls $blame, which can't be painted"
+                changed = true
+            }
+        }
+    }
+    let order: Vec<u64> = []
+    let state = Vec.filled(items.len(), 0u8)
+    for i in 0..items.len() { visit(items, i, mut state, mut order) }
+    [items[i].clone() for i in order]
+}

@@ -1,0 +1,43 @@
+namespace rules
+
+fn function(name: str, uses: Vec<Use>) -> Function {
+    Function {
+        module: "m", name: name.clone(), line: 1, trouble: "", lines: 2,
+        params: [Param { name: "x", kind: "i64" }], returns: "i64", uses: uses.clone(),
+    }
+}
+
+fn touch(what: str, name: str, origin: str) -> Use {
+    Use { what: what.clone(), name: name.clone(), origin: origin.clone() }
+}
+
+fn reasons(functions: Vec<Function>) -> Vec<str> {
+    [i.reason.clone() for i in judge(Facts { root: "/", functions: functions.clone(), skipped: [] })]
+}
+
+test "pure code is accepted" {
+    let uses: Vec<Use> = [touch("module", "math", "math"), touch("constant", "MAX", ""), touch("builtin", "len", "")]
+    assert reasons([function("f", uses)]) == [""]
+}
+
+test "side effects are refused" {
+    assert reasons([function("f", [touch("builtin", "open", "")])]) == ["uses open"]
+    assert reasons([function("f", [touch("module", "os", "os")])]) == ["depends on os"]
+    assert reasons([function("f", [touch("variable", "state", "")])]) == ["reads the module variable state"]
+    assert reasons([function("f", [touch("mutates", "x", "")])]) == ["changes its argument x"]
+}
+
+test "an impure callee spreads to its callers" {
+    let a = function("a", [touch("function", "b", "")])
+    let b = function("b", [touch("function", "c", "")])
+    let c = function("c", [touch("builtin", "print", "")])
+    assert reasons([a, b, c]) == ["uses print", "calls c, which can't be painted", "calls b, which can't be painted"]
+}
+
+test "callees come first, and cycles end" {
+    let a = function("a", [touch("function", "b", "")])
+    let b = function("b", [touch("function", "a", "")])
+    let c = function("c", [touch("function", "a", "")])
+    let items = judge(Facts { root: "/", functions: [c, a, b], skipped: [] })
+    assert [i.f.name.clone() for i in items] == ["b", "a", "c"]
+}

@@ -1,0 +1,27 @@
+#!/bin/sh
+# Builds paint2blood on first use, and again when its source changes, then runs it.
+set -eu
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
+done
+home=$(cd "$(dirname "$self")" && pwd -P)
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/paint2blood
+key=$(cat "$home/package.blood" "$home"/src/*.blood | cksum | tr ' ' '-')
+if [ ! -x "$cache/$key" ]; then
+  command -v "${BLOOD:-blood}" >/dev/null || {
+    echo "paint2blood: blood is not on PATH; see https://github.com/anomalyco/blood" >&2
+    exit 1
+  }
+  echo "Building paint2blood..." >&2
+  mkdir -p "$cache"
+  work=$(mktemp -d "$cache/build.XXXXXX")
+  trap 'rm -rf "$work"' EXIT
+  cp -R "$home/package.blood" "$home/src" "$work/"
+  (cd "$work" && "${BLOOD:-blood}" build --release -o "$work/out") >&2
+  mv "$work/out" "$cache/$key"
+  rm -rf "$work"
+  trap - EXIT
+fi
+PAINT2BLOOD_HOME=$home exec "$cache/$key" "$@"

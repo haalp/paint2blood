@@ -1,0 +1,92 @@
+/// Test inputs made from types. Every value is JSON text, so both sides read the same bytes.
+namespace fuzz
+
+const WORDS: [str; 19] = [
+    "", " ", "a", "A", "0", "abc", "Hello World", "  two  spaces ", "tab\tand\nline", "a-b_c.d", "çğıöşü İ",
+    "straße", "日本語", "🩸", "é", "\"quoted\\\"", "racecar", "-12", "3.14",
+]
+
+const LETTERS: [str; 23] = [
+    "a", "b", "c", "X", "Y", "Z", "0", "1", "9", " ", "-", "_", ".", ",", "\t", "\n", "/", "ç", "İ", "ß", "語", "🩸", "z",
+]
+
+/// JSON for a float that a dynamic language reads back as a float, never as an integer.
+fn float(x: f64) -> str {
+    let text = std.json.encode(x)
+    if text.contains(".") || text.contains("e") || text.contains("E") { return text }
+    "$text.0"
+}
+
+fn between(mut rng: std.rand.Rng, low: u64, high: u64) -> u64 { low + rng.below(high - low + 1) }
+
+fn bound(domain: std.json.Value, key: str, i: u64) -> std.json.Value {
+    let pair = domain.get(key) ?? .Null
+    pair.at(i) ?? .Null
+}
+
+/// One value of a type. Small `n` gives edge cases, larger `n` random values.
+fn sample(kind: str, mut rng: std.rand.Rng, domain: std.json.Value, n: u64) -> str {
+    if kind.starts_with("Vec<") {
+        let low = bound(domain, "length", 0).as_u64() ?? 0
+        let high = bound(domain, "length", 1).as_u64() ?? 8
+        let size = if n == 0 || high <= low { low } else { between(mut rng, low, high) }
+        let items: Vec<str> = []
+        for _i in 0..size {
+            let at = 99 + rng.below(40)  // past the edge cases
+            items.push(sample(kind[4..kind.len() - 1], mut rng, domain, at))
+        }
+        return "[${std.text.join(items, ", ")}]"
+    }
+    if kind.starts_with("Option<") {
+        if n % 5 == 0 { return "null" }
+        return sample(kind[7..kind.len() - 1], mut rng, domain, n)
+    }
+    if kind == "bool" { return if rng.below(2) == 0 { "true" } else { "false" } }
+    let values = domain.get("values") ?? .Null
+    if values.is_array() && values.len() > 0 {
+        let v = values.at(rng.below(values.len())) ?? .Null
+        if kind == "f64" { return float(v.as_f64() ?? 0.0) }
+        return v.encode()
+    }
+    if kind == "i64" {
+        let low = bound(domain, "range", 0).as_i64() ?? -1000
+        let high = bound(domain, "range", 1).as_i64() ?? 1000
+        let edges: Vec<i64> = []
+        for x in [0i64, 1, -1, 2, low, high] { if x >= low && x <= high { edges.push(x) } }
+        if n < edges.len() { return "${edges[n]}" }
+        return "${rng.range_i64(low, high)}"
+    }
+    if kind == "f64" {
+        let low = bound(domain, "range", 0).as_f64() ?? -1000.0
+        let high = bound(domain, "range", 1).as_f64() ?? 1000.0
+        let edges: Vec<f64> = []
+        for x in [0.0f64, 1.0, -1.0, 0.5, 0.1, low, high] { if x >= low && x <= high { edges.push(x) } }
+        if n < edges.len() { return float(edges[n]) }
+        return float(low + (high - low) * rng.unit())
+    }
+    if n < WORDS.len() { return std.json.encode(WORDS[n].clone()) }
+    let text = ""
+    for _i in 0..rng.below(15) { text.push(LETTERS[rng.below(LETTERS.len())]) }
+    std.json.encode(text)
+}
+
+/// Up to `count` distinct argument lists.
+pub fn cases(item: rules.Item, domains: std.json.Value, count: u64, seed: u64) -> Vec<Vec<str>> {
+    let own = seed
+    for b in std.bytes.of_str(item.key) { own = std.rand.splitmix_mix(own ^ b.to_u64()) }
+    let rng = std.rand.seeded(own)
+    let seen: Set<str> = Set.new()
+    let chosen: Vec<Vec<str>> = []
+    for n in 0..count * 4 {
+        if chosen.len() == count { break }
+        let args: Vec<str> = []
+        for i in 0..item.f.params.len() {
+            // Shift the edge cases per argument, so they meet each other in different pairs.
+            let at = if i == 0 { n } else { (n * (i + 2) + i) % (count + 1) }
+            let domain = domains.get(item.f.params[i].name) ?? .Null
+            args.push(sample(item.f.params[i].kind, mut rng, domain, at))
+        }
+        if seen.insert(std.text.join(args, ", ")) { chosen.push(args) }
+    }
+    chosen
+}

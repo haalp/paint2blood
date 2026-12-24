@@ -12,4 +12,5 @@ jobs:
           curl -fsSLo install.sh https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.sh
           sh install.sh --version 0.0.22
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood test && blood check
       - run: python3 -m unittest discover tests -v

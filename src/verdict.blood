@@ -1,0 +1,120 @@
+/// Compares the port's replies with the original's.
+namespace verdict
+
+@derive(Copy, std.Eq)
+pub enum Status { Painted, Wrong, Weak, Bare, No }
+
+pub struct Row { pub key: str, pub lines: u64, pub status: Status, pub detail: str }
+
+pub fn label(s: Status) -> str {
+    match s {
+        .Painted => "painted",
+        .Wrong => "differs",
+        .Weak => "too few inputs",
+        .Bare => "not written",
+        .No => "can't be painted",
+    }
+}
+
+fn whole(v: std.json.Value) -> Option<i64> {
+    let text = v.encode()
+    if !v.is_number() || text.contains(".") || text.contains("e") || text.contains("E") { return .None }
+    v.as_i64()
+}
+
+/// Whether the original's own result can be written in the port's type.
+pub fn fits(kind: str, v: std.json.Value) -> bool {
+    if kind.starts_with("Option<") { return v.is_null() || fits(kind[7..kind.len() - 1], v) }
+    if kind.starts_with("Vec<") {
+        if !v.is_array() { return false }
+        for i in 0..v.len() {
+            if !fits(kind[4..kind.len() - 1], v.at(i) ?? .Null) { return false }
+        }
+        return true
+    }
+    if kind == "i64" { return whole(v).is_some() }
+    if kind == "f64" { return v.as_f64().is_some() }
+    if kind == "bool" { return v.is_bool() }
+    v.is_str()
+}
+
+pub fn same(kind: str, a: std.json.Value, b: std.json.Value, tolerance: f64) -> bool {
+    if kind.starts_with("Option<") {
+        if a.is_null() || b.is_null() { return a.is_null() && b.is_null() }
+        return same(kind[7..kind.len() - 1], a, b, tolerance)
+    }
+    if kind.starts_with("Vec<") {
+        if !a.is_array() || !b.is_array() || a.len() != b.len() { return false }
+        for i in 0..a.len() {
+            if !same(kind[4..kind.len() - 1], a.at(i) ?? .Null, b.at(i) ?? .Null, tolerance) { return false }
+        }
+        return true
+    }
+    if kind == "i64" {
+        let .Some(x) = whole(a) else { return false }
+        let .Some(y) = whole(b) else { return false }
+        return x == y
+    }
+    if kind == "f64" {
+        let .Some(x) = a.as_f64() else { return false }
+        let .Some(y) = b.as_f64() else { return false }
+        if x == y { return true }
+        let largest = std.f64.max(1.0, std.f64.max(std.f64.abs(x), std.f64.abs(y)))
+        return tolerance > 0.0 && std.f64.abs(x - y) <= tolerance * largest
+    }
+    a == b
+}
+
+fn field(reply: std.json.Value, name: str) -> Option<std.json.Value> {
+    try { .Some(reply.get(name)?) } catch { std.NotFound => .None }
+}
+
+pub fn judge(item: rules.Item, inputs: Vec<Vec<str>>, wants: Vec<str>, gots: Vec<str>, tolerance: f64) -> Row
+    fails { std.json.Bad } {
+    let row = Row { key: item.key.clone(), lines: item.f.lines, status: .Weak, detail: "" }
+    let compared: u64 = 0
+    let skipped: u64 = 0
+    let outcomes: Set<str> = Set.new()
+    for i in 0..gots.len() {
+        let want = std.json.Value.parse(wants[i])?
+        let got = std.json.Value.parse(gots[i])?
+        let got_error = (field(got, "error") ?? .Null).as_str() ?? ""
+        if got_error == "Unpainted" {
+            row.status = .Bare
+            row.detail = "not written yet"
+            return row
+        }
+        let agree = false
+        if field(want, "ok") is .Some(value) {
+            if !fits(item.f.returns, value) {
+                skipped += 1
+                continue
+            }
+            if field(got, "ok") is .Some(mine) { agree = same(item.f.returns, value, mine, tolerance) }
+        } else if field(want, "error") is .Some(error) {
+            agree = !got_error.is_empty() && (error.as_str() ?? "") == got_error
+        } else {
+            skipped += 1
+            continue
+        }
+        if !agree {
+            row.status = .Wrong
+            row.detail = "${item.f.name}(${std.text.join(inputs[i], ", ")}): original ${want.encode()}, Blood ${got.encode()}"
+            return row
+        }
+        compared += 1
+        outcomes.insert(want.encode())
+    }
+    if compared < 16 {
+        row.detail = "only $compared usable inputs ($skipped skipped); widen its domain"
+        return row
+    }
+    if outcomes.len() < 2 {
+        row.detail = "every input gives ${outcomes.items_view()[0]}; choose a better domain"
+        return row
+    }
+    let note = if skipped > 0 { ", $skipped skipped (result doesn't fit the type)" } else { "" }
+    row.status = .Painted
+    row.detail = "$compared inputs, ${outcomes.len()} distinct results$note"
+    row
+}

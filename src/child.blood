@@ -1,0 +1,41 @@
+/// Runs the adapter, the compiler and the port, with input and output in files, so what a program
+/// wrote before a crash or a timeout is still there.
+namespace child
+
+pub struct Ran { pub out: str, pub err: str, pub ok: bool, pub timed_out: bool }
+
+const SCRIPT: str = r#"i=$1; o=$2; e=$3; shift 3; exec "$@" <"$i" >"$o" 2>"$e""#
+
+fn read_lossy(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    let end = bytes.len()
+    // A killed program can stop in the middle of a character: keep the whole lines.
+    try { return std.text.from_utf8_slice(bytes)? } catch { std.Malformed { .. } => {} }
+    while end > 0 && bytes[end - 1] != '\n' { end -= 1 }
+    try { std.text.from_utf8_slice(bytes.view_of()[0..end])? } catch { std.Malformed { .. } => "" }
+}
+
+/// `scratch` is a directory for this run's files; `seconds` of 0 means no limit.
+pub fn run(argv: Vec<str>, input: str, scratch: str, seconds: u64) -> Ran needs { std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(scratch)?
+    std.sys.write_text("$scratch/in", input)?
+    std.sys.write_text("$scratch/out", "")?
+    std.sys.write_text("$scratch/err", "")?
+    let cmd = std.sys.command("sh")
+    for a in ["-c", SCRIPT, "sh", "$scratch/in", "$scratch/out", "$scratch/err"] { cmd.args.push(a.clone()) }
+    for a in argv { cmd.args.push(a.clone()) }
+    cmd.timeout_ns = seconds * 1_000_000_000
+    let timed_out = false
+    let ok = try {
+        let done = std.sys.Process.run_status(cmd)?
+        done.status is .Code { code } && code == 0
+    } catch {
+        std.sys.IoError { kind, path } => {
+            if kind != std.sys.IoKind.TimedOut { fail std.sys.IoError { kind, path } }
+            timed_out = true
+            false
+        },
+    }
+    Ran { out: read_lossy("$scratch/out")?, err: read_lossy("$scratch/err")?, ok, timed_out }
+}
