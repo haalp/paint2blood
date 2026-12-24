@@ -378,7 +378,8 @@ def judge(f, inputs, originals, replies, tolerance):
     return "painted", f"{compared} inputs, {len(outcomes)} distinct results{note}"
 
 
-COLORS = {"painted": "#b3121d", "wrong": "#e8a33d", "weak": "#d98c8c", "bare": "#cfc8be", "no": "#ece8e1"}
+COLORS = {"painted": "#d73441", "wrong": "#e8a33d", "weak": "#8f4a50", "bare": "#4a4442", "no": "#262120"}
+INKS = {"painted": "#0d0b0b", "wrong": "#0d0b0b", "weak": "#faf7f5", "bare": "#faf7f5", "no": "#a09a97"}
 LABELS = {"painted": "painted", "wrong": "differs", "weak": "too few inputs", "bare": "not written", "no": "can't be painted"}
 
 
@@ -390,10 +391,9 @@ def draw(rows, path):
         w = max(len(name) * 7 + 14, min(240, lines * 9))
         if x + w > width - 20:
             x, y = 20, y + height + 6
-        ink = "#fff" if status == "painted" else "#3a332c"
         blocks.append(f'<g><title>{html.escape(f"{key}: {LABELS[status]}. {detail}")}</title>'
                       f'<rect x="{x}" y="{y}" width="{w}" height="{height}" rx="3" fill="{COLORS[status]}"/>'
-                      f'<text x="{x + 6}" y="{y + 21}" font-size="11" fill="{ink}">{html.escape(name)}</text></g>')
+                      f'<text x="{x + 6}" y="{y + 21}" font-size="11" fill="{INKS[status]}">{html.escape(name)}</text></g>')
         x += w + 6
     total = sum(r[1] for r in rows) or 1
     done = sum(r[1] for r in rows if r[2] == "painted")
@@ -402,15 +402,15 @@ def draw(rows, path):
     for status in COLORS:
         if any(r[2] == status for r in rows):
             legend.append(f'<rect x="{lx}" y="{bottom - 10}" width="11" height="11" rx="2" fill="{COLORS[status]}"/>'
-                          f'<text x="{lx + 17}" y="{bottom}" font-size="12" fill="#5b524a">{LABELS[status]}</text>')
+                          f'<text x="{lx + 17}" y="{bottom}" font-size="12" fill="#a09a97">{LABELS[status]}</text>')
             lx += 40 + len(LABELS[status]) * 7
     path.write_text(
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {bottom + 20}" '
         f'font-family="ui-monospace, Menlo, Consolas, monospace" role="img">'
         f'<title>{done * 100 // total}% of function lines painted</title>'
-        f'<rect width="100%" height="100%" rx="8" fill="#faf7f2"/>'
-        f'<text x="20" y="46" font-size="24" font-weight="700" fill="#b3121d">{done * 100 // total}% painted</text>'
-        f'<text x="{width - 20}" y="46" font-size="12" text-anchor="end" fill="#5b524a">'
+        f'<rect width="100%" height="100%" rx="8" fill="#0d0b0b"/>'
+        f'<text x="20" y="46" font-size="24" font-weight="700" fill="#d73441">{done * 100 // total}% painted</text>'
+        f'<text x="{width - 20}" y="46" font-size="12" text-anchor="end" fill="#a09a97">'
         f'{done} of {total} function lines</text>' + "".join(blocks + legend) + "</svg>\n", encoding="utf-8")
 
 
