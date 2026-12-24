@@ -644,6 +644,9 @@ func (m *maker) returned(s *ast.ReturnStmt) Node {
 		}
 		return node("return", "", "", node("name", m.name(m.results[0]), blood(m.results[0].Type())))
 	}
+	if t := blood(m.results[0].Type()); m.c.info.Types[s.Results[0]].IsNil() && strings.HasPrefix(t, "Vec<") && (!m.fails || !m.failure(s.Results[1])) {
+		return node("return", "", "", node("zero", "", t)) // JSON has no nil slices, only empty ones
+	}
 	if !m.fails {
 		return node("return", "", "", m.one(s.Results[0]))
 	}

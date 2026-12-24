@@ -1,0 +1,125 @@
+namespace draft_go
+
+fn node(k: str, v: str, t: str, a: Vec<Node>) -> Node { Node { k: k.clone(), v: v.clone(), t: t.clone(), a: a.clone() } }
+fn name(v: str, t: str) -> Node { node("name", v, t, []) }
+fn new(v: str, t: str) -> Node { node("new", v, t, []) }
+fn int(v: str) -> Node { node("const", v, "i64", []) }
+fn part(k: str, a: Vec<Node>) -> Node { node(k, "", "", a) }
+fn gives(n: Node) -> Node { part("return", [n.clone()]) }
+fn binary(op: str, t: str, a: Node, b: Node) -> Node { node("bin", op, t, [a.clone(), b.clone()]) }
+fn compared(op: str, a: Node, b: Node) -> Node { node("cmp", op, "bool", [a.clone(), b.clone()]) }
+
+fn written(params: Vec<rules.Param>, statements: Vec<Node>) -> str {
+    let f = rules.Function { module: "m", name: "f", line: 1, trouble: "", lines: 2, params: params.clone(), returns: "i64", uses: [] }
+    let known: Map<str, rules.Function> = Map.new()
+    known.insert("m.f", f.clone())
+    let item = rules.Item { f, key: "m.f", reason: "", calls: [] }
+    try { body(item, part("block", statements), known)? } catch { draft.Cannot { why } => "cannot: $why" }
+}
+
+fn param(name: str, kind: str) -> rules.Param { rules.Param { name: name.clone(), kind: kind.clone() } }
+fn result(n: Node) -> str { written([param("x", "i64"), param("n", "u64"), param("b", "u8"), param("s", "str"), param("xs", "Vec<i64>")], [gives(n)]) }
+
+test "arithmetic wraps, and says so" {
+    assert result(binary("+", "i64", name("x", "i64"), int("1"))) == "@overflow(wrap)\n    return x + 1\n"
+    assert result(binary("&", "i64", name("x", "i64"), int("1"))) == "    return x & 1\n"
+    assert result(node("neg", "", "u64", [name("n", "u64")])) == "@overflow(wrap)\n    return 0 - n\n"
+}
+
+test "dividing by an unknown signed number goes through a helper" {
+    assert result(binary("/", "i64", name("x", "i64"), int("2"))) == "    return x / 2\n"
+    assert result(binary("/", "i64", name("x", "i64"), int("-1"))) == "    return golang.div(x, -1)\n"
+    assert result(binary("%", "u64", name("n", "u64"), name("n", "u64"))) == "    return n % n\n"
+    let a = name("a", "i32")
+    assert result(binary("%", "i32", a, a)) == "    return golang.rem(a.to_i64(), a.to_i64()).to_i32()\n"
+}
+
+test "shifts stay plain only by a small constant" {
+    assert result(binary("<<", "u8", name("b", "u8"), int("7"))) == "    return b << 7\n"
+    assert result(binary("<<", "u8", name("b", "u8"), int("8"))) == "    return golang.shl(b.to_u64(), 8).to_u8()\n"
+    assert result(binary(">>", "i64", name("x", "i64"), name("x", "i64"))) == "    return golang.shr(x, golang.count(x))\n"
+}
+
+test "strings are bytes, and constants keep their text" {
+    assert result(node("index", "", "u8", [name("s", "str"), int("0")])) == "    return s.byte(0)\n"
+    assert result(node("const", "a\"$${b}\\\n", "str", [])) == "    return \"a\\\"$$$${b}\\\\\\n\"\n"
+    assert result(binary("+", "str", name("s", "str"), node("const", "!", "str", []))) == "    return \"$${s}!\"\n"
+    assert result(node("const", "\u{1}", "str", [])) == "cannot: a control character in a string"
+}
+
+test "formats are read, or refused" {
+    let format = fn_format("%d%%%04x|%s", [name("x", "i64"), name("n", "u64"), name("s", "str")])
+    assert format == "    return \"$${x}%$${golang.unsigned_digits(n, false, 16, 4, true, false)}|$${s}\"\n"
+    assert fn_format("%5.2f", [name("x", "f64")]) == "cannot: a format of type f64"
+    assert fn_format("%d", []) == "cannot: a format with too few values"
+    assert fn_format("%q", [name("x", "i64")]) == "cannot: the format %q"
+}
+
+fn fn_format(format: str, values: Vec<Node>) -> str {
+    let all: Vec<Node> = [node("const", format, "str", [])]
+    for v in values { all.push(v.clone()) }
+    result(node("call", "fmt.Sprintf", "str", all))
+}
+
+fn counting(limit: Node, body: Vec<Node>) -> Node {
+    part("for", [
+        part("set", [new("i", "i64"), int("0")]), compared("<", name("i", "i64"), limit),
+        node("change", "+", "", [name("i", "i64"), int("1")]), part("block", body),
+    ])
+}
+
+test "a counting loop becomes a range only when nothing disturbs it" {
+    let done = gives(int("0"))
+    let args: Vec<rules.Param> = [param("n", "i64")]
+    assert written(args, [counting(name("n", "i64"), []), done.clone()]) == "    for i in 0i64..n {\n    }\n    return 0\n"
+    let less = node("change", "-", "", [name("n", "i64"), int("1")])
+    assert written(args, [counting(name("n", "i64"), [less]), done.clone()]).contains("while i < n {\n        n -= 1\n        i += 1\n")
+    let skip = part("if", [compared("==", name("i", "i64"), int("3")), part("block", [part("continue", [])]), part("block", [])])
+    let jump = node("change", "+", "", [name("i", "i64"), int("2")])
+    assert written(args, [counting(name("n", "i64"), [skip, jump]), done]).contains("            i += 1\n            continue\n        }\n        i += 2\n        i += 1\n")
+}
+
+test "values set together are worked out first" {
+    let (a, b) = (name("a", "i64"), name("b", "i64"))
+    let args: Vec<rules.Param> = [param("a", "i64"), param("b", "i64")]
+    let step = part("sets", [a.clone(), b.clone(), b.clone(), node("bin", "%", "i64", [a.clone(), b.clone()])])
+    assert written(args, [step, gives(a.clone())]).contains("let next_1_ = b\n    let next_2_ = golang.rem(a, b)\n    a = next_1_\n    b = next_2_\n")
+    assert written(args, [part("sets", [a.clone(), b.clone(), b.clone(), a.clone()]), gives(a.clone())]).contains("std.mem.swap(mut a, mut b)")
+}
+
+const LIST: str = "Vec<i64>"
+
+fn put_first(name_: str) -> Node { part("set", [node("index", "", "i64", [name(name_, LIST), int("0")]), int("7")]) }
+
+test "slices that share memory and change are refused" {
+    let args: Vec<rules.Param> = [param("p", LIST)]
+    let fresh = part("set", [new("a", LIST), node("make", "", LIST, [int("3")])])
+    let alias = part("set", [new("c", LIST), name("a", LIST)])
+    let out = gives(node("index", "", "i64", [name("a", LIST), int("0")]))
+    assert written(args, [fresh.clone(), put_first("a"), out.clone()]).contains("a[0] = 7")
+    assert written(args, [fresh.clone(), alias.clone(), out.clone()]).contains("let c = a.clone()")
+    assert written(args, [fresh.clone(), alias.clone(), put_first("c"), out.clone()]).starts_with("cannot: slices that share memory and change")
+    // Nothing reads `a` again, so `c` has the memory to itself.
+    let moved = gives(node("index", "", "i64", [name("c", LIST), int("0")]))
+    assert written(args, [fresh.clone(), alias, put_first("c"), moved]).contains("c[0] = 7")
+    let given = part("set", [new("c", LIST), name("p", LIST)])
+    assert written(args, [given, put_first("c"), gives(int("1"))]).starts_with("cannot: slices that share memory and change")
+}
+
+test "an append that could write into another slice is refused" {
+    let args: Vec<rules.Param> = [param("p", LIST)]
+    let fresh = part("set", [new("a", LIST), node("make", "", LIST, [int("3")])])
+    let some = node("slice", "", LIST, [name("a", LIST), node("none", "", "", []), int("1")])
+    let grown = part("set", [new("c", LIST), node("call", "append", LIST, [some.clone(), int("5")])])
+    let out = gives(node("index", "", "i64", [name("a", LIST), int("1")]))
+    assert written(args, [fresh.clone(), grown, out.clone()]) == "cannot: an append that may write into a"
+    let own = part("set", [name("a", LIST), node("call", "append", LIST, [name("a", LIST), int("5")])])
+    assert written(args, [fresh, own, out]).contains("a.push(5)")
+}
+
+test "the attribute goes in front of the function and away again" {
+    let text = "namespace m\n\n// m.f, line 1 of the original\npub fn f(x: i64) -> i64 fails { paint.Raise } {\n    fail paint.Raise { kind: \"Unpainted\" }\n}\n"
+    let made = put_body(text, "f", "@overflow(wrap)\n    return x + 1\n")
+    assert made.contains("original\n@overflow(wrap)\npub fn f(x: i64) -> i64 fails { paint.Raise } {\n    return x + 1\n}\n")
+    assert put_body(made, "f", "") == text
+}

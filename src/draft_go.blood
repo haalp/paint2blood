@@ -355,6 +355,14 @@ fn place(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
     fail cannot("a change inside ${n.a[0].t}")
 }
 
+/// A string's bytes: part of one needn't be UTF-8, and comparing doesn't mind.
+fn bytes(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
+    if n.k != "slice" { return "std.bytes.of_str(${expr(n, mut m)?.t})" }
+    let from = if n.a[1].k == "none" { "0" } else { as_i64(n.a[1], mut m)? }
+    let on = bytes(n.a[0], mut m)?
+    if n.a[2].k == "none" { "golang.part_from($on, $from)" } else { "golang.part($on, $from, ${as_i64(n.a[2], mut m)?})" }
+}
+
 fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     match n.k {
         "const" => {
@@ -365,7 +373,12 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         "zero" => code(zero(n.t)?),
         "name" => Code { t: prime.function_name(n.v), place: true, loose: false },
         "bin" => arithmetic(n, mut m)?,
-        "cmp" => loose("${tight(expr(n.a[0], mut m)?)} ${n.v} ${tight(expr(n.a[1], mut m)?)}"),
+        "cmp" => {
+            if (n.v == "==" || n.v == "!=") && n.a[0].t == "str" && (n.a[0].k == "slice" || n.a[1].k == "slice") {
+                return loose("${bytes(n.a[0], mut m)?} ${n.v} ${bytes(n.a[1], mut m)?}")
+            }
+            loose("${tight(expr(n.a[0], mut m)?)} ${n.v} ${tight(expr(n.a[1], mut m)?)}")
+        },
         "and" | "or" => {
             // Comparisons bind tighter than && and ||, and so does the same operator on the left.
             let a = expr(n.a[0], mut m)?
