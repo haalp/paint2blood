@@ -47,10 +47,10 @@ The same requests, all for one function and all known to return. Decode them, ca
 
 Print one line per function: `{"key": "module.name", "problem": "", "body": NODE}`. When the body uses something that has no
 node, `problem` names it (`"a lambda"`) and `body` is an empty block. `src/draft.blood` turns the nodes into Blood and refuses
-what it can't translate surely. It calls the helpers in `python.blood`, which `draft` copies into the port as `src/py.blood`.
+what it can't translate surely. It calls the helpers in `helpers/src/py.blood`, which `draft` copies into the port.
 
 The Go adapter's nodes also have `t`, the Blood type of the expression, and go through `src/draft_go.blood` with the helpers in
-`go.blood` (`src/golang.blood` in the port). The kinds below are Python's.
+`helpers/src/golang.blood`. The kinds below are Python's.
 
 A node is `{"k": kind, "v": text, "a": [nodes]}`. Values:
 

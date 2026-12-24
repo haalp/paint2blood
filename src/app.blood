@@ -446,7 +446,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     }
     let go = p.language == "go"
     let helper = if go { "golang" } else { "py" }
-    let helpers = std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/${p.language}.blood")?
+    let helpers = std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/helpers/src/$helper.blood")?
     if std.sys.Fs.exists("$port/src/$helper.blood")? && !std.sys.Fs.read_text("$port/src/$helper.blood")?.starts_with(helpers.lines()[0]) {
         fail Stop { message: "draft needs the name $port/src/$helper.blood for its helpers; rename yours" }
     }
