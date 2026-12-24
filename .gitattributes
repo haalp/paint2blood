@@ -1,0 +1,5 @@
+# GitHub doesn't know Blood yet, and would call this a Python project. Leave the helpers out of its count.
+adapters/** linguist-detectable=false
+bench/** linguist-detectable=false
+examples/** linguist-detectable=false
+tests/** linguist-detectable=false
