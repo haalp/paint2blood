@@ -107,7 +107,7 @@ fn is_data(item: &Item, module: &str) -> bool {
         return false;
     }
     match item {
-        Item::Type(t) => t.generics.params.is_empty() && given(&t.attrs),
+        Item::Type(t) => t.generics.params.is_empty() && given(&t.attrs) && !has_reference(&t.ty),
         Item::Enum(e) => e.generics.params.is_empty() && given(&e.attrs) && !e.variants.is_empty()
             && e.variants.iter().all(|v| v.fields.is_empty() && plain(&v.ident) && given(&v.attrs)),
         Item::Struct(s) => s.generics.params.is_empty() && given(&s.attrs) && matches!(s.fields, Fields::Named(_)) && !s.fields.is_empty()
@@ -572,7 +572,7 @@ fn encoding(item: &Item, ns: &str) -> String {
 fn assemble(modules: &[Module], wanted: &HashSet<String>) -> (String, Vec<(String, usize, usize)>) {
     let mut out = String::from("#![allow(warnings)]\n");
     let (mut calls, mut times, mut places) = (String::new(), String::new(), vec![]);
-    let mut glue = String::new();
+    let (mut glue, mut glue_places, mut keys) = (String::new(), vec![], vec![]);
     let mut n = 0;
     for m in modules {
         if !functions(&m.file).any(|f| wanted.contains(&format!("{}.{}", m.name, f.sig.ident))) {
@@ -611,8 +611,12 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>) -> (String, Vec<(Strin
         for name in names {
             let start = out.lines().count() + 1;
             out += &copied(&s.data[name]);
+            let from = glue.lines().count() + 1;
             glue += &encoding(&s.data[name], &ns);
-            places.extend(used.iter().filter(|(_, u)| u.contains(name)).map(|(k, _)| (k.clone(), start, out.lines().count())));
+            for (k, _) in used.iter().filter(|(_, u)| u.contains(name)) {
+                places.push((k.clone(), start, out.lines().count()));
+                glue_places.push((k.clone(), from, glue.lines().count()));
+            }
         }
         for f in functions(&m.file) {
             let name = f.sig.ident.to_string();
@@ -640,14 +644,14 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>) -> (String, Vec<(Strin
             calls += &format!("({:?}, {name:?}) => {{ {lets}let v = {ns}::{name}({}); {reply} }}\n", m.name, pass.join(", "));
             times += &format!("({:?}, {name:?}) => {{ let inputs: Vec<({},)> = all.iter().map(|r| ({},)).collect();\np2b::best(inputs.len(), || {{ for x in std::hint::black_box(&inputs) {{ std::hint::black_box({ns}::{name}({})); }} }}) }}\n",
                 m.name, types.join(", "), decode.join(", "), send.join(", "));
-            places.push((key, start, out.lines().count()));
+            places.push((key.clone(), start, out.lines().count()));
+            keys.push(key);
         }
         out += "}\n";
     }
     let start = out.lines().count() + 1;
     out += &format!("fn p2b_call(module: &str, name: &str, r: &p2b::Json) -> String {{ match (module, name) {{\n{calls}_ => \"{{\\\"skip\\\":\\\"unknown\\\"}}\".into() }} }}\n");
     // The call and timing arms belong to their function too, for error messages.
-    let keys: Vec<String> = places.iter().map(|p| p.0.clone()).collect();
     for (i, k) in keys.iter().enumerate() {
         places.push((k.clone(), start + 1 + i, start + 1 + i));
     }
@@ -656,6 +660,8 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>) -> (String, Vec<(Strin
     for (i, k) in keys.iter().enumerate() {
         places.push((k.clone(), start + 1 + 2 * i, start + 2 + 2 * i));
     }
+    let start = out.lines().count();
+    places.extend(glue_places.into_iter().map(|(k, from, to)| (k, start + from, start + to)));
     (out + &glue + include_str!("runtime.rs"), places)
 }
 

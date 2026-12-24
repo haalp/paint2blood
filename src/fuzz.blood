@@ -42,12 +42,21 @@ pub fn limits(kind: str) -> (i64, i64) {
     }
 }
 
+/// A domain for what is inside a map, tuple or record: `keys`, `parts` and `fields` count only for the outermost one.
+fn without(domain: std.json.Value, key: str) -> std.json.Value {
+    let out = std.json.object()
+    if domain is .Object { keys, values } {
+        for i in 0..keys.len() { if keys[i] != key { out.push(keys[i], values[i].clone()) } }
+    }
+    out.finish()
+}
+
 /// The domain of what is inside a value: its own when there is one, and otherwise the one around it.
 fn inner(domain: std.json.Value, key: str, i: u64, name: str) -> std.json.Value {
     let own = domain.get(key) ?? .Null
     if key == "parts" { own = own.at(i) ?? .Null }
     if key == "fields" { own = own.get(name) ?? .Null }
-    if own.is_object() { own } else { domain.clone() }
+    if own.is_object() { own } else { without(domain, key) }
 }
 
 /// Edge cases of the parts of a tuple or record meet in different pairs; past the edge cases all are random.
@@ -136,7 +145,7 @@ fn sample(k: kinds.Kind, mut rng: std.rand.Rng, domain: std.json.Value, n: u64) 
                 if items.len() == size { break }
                 let at = PAST + rng.below(40)
                 let key = sample(k.parts[0], mut rng, inner(domain, "keys", 0, ""), at)
-                if keys.insert(key.clone()) { items.push("[$key, ${sample(k.parts[1], mut rng, domain, at + 1)}]") }
+                if keys.insert(key.clone()) { items.push("[$key, ${sample(k.parts[1], mut rng, without(domain, "keys"), at + 1)}]") }
             }
             return "[${std.text.join(items, ", ")}]"
         },
@@ -176,8 +185,9 @@ fn sample(k: kinds.Kind, mut rng: std.rand.Rng, domain: std.json.Value, n: u64) 
     }
     if whole(kind) {
         let (least, most) = limits(kind)
-        let low = bound(domain, "range", 0).as_i64() ?? std.num.max(least, -1000)
-        let high = bound(domain, "range", 1).as_i64() ?? std.num.min(most, 1000)
+        // A domain around a tuple or record may be wider than one of its types.
+        let low = std.num.clamp(bound(domain, "range", 0).as_i64() ?? std.num.max(least, -1000), least, most)
+        let high = std.num.clamp(bound(domain, "range", 1).as_i64() ?? std.num.min(most, 1000), least, most)
         let edges: Vec<i64> = []
         for x in [0i64, 1, -1, 2, low, high] { if x >= low && x <= high { edges.push(x) } }
         if n < edges.len() { return "${edges[n]}" }

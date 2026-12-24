@@ -1,8 +1,15 @@
 """A small library to paint. Two functions are left out on purpose."""
 import random
+from dataclasses import dataclass
 from typing import Optional
 
 VOWELS = "aeiou"
+
+
+@dataclass
+class Span:
+    start: int
+    end: int
 
 
 def clamp(x: int, low: int, high: int) -> int:
@@ -84,6 +91,11 @@ def simplify(a: int, b: int) -> list[int]:
     if b < 0:
         d = -d
     return [a // d, b // d]
+
+
+def overlap(a: Span, b: Span) -> Optional[Span]:
+    start, end = max(a.start, b.start), min(a.end, b.end)
+    return Span(start, end) if start < end else None
 
 
 def roll(sides: int) -> int:

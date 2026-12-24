@@ -58,3 +58,11 @@ pub fn most_common(words: Vec<str>) -> Option<str> fails { paint.Raise } {
     }
     if longest == 0 { .None } else { .Some(sorted[best].clone()) }
 }
+
+pub fn bump(v: Version, part: str) -> Version fails { paint.Raise } {
+    match part {
+        "Major" => Version { major: v.major + 1, minor: 0, patch: 0 },
+        "Minor" => Version { major: v.major, minor: v.minor + 1, patch: 0 },
+        _ => Version { major: v.major, minor: v.minor, patch: v.patch + 1 },
+    }
+}

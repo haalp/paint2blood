@@ -55,12 +55,12 @@ class Command(unittest.TestCase):
         self.assertIn("░ textkit.first_above(Vec<i64>, i64) -> Option<i64>", out)
         self.assertIn("· textkit.roll: depends on random", out)
         self.assertLess(out.index("textkit.gcd("), out.index("textkit.simplify("))
-        self.assertIn("11 of 13", out)
+        self.assertIn("12 of 14", out)
 
     def test_example_is_painted(self):
         done = run("check", self.port, "--all")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn("11 painted, 0 differ", done.stdout)
+        self.assertIn("12 painted, 0 differ", done.stdout)
         self.assertIn("93% painted", (self.port / "map.svg").read_text())
 
     def test_wrong_ports_are_caught(self):
@@ -71,6 +71,7 @@ class Command(unittest.TestCase):
                 ("clamp", 'if low > high { fail paint.Raise { kind: "ValueError" } }',
                  'if low > high { fail paint.Raise { kind: "TypeError" } }'),
                 ("is_palindrome", "codes[n - 1 - i]", "codes[n - i]"),
+                ("overlap", "Span { start, end }", "Span { start, end: b.end }"),
                 ("run_lengths", "run = 0\n        }", "run = 1\n        }")):
             with self.subTest(name):
                 kept = self.source.read_text()
@@ -173,10 +174,10 @@ class Draft(unittest.TestCase):
         out = self.draft()
         # Python's integers can grow past 64 bits on the way; the port written by hand avoids the last step.
         self.assertRegex(out, r"░ textkit\.fibonacci .*fibonacci\(92\).*integer_overflow")
-        self.assertIn("10 of 11 unwritten functions drafted and matching the original, 0 drafted but not checked", out)
+        self.assertIn("10 of 12 unwritten functions drafted and matching the original, 0 drafted but not checked", out)
         # Another seed, and the ordinary check.
-        self.assertIn("10 painted, 0 differ, 0 too few inputs, 1 not written", run("check", self.port, "--seed", 9).stdout)
-        self.assertIn("0 of 1 unwritten", self.draft())
+        self.assertIn("10 painted, 0 differ, 0 too few inputs, 2 not written", run("check", self.port, "--seed", 9).stdout)
+        self.assertIn("0 of 2 unwritten", self.draft())
 
     def test_python_corners(self):
         self.prime((ROOT / "tests/tricks.py").read_text(), "tricks.py")
@@ -254,15 +255,18 @@ class Languages(unittest.TestCase):
     """Each example port is right, and a change to it is caught."""
 
     CASES = {
-        "go": ("kit", 6, [("checksum", ".wrapping_mul(16_777_619)", ".wrapping_mul(16_777_617)"),
+        "go": ("kit", 7, [("MinMax", "(low, high)\n}", "(high, low)\n}"),
+                          ("checksum", ".wrapping_mul(16_777_619)", ".wrapping_mul(16_777_617)"),
                           ("ParsePort", "n > 65_535", "n > 65_536"),
                           ("Largest", "let best = xs[0]", "if xs.is_empty() { return 0 }\n    let best = xs[0]"),
                           ("RunLengths", "j - i < 255", "j - i < 9")]),
-        "typescript": ("kit", 7, [("truncate", "used += 1\n        }\n        out", "}\n        out"),
+        "typescript": ("kit", 8, [("tally", "+ 1.0) }\n    counts", "+ 1.0) }\n    counts.remove(\"b\")\n    counts"),
+                                  ("truncate", "used += 1\n        }\n        out", "}\n        out"),
                                   ("toHex", 'kind: "RangeError"', 'kind: "Error"'),
                                   ("roundHalfUp", ">= 0.5", "> 0.5"),
                                   ("average", "return .None", "return .Some(0.0)")]),
-        "rust": ("lib", 6, [("mix", "y >> 27", "y >> 28"), ("parse_hex", "n > 4_294_967_295", "n > 4_294_967_294"),
+        "rust": ("lib", 7, [("bump", "minor: v.minor + 1, patch: 0", "minor: v.minor + 1, patch: v.patch"),
+                            ("mix", "y >> 27", "y >> 28"), ("parse_hex", "n > 4_294_967_295", "n > 4_294_967_294"),
                             ("window_sum", "xs[i] +", "(if i < xs.len() { xs[i] } else { 0 }) +"),
                             ("most_common", "> longest", ">= longest")]),
     }

@@ -47,6 +47,12 @@ test "tuples, maps, records and choices are valid and keep their domains" (seed:
     }
 }
 
+test "an inner map keeps its own keys, and integers their size" (seed: u64) {
+    let kind: str = "Map<i64, Map<u8, i64>>"
+    let domains = std.json.Value.parse("{\"Map<i64, Map<u8, i64>>\":{\"keys\":{\"range\":[-2,-1]},\"range\":[-3,3]}}")?
+    for args in cases(item([kind.clone()]), domains, 30, seed) { assert verdict.fits(kind, std.json.Value.parse(args[0])?) }
+}
+
 fn problem(kind: str, domain: str) -> str {
     domain_problem(kinds.read(kind), std.json.Value.parse(domain) catch { std.json.Bad { .. } => .Null })
 }

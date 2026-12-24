@@ -46,6 +46,28 @@ pub fn most_common<'a>(words: &[&'a str]) -> Option<&'a str> {
     counts.into_iter().rev().max_by_key(|&(_, n)| n).map(|(w, _)| w)
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct Version {
+    pub major: u32,
+    pub minor: u32,
+    pub patch: u32,
+}
+
+pub enum Part {
+    Major,
+    Minor,
+    Patch,
+}
+
+/// The next version after a change to one part.
+pub fn bump(v: &Version, part: Part) -> Version {
+    match part {
+        Part::Major => Version { major: v.major + 1, minor: 0, patch: 0 },
+        Part::Minor => Version { minor: v.minor + 1, patch: 0, ..v.clone() },
+        Part::Patch => Version { patch: v.patch + 1, ..v.clone() },
+    }
+}
+
 pub fn shout(text: &str) -> usize {
     println!("{text}!");
     text.len()

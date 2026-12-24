@@ -243,6 +243,7 @@ pub fn borrowed(xs: &[(&str, i32)], o: Option<&[u8]>, g: &Grid) -> usize {
 pub fn hidden(h: Hidden) -> i32 { h.a }
 pub fn nested(n: Node) -> usize { n.next.len() }
 pub fn method(t: Twice) -> i32 { t.twice() }
+pub fn forever(s: &'static str) -> usize { s.len() }
 pub fn shown(s: &Shape) -> String { format!("{:?}", s) }
 '''
 
@@ -395,7 +396,7 @@ class Types(unittest.TestCase):
             "sum": [sums.replace("a += k", "a -= k")], "side": [side.replace('"Right"', '"right"')], "borrowed": [borrowed.replace("g.len()", "0")],
         }}, {
             "hidden": "missing or unsupported type", "nested": "missing or unsupported type", "method": "depends on the method twice",
-            "shown": "doesn't compile on its own",
+            "shown": "doesn't compile on its own", "forever": "doesn't compile on its own",
         })
 
 

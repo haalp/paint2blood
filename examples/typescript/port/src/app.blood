@@ -22,6 +22,9 @@ struct Args5 { a0: str, a1: str }
 @derive(std.Json)
 struct Args6 { a0: bool, a1: Option<bool> }
 
+@derive(std.Json)
+struct Args7 { a0: Vec<str> }
+
 fn p2b_dispatch(p2b_op: str, p2b_body: str) -> str fails { paint.Raise, std.json.Bad } {
     if p2b_op == "kit.truncate" {
         let p2b_a: Args0 = std.json.decode(p2b_body)?
@@ -29,7 +32,10 @@ fn p2b_dispatch(p2b_op: str, p2b_body: str) -> str fails { paint.Raise, std.json
     }
     if p2b_op == "kit.average" {
         let p2b_a: Args1 = std.json.decode(p2b_body)?
-        return std.json.encode(kit.average(p2b_a.a0)?)
+        let p2b_out = ""
+        let p2b_result = kit.average(p2b_a.a0)?
+        p2b_write0(mut p2b_out, p2b_result)
+        return p2b_out
     }
     if p2b_op == "kit.nibble" {
         let p2b_a: Args2 = std.json.decode(p2b_body)?
@@ -50,6 +56,13 @@ fn p2b_dispatch(p2b_op: str, p2b_body: str) -> str fails { paint.Raise, std.json
     if p2b_op == "kit.either" {
         let p2b_a: Args6 = std.json.decode(p2b_body)?
         return std.json.encode(kit.either(p2b_a.a0, p2b_a.a1)?)
+    }
+    if p2b_op == "kit.tally" {
+        let p2b_a: Args7 = std.json.decode(p2b_body)?
+        let p2b_out = ""
+        let p2b_result = kit.tally(p2b_a.a0)?
+        p2b_write1(mut p2b_out, p2b_result)
+        return p2b_out
     }
     fail paint.Raise { kind: "UnknownFunction" }
 }
@@ -160,6 +173,21 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         }
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
+    if p2b_op == "kit.tally" {
+        let p2b_inputs: Vec<Args7> = []
+        for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
+        let p2b_began = std.sys.Clock.now()
+        let p2b_best: u64 = std.u64.MAX
+        let p2b_passes: u64 = 0
+        while p2b_passes < 5 || std.sys.Clock.now() - p2b_began < 200_000_000 {
+            let p2b_start = std.sys.Clock.now()
+            let p2b_kept: Vec<Map<str, f64>> = Vec.with_capacity(p2b_inputs.len())
+            for p2b_a in p2b_inputs { p2b_kept.push(kit.tally(p2b_a.a0)?) }
+            p2b_best = std.num.min(p2b_best, std.sys.Clock.now() - p2b_start)
+            p2b_passes += 1
+        }
+        return p2b_best.to_f64() / p2b_inputs.len().to_f64()
+    }
     0.0
 }
 
@@ -191,4 +219,35 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Clock }
         } else { std.sys.Stdio.write_out("${p2b_reply(line)?}\n")? }
     }
     if timing { std.sys.Stdio.write_out("{\"ns\":${p2b_time(op, bodies)?}}\n")? }
+}
+
+fn p2b_read0(p2b_v: std.json.Value) -> Option<f64> fails { std.json.Bad } {
+    if p2b_v.is_null() { return .None }
+    .Some(std.json.decode<f64>(p2b_v.encode())?)
+}
+
+fn p2b_write0(mut p2b_out: str, p2b_x: Option<f64>) {
+    if p2b_x is .Some(p2b_y) { p2b_out.push(if std.f64.is_finite(p2b_y) { std.json.encode(p2b_y) } else { "\"not finite\"" }) } else { p2b_out.push("null") }
+}
+
+fn p2b_read1(p2b_v: std.json.Value) -> Map<str, f64> fails { std.json.Bad } {
+    let p2b_x: Map<str, f64> = Map.new()
+    for p2b_i in 0..p2b_v.len() {
+        let p2b_pair = p2b_v.at(p2b_i) ?? .Null
+        p2b_x.insert(std.json.decode<str>((p2b_pair.at(0) ?? .Null).encode())?, std.json.decode<f64>((p2b_pair.at(1) ?? .Null).encode())?)
+    }
+    p2b_x
+}
+
+fn p2b_write1(mut p2b_out: str, p2b_x: Map<str, f64>) {
+    p2b_out.push("[")
+    for p2b_i in 0..p2b_x.len() {
+        p2b_out.push(if p2b_i > 0 { ",[" } else { "[" })
+        let p2b_k = p2b_x.keys_view()[p2b_i]
+        p2b_out.push(std.json.encode(p2b_k))
+        p2b_out.push(",")
+        if p2b_x.get_view(p2b_k) is .Some(p2b_y) { p2b_out.push(if std.f64.is_finite(p2b_y) { std.json.encode(p2b_y) } else { "\"not finite\"" }) }
+        p2b_out.push("]")
+    }
+    p2b_out.push("]")
 }
