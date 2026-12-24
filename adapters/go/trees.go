@@ -93,8 +93,9 @@ func (c *checker) grows(f *types.Func) bool {
 		return true
 	}
 	given := map[types.Object]bool{}
-	for v := range f.Type().(*types.Signature).Params().Variables() {
-		given[v] = true
+	params := f.Type().(*types.Signature).Params()
+	for i := range params.Len() {
+		given[params.At(i)] = true
 	}
 	var from func(e ast.Expr) bool
 	from = func(e ast.Expr) bool {
