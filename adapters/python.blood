@@ -1,0 +1,288 @@
+// Written by paint2blood draft. Edits here are overwritten.
+/// What Python does that Blood does differently. Drafts call these; replace them as you tidy a draft.
+namespace py
+
+fn bad(kind: str) -> paint.Raise { paint.Raise { kind: kind.clone() } }
+
+/// Python rounds toward negative infinity, Blood toward zero.
+pub fn floor_div(a: i64, b: i64) -> i64 fails { paint.Raise } {
+    if b == 0 { fail bad("ZeroDivisionError") }
+    let q = a / b
+    if a % b != 0 && (a < 0) != (b < 0) { q - 1 } else { q }
+}
+
+pub fn floor_mod(a: i64, b: i64) -> i64 fails { paint.Raise } {
+    if b == 0 { fail bad("ZeroDivisionError") }
+    let rest = a % b
+    if rest != 0 && (rest < 0) != (b < 0) { rest + b } else { rest }
+}
+
+pub fn divide(a: f64, b: f64) -> f64 fails { paint.Raise } {
+    if b == 0.0 { fail bad("ZeroDivisionError") }
+    a / b
+}
+
+pub fn power(a: i64, b: u64) -> i64 {
+    let out: i64 = 1
+    for _i in 0..b { out *= a }
+    out
+}
+
+/// A Python list or string position: negative counts from the end.
+fn position(i: i64, n: u64) -> u64 fails { paint.Raise } {
+    let at = if i < 0 { i + n.to_i64() } else { i }
+    if at < 0 || at >= n.to_i64() { fail bad("IndexError") }
+    at.to_u64()
+}
+
+fn edge(i: Option<i64>, n: u64, fallback: u64) -> u64 {
+    let .Some(at) = i else { return fallback }
+    if at < 0 { at = std.num.max(at + n.to_i64(), 0) }
+    std.num.min(at.to_u64(), n)
+}
+
+pub fn at<T: Clone>(xs: [T], i: i64) -> T fails { paint.Raise } { xs[position(i, xs.len())?].clone() }
+
+pub fn put<T>(mut xs: Vec<T>, i: i64, move x: T) fails { paint.Raise } {
+    let k = position(i, xs.len())?
+    xs[k] = x
+}
+
+pub fn cut<T: Clone>(xs: [T], start: Option<i64>, stop: Option<i64>) -> Vec<T> {
+    let n = xs.len()
+    let out: Vec<T> = []
+    for i in edge(start, n, 0)..edge(stop, n, n) { out.push(xs[i].clone()) }
+    out
+}
+
+pub fn reversed<T: Clone>(xs: [T]) -> Vec<T> {
+    let out: Vec<T> = []
+    let n = xs.len()
+    for i in 0..n { out.push(xs[n - 1 - i].clone()) }
+    out
+}
+
+pub fn some<T: Clone>(x: Option<T>) -> T fails { paint.Raise } {
+    match x {
+        .Some(v) => v.clone(),
+        .None => fail bad("TypeError"),
+    }
+}
+
+/// The characters of a string, each as a string.
+pub fn chars(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 1..text.len() + 1 {
+        if text.is_char_boundary(i) {
+            out.push(text[from..i].clone())
+            from = i
+        }
+    }
+    out
+}
+
+pub fn length(text: str) -> i64 { std.text.char_count(text).to_i64() }
+
+pub fn char_at(text: str, i: i64) -> str fails { paint.Raise } { at(chars(text), i)? }
+
+pub fn cut_text(text: str, start: Option<i64>, stop: Option<i64>) -> str { std.text.join(cut(chars(text), start, stop), "") }
+
+pub fn reversed_text(text: str) -> str { std.text.join(reversed(chars(text)), "") }
+
+pub fn repeat(text: str, n: i64) -> str {
+    let out = ""
+    for _i in 0..n { out.push(text) }
+    out
+}
+
+pub fn ord(c: str) -> i64 fails { paint.Raise } {
+    if length(c) != 1 { fail bad("TypeError") }
+    for x in c.chars() { return x.to_i64() }
+    0
+}
+
+pub fn chr(n: i64) -> str fails { paint.Raise } {
+    if n < 0 || n > 0x10FFFF { fail bad("ValueError") }
+    let c = n.to_u64()
+    let b: Vec<u8> = []
+    if c < 0x80 { b.push(c.to_u8()) }
+    else if c < 0x800 {
+        b.push((0xC0 + c / 64).to_u8())
+        b.push((0x80 + c % 64).to_u8())
+    } else if c < 0x10000 {
+        b.push((0xE0 + c / 4096).to_u8())
+        b.push((0x80 + c / 64 % 64).to_u8())
+        b.push((0x80 + c % 64).to_u8())
+    } else {
+        b.push((0xF0 + c / 262144).to_u8())
+        b.push((0x80 + c / 4096 % 64).to_u8())
+        b.push((0x80 + c / 64 % 64).to_u8())
+        b.push((0x80 + c % 64).to_u8())
+    }
+    // Half a surrogate pair is a string in Python and can't be one here.
+    try { std.text.from_utf8(b)? } catch { std.Malformed { .. } => fail bad("UnicodeEncodeError") }
+}
+
+pub fn range(start: i64, stop: i64, step: i64) -> Vec<i64> fails { paint.Raise } {
+    if step == 0 { fail bad("ValueError") }
+    let out: Vec<i64> = []
+    let i = start
+    while (step > 0 && i < stop) || (step < 0 && i > stop) {
+        out.push(i)
+        i += step
+    }
+    out
+}
+
+pub fn sum(xs: Vec<i64>) -> i64 {
+    let total: i64 = 0
+    for x in xs { total += x }
+    total
+}
+
+pub fn largest(xs: Vec<i64>) -> i64 fails { paint.Raise } {
+    if xs.is_empty() { fail bad("ValueError") }
+    let best = xs[0]
+    for x in xs { if x > best { best = x } }
+    best
+}
+
+pub fn smallest(xs: Vec<i64>) -> i64 fails { paint.Raise } {
+    if xs.is_empty() { fail bad("ValueError") }
+    let best = xs[0]
+    for x in xs { if x < best { best = x } }
+    best
+}
+
+pub fn any(xs: Vec<bool>) -> bool {
+    for x in xs { if x { return true } }
+    false
+}
+
+pub fn all(xs: Vec<bool>) -> bool {
+    for x in xs { if !x { return false } }
+    true
+}
+
+pub fn sorted<T: Clone + std.Ord>(xs: [T]) -> Vec<T> {
+    let out: Vec<T> = []
+    for i in 0..xs.len() { out.push(xs[i].clone()) }
+    out.sort()
+    out
+}
+
+pub fn joined(gap: str, parts: Vec<str>) -> str { std.text.join(parts, gap) }
+
+pub fn split(text: str, gap: str) -> Vec<str> fails { paint.Raise } {
+    if gap.is_empty() { fail bad("ValueError") }
+    [p.clone() for p in text.split(gap)]
+}
+
+pub fn replace(text: str, old: str, new: str) -> str {
+    if !old.is_empty() { return text.replace(old, new) }
+    let out = new.clone()
+    for c in chars(text) {
+        out.push(c)
+        out.push(new)
+    }
+    out
+}
+
+pub fn find(text: str, part: str) -> i64 {
+    let at = try { text.find(part)? } catch { std.NotFound => return -1 }
+    length(text[0..at])
+}
+
+pub fn count(text: str, part: str) -> i64 {
+    if part.is_empty() { return length(text) + 1 }
+    text.split(part).len().to_i64() - 1
+}
+
+pub fn has<T: std.Eq>(xs: [T], x: T) -> bool {
+    for i in 0..xs.len() { if xs[i] == x { return true } }
+    false
+}
+
+pub fn has_int(xs: Vec<i64>, x: i64) -> bool { has(xs, x) }
+
+pub fn added<T: Clone>(a: [T], b: [T]) -> Vec<T> {
+    let out: Vec<T> = []
+    for i in 0..a.len() { out.push(a[i].clone()) }
+    for i in 0..b.len() { out.push(b[i].clone()) }
+    out
+}
+
+pub fn repeated<T: Clone>(xs: [T], n: i64) -> Vec<T> {
+    let out: Vec<T> = []
+    for _i in 0..n { for i in 0..xs.len() { out.push(xs[i].clone()) } }
+    out
+}
+
+pub fn shift_left(a: i64, n: i64) -> i64 fails { paint.Raise } {
+    if n < 0 { fail bad("ValueError") }
+    if a == 0 { return 0 }
+    a * power(2, n.to_u64())
+}
+
+pub fn shift_right(a: i64, n: i64) -> i64 fails { paint.Raise } {
+    if n < 0 { fail bad("ValueError") }
+    if n > 62 { return if a < 0 { -1 } else { 0 } }
+    a >> n
+}
+
+pub fn gcd(a: i64, b: i64) -> i64 {
+    let x = std.num.max(a, -a)
+    let y = std.num.max(b, -b)
+    while y != 0 {
+        let rest = x % y
+        x = y
+        y = rest
+    }
+    x
+}
+
+pub fn sqrt(x: f64) -> f64 fails { paint.Raise } {
+    if x < 0.0 { fail bad("ValueError") }
+    std.f64.sqrt(x)
+}
+
+pub fn truncate(x: f64) -> i64 fails { paint.Raise } {
+    if x != x { fail bad("ValueError") }
+    if x - x != 0.0 { fail bad("OverflowError") }
+    x.to_i64()
+}
+
+pub fn floor(x: f64) -> i64 fails { paint.Raise } {
+    let n = truncate(x)?
+    if n.to_f64() > x { n - 1 } else { n }
+}
+
+pub fn ceil(x: f64) -> i64 fails { paint.Raise } {
+    let n = truncate(x)?
+    if n.to_f64() < x { n + 1 } else { n }
+}
+
+pub fn max_float(a: f64, b: f64) -> f64 { if b > a { b } else { a } }
+pub fn min_float(a: f64, b: f64) -> f64 { if b < a { b } else { a } }
+
+pub fn bin(n: i64) -> str {
+    let rest = std.num.max(n, -n)
+    let digits = ""
+    while rest > 1 {
+        digits = "${rest % 2}$digits"
+        rest = rest / 2
+    }
+    "${if n < 0 { "-" } else { "" }}0b$rest$digits"
+}
+
+pub fn strip(text: str) -> str { text.trim().clone() }
+
+pub fn words(text: str) -> Vec<str> { [w.clone() for w in std.text.split_whitespace(text)] }
+
+/// int() on text. Python also takes underscores and other scripts' digits; check shows if that matters.
+pub fn parse(text: str) -> i64 fails { paint.Raise } {
+    let t = text.trim()
+    let digits = if t.starts_with("+") { t[1..t.len()].clone() } else { t.clone() }
+    try { std.num.parse_i64(digits)? } catch { _ => fail bad("ValueError") }
+}

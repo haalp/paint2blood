@@ -1,0 +1,664 @@
+/// Writes a first version of a function's body from the tree its adapter describes.
+/// It refuses anything it has no sure translation for; `check` judges the rest against the original.
+namespace draft
+
+@derive(std.Json)
+pub struct Node { pub k: str, pub v: str, pub a: Vec<Node> }
+
+@derive(std.Json)
+pub struct Body { pub key: str, pub problem: str, pub body: Node }
+
+pub struct Cannot { pub why: str }
+
+/// A piece of Blood with its type. `place`: it names something that must be cloned to be kept.
+/// `loose`: it needs parentheses inside a larger expression.
+struct Code { t: str, kind: str, place: bool, loose: bool }
+
+struct Maker {
+    item: rules.Item,
+    tree: Node,
+    /// The signatures of the project's own functions.
+    known: Map<str, rules.Function>,
+    /// A `?` in a type is not known yet.
+    kinds: Map<str, str>,
+    names: Map<str, str>,
+    /// Declarations for names first set inside a block, since Python keeps them afterwards.
+    lifted: Vec<str>,
+    temporaries: u64,
+}
+
+fn code(t: str, kind: str) -> Code { Code { t: t.clone(), kind: kind.clone(), place: false, loose: false } }
+fn loose(t: str, kind: str) -> Code { Code { t: t.clone(), kind: kind.clone(), place: false, loose: true } }
+
+fn inside(kind: str, wrapper: str) -> str {
+    let open = "$wrapper<"
+    if kind.starts_with(open) { kind[open.len()..kind.len() - 1].clone() } else { "" }
+}
+
+fn number(kind: str) -> bool { kind == "i64" || kind == "f64" }
+fn copies(kind: str) -> bool { number(kind) || kind == "bool" || (kind.starts_with("Option<") && copies(inside(kind, "Option"))) }
+fn tight(c: Code) -> str { if c.loose { "(${c.t})" } else { c.t.clone() } }
+fn owned(c: Code) -> str { if c.place && !copies(c.kind) { "${tight(c)}.clone()" } else { c.t.clone() } }
+
+fn quoted(text: str) -> str {
+    let out = "\""
+    for c in text.chars() {
+        if c == '"' { out.push("\\\"") }
+        else if c == '\\' { out.push("\\\\") }
+        else if c == '$' { out.push("$$$$") }
+        else if c == '\n' { out.push("\\n") }
+        else if c == '\t' { out.push("\\t") }
+        else if c == '\r' { out.push("\\r") }
+        else { out.push_char(c) }
+    }
+    out.push("\"")
+    out
+}
+
+/// Convert to the wanted type, the way Python would treat the value.
+fn fit(c: Code, want: str) -> Code fails { Cannot } {
+    if want.is_empty() || c.kind == want { return c.clone() }
+    if want == "f64" && c.kind == "i64" && whole(c.t) { return Code { t: "${c.t}.0", kind: "f64", place: false, loose: c.loose } }
+    if want == "f64" && c.kind == "i64" { return code("${tight(c)}.to_f64()", "f64") }
+    if want == "i64" && c.kind == "bool" { return loose("if ${c.t} { 1 } else { 0 }", "i64") }
+    if want.starts_with("Option<") {
+        if c.kind == "none" { return code(".None", want) }
+        return code(".Some(${owned(fit(c, inside(want, "Option"))?)})", want)
+    }
+    if c.kind.starts_with("Option<") { return fit(code("py.some(${c.t})?", inside(c.kind, "Option")), want)? }
+    if want.starts_with("Vec<") && c.kind == "Vec<?>" { return Code { kind: want.clone(), ..c.clone() } }
+    fail Cannot { why: "a value of type ${c.kind} where $want is needed" }
+}
+
+/// Digits only, perhaps with a minus.
+fn whole(text: str) -> bool {
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if (b < '0' || b > '9') && !(i == 0 && b == '-') { return false }
+    }
+    !text.is_empty()
+}
+
+fn truth(c: Code) -> Code fails { Cannot } {
+    if c.kind == "bool" { return c.clone() }
+    if c.kind == "i64" { return loose("${tight(c)} != 0", "bool") }
+    if c.kind == "f64" { return loose("${tight(c)} != 0.0", "bool") }
+    if c.kind == "str" || c.kind.starts_with("Vec<") { return code("!${tight(c)}.is_empty()", "bool") }
+    fail Cannot { why: "a value of type ${c.kind} used as a condition" }
+}
+
+/// The value itself when it might be None.
+fn sure(c: Code) -> Code fails { Cannot } {
+    if c.kind.starts_with("Option<") { fit(c, inside(c.kind, "Option"))? } else { c.clone() }
+}
+
+fn wrong(what: str, c: Code) -> Cannot { Cannot { why: "$what on a value of type ${c.kind}" } }
+
+fn learn(mut m: Maker, target: Node, kind: str) {
+    if target.k == "name" && (m.kinds.lookup(target.v) ?? "").contains("?") { m.kinds.insert(target.v.clone(), kind.clone()) }
+}
+
+fn many(nodes: Vec<Node>, want: str, mut m: Maker) -> Vec<Code> fails { Cannot } {
+    let out: Vec<Code> = []
+    for n in nodes { out.push(expr(n, want, mut m)?) }
+    out
+}
+
+fn compare(n: Node, mut m: Maker) -> Code fails { Cannot } {
+    let a = expr(n.a[0], "", mut m)?
+    let b = expr(n.a[1], "", mut m)?
+    let op = n.v.clone()
+    if op == "is" || op == "is not" || ((op == "==" || op == "!=") && b.kind == "none") {
+        if b.kind != "none" { fail Cannot { why: "is, on something other than None" } }
+        let none = op == "is" || op == "=="
+        if !a.kind.starts_with("Option<") { return code(if none { "false" } else { "true" }, "bool") }
+        return code("${tight(a)}.${if none { "is_none" } else { "is_some" }}()", "bool")
+    }
+    if op == "in" || op == "not in" {
+        let found = b.kind == "str" && a.kind == "str"
+        if !found {
+            let of = inside(b.kind, "Vec")
+            if of.is_empty() { fail wrong("in", b) }
+            a = fit(a, of)?
+            return code("${if op == "in" { "" } else { "!" }}${if of == "i64" { "py.has_int" } else { "py.has" }}(${b.t}, ${a.t})", "bool")
+        }
+        return code("${if op == "in" { "" } else { "!" }}${tight(b)}.contains(${a.t})", "bool")
+    }
+    if op == "==" || op == "!=" {
+        if a.kind.starts_with("Option<") && !b.kind.starts_with("Option<") {
+            if a.kind == "Option<?>" {
+                learn(mut m, n.a[0], "Option<${b.kind}>")
+                a = expr(n.a[0], "", mut m)?
+            }
+            b = fit(b, a.kind)?
+        } else if b.kind.starts_with("Option<") && !a.kind.starts_with("Option<") {
+            if b.kind == "Option<?>" {
+                learn(mut m, n.a[1], "Option<${a.kind}>")
+                b = expr(n.a[1], "", mut m)?
+            }
+            a = fit(a, b.kind)?
+        }
+    } else {
+        a = sure(a)?
+        b = sure(b)?
+        if !number(a.kind) && a.kind != "str" { fail wrong("ordering", a) }
+    }
+    if a.kind != b.kind {
+        if a.kind == "f64" { b = fit(b, "f64")? } else if b.kind == "f64" { a = fit(a, "f64")? }
+        else if a.kind == "Vec<?>" { a = fit(a, b.kind)? } else { b = fit(b, a.kind)? }
+    }
+    // A bare .Some(..) needs the other side first, to know its type.
+    if a.t.starts_with(".") { return loose("${tight(b)} $op ${tight(a)}", "bool") }
+    loose("${tight(a)} $op ${tight(b)}", "bool")
+}
+
+fn arithmetic(op: str, left: Code, right: Code, power: str) -> Code fails { Cannot } {
+    let a = sure(left)?
+    let b = sure(right)?
+    if op == "+" && a.kind == "str" && b.kind == "str" { return code("\"$${${a.t}}$${${b.t}}\"", "str") }
+    if op == "*" && a.kind == "str" && b.kind == "i64" { return code("py.repeat(${a.t}, ${b.t})", "str") }
+    if op == "+" && a.kind.starts_with("Vec<") && a.kind == b.kind { return code("py.added(${a.t}, ${b.t})", a.kind) }
+    if op == "*" && a.kind.starts_with("Vec<") && a.kind != "Vec<?>" && b.kind == "i64" { return code("py.repeated(${a.t}, ${b.t})", a.kind) }
+    if a.kind == "bool" { a = fit(a, "i64")? }
+    if b.kind == "bool" { b = fit(b, "i64")? }
+    if !number(a.kind) { fail wrong(op, a) }
+    if !number(b.kind) { fail wrong(op, b) }
+    if op == "/" { return code("py.divide(${fit(a, "f64")?.t}, ${fit(b, "f64")?.t})?", "f64") }
+    let kind = if a.kind == "f64" || b.kind == "f64" { "f64" } else { "i64" }
+    if op == "+" || op == "-" || op == "*" { return loose("${tight(fit(a, kind)?)} $op ${tight(fit(b, kind)?)}", kind) }
+    if op == "**" && power == "2" && a.t.len() < 24 { return loose("${tight(a)} * ${tight(a)}", kind) }
+    if kind == "f64" { fail wrong(op, a) }
+    if op == "//" { return code("py.floor_div(${a.t}, ${b.t})?", kind) }
+    if op == "%" { return code("py.floor_mod(${a.t}, ${b.t})?", kind) }
+    if op == "&" || op == "|" || op == "^" { return loose("${tight(a)} $op ${tight(b)}", kind) }
+    // Python's integers grow; a power or a shift by an unknown amount could not be trusted.
+    if !power.is_empty() && !power.starts_with("-") {
+        if op == "**" { return code("py.power(${a.t}, $power)", kind) }
+        if op == ">>" { return loose("${tight(a)} >> $power", kind) }
+        if op == "<<" { return loose("${tight(a)} * py.power(2, $power)", kind) }
+    }
+    if op == "<<" { return code("py.shift_left(${a.t}, ${b.t})?", kind) }
+    if op == ">>" { return code("py.shift_right(${a.t}, ${b.t})?", kind) }
+    fail Cannot { why: "$op with a varying right side" }
+}
+
+fn exact(n: Node) -> str { if n.k == "int" { n.v.clone() } else { "" } }
+
+fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
+    let name = n.v.clone()
+    let count = n.a.len()
+    if (name == "any" || name == "all") && count == 1 && n.a[0].k == "comp" {
+        let c = expr(n.a[0], "Vec<bool>", mut m)?
+        return code("py.$name(${c.t})", "bool")
+    }
+    let a = many(n.a, "", mut m)?
+    if count >= 1 { a[0] = sure(a[0])? }
+    if count == 1 {
+        let x = a[0].clone()
+        let of = inside(x.kind, "Vec")
+        if name == "len" {
+            if x.kind == "str" { return code("py.length(${x.t})", "i64") }
+            if !of.is_empty() { return code("${tight(x)}.len().to_i64()", "i64") }
+        }
+        if name == "abs" {
+            if x.kind == "f64" { return code("std.f64.abs(${x.t})", "f64") }
+            if x.kind == "i64" { return code("std.num.max(${x.t}, -${tight(x)})", "i64") }
+        }
+        if name == "ord" && x.kind == "str" { return code("py.ord(${x.t})?", "i64") }
+        if name == "chr" && x.kind == "i64" { return code("py.chr(${x.t})?", "str") }
+        if name == "str" && x.kind == "str" { return x }
+        if name == "str" && x.kind == "i64" { return code("\"$${${x.t}}\"", "str") }
+        if name == "int" && (x.kind == "i64" || x.kind == "bool") { return fit(x, "i64")? }
+        if name == "int" && x.kind == "f64" { return code("py.truncate(${x.t})?", "i64") }
+        if name == "int" && x.kind == "str" { return code("py.parse(${x.t})?", "i64") }
+        if name == "math.sqrt" && number(x.kind) { return code("py.sqrt(${fit(x, "f64")?.t})?", "f64") }
+        if (name == "math.floor" || name == "math.ceil") && x.kind == "f64" { return code("py.${name[5..name.len()]}(${x.t})?", "i64") }
+        if name == "bin" && x.kind == "i64" { return code("py.bin(${x.t})", "str") }
+        if name == "float" && number(x.kind) { return fit(x, "f64")? }
+        if name == "bool" { return truth(x)? }
+        if name == "sum" && x.kind == "Vec<bool>" { return code("py.sum([${fit(code("b", "bool"), "i64")?.t} for b in ${x.t}])", "i64") }
+        if name == "sum" && x.kind == "Vec<i64>" { return code("py.sum(${x.t})", "i64") }
+        if (name == "any" || name == "all") && x.kind == "Vec<bool>" { return code("py.$name(${x.t})", "bool") }
+        if name == "max" && x.kind == "Vec<i64>" { return code("py.largest(${x.t})?", "i64") }
+        if name == "min" && x.kind == "Vec<i64>" { return code("py.smallest(${x.t})?", "i64") }
+        if name == "sorted" && (of == "i64" || of == "str") { return code("py.sorted(${x.t})", x.kind) }
+        if name == "sorted" && x.kind == "str" { return code("py.sorted(py.chars(${x.t}))", "Vec<str>") }
+        if name == "reversed" && !of.is_empty() { return code("py.reversed(${x.t})", x.kind) }
+        if name == "list" && !of.is_empty() { return code(owned(x), x.kind) }
+        if name == "list" && x.kind == "str" { return code("py.chars(${x.t})", "Vec<str>") }
+    }
+    if name == "range" && count <= 3 {
+        let r = [fit(sure(x)?, "i64")?.t.clone() for x in a]
+        let from = if count == 1 { "0" } else { r[0].clone() }
+        return code("py.range($from, ${if count == 1 { r[0].clone() } else { r[1].clone() }}, ${if count == 3 { r[2].clone() } else { "1" }})?", "Vec<i64>")
+    }
+    if (name == "min" || name == "max") && count >= 2 {
+        // Mixed types would keep whichever type won.
+        for x in a { if x.kind != "i64" && !(x.kind == "f64" && a[0].kind == "f64") { fail wrong(name, x) } }
+        let out = a[0].t.clone()
+        for i in 1..count { out = if a[0].kind == "f64" { "py.${name}_float($out, ${a[i].t})" } else { "std.num.$name($out, ${a[i].t})" } }
+        return code(out, a[0].kind)
+    }
+    if name == "math.gcd" && count == 2 && a[0].kind == "i64" && a[1].kind == "i64" { return code("py.gcd(${a[0].t}, ${a[1].t})", "i64") }
+    fail Cannot { why: "$name() with these arguments" }
+}
+
+fn method(n: Node, mut m: Maker) -> Code fails { Cannot } {
+    let on = sure(expr(n.a[0], "", mut m)?)?
+    let a: Vec<Code> = []
+    for i in 1..n.a.len() { a.push(sure(expr(n.a[i], "", mut m)?)?) }
+    let count = a.len()
+    if on.kind == "str" {
+        let text = true
+        for x in a { if x.kind != "str" { text = false } }
+        if text && count == 1 {
+            if n.v == "startswith" { return code("${tight(on)}.starts_with(${a[0].t})", "bool") }
+            if n.v == "endswith" { return code("${tight(on)}.ends_with(${a[0].t})", "bool") }
+            if n.v == "split" { return code("py.split(${on.t}, ${a[0].t})?", "Vec<str>") }
+            if n.v == "find" || n.v == "count" { return code("py.${n.v}(${on.t}, ${a[0].t})", "i64") }
+        }
+        if count == 0 {
+            if n.v == "upper" || n.v == "lower" { return code("std.text.${n.v}(${on.t})", "str") }
+            if n.v == "split" { return code("py.words(${on.t})", "Vec<str>") }
+            if n.v == "strip" { return code("py.strip(${on.t})", "str") }
+        }
+        if text && count == 2 && n.v == "replace" { return code("py.replace(${on.t}, ${a[0].t}, ${a[1].t})", "str") }
+        if count == 1 && n.v == "join" && a[0].kind == "Vec<str>" { return code("py.joined(${on.t}, ${a[0].t})", "str") }
+        if count == 1 && n.v == "join" && a[0].kind == "str" { return code("py.joined(${on.t}, py.chars(${a[0].t}))", "str") }
+    }
+    fail Cannot { why: ".${n.v}() on a value of type ${on.kind}" }
+}
+
+fn expr(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
+    let c = plain(n, want, mut m)?
+    fit(c, want)?
+}
+
+fn plain(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
+    match n.k {
+        "int" => {
+            try { std.num.parse_i64(n.v)? } catch { _ => fail Cannot { why: "an integer beyond 64 bits" } }
+            Code { t: n.v.clone(), kind: "i64", place: false, loose: n.v.starts_with("-") }
+        },
+        "float" => Code { t: if n.v.contains(".") || n.v.contains("e") { n.v.clone() } else { "${n.v}.0" }, kind: "f64", place: false, loose: n.v.starts_with("-") },
+        "bool" => code(n.v, "bool"),
+        "str" => code(quoted(n.v), "str"),
+        "none" => code(".None", "none"),
+        "name" => {
+            let .Some(kind) = m.kinds.lookup(n.v) else { fail Cannot { why: "${n.v} before it has a value" } }
+            Code { t: m.names.lookup(n.v) ?? n.v.clone(), kind, place: true, loose: false }
+        },
+        "list" => {
+            let of = inside(if want.starts_with("Option<") { inside(want, "Option") } else { want.clone() }, "Vec")
+            if n.a.is_empty() { return code("[]", if of.is_empty() { "Vec<?>" } else { "Vec<$of>" }) }
+            let parts = many(n.a, of, mut m)?
+            if of.is_empty() { of = parts[0].kind.clone() }
+            if of == "none" { fail Cannot { why: "a list that starts with None" } }
+            code("[${std.text.join([owned(fit(p, of)?) for p in parts], ", ")}]", "Vec<$of>")
+        },
+        "concat" => {
+            let out = "\""
+            for p in n.a {
+                let c = expr(p, "str", mut m)?
+                if p.k == "str" { out.push(c.t[1..c.t.len() - 1]) } else { out.push("$${${c.t}}") }
+            }
+            out.push("\"")
+            code(out, "str")
+        },
+        "bin" => arithmetic(n.v, expr(n.a[0], "", mut m)?, expr(n.a[1], "", mut m)?, exact(n.a[1]))?,
+        "neg" => {
+            let c = fit_number(expr(n.a[0], "", mut m)?)?
+            loose("-${tight(c)}", c.kind)
+        },
+        "pos" => fit_number(expr(n.a[0], "", mut m)?)?,
+        "flip" => loose("-${tight(expr(n.a[0], "i64", mut m)?)} - 1", "i64"),
+        "not" => {
+            let c = truth(expr(n.a[0], "", mut m)?)?
+            if c.t.starts_with("!") && !c.loose {
+                let bare = c.t[1..c.t.len()].clone()
+                return code(bare, "bool")
+            }
+            code("!${tight(c)}", "bool")
+        },
+        "and" | "or" => {
+            let parts: Vec<str> = []
+            for x in n.a {
+                let c = expr(x, "", mut m)?
+                // `a or b` gives back a value, not a yes or no, unless both are already that.
+                if c.kind != "bool" && want != "bool" { fail Cannot { why: "${n.k} used for its value" } }
+                parts.push(tight(truth(c)?))
+            }
+            loose(std.text.join(parts, if n.k == "and" { " && " } else { " || " }), "bool")
+        },
+        "cmp" => compare(n, mut m)?,
+        "if" => {
+            let c = condition(n.a[0], mut m)?
+            let a = expr(n.a[1], want, mut m)?
+            let b = expr(n.a[2], want, mut m)?
+            if a.kind != b.kind {
+                if number(a.kind) || a.kind == b.kind { fail Cannot { why: "a conditional with two types" } }
+                b = fit(b, a.kind)?
+            }
+            loose("if $c { ${owned(a)} } else { ${owned(b)} }", a.kind)
+        },
+        "index" => {
+            let on = sure(expr(n.a[0], "", mut m)?)?
+            let at = expr(n.a[1], "i64", mut m)?
+            if on.kind == "str" { return code("py.char_at(${on.t}, ${at.t})?", "str") }
+            let of = inside(on.kind, "Vec")
+            if of.is_empty() || of == "?" { fail wrong("indexing", on) }
+            code("py.at(${on.t}, ${at.t})?", of)
+        },
+        "slice" => {
+            let on = sure(expr(n.a[0], "", mut m)?)?
+            let from = expr(n.a[1], "Option<i64>", mut m)?
+            let to = expr(n.a[2], "Option<i64>", mut m)?
+            if on.kind != "str" && !on.kind.starts_with("Vec<") { fail wrong("slicing", on) }
+            code("py.${if on.kind == "str" { "cut_text" } else { "cut" }}(${on.t}, ${from.t}, ${to.t})", on.kind)
+        },
+        "reversed" => {
+            let on = sure(expr(n.a[0], "", mut m)?)?
+            if on.kind != "str" && !on.kind.starts_with("Vec<") { fail wrong("reversing", on) }
+            code("py.${if on.kind == "str" { "reversed_text" } else { "reversed" }}(${on.t})", on.kind)
+        },
+        "comp" => {
+            let (over, of) = walk(n.a[1], mut m)?
+            let kept = m.kinds.lookup(n.v)
+            let was = m.names.lookup(n.v)
+            m.kinds.insert(n.v.clone(), of)
+            m.names.insert(n.v.clone(), prime.function_name(n.v))
+            let conditions: Vec<str> = []
+            for i in 2..n.a.len() { conditions.push(condition(n.a[i], mut m)?) }
+            let c = expr(n.a[0], inside(want, "Vec"), mut m)?
+            let name = m.names.lookup(n.v) ?? ""
+            if kept is .Some(k) { m.kinds.insert(n.v.clone(), k) } else { m.kinds.remove(n.v) }
+            if was is .Some(w) { m.names.insert(n.v.clone(), w) }
+            let filter = if conditions.is_empty() { "" } else { " if ${std.text.join(conditions, " && ")}" }
+            code("[${owned(c)} for $name in $over$filter]", "Vec<${c.kind}>")
+        },
+        "own" => {
+            let .Some(f) = m.known.lookup(n.v) else { fail Cannot { why: "a call to ${n.v}" } }
+            if f.params.len() != n.a.len() { fail Cannot { why: "default arguments of ${f.name}" } }
+            let args: Vec<str> = []
+            for i in 0..n.a.len() { args.push(expr(n.a[i], f.params[i].kind, mut m)?.t.clone()) }
+            code("${prime.module_namespace(f.module)}.${prime.function_name(f.name)}(${std.text.join(args, ", ")})?", f.returns)
+        },
+        "isa" => {
+            let c = expr(n.a[0], "", mut m)?
+            let of = c.kind.clone()
+            if of.contains("?") || of.starts_with("Option<") { fail Cannot { why: "isinstance on a value of type $of" } }
+            let name = if of == "i64" { " int " } else if of == "f64" { " float " } else if of == "bool" { " bool int " }
+                else if of == "str" { " str " } else { " list " }
+            let yes = false
+            for t in std.text.split_whitespace(n.v) { if name.contains(" $t ") { yes = true } }
+            code(if yes { "true" } else { "false" }, "bool")
+        },
+        "call" => call(n, mut m)?,
+        "method" => method(n, mut m)?,
+        _ => fail Cannot { why: n.k.clone() },
+    }
+}
+
+fn fit_number(c: Code) -> Code fails { Cannot } {
+    let out = sure(c)?
+    if out.kind == "bool" { return fit(out, "i64")? }
+    if number(out.kind) { out } else { fail wrong("a sign", out) }
+}
+
+fn condition(n: Node, mut m: Maker) -> str fails { Cannot } {
+    if n.k == "and" || n.k == "or" { return expr(n, "bool", mut m)?.t }
+    truth(expr(n, "", mut m)?)?.t
+}
+
+/// What a loop goes over, and the type of each step.
+fn walk(n: Node, mut m: Maker) -> (str, str) fails { Cannot } {
+    if n.k == "call" && n.v == "range" && n.a.len() <= 2 {
+        let first = expr(n.a[0], "i64", mut m)?
+        if n.a.len() == 1 { return (if whole(first.t) { "0i64..${tight(first)}" } else { "0..${tight(first)}" }, "i64") }
+        return ("${if whole(first.t) { "(${first.t}i64)" } else { tight(first) }}..${tight(expr(n.a[1], "i64", mut m)?)}", "i64")
+    }
+    let on = sure(expr(n, "", mut m)?)?
+    if on.kind == "str" { return ("py.chars(${on.t})", "str") }
+    let of = inside(on.kind, "Vec")
+    if of.is_empty() || of == "?" { fail wrong("a loop", on) }
+    // A Python loop sees a list grow; the originals that do that are refused by their types or by check.
+    (tight(on), of)
+}
+
+fn empty(kind: str) -> str fails { Cannot } {
+    if kind == "i64" { return "0" }
+    if kind == "f64" { return "0.0" }
+    if kind == "bool" { return "false" }
+    if kind == "str" { return "\"\"" }
+    if kind.starts_with("Vec<") { return "[]" }
+    if kind.starts_with("Option<") { return ".None" }
+    fail Cannot { why: "a variable of type $kind" }
+}
+
+fn pad(depth: u64) -> str { "    ".repeat(depth) }
+
+/// `name = value`: the first time, a declaration.
+fn assign(name: str, value: Code, annotated: str, depth: u64, mut m: Maker) -> str fails { Cannot } {
+    if m.kinds.lookup(name) is .Some(kind) {
+        if kind.contains("?") && !value.kind.contains("?") && value.kind != "none" {
+            kind = if kind.starts_with("Option<") && !value.kind.starts_with("Option<") { "Option<${value.kind}>" } else { value.kind.clone() }
+            m.kinds.insert(name.clone(), kind.clone())
+        }
+        if kind == "i64" && value.kind == "f64" { fail Cannot { why: "$name changes from int to float" } }
+        if !kind.starts_with("Option<") && value.kind == "none" { fail Cannot { why: "$name is sometimes None" } }
+        return "${pad(depth)}${m.names.lookup(name) ?? name.clone()} = ${owned(fit(value, kind)?)}\n"
+    }
+    let made = if annotated.is_empty() { value.clone() } else { fit(value, annotated)? }
+    let kind = if made.kind == "none" { "Option<?>" } else { made.kind.clone() }
+    if kind == "Vec<?>" {
+        let of = appended(m.tree.clone(), name, mut m)
+        if !of.is_empty() { kind = "Vec<$of>" }
+    }
+    let shown = prime.function_name(name)
+    m.kinds.insert(name.clone(), kind.clone())
+    m.names.insert(name.clone(), shown.clone())
+    if depth == 1 { return "    let $shown: @$name@ = ${owned(made)}\n" }
+    m.lifted.push(name.clone())
+    "${pad(depth)}$shown = ${owned(made)}\n"
+}
+
+/// The type of what is later added to a list, when that is clear already.
+fn appended(n: Node, name: str, mut m: Maker) -> str {
+    if n.k == "method" && n.v == "append" && n.a.len() == 2 && n.a[0].v == name {
+        let kind = try { expr(n.a[1], "", mut m)?.kind.clone() } catch { Cannot { .. } => "" }
+        if !kind.contains("?") && kind != "none" { return kind }
+    }
+    for x in n.a {
+        let kind = appended(x, name, mut m)
+        if !kind.is_empty() { return kind }
+    }
+    ""
+}
+
+fn block(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
+    let out = ""
+    for s in n.a { out.push(statement(s, depth, mut m)?) }
+    out
+}
+
+fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
+    let gap = pad(depth)
+    match n.k {
+        "return" => {
+            let c = expr(n.a[0], m.item.f.returns.clone(), mut m)?
+            "${gap}return ${owned(c)}\n"
+        },
+        "raise" => "${gap}fail paint.Raise { kind: \"${n.v}\" }\n",
+        "break" => "${gap}break\n",
+        "continue" => "${gap}continue\n",
+        "if" => {
+            let out = "${gap}if ${condition(n.a[0], mut m)?} {\n${block(n.a[1], depth + 1, mut m)?}$gap}"
+            if !n.a[2].a.is_empty() {
+                if n.a[2].a.len() == 1 && n.a[2].a[0].k == "if" {
+                    out.push(" else ${statement(n.a[2].a[0], depth, mut m)?.trim()}")
+                } else { out.push(" else {\n${block(n.a[2], depth + 1, mut m)?}$gap}") }
+            }
+            out.push("\n")
+            out
+        },
+        "while" => "${gap}while ${condition(n.a[0], mut m)?} {\n${block(n.a[1], depth + 1, mut m)?}$gap}\n",
+        "for" => for_loop(n, depth, mut m)?,
+        "set" => {
+            let want = if n.v.is_empty() { m.kinds.lookup(n.a[0].v) ?? "" } else { n.v.clone() }
+            let c = expr(n.a[1], if want.contains("?") || !want.starts_with("Vec<") { "" } else { want }, mut m)?
+            assign(n.a[0].v, c, n.v, depth, mut m)?
+        },
+        "swap" => {
+            let half = n.a.len() / 2
+            let out = ""
+            let held: Vec<Code> = []
+            for i in 0..half {
+                let c = expr(n.a[half + i], "", mut m)?
+                // The right sides are all worked out before any name changes.
+                if n.a[half + i].k == "int" || c.kind == "none" { held.push(c) } else {
+                    m.temporaries += 1
+                    out.push("${gap}let next_${m.temporaries} = ${owned(c)}\n")
+                    held.push(Code { t: "next_${m.temporaries}", kind: c.kind.clone(), place: false, loose: false })
+                }
+            }
+            for i in 0..half { out.push(assign(n.a[i].v, held[i], "", depth, mut m)?) }
+            out
+        },
+        "change" => {
+            let target = expr(n.a[0], "", mut m)?
+            let c = expr(n.a[1], "", mut m)?
+            if n.v == "+" && target.kind == "str" { return "${gap}${target.t}.push(${fit(c, "str")?.t})\n" }
+            if n.v == "+" && target.kind.starts_with("Vec<") {
+                learn(mut m, n.a[0], c.kind)
+                return "${gap}for added in ${fit(c, m.kinds.lookup(n.a[0].v) ?? "")?.t} { ${target.t}.push(added.clone()) }\n"
+            }
+            if (n.v == "+" || n.v == "-" || n.v == "*") && number(target.kind) && (target.kind == c.kind || target.kind == "f64") {
+                return "$gap${target.t} ${n.v}= ${fit(c, target.kind)?.t}\n"
+            }
+            let whole = arithmetic(n.v, target, c, exact(n.a[1]))?
+            assign(n.a[0].v, whole, "", depth, mut m)?
+        },
+        "put" => {
+            let target = expr(n.a[0], "", mut m)?
+            let of = inside(target.kind, "Vec")
+            if of.is_empty() || of == "?" { fail wrong("setting an element", target) }
+            let at = expr(n.a[1], "i64", mut m)?
+            // Python works out the value before the position.
+            m.temporaries += 1
+            let held = "next_${m.temporaries}"
+            "${gap}let $held = ${owned(expr(n.a[2], of, mut m)?)}\n${gap}py.put(mut ${target.t}, ${at.t}, move $held)?\n"
+        },
+        "do" => {
+            let c = n.a[0].clone()
+            if c.k == "method" && c.v == "append" && c.a.len() == 2 && c.a[0].k == "name" {
+                let target = expr(c.a[0], "", mut m)?
+                let of = inside(target.kind, "Vec")
+                if of.is_empty() { fail wrong(".append()", target) }
+                let x = expr(c.a[1], if of == "?" { "" } else { of }, mut m)?
+                if x.kind == "none" { fail Cannot { why: "a list of None" } }
+                learn(mut m, c.a[0], "Vec<${x.kind}>")
+                return "$gap${target.t}.push(${owned(x)})\n"
+            }
+            fail Cannot { why: "a call used for its effect" }
+        },
+        _ => fail Cannot { why: n.k.clone() },
+    }
+}
+
+fn for_loop(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
+    let gap = pad(depth)
+    let counted = n.a.len() == 4 && n.a[0].k == "call" && n.a[0].v == "enumerate" && n.a[0].a.len() == 1
+    if n.a.len() != 3 && !counted { fail Cannot { why: "a loop over several names" } }
+    let (over, of) = walk(if counted { n.a[0].a[0].clone() } else { n.a[0].clone() }, mut m)?
+    let name = n.a[n.a.len() - 1].v.clone()
+    let alone = !loose_name(m.tree, name) && !sets(n.a[1], name)
+    m.temporaries += 1
+    let step = if name == "_" { "_step" } else if alone { prime.function_name(name) } else { "step_${m.temporaries}" }
+    let out = ""
+    if counted { out.push("${gap}let at_$step: i64 = 0\n") }
+    out.push("${gap}for $step in $over {\n")
+    if counted {
+        out.push(assign(n.a[2].v, code("at_$step", "i64"), "", depth + 1, mut m)?)
+        out.push("$gap    at_$step += 1\n")
+    }
+    if alone || name == "_" {
+        m.kinds.insert(name.clone(), of)
+        m.names.insert(name.clone(), step)
+    } else { out.push(assign(name, Code { t: step, kind: of, place: true, loose: false }, "", depth + 1, mut m)?) }
+    out.push(block(n.a[1], depth + 1, mut m)?)
+    if alone { m.kinds.remove(name) }
+    out.push("$gap}\n")
+    out
+}
+
+/// Whether a name is used anywhere but in loops that bind it.
+fn loose_name(n: Node, name: str) -> bool {
+    if n.k == "name" && n.v == name { return true }
+    if n.k == "comp" && n.v == name { return loose_name(n.a[1], name) }
+    if n.k == "for" { for i in 2..n.a.len() { if n.a[i].v == name { return loose_name(n.a[0], name) } } }
+    for x in n.a { if loose_name(x, name) { return true } }
+    false
+}
+
+fn stops(n: Node) -> bool {
+    if n.k == "return" || n.k == "raise" { return true }
+    if n.k == "if" { return stops(n.a[1]) && stops(n.a[2]) }
+    n.k == "block" && !n.a.is_empty() && stops(n.a[n.a.len() - 1])
+}
+
+fn sets(n: Node, name: str) -> bool {
+    if n.k == "set" || n.k == "change" { if n.a[0].v == name { return true } }
+    if n.k == "swap" { for i in 0..n.a.len() / 2 { if n.a[i].v == name { return true } } }
+    if n.k == "for" { for i in 2..n.a.len() { if n.a[i].v == name { return true } } }
+    for x in n.a { if sets(x, name) { return true } }
+    false
+}
+
+/// The body of a Blood function, indented, without its braces.
+pub fn body(item: rules.Item, tree: Node, known: Map<str, rules.Function>) -> str fails { Cannot } {
+    let m = Maker { item: item.clone(), tree: tree.clone(), known: known.clone(), kinds: Map.new(), names: Map.new(), lifted: [], temporaries: 0 }
+    let out = ""
+    for p in item.f.params {
+        let shown = prime.function_name(p.name)
+        m.kinds.insert(p.name.clone(), p.kind.clone())
+        m.names.insert(p.name.clone(), shown.clone())
+        if sets(tree, p.name) { out.push("    let $shown = $shown${if copies(p.kind) { "" } else { ".clone()" }}\n") }
+    }
+    let rest = block(tree, 1, mut m)?
+    for name in m.lifted { out.push("    let ${m.names.lookup(name) ?? ""}: @$name@ = ${empty(m.kinds.lookup(name) ?? "")?}\n") }
+    out.push(rest)
+    if !stops(tree) {
+        if !item.f.returns.starts_with("Option<") { fail Cannot { why: "an end without a return" } }
+        out.push("    .None\n")
+    }
+    for name in m.kinds.keys_view() {
+        let kind = m.kinds.lookup(name) ?? ""
+        if out.contains("@$name@") {
+            if kind.contains("?") { fail Cannot { why: "the type of $name" } }
+            out = out.replace("@$name@", kind)
+        }
+    }
+    out
+}
+
+const UNWRITTEN: str = "    fail paint.Raise { kind: \"Unpainted\" }\n"
+
+/// Where the body of a function in a port starts and ends.
+fn bounds(text: str, name: str) -> Option<(u64, u64)> {
+    try {
+        let head = text.find("pub fn $name(")?
+        let start = text.find_from(" {\n", head)? + 3
+        .Some((start, text.find_from("\n}", start - 1)? + 1))
+    } catch { std.NotFound => .None }
+}
+
+pub fn unwritten(text: str, name: str) -> bool {
+    let .Some((start, end)) = bounds(text, name) else { return false }
+    text[start..end] == UNWRITTEN
+}
+
+/// The file with one function's body replaced; an empty `body` puts the stub back.
+pub fn put_body(text: str, name: str, body: str) -> str {
+    let .Some((start, end)) = bounds(text, name) else { return text.clone() }
+    "${text[0..start]}${if body.is_empty() { UNWRITTEN } else { body }}${text[end..text.len()]}"
+}

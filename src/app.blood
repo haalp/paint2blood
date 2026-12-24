@@ -6,6 +6,7 @@ pub struct Stop { pub message: str }
 
 const HELP: str = r#"usage: paint2blood scan SRC          list what can be painted, and why the rest can't
        paint2blood prime SRC PORT    write typed Blood stubs and the JSON glue
+       paint2blood draft PORT        translate what it can by itself, and keep only what matches (Python)
        paint2blood check PORT        build, compare with the original, draw PORT/map.svg
        paint2blood bench PORT        check, then time both versions of every painted function
 
@@ -212,10 +213,10 @@ fn ask_original(item: rules.Item, inputs: Vec<Vec<str>>, language: str, root: st
     for a in ["run", root.clone(), "$scratch/original"] { argv.push(a.clone()) }
     let ran = child.run(argv, requests(item, inputs), scratch, seconds)?
     if ran.timed_out {
-        fail Stop { message: "the original ${item.key} took over ${seconds}s; give it a smaller domain in paint.json" }
+        fail Stop { message: "the original took over ${seconds}s; give it a smaller domain in paint.json" }
     }
     let replies = ran.out.lines()
-    if replies.len() != inputs.len() { fail Stop { message: "the original ${item.key} stopped its process\n${ran.err.trim()}" } }
+    if replies.len() != inputs.len() { fail Stop { message: "the original stopped its process: ${ran.err.trim().replace("\n", " ")}" } }
     replies
 }
 
@@ -251,7 +252,13 @@ fn pad(text: str, width: u64) -> str {
     out
 }
 
-fn check(port: str, o: Options) -> u8 needs { std.sys.Host }
+/// A port with its original, ready to compare.
+struct Project {
+    port: str, scratch: str, language: str, origin: str, root: str,
+    items: Vec<rules.Item>, domains: std.json.Value, tolerance: f64,
+}
+
+fn open_port(port: str) -> Project needs { std.sys.Host }
     fails { std.sys.IoError, std.json.Bad, std.Malformed, std.os.Errno, Stop } {
     let config_path = "$port/paint.json"
     if !std.sys.Fs.exists(config_path)? { fail Stop { message: "$config_path is missing; run prime first" } }
@@ -270,39 +277,70 @@ fn check(port: str, o: Options) -> u8 needs { std.sys.Host }
     check_domains(domains, ready)?
     let tolerance = (config.get("tolerance") ?? .Null).as_f64() ?? 0.0
     prime.write_port(port, ready)?
+    Project { port: port.clone(), scratch, language, origin, root: found.root.clone(), items, domains, tolerance }
+}
+
+/// Build the port; what the compiler said, or "" when it worked.
+fn build(port: str) -> str needs { std.sys.Host } fails { std.sys.IoError, Stop } {
     let binary = "$port/painted"
     if std.sys.Fs.exists(binary)? { std.sys.Fs.remove(binary)? }
-    let build = std.sys.command(env_or("BLOOD", "blood"))
-    build.args = ["build", "-o", binary.clone()]
-    build.cwd = port.clone()
-    let built = try { std.sys.Process.run_status(build)? } catch {
+    let command = std.sys.command(env_or("BLOOD", "blood"))
+    command.args = ["build", "-o", binary.clone()]
+    command.cwd = port.clone()
+    let built = try { std.sys.Process.run_status(command)? } catch {
         std.sys.IoError { .. } => fail Stop { message: "blood is not on PATH; see https://github.com/anomalyco/blood" },
     }
-    if !std.sys.Fs.exists(binary)? { fail Stop { message: "blood build failed\n${built.stdout}${built.stderr}" } }
-    let seed = match o.seed { .Some(s) => s, .None => std.rand.below(4_294_967_296)? }
-    let began = std.sys.Clock.now()
+    if std.sys.Fs.exists(binary)? { "" } else { "${built.stdout}${built.stderr}." }
+}
+
+/// Run every built function against its original.
+fn compare(p: Project, o: Options, seed: u64, mut timings: str) -> Vec<verdict.Row> needs { std.sys.Host }
+    fails { std.sys.IoError, std.json.Bad, Stop } {
+    let binary = "${p.port}/painted"
     let rows: Vec<verdict.Row> = []
-    let timings = ""
-    for item in items {
+    for item in p.items {
         if !item.reason.is_empty() {
             rows.push(verdict.Row { key: item.key.clone(), lines: item.f.lines, status: .No, detail: item.reason.clone() })
             continue
         }
-        let inputs = fuzz.cases(item, domains.get(item.key) ?? .Null, o.cases, seed)
-        let wants = ask_original(item, inputs, language, found.root, scratch, o.timeout)?
-        let gots = ask_port(binary, item, inputs, wants, scratch, o.timeout)?
-        let row = verdict.judge(item, inputs, wants, gots, tolerance)?
+        let inputs = fuzz.cases(item, p.domains.get(item.key) ?? .Null, o.cases, seed)
+        let wants = try { ask_original(item, inputs, p.language, p.root, p.scratch, o.timeout)? } catch {
+            Stop { message } => {
+                rows.push(verdict.Row { key: item.key.clone(), lines: item.f.lines, status: .Weak, detail: message })
+                continue
+            },
+            _ => ?,
+        }
+        let gots = ask_port(binary, item, inputs, wants, p.scratch, o.timeout)?
+        let row = verdict.judge(item, inputs, wants, gots, p.tolerance)?
         if o.bench && row.status == .Painted {
             // Only calls that return: raising costs very different amounts in different languages.
             let calm: Vec<Vec<str>> = []
             for k in 0..inputs.len() { if wants[k].starts_with("{\"ok\"") && gots[k].starts_with("{\"ok\"") { calm.push(inputs[k].clone()) } }
-            let (theirs, ours) = bench_one(binary, item, calm, language, found.root, scratch)?
+            let (theirs, ours) = bench_one(binary, item, calm, p.language, p.root, p.scratch)?
             let ratio = ""
             ratio.push_f64(theirs / ours, 1)
             timings.push("${pad(item.key, 32)} ${pad(duration(theirs), 12)} ${pad(duration(ours), 12)} ${ratio}x\n")
         }
         rows.push(row)
     }
+    rows
+}
+
+fn seed_of(o: Options) -> u64 needs { std.sys.Host } fails { std.os.Errno } {
+    match o.seed { .Some(s) => s, .None => std.rand.below(4_294_967_296)? }
+}
+
+fn check(port: str, o: Options) -> u8 needs { std.sys.Host }
+    fails { std.sys.IoError, std.json.Bad, std.Malformed, std.os.Errno, Stop } {
+    let p = open_port(port)?
+    let language = p.language.clone()
+    let problem = build(port)?
+    if !problem.is_empty() { fail Stop { message: "blood build failed\n$problem" } }
+    let seed = seed_of(o)?
+    let began = std.sys.Clock.now()
+    let timings = ""
+    let rows = compare(p, o, seed, mut timings)?
     let counts = Vec.filled(5, 0u64)
     for r in rows {
         let at: u64 = match r.status { .Painted => 0, .Wrong => 1, .Weak => 2, .Bare => 3, .No => 4 }
@@ -318,6 +356,95 @@ fn check(port: str, o: Options) -> u8 needs { std.sys.Host }
         say("\n${pad("time per call", 32)} ${pad(language, 12)} ${pad("blood", 12)} blood is\n${timings.trim()}")?
     }
     if counts[1] + counts[2] > 0 || (o.all && counts[3] > 0) { 1 } else { 0 }
+}
+
+
+fn port_file(port: str, item: rules.Item) -> str { "$port/src/${prime.module_namespace(item.f.module)}.blood" }
+
+fn write_body(port: str, item: rules.Item, body: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let path = port_file(port, item)
+    std.sys.write_text(path, draft.put_body(std.sys.Fs.read_text(path)?, prime.function_name(item.f.name), body))?
+}
+
+/// Translate the functions nobody has written yet, and keep the translations that build and match.
+fn draft_port(port: str, o: Options) needs { std.sys.Host }
+    fails { std.sys.IoError, std.json.Bad, std.Malformed, std.os.Errno, Stop } {
+    let p = open_port(port)?
+    if p.language != "python" { fail Stop { message: "draft reads Python so far, not ${p.language}" } }
+    let argv = adapter(p.language)?
+    argv.push("trees")
+    argv.push(p.origin.clone())
+    let ran = child.run(argv, "", p.scratch, 900)?
+    if !ran.ok { fail Stop { message: "the adapter failed on ${p.origin}\n${ran.err.trim()}" } }
+    let bodies: Map<str, draft.Body> = Map.new()
+    for line in ran.out.lines() {
+        let b: draft.Body = std.json.decode(line)?
+        bodies.insert(b.key.clone(), b)
+    }
+    let known: Map<str, rules.Function> = Map.new()
+    for i in p.items { if i.reason.is_empty() { known.insert(i.key.clone(), i.f.clone()) } }
+    let notes: Map<str, str> = Map.new()
+    let tried: Vec<rules.Item> = []
+    std.sys.write_text("$port/src/py.blood", std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/python.blood")?)?
+    for i in p.items {
+        if !i.reason.is_empty() || !draft.unwritten(std.sys.Fs.read_text(port_file(port, i))?, prime.function_name(i.f.name)) { continue }
+        let .Some(b) = bodies.lookup(i.key) else { continue }
+        let why = b.problem.clone()
+        if why.is_empty() {
+            try {
+                write_body(port, i, draft.body(i, b.body, known)?)?
+                tried.push(i.clone())
+            } catch {
+                draft.Cannot { why: reason } => { why = reason },
+                _ => ?,
+            }
+        }
+        if !why.is_empty() { notes.insert(i.key.clone(), "can't translate $why") }
+    }
+    // The compiler names the functions it refuses; put their stubs back and go on.
+    let problem = build(port)?
+    while !problem.is_empty() {
+        let dropped = false
+        for i in tried {
+            if notes.contains(i.key) || !problem.contains("(${prime.module_namespace(i.f.module)}.${prime.function_name(i.f.name)})") { continue }
+            write_body(port, i, "")?
+            notes.insert(i.key.clone(), "the translation doesn't compile")
+            if env_or("PAINT2BLOOD_DEBUG", "") != "" { say(problem)? }
+            dropped = true
+        }
+        // A syntax error names only the file.
+        if !dropped {
+            for i in tried {
+                if notes.contains(i.key) || !problem.contains("src/${prime.module_namespace(i.f.module)}.blood") { continue }
+                write_body(port, i, "")?
+                notes.insert(i.key.clone(), "this file's translation doesn't parse")
+                dropped = true
+            }
+        }
+        if !dropped { fail Stop { message: "blood build failed\n$problem" } }
+        problem = build(port)?
+    }
+    let seed = seed_of(o)?
+    let timings = ""
+    let rows = compare(p, o, seed, mut timings)?
+    let kept: u64 = 0
+    for r in rows {
+        for i in tried {
+            if i.key != r.key || notes.contains(i.key) { continue }
+            if r.status == .Wrong {
+                write_body(port, i, "")?
+                notes.insert(i.key.clone(), "translated, but it differs: ${r.detail}")
+            } else if r.status == .Bare { notes.insert(i.key.clone(), "translated; it calls a function that isn't written yet") }
+            else {
+                kept += 1
+                notes.insert(i.key.clone(), if r.status == .Painted { "drafted, ${r.detail}" } else { "drafted, but ${r.detail}" })
+            }
+        }
+    }
+    for i in p.items {
+        if notes.lookup(i.key) is .Some(note) { say("${if note.starts_with("drafted") { "█" } else { "░" }} ${pad(i.key, 32)} $note")? }
+    }
+    if notes.len() == 0 { say("Every function already has a body.")? } else { say("\n$kept of ${notes.len()} unwritten functions drafted. Seed $seed. Run check to redraw the map.")? }
 }
 
 fn number(args: Vec<str>, i: u64) -> u64 fails { Stop } {
@@ -361,6 +488,10 @@ fn run(args: Vec<str>) -> u8 needs { std.sys.Host }
     if words.len() == 3 && words[0] == "prime" {
         let src = std.sys.Fs.resolve(words[1])?
         start(src, std.sys.Fs.resolve(words[2])?, if chosen.is_empty() { detect(src)? } else { chosen.clone() }, scratch)?
+        return 0
+    }
+    if words.len() == 2 && words[0] == "draft" {
+        draft_port(std.sys.Fs.resolve(words[1])?, o)?
         return 0
     }
     if words.len() == 2 && (words[0] == "check" || words[0] == "bench") {
