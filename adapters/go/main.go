@@ -494,7 +494,9 @@ func __p2bLoop(calls int, pass func()) float64 {
 	for i := 0; i < 5 || __time.Since(began) < 200*__time.Millisecond; i++ {
 		t := __time.Now()
 		pass()
-		best = min(best, float64(__time.Since(t).Nanoseconds())/float64(calls))
+		if took := float64(__time.Since(t).Nanoseconds()) / float64(calls); took < best { // no min() before Go 1.21
+			best = took
+		}
 	}
 	return best
 }
@@ -659,11 +661,13 @@ func main() {
 	switch {
 	case len(args) == 2 && args[0] == "facts":
 		facts(args[1])
+	case len(args) == 2 && args[0] == "trees":
+		trees(args[1])
 	case len(args) == 3 && args[0] == "prepare":
 		prepare(args[1], args[2])
 	case len(args) == 3 && (args[0] == "run" || args[0] == "time"):
 		run(args[1], args[2], args[0] == "time")
 	default:
-		fail("usage: main facts SRC | prepare SRC WORK | run SRC WORK | time SRC WORK")
+		fail("usage: main facts SRC | trees SRC | prepare SRC WORK | run SRC WORK | time SRC WORK")
 	}
 }
