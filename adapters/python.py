@@ -2,11 +2,11 @@
 
 facts SRC   describe every top-level function under SRC, as JSON on stdout
 trees SRC   the bodies of those functions as plain trees, for `draft`
-prepare ROOT WORK   nothing to build for Python
+prepare ROOT WORK   nothing to build for Python; reports the modules that can't be imported
 run ROOT WORK       call the original functions: one JSON request per line in, one reply per line out
 time ROOT WORK      call one function on all requests, over and over; print its best time per call
 """
-import ast, builtins, importlib, json, math, os, pathlib, sys, time
+import ast, builtins, importlib, json, math, os, pathlib, re, string, sys, time
 
 SCALARS = {"int": "i64", "float": "f64", "str": "str", "bool": "bool"}
 MUTATORS = {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse"}
@@ -36,6 +36,13 @@ def kind(node):
     return ""
 
 
+def root_name(n):
+    """The name at the start of x[0][1], or None."""
+    while isinstance(n, ast.Subscript):
+        n = n.value
+    return n.id if isinstance(n, ast.Name) else None
+
+
 def uses(node, params, imports, variables, functions):
     """What the body touches outside itself, in reading order."""
     stored = {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
@@ -50,11 +57,12 @@ def uses(node, params, imports, variables, functions):
         elif isinstance(n, (ast.Import, ast.ImportFrom)):
             note("import")
         elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in MUTATORS \
-                and isinstance(n.func.value, ast.Name) and n.func.value.id in params:
-            note("mutates", n.func.value.id)
-        elif isinstance(n, ast.Subscript) and isinstance(n.ctx, (ast.Store, ast.Del)) \
-                and isinstance(n.value, ast.Name) and n.value.id in params:
-            note("mutates", n.value.id)
+                and root_name(n.func.value) in params:
+            note("mutates", root_name(n.func.value))
+        elif isinstance(n, ast.Subscript) and isinstance(n.ctx, (ast.Store, ast.Del)) and root_name(n) in params:
+            note("mutates", root_name(n))
+        elif isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name) and params.get(n.target.id, "").startswith("Vec<"):
+            note("mutates", n.target.id)
         elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id not in local:
             if n.id in functions:
                 note("function", n.id)
@@ -77,6 +85,10 @@ COMPARE = {ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">
            ast.In: "in", ast.NotIn: "not in", ast.Is: "is", ast.IsNot: "is not"}
 
 
+UNKNOWN = {ast.FunctionDef: "a function inside it", ast.Dict: "a dict", ast.DictComp: "a dict", ast.SetComp: "a set", ast.Try: "try",
+           ast.Lambda: "a lambda", ast.NamedExpr: ":=", ast.Delete: "del", ast.With: "with", ast.Match: "match"}
+
+
 def tree(kind_, value="", *parts):
     return {"k": kind_, "v": value, "a": list(parts)}
 
@@ -84,19 +96,65 @@ def tree(kind_, value="", *parts):
 class Trees:
     """Turns one function's body into the trees described in adapters/README.md."""
 
-    def __init__(self, module, imports, functions, constants):
-        self.module, self.imports, self.functions, self.constants = module, imports, functions, constants
+    def __init__(self, module, names, functions, constants, classes, node):
+        self.module, self.names, self.functions, self.constants, self.classes = module, names, functions, constants, classes
+        self.local = {x.arg for x in ast.walk(node.args) if isinstance(x, ast.arg)} \
+            | {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+        # Names that only go into an exception's message, which isn't compared.
+        messages = {id(x) for n in ast.walk(node) if isinstance(n, ast.Raise) for x in ast.walk(n)}
+        reads = [n for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)]
+        self.messages = {n.id for n in reads if id(n) in messages} - {n.id for n in reads if id(n) not in messages}
 
-    def maths(self, n):
-        """The name in the math module that this refers to, or None."""
-        if isinstance(n, ast.Name) and n.id not in self.local and n.id not in self.functions and self.imports.get(n.id) == "math":
-            return n.id if hasattr(math, n.id) else None
+    def member(self, n, module):
+        """The name in a standard module that this refers to, or None."""
+        if isinstance(n, ast.Name) and n.id not in self.local and n.id not in self.functions:
+            home, name = self.names.get(n.id, ("", ""))
+            return name if home == module else None
         if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id not in self.local \
-                and self.imports.get(n.value.id) == "math" and hasattr(math, n.attr):
+                and self.names.get(n.value.id) == (module, ""):
             return n.attr
 
+    def maths(self, n):
+        return self.member(n, "math")
+
+    def own_args(self, n):
+        """The arguments of a call to a function of this module, in order, with its defaults filled in."""
+        a = self.functions[n.func.id].args
+        names = [x.arg for x in a.posonlyargs + a.args]
+        given = dict(zip(names, n.args))
+        if a.vararg or a.kwarg or a.kwonlyargs or len(n.args) > len(names) or any(isinstance(x, ast.Starred) for x in n.args):
+            self.no(n, "the arguments of a call to " + n.func.id)
+        for k in n.keywords:
+            if k.arg not in names or k.arg in given:
+                self.no(n, "the arguments of a call to " + n.func.id)
+            given[k.arg] = k.value
+        out = {name: self.expr(value) for name, value in given.items()}
+        for name, value in zip(reversed(names), reversed(a.defaults)):
+            if name not in out:
+                try:
+                    ast.literal_eval(value)
+                except ValueError:
+                    self.no(n, "a default argument of " + n.func.id)
+                out[name] = self.expr(value)
+        if len(out) != len(names):
+            self.no(n, "the arguments of a call to " + n.func.id)
+        return [out[name] for name in names]
+
+    def format(self, n, value, spec):
+        """A number or string with a simple format specification."""
+        found = re.fullmatch(r"([<>^]?)(0?)(\d*)(,?)(?:\.(\d+))?([bdfoxXs]?)", spec)
+        if not found:
+            self.no(n, "the format " + spec)
+        side, zero, width, comma, digits, how = found.groups()
+        if digits and how != "f" or side and zero or comma and (zero or width or how in "boxXs" and how) or int(digits or 0) > 18:
+            self.no(n, "the format " + spec)
+        out = tree("shown", how + ("6" if how == "f" and digits is None else digits or ""), value)
+        if comma:
+            out = tree("call", "commas", out)
+        return tree("wide", "0" if zero else side, out, tree("int", width)) if width else out
+
     def no(self, node, what=None):
-        raise Untranslatable(what or type(node).__name__)
+        raise Untranslatable(what or UNKNOWN.get(type(node)) or f"{type(node).__name__} ({ast.unparse(node)[:40].splitlines()[0]})")
 
     def expr(self, n):
         if isinstance(n, ast.Constant):
@@ -110,6 +168,10 @@ class Trees:
             self.no(n, "a literal of type " + type(v).__name__)
         if self.maths(n) in ("pi", "e", "tau"):
             return tree("float", repr(getattr(math, self.maths(n))))
+        if self.maths(n) == "inf":
+            return tree("float", "inf")
+        if self.member(n, "string") in ("ascii_letters", "ascii_lowercase", "ascii_uppercase", "digits", "hexdigits", "octdigits", "punctuation"):
+            return tree("str", getattr(string, self.member(n, "string")))
         if isinstance(n, ast.Name):
             if n.id not in self.local and n.id in self.constants:
                 try:
@@ -139,9 +201,11 @@ class Trees:
             parts = []
             for x in n.values:
                 if isinstance(x, ast.FormattedValue):
-                    if x.conversion != -1 or x.format_spec:
+                    spec = x.format_spec.values if x.format_spec else []
+                    if x.conversion != -1 or any(not isinstance(v, ast.Constant) for v in spec):
                         self.no(x, "a format specification")
-                    parts.append(tree("call", "str", self.expr(x.value)))
+                    parts.append(self.format(x, self.expr(x.value), "".join(v.value for v in spec)) if spec
+                                 else tree("call", "str", self.expr(x.value)))
                 else:
                     parts.append(self.expr(x))
             return tree("concat", "", *parts)
@@ -153,36 +217,61 @@ class Trees:
             if isinstance(step, ast.UnaryOp) and isinstance(step.operand, ast.Constant) and step.operand.value == 1 \
                     and s.lower is None and s.upper is None:
                 return tree("reversed", "", self.expr(n.value))
-            if step != 1:
-                self.no(n, "a slice with a step")
-            return tree("slice", "", self.expr(n.value), *(self.expr(x) if x else whole for x in (s.lower, s.upper)))
+            by = [] if step == 1 or isinstance(step, ast.Constant) and step.value in (1, None) else [self.expr(step)]
+            return tree("slice", "", self.expr(n.value), *(self.expr(x) if x else whole for x in (s.lower, s.upper)), *by)
         if isinstance(n, (ast.ListComp, ast.GeneratorExp)):
-            if len(n.generators) != 1 or not isinstance(n.generators[0].target, ast.Name):
-                self.no(n, "a comprehension over several names")
+            if len(n.generators) != 1:
+                self.no(n, "a comprehension with several loops")
             g = n.generators[0]
-            before, self.local = self.local, self.local | {g.target.id}
-            out = tree("comp", g.target.id, self.expr(n.elt), self.expr(g.iter), *map(self.expr, g.ifs))
+            names = " ".join(self.name(x)["v"] for x in (g.target.elts if isinstance(g.target, ast.Tuple) else [g.target]))
+            over = self.expr(g.iter)
+            before, self.local = self.local, self.local | set(names.split())
+            out = tree("comp", names, self.expr(n.elt), over, *map(self.expr, g.ifs))
             self.local = before
             return out
         if isinstance(n, ast.Call):
-            if n.keywords:
-                self.no(n, "keyword arguments")
+            named = {k.arg: k.value for k in n.keywords}
+            if isinstance(n.func, ast.Name) and n.func.id not in self.local:
+                if n.func.id in self.functions:
+                    return tree("own", f"{self.module}.{n.func.id}", *self.own_args(n))
+                known = n.func.id if hasattr(builtins, n.func.id) and n.func.id not in self.names else ""
+                if known == "zip" and [getattr(v, "value", None) for v in named.values()] == [False]:
+                    named = {}  # strict=False is the default
+                if known == "sorted" and set(named) == {"reverse"} and len(n.args) == 1 and isinstance(named["reverse"], ast.Constant):
+                    made = tree("call", "sorted", self.expr(n.args[0]))
+                    return tree("reversed", "", made) if named["reverse"].value else made
+                if known in ("max", "min") and set(named) == {"key"} and len(n.args) == 1 and ast.unparse(named["key"]) == "len" \
+                        and not {"len"} & (self.local | set(self.functions) | set(self.names)):
+                    return tree("call", known + "_length", self.expr(n.args[0]))
+                if known == "format" and len(n.args) == 2 and isinstance(n.args[1], ast.Constant) and n.args[1].value:
+                    return self.format(n, self.expr(n.args[0]), str(n.args[1].value))
+                if known == "enumerate" and set(named) == {"start"} and len(n.args) == 1:
+                    return tree("call", known, self.expr(n.args[0]), self.expr(named["start"]))
+            if named:
+                self.no(n, "keyword arguments of " + ast.unparse(n.func))
+            if any(isinstance(x, ast.Starred) for x in n.args):
+                self.no(n, "unpacking with *")
             if isinstance(n.func, ast.Name) and n.func.id == "isinstance" and len(n.args) == 2:
                 kinds = n.args[1].elts if isinstance(n.args[1], ast.Tuple) else [n.args[1]]
-                if all(isinstance(x, ast.Name) and x.id in ("int", "float", "str", "bool", "list") for x in kinds):
+                if all(isinstance(x, ast.Name) and isinstance(getattr(builtins, x.id, None), type) for x in kinds):
                     return tree("isa", " ".join(x.id for x in kinds), self.expr(n.args[0]))
             args = [self.expr(x) for x in n.args]
             if self.maths(n.func):
                 return tree("call", "math." + self.maths(n.func), *args)
-            if isinstance(n.func, ast.Name) and n.func.id not in self.local:
-                if n.func.id in self.functions:
-                    return tree("own", f"{self.module}.{n.func.id}", *args)
-                if hasattr(builtins, n.func.id):
-                    return tree("call", n.func.id, *args)
+            if isinstance(n.func, ast.Name) and n.func.id not in self.local and known:
+                return tree("call", known, *args)
             if isinstance(n.func, ast.Attribute) and not (isinstance(n.func.value, ast.Name) and n.func.value.id not in self.local):
                 return tree("method", n.func.attr, self.expr(n.func.value), *args)
             self.no(n, "a call to " + ast.unparse(n.func))
+        if isinstance(n, ast.Dict) and n.keys and all(isinstance(k, ast.Constant) for k in n.keys):
+            return tree("table", "", tree("list", "", *map(self.expr, n.keys)), tree("list", "", *map(self.expr, n.values)))
+        if isinstance(n, ast.Set):
+            return tree("set of", "", *map(self.expr, n.elts))
         self.no(n)
+
+    def target(self, n):
+        """A name, or a place in a list that has one."""
+        return self.expr(n) if isinstance(n, ast.Subscript) and not isinstance(n.slice, ast.Slice) and root_name(n) else self.name(n)
 
     def name(self, n):
         return tree("name", n.id) if isinstance(n, ast.Name) else self.no(n, "assignment to something other than a name")
@@ -200,7 +289,8 @@ class Trees:
         if isinstance(n, ast.If):
             return tree("if", "", self.expr(n.test), self.block(n.body), self.block(n.orelse))
         if isinstance(n, (ast.While, ast.For)) and n.orelse:
-            self.no(n, "a loop with else")
+            alone = type(n)(**{**dict(ast.iter_fields(n)), "orelse": []})
+            return tree("else", "", self.stmt(alone), self.block(n.orelse))
         if isinstance(n, ast.While):
             return tree("while", "", self.expr(n.test), self.block(n.body))
         if isinstance(n, ast.For):
@@ -208,21 +298,27 @@ class Trees:
             return tree("for", "", self.expr(n.iter), self.block(n.body), *map(self.name, targets))
         if isinstance(n, ast.AnnAssign) and n.value:
             return tree("set", kind(n.annotation), self.name(n.target), self.expr(n.value))
+        if isinstance(n, ast.AnnAssign):
+            return None  # only a type, no value
         if isinstance(n, ast.AugAssign) and type(n.op) in BINARY:
-            if isinstance(n.target, ast.Subscript) and not isinstance(n.target.slice, ast.Slice):
-                to, at = self.name(n.target.value), self.expr(n.target.slice)
-                return tree("put", "", to, at, tree("bin", BINARY[type(n.op)], tree("index", "", to, at), self.expr(n.value)))
-            return tree("change", BINARY[type(n.op)], self.name(n.target), self.expr(n.value))
-        if isinstance(n, ast.Assign) and len(n.targets) == 1:
-            to, value = n.targets[0], n.value
-            if isinstance(to, ast.Subscript) and not isinstance(to.slice, ast.Slice):
-                return tree("put", "", self.name(to.value), self.expr(to.slice), self.expr(value))
-            if isinstance(to, ast.Tuple) and isinstance(value, ast.Tuple) and len(to.elts) == len(value.elts):
-                return tree("swap", "", *map(self.name, to.elts), *map(self.expr, value.elts))
-            return tree("set", "", self.name(to), self.expr(value))
+            to = self.target(n.target)
+            if to["k"] == "index":
+                return tree("put", "", *to["a"], tree("bin", BINARY[type(n.op)], to, self.expr(n.value)))
+            return tree("change", BINARY[type(n.op)], to, self.expr(n.value))
+        if isinstance(n, ast.Assign):
+            calls = ["str" if getattr(x.func, "attr", "") == "join" else ast.unparse(x.func) for x in ast.walk(n.value) if isinstance(x, ast.Call)]
+            if all(isinstance(x, ast.Name) and x.id in self.messages for x in n.targets) and set(calls) <= {"type", "str", "repr", "len"}:
+                return None
+            sets = [self.assign(n.targets[0], n.value)]
+            for to in n.targets[1:]:
+                # a = b = value: the others take the first one's value.
+                sets.append(self.assign(to, n.targets[0] if isinstance(n.targets[0], ast.Name) else self.no(n)))
+            return sets[0] if len(sets) == 1 else tree("block", "", *sets)
         if isinstance(n, ast.Raise) and n.exc:
             made = n.exc.func if isinstance(n.exc, ast.Call) else n.exc
-            if isinstance(made, ast.Name):
+            if isinstance(made, ast.Name) and hasattr(builtins, made.id) and made.id not in self.local and made.id not in self.names:
+                return tree("raise", getattr(builtins, made.id).__name__)
+            if isinstance(made, ast.Name) and made.id in self.classes:
                 return tree("raise", made.id)
         if isinstance(n, ast.Assert):
             return tree("if", "", tree("not", "", self.expr(n.test)), tree("block", "", tree("raise", "AssertionError")), tree("block"))
@@ -230,13 +326,24 @@ class Trees:
             return tree(type(n).__name__.lower())
         self.no(n)
 
+    def assign(self, to, value):
+        if isinstance(to, (ast.Tuple, ast.List)):
+            targets = list(map(self.target, to.elts))
+            if isinstance(value, (ast.Tuple, ast.List)) and len(targets) == len(value.elts):
+                return tree("swap", "", *targets, *map(self.expr, value.elts))
+            if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == "divmod" and len(targets) == 2 \
+                    and len(value.args) == 2 and not value.keywords and "divmod" not in {*self.local, *self.functions, *self.names}:
+                a, b = map(self.expr, value.args)
+                return tree("swap", "", *targets, tree("bin", "//", a, b), tree("bin", "%", a, b))
+            return tree("unpack", "", self.expr(value), *targets)
+        to = self.target(to)
+        return tree("put", "", *to["a"], self.expr(value)) if to["k"] == "index" else tree("set", "", to, self.expr(value))
+
 
 def trees(src):
-    for module, imports, functions, _, constants in modules(src, []):
+    for module, _, functions, _, constants, names, classes in modules(src, []):
         for name, node in functions.items():
-            maker = Trees(module, imports, functions, constants)
-            maker.local = {x.arg for x in ast.walk(node.args) if isinstance(x, ast.arg)} \
-                | {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+            maker = Trees(module, names, functions, constants, classes, node)
             try:
                 reply = {"key": f"{module}.{name}", "problem": "", "body": maker.block(node.body)}
             except Untranslatable as error:
@@ -245,7 +352,8 @@ def trees(src):
 
 
 def modules(src, skipped):
-    """Each module under SRC: name, imports, functions, variables, and constants with one simple value."""
+    """Each module under SRC: name, imports, functions, variables, constants with one simple value,
+    and what each imported name is (its module, and its name there or ""), and the names of its classes."""
     src = pathlib.Path(src).resolve()
     root = root_of(src)
     files = [src] if src.is_file() else sorted(
@@ -260,13 +368,15 @@ def modules(src, skipped):
             continue
         parts = path.relative_to(root).with_suffix("").parts
         module = ".".join(parts[:-1] if parts[-1] == "__init__" else parts) or "__init__"
-        imports, variables, functions, constants = {}, set(), {}, {}
+        imports, variables, functions, constants, names = {}, set(), {}, {}, {}
         for n in parsed.body:
             if isinstance(n, ast.Import):
                 imports.update({(x.asname or x.name).split(".")[0]: x.name.split(".")[0] for x in n.names})
+                names.update({x.asname or x.name: (x.name, "") for x in n.names})
             elif isinstance(n, ast.ImportFrom):
                 origin = "." * n.level + (n.module or "")
                 imports.update({x.asname or x.name: origin.split(".")[0] or origin for x in n.names})
+                names.update({x.asname or x.name: (origin, x.name) for x in n.names})
             elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 functions[n.name] = n
             elif isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
@@ -276,7 +386,7 @@ def modules(src, skipped):
                     if x not in variables and x.isupper() and not isinstance(n, ast.AugAssign) and n.value and len(stored) == 1:
                         constants[x] = n.value
                 variables |= stored
-        yield module, imports, functions, variables, constants
+        yield module, imports, functions, variables, constants, names, {n.name for n in parsed.body if isinstance(n, ast.ClassDef)}
 
 
 def root_of(src):
@@ -286,7 +396,7 @@ def root_of(src):
 
 def facts(src):
     found, skipped = [], []
-    for module, imports, functions, variables, _ in modules(src, skipped):
+    for module, imports, functions, variables, *_ in modules(src, skipped):
         for name, node in functions.items():
             a = node.args
             trouble = ""
@@ -300,13 +410,39 @@ def facts(src):
             found.append({"module": module, "name": name, "line": node.lineno, "trouble": trouble,
                           "lines": node.end_lineno - node.lineno + 1, "params": params,
                           "returns": kind(node.returns) if node.returns else "",
-                          "uses": uses(node, {p["name"] for p in params}, imports, variables, functions)})
+                          "uses": uses(node, {p["name"]: p["kind"] for p in params}, imports, variables, functions)})
     json.dump({"root": str(root_of(src)), "functions": found, "skipped": skipped}, sys.stdout)
+
+def find_modules(root):
+    """Make the project importable, also when ROOT is itself inside packages that import each other by full name."""
+    sys.path.insert(0, root)
+    above = pathlib.Path(root)
+    while (above / "__init__.py").exists():
+        above = above.parent
+    if above != pathlib.Path(root):
+        sys.path.append(str(above))
+
+
+def prepare(root):
+    channel = os.fdopen(os.dup(1), "w", encoding="utf-8")
+    os.dup2(2, 1)
+    functions, problems = [json.loads(line) for line in sys.stdin], {}
+    find_modules(root)
+    for module in dict.fromkeys(f["module"] for f in functions):
+        try:
+            importlib.import_module(module)
+        except (Exception, SystemExit) as error:
+            problems[module] = f"its module can't be imported ({type(error).__name__}: {error})".replace("\n", " ")
+    for f in functions:
+        if f["module"] in problems:
+            channel.write(json.dumps({"key": f"{f['module']}.{f['name']}", "problem": problems[f["module"]]}) + "\n")
+    channel.close()
+
 
 def run(root):
     channel = os.fdopen(os.dup(1), "w", encoding="utf-8")
     os.dup2(2, 1)  # stray prints in the project must not corrupt replies
-    sys.path.insert(0, root)
+    find_modules(root)
     for line in sys.stdin.buffer:
         request = json.loads(line)
         try:
@@ -322,7 +458,7 @@ def run(root):
 
 
 def clock(root):
-    sys.path.insert(0, root)
+    find_modules(root)
     requests = [json.loads(line) for line in sys.stdin.buffer]
     call = getattr(importlib.import_module(requests[0]["module"]), requests[0]["name"])
     inputs, best, began, passes = [r["args"] for r in requests], float("inf"), time.perf_counter(), 0
@@ -334,4 +470,4 @@ def clock(root):
 
 
 if __name__ == "__main__":
-    {"facts": facts, "trees": trees, "prepare": lambda root: None, "run": run, "time": clock}[sys.argv[1]](sys.argv[2])
+    {"facts": facts, "trees": trees, "prepare": prepare, "run": run, "time": clock}[sys.argv[1]](sys.argv[2])

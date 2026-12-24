@@ -1,0 +1,84 @@
+namespace draft
+
+fn n(k: str, v: str, a: Vec<Node>) -> Node { Node { k: k.clone(), v: v.clone(), a: a.clone() } }
+fn name(v: str) -> Node { n("name", v, []) }
+fn int(v: str) -> Node { n("int", v, []) }
+
+fn function(params: Vec<rules.Param>, returns: str) -> rules.Item {
+    let f = rules.Function { module: "m", name: "f", line: 1, trouble: "", lines: 2, params: params.clone(), returns: returns.clone(), uses: [] }
+    rules.Item { f, key: "m.f", reason: "", calls: [] }
+}
+
+/// The translation, or why there is none.
+fn drafted(params: Vec<rules.Param>, returns: str, body_: Vec<Node>, tolerant: bool) -> str {
+    try { body(function(params, returns), n("block", "", body_), Map.new(), tolerant)? } catch { Cannot { why } => "no: $why" }
+}
+
+fn param(name: str, kind: str) -> rules.Param { rules.Param { name: name.clone(), kind: kind.clone() } }
+
+test "arithmetic follows Python" {
+    let both: Vec<rules.Param> = [param("a", "i64"), param("b", "i64")]
+    let args: Vec<Node> = [name("a"), name("b")]
+    assert drafted(both, "i64", [n("return", "", [n("bin", "+", args)])], false) == "    return a + b\n"
+    assert drafted(both, "i64", [n("return", "", [n("bin", "//", args)])], false) == "    return py.floor_div(a, b)?\n"
+    assert drafted(both, "f64", [n("return", "", [n("bin", "/", args)])], false) == "    return py.ratio(a, b)?\n"
+    assert drafted(both, "i64", [n("return", "", [n("bin", "/", args)])], false) == "no: a value of type f64 where i64 is needed"
+}
+
+test "inexact functions need a tolerance" {
+    let sine: Vec<Node> = [n("return", "", [n("call", "math.sin", [name("x")])])]
+    assert drafted([param("x", "f64")], "f64", sine, false).starts_with("no: math.sin() exactly")
+    assert drafted([param("x", "f64")], "f64", sine, true) == "    return std.f64.sin(x)\n"
+    let square: Vec<Node> = [n("return", "", [n("bin", "**", [name("x"), int("2")])])]
+    assert drafted([param("x", "f64")], "f64", square, false).starts_with("no: ** on floats exactly")
+    assert drafted([param("x", "f64")], "f64", square, true) == "    return x * x\n"
+    assert drafted([param("x", "i64")], "i64", square, false) == "    return x * x\n"
+}
+
+test "an unknown node is refused" {
+    assert drafted([param("x", "i64")], "i64", [n("return", "", [n("lambda", "", [])])], false) == "no: lambda"
+    assert drafted([param("x", "i64")], "i64", [n("if", "", [name("x"), n("block", "", []), n("block", "", [])])], false) == "no: an end without a return"
+}
+
+test "a total that becomes a float starts as one" {
+    let tree: Vec<Node> = [
+        n("set", "", [name("t"), int("0")]),
+        n("change", "+", [name("t"), name("x")]),
+        n("return", "", [name("t")]),
+    ]
+    assert drafted([param("x", "f64")], "f64", tree, false).starts_with("    let t: f64 = 0.0\n")
+    // Losing digits of a computed integer would be silent, so that is refused.
+    tree.insert(1, n("set", "", [name("t"), n("bin", "*", [name("k"), name("k")])]))?
+    assert drafted([param("x", "f64"), param("k", "i64")], "f64", tree, false) == "no: t is sometimes an int and sometimes a float"
+}
+
+test "a list with two names can't change" {
+    let tree: Vec<Node> = [
+        n("set", "", [name("a"), n("list", "", [name("x")])]),
+        n("set", "", [name("b"), name("a")]),
+        n("do", "", [n("method", "append", [name("b"), int("1")])]),
+        n("return", "", [name("a")]),
+    ]
+    assert drafted([param("x", "i64")], "Vec<i64>", tree, false) == "no: two names for one list, b, which changes"
+    let row = n("bin", "*", [n("list", "", [int("0")]), int("3")])
+    let rows: Vec<Node> = [n("return", "", [n("bin", "*", [n("list", "", [row]), int("3")])])]
+    assert drafted([param("x", "i64")], "Vec<Vec<i64>>", rows, false) == "no: a list repeated inside a list, which Python shares"
+}
+
+test "text is quoted" {
+    assert quoted("a\"\\\n$$b") == "\"a\\\"\\\\\\n$$$$b\""
+}
+
+const FILE: str = "namespace m\n\npub fn a(x: i64) -> i64 fails { paint.Raise } {\n    fail paint.Raise { kind: \"Unpainted\" }\n}\n\npub fn b(x: i64) -> i64 { x }\n\npub fn c(x: i64) -> i64 fails { paint.Raise } {\n    fail paint.Raise { kind: \"Unpainted\" }\n}\n"
+
+test "only stubs count as unwritten" {
+    assert unwritten(FILE, "a")
+    // b is on one line; the stub after it is not its body.
+    assert !unwritten(FILE, "b")
+    assert !unwritten(FILE, "missing")
+    let written = put_body(FILE, "a", "    return x\n")
+    assert !unwritten(written, "a")
+    assert unwritten(written, "c")
+    assert put_body(written, "a", "") == FILE
+    assert put_body(FILE, "b", "    return 1\n") == FILE
+}
