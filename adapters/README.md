@@ -19,7 +19,29 @@ reason) and `functions`. Each function has:
 | `trouble` | why the signature can't be ported, or `""` |
 | `uses` | what the body touches outside itself, in reading order |
 
-A kind is a Blood type: `i8` to `i64`, `u8` to `u64`, `f32`, `f64`, `str`, `bool`, `Vec<..>` or `Option<..>`, or `""` when nothing fits.
+A kind is a Blood type, or `""` when nothing fits. The third column is how its values are written in requests and replies:
+
+| Kind | From | As JSON |
+|---|---|---|
+| `i8` to `i64`, `u8` to `u64`, `f32`, `f64`, `str`, `bool` | | a number, string or boolean |
+| `Vec<T>` | a list | a list |
+| `Option<T>`, never directly inside another | a value that may be missing | the value or `null` |
+| `(T, U)`, two or more | a tuple, or several results of a Go function | a list |
+| `Map<K, V>`, where `K` is `str` or an integer | a dict, a map, a JavaScript object with any keys | a list of `[key, value]` pairs |
+| `geo/shapes.Point{x: f64, y: f64}` | a record: its module, its name and all its fields | an object with those fields |
+| `str{"left", "right"}` | a string that is one of these, or an enum's variants by name | a string |
+
+A record is a type that is nothing but its fields: making one runs no code of the project, and every field can be set and has a kind.
+Its name has only letters, digits, `_`, `$`, `.`, `/` and `-`. A type that contains itself has no kind. What each adapter takes:
+
+- Python: `@dataclass` without a base class or `__post_init__`, `NamedTuple`, and `TypedDict` with all keys required.
+- Go: structs with only exported fields. Any other type the project declares stands for what is under it, so `type ID string` is a `str`.
+- TypeScript: interfaces and object types, not classes. One without a name is named after the function and argument. An enum of strings
+  counts by its values.
+- Rust: structs with only `pub` fields, enums without values, and `type` names, all from the function's own module and without generics.
+  What is implemented on them isn't copied.
+
+`src/prime.blood` writes each record as a Blood struct into the port's generated `paint.blood`, under the namespace of its module. A choice is a plain `str` in Blood.
 
 A use has `what`, `name` and `origin`. `what` is `outer` (writes an outer variable), `generator`, `concurrent`,
 `unsafe`, `import`, `mutates` (changes an argument), `function` (`origin` is its module, or `""` for the same one), `module` (`origin` is its name),
@@ -36,7 +58,14 @@ For each line `{"module": .., "name": .., "args": [..]}` on stdin, call the func
 
 - `{"ok": value}`
 - `{"error": "ValueError"}`, the class name of what it raised; `error` and `panic` in Go and Rust
-- `{"skip": "why"}` when the result can't be written as JSON
+- `{"skip": "why"}` when the result can't be written as JSON, or isn't of the kind `facts` gave: an object with another field, a list
+  where a tuple should be
+- `{"changes": "name"}` when the call changed that argument. Write the arguments down before the call and compare them after it.
+  Rust doesn't need this. `check` then sets the function aside, also when `facts` saw nothing
+
+The order of a map's keys isn't compared, in any language, but a port gets the keys in the same order as the original, except that JavaScript
+puts keys that look like whole numbers first, and Go and Rust's `HashMap` have no fixed order. Two results that differ only
+in that order count as one result.
 
 ## `time ROOT WORK`
 
