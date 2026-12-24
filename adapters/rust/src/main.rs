@@ -19,36 +19,100 @@ fn fail(message: impl std::fmt::Display) -> ! {
     exit(1)
 }
 
-/// The Blood type for a Rust type, or "".
-fn kind(t: &Type) -> String {
-    match t {
-        Type::Paren(p) => kind(&p.elem),
-        Type::Group(g) => kind(&g.elem),
-        Type::Reference(r) if r.mutability.is_none() => match &*r.elem {
-            Type::Slice(s) => wrap("Vec", kind(&s.elem)),
-            other => kind(other),
-        },
-        Type::Path(p) if p.qself.is_none() => {
-            let last = p.path.segments.last().unwrap();
-            let inner = match &last.arguments {
-                PathArguments::AngleBracketed(a) if a.args.len() == 1 => match &a.args[0] {
-                    GenericArgument::Type(t) => kind(t),
-                    _ => return String::new(),
-                },
-                PathArguments::None => String::new(),
-                _ => return String::new(),
-            };
-            match last.ident.to_string().as_str() {
-                "Vec" => wrap("Vec", inner),
-                "Option" if !inner.starts_with("Option") => wrap("Option", inner),
-                "i64" | "isize" => "i64".into(),
-                "u64" | "usize" => "u64".into(),
-                "str" | "String" => "str".into(),
-                n @ ("i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "f32" | "f64" | "bool") => n.into(),
-                _ => String::new(),
+/// Where a type is written: its module, and the types that module declares.
+struct Place<'a> {
+    module: &'a str,
+    scope: &'a Scope,
+}
+
+impl Place<'_> {
+    /// Describes a type as ../README.md says, or "" when nothing fits. `open` holds the declared types being
+    /// described: one that contains itself has no kind.
+    fn kind(&self, t: &Type, open: &[&str]) -> String {
+        match t {
+            Type::Paren(p) => self.kind(&p.elem, open),
+            Type::Group(g) => self.kind(&g.elem, open),
+            Type::Reference(r) if r.mutability.is_none() => match &*r.elem {
+                Type::Slice(s) => wrap("Vec", self.kind(&s.elem, open)),
+                other => self.kind(other, open),
+            },
+            Type::Tuple(t) if t.elems.len() > 1 && t.elems.len() <= 8 => {
+                let parts: Vec<String> = t.elems.iter().map(|e| self.kind(e, open)).collect();
+                if parts.iter().any(String::is_empty) { String::new() } else { format!("({})", parts.join(", ")) }
             }
+            Type::Path(p) if p.qself.is_none() => {
+                let last = p.path.segments.last().unwrap();
+                let name = last.ident.to_string();
+                if p.path.segments.len() == 1 && last.arguments.is_none() {
+                    if let Some(item) = self.scope.data.get(&name) {
+                        return self.declared(&name, item, open);
+                    }
+                }
+                let mut inner = vec![];
+                match &last.arguments {
+                    PathArguments::AngleBracketed(a) => {
+                        for a in &a.args {
+                            let GenericArgument::Type(t) = a else { return String::new() };
+                            inner.push(self.kind(t, open));
+                        }
+                    }
+                    PathArguments::None => {}
+                    _ => return String::new(),
+                }
+                match (name.as_str(), &inner[..]) {
+                    ("Vec", [x]) => wrap("Vec", x.clone()),
+                    ("Option", [x]) if !x.starts_with("Option") => wrap("Option", x.clone()),
+                    ("HashMap" | "BTreeMap", [k, v]) if is_key(k) && !v.is_empty() && self.scope.imports.get(&name).is_none_or(|p| is_std(p)) => format!("Map<{k}, {v}>"),
+                    ("i64" | "isize", []) => "i64".into(),
+                    ("u64" | "usize", []) => "u64".into(),
+                    ("str" | "String", []) => "str".into(),
+                    (n @ ("i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "f32" | "f64" | "bool"), []) => n.into(),
+                    _ => String::new(),
+                }
+            }
+            _ => String::new(),
         }
-        _ => String::new(),
+    }
+
+    fn declared(&self, name: &str, item: &Item, open: &[&str]) -> String {
+        if open.contains(&name) {
+            return String::new();
+        }
+        let open: Vec<&str> = open.iter().copied().chain([name]).collect();
+        match item {
+            Item::Type(t) => self.kind(&t.ty, &open),
+            Item::Enum(e) => format!("str{{{}}}", e.variants.iter().map(|v| format!("{:?}", v.ident.to_string())).collect::<Vec<_>>().join(", ")),
+            Item::Struct(s) => {
+                let fields: Vec<(String, String)> = s.fields.iter().map(|f| (f.ident.as_ref().unwrap().to_string(), self.kind(&f.ty, &open))).collect();
+                if fields.iter().any(|(_, k)| k.is_empty()) {
+                    return String::new();
+                }
+                format!("{}.{name}{{{}}}", self.module, fields.iter().map(|(n, k)| format!("{n}: {k}")).collect::<Vec<_>>().join(", "))
+            }
+            _ => String::new(),
+        }
+    }
+}
+
+fn is_key(kind: &str) -> bool {
+    matches!(kind, "str" | "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64")
+}
+
+/// Whether a type is only data that can be copied out: a struct whose fields can all be set from outside,
+/// an enum without values, or another name for a type.
+fn is_data(item: &Item, module: &str) -> bool {
+    let plain = |name: &Ident| !name.to_string().starts_with("r#");
+    let given = |attrs: &[Attribute]| !attrs.iter().any(|a| a.path().is_ident("cfg") || a.path().is_ident("cfg_attr"));
+    if !module.chars().all(|c| c.is_ascii_alphanumeric() || "_-./".contains(c)) {
+        return false;
+    }
+    match item {
+        Item::Type(t) => t.generics.params.is_empty() && given(&t.attrs),
+        Item::Enum(e) => e.generics.params.is_empty() && given(&e.attrs) && !e.variants.is_empty()
+            && e.variants.iter().all(|v| v.fields.is_empty() && plain(&v.ident) && given(&v.attrs)),
+        Item::Struct(s) => s.generics.params.is_empty() && given(&s.attrs) && matches!(s.fields, Fields::Named(_)) && !s.fields.is_empty()
+            && s.fields.iter().all(|f| !matches!(f.vis, Visibility::Inherited) && given(&f.attrs) && f.ident.as_ref().is_some_and(plain)),
+        _ => false,
     }
 }
 
@@ -67,24 +131,69 @@ fn ok_type(t: &Type) -> Option<&Type> {
     }
 }
 
-/// How to pass an owned, decoded value `v` to a parameter of type `t`, and the type to decode.
-fn passing(t: &Type, v: &str) -> Option<(String, String)> {
-    let text = |t: &Type| t.to_token_stream().to_string();
+fn has_reference(t: &Type) -> bool {
+    t.to_token_stream().to_string().contains('&')
+}
+
+fn arguments(t: &Type) -> Vec<&Type> {
+    let Type::Path(p) = t else { return vec![] };
+    let PathArguments::AngleBracketed(a) = &p.path.segments.last().unwrap().arguments else { return vec![] };
+    a.args.iter().filter_map(|a| if let GenericArgument::Type(t) = a { Some(t) } else { None }).collect()
+}
+
+fn type_name(t: &Type) -> String {
+    if let Type::Path(p) = t { p.path.segments.last().unwrap().ident.to_string() } else { String::new() }
+}
+
+/// The owned type to decode for a type that has a kind, written for the outside of module `ns`.
+fn owned(t: &Type, scope: &Scope, ns: &str) -> String {
+    let inner = |t: &Type| arguments(t).into_iter().map(|a| owned(a, scope, ns)).collect::<Vec<_>>().join(", ");
     match t {
-        Type::Reference(r) => match &*r.elem {
-            Type::Slice(s) => match &*s.elem {
-                Type::Reference(i) if kind(&i.elem) == "str" => Some(("Vec<String>".into(), format!("&{v}.iter().map(|s| s.as_str()).collect::<Vec<_>>()"))),
-                Type::Reference(_) => None,
-                e => Some((format!("Vec<{}>", text(e)), format!("&{v}"))),
-            },
-            e if text(e) == "str" => Some(("String".into(), format!("&{v}"))),
-            e if text(e).contains('&') => None,
-            e => Some((text(e), format!("&{v}"))),
+        Type::Paren(p) => owned(&p.elem, scope, ns),
+        Type::Group(g) => owned(&g.elem, scope, ns),
+        Type::Reference(r) => owned(&r.elem, scope, ns),
+        Type::Slice(s) => format!("Vec<{}>", owned(&s.elem, scope, ns)),
+        Type::Tuple(t) => format!("({})", t.elems.iter().map(|e| owned(e, scope, ns)).collect::<Vec<_>>().join(", ")),
+        _ => match type_name(t).as_str() {
+            "str" => "String".into(),
+            n if scope.data.contains_key(n) => format!("{ns}::{n}"),
+            n @ ("HashMap" | "BTreeMap") => format!("std::collections::{n}<{}>", inner(t)),
+            n @ ("Vec" | "Option") => format!("{n}<{}>", inner(t)),
+            n => n.into(),
         },
-        t if text(t).replace(' ', "") == "Option<&str>" => Some(("Option<String>".into(), format!("{v}.as_deref()"))),
-        t if text(t).replace(' ', "") == "Vec<&str>" => Some(("Vec<String>".into(), format!("{v}.iter().map(|s| s.as_str()).collect::<Vec<_>>()"))),
-        t if text(t).contains('&') => None,
-        t => Some((text(t), format!("{v}.clone()"))),
+    }
+}
+
+/// Turns `v`, a reference to the decoded value, into what a parameter of type `t` takes. Inside another value
+/// (not `outside`) there is nowhere to keep something made on the way, so that has no answer.
+fn passing(t: &Type, v: &str, outside: bool) -> Option<String> {
+    match t {
+        Type::Paren(p) => passing(&p.elem, v, outside),
+        Type::Group(g) => passing(&g.elem, v, outside),
+        Type::Reference(r) => match &*r.elem {
+            Type::Slice(s) if has_reference(&s.elem) => {
+                outside.then_some(())?;
+                Some(format!("&{v}.iter().map(|x| {}).collect::<Vec<_>>()[..]", passing(&s.elem, "x", false)?))
+            }
+            Type::Slice(_) => Some(format!("&{v}[..]")),
+            e if type_name(e) == "str" => Some(format!("{v}.as_str()")),
+            e if has_reference(e) => {
+                outside.then_some(())?;
+                Some(format!("&{}", passing(e, v, false)?))
+            }
+            _ => Some(v.into()),
+        },
+        t if !has_reference(t) => Some(format!("{v}.clone()")),
+        Type::Tuple(t) => {
+            let parts: Option<Vec<String>> = t.elems.iter().enumerate().map(|(i, e)| passing(e, &format!("(&{v}.{i})"), false)).collect();
+            Some(format!("({})", parts?.join(", ")))
+        }
+        t => match (type_name(t).as_str(), &arguments(t)[..]) {
+            ("Vec", [x]) => Some(format!("{v}.iter().map(|x| {}).collect::<Vec<_>>()", passing(x, "x", false)?)),
+            ("Option", [x]) => Some(format!("{v}.as_ref().map(|x| {})", passing(x, "x", false)?)),
+            (_, [k, x]) => Some(format!("{v}.iter().map(|(k, x)| ({}, {})).collect()", passing(k, "k", false)?, passing(x, "x", false)?)),
+            _ => None,
+        },
     }
 }
 
@@ -157,6 +266,8 @@ struct Scope {
     constants: HashSet<String>,
     statics: HashSet<String>,
     types: HashSet<String>,
+    data: HashMap<String, Item>,
+    methods: HashSet<String>, // of the types in `data`
 }
 
 fn is_std(path: &str) -> bool {
@@ -170,8 +281,9 @@ fn is_test(attrs: &[Attribute]) -> bool {
     })
 }
 
-fn scope(file: &File) -> Scope {
-    let mut s = Scope { imports: HashMap::new(), functions: HashSet::new(), constants: HashSet::new(), statics: HashSet::new(), types: HashSet::new() };
+fn scope(module: &str, file: &File) -> Scope {
+    let mut s = Scope { imports: HashMap::new(), functions: HashSet::new(), constants: HashSet::new(), statics: HashSet::new(), types: HashSet::new(),
+        data: HashMap::new(), methods: HashSet::new() };
     for item in &file.items {
         match item {
             Item::Use(u) => {
@@ -187,6 +299,25 @@ fn scope(file: &File) -> Scope {
             Item::Type(t) => drop(s.types.insert(t.ident.to_string())),
             Item::Trait(t) => drop(s.types.insert(t.ident.to_string())),
             _ => {}
+        }
+        if is_data(item, module) {
+            match item {
+                Item::Struct(ItemStruct { ident, .. }) | Item::Enum(ItemEnum { ident, .. }) | Item::Type(ItemType { ident, .. }) => drop(s.data.insert(ident.to_string(), item.clone())),
+                _ => {}
+            }
+        }
+    }
+    // A type that has no kind can't be copied out either.
+    let names: Vec<String> = s.data.keys().cloned().collect();
+    let place = Place { module, scope: &s };
+    let gone: Vec<&String> = names.iter().filter(|n| place.declared(n, &s.data[*n], &[]).is_empty()).collect();
+    let mut data = s.data.clone();
+    gone.iter().for_each(|n| drop(data.remove(*n)));
+    s.data = data;
+    for item in &file.items {
+        let Item::Impl(i) = item else { continue };
+        if s.data.contains_key(&type_name(&i.self_ty)) {
+            s.methods.extend(i.items.iter().filter_map(|x| if let ImplItem::Fn(f) = x { Some(f.sig.ident.to_string()) } else { None }));
         }
     }
     s
@@ -227,6 +358,13 @@ impl<'a> Visit<'a> for Uses<'_> {
     fn visit_expr_await(&mut self, _: &'a ExprAwait) {
         self.note("generator", "", "");
     }
+    fn visit_expr_method_call(&mut self, m: &'a ExprMethodCall) {
+        // Only the fields are copied out, not what is implemented on them.
+        if self.scope.methods.contains(&m.method.to_string()) {
+            self.note("module", &m.method.to_string(), &format!("the method {}", m.method));
+        }
+        visit::visit_expr_method_call(self, m);
+    }
     fn visit_macro(&mut self, m: &'a Macro) {
         let name = m.path.segments.last().unwrap().ident.to_string();
         const STD: [&str; 16] = ["format", "vec", "matches", "assert", "assert_eq", "assert_ne", "debug_assert", "debug_assert_eq", "debug_assert_ne",
@@ -260,6 +398,12 @@ impl<'a> Visit<'a> for Uses<'_> {
                 return self.note("variable", first, "");
             }
         }
+        if let Some(item) = self.scope.data.get(first) {
+            let variant = matches!(item, Item::Enum(e) if parts.len() == 2 && e.variants.iter().any(|v| v.ident == parts[1]));
+            if parts.len() == 1 || variant {
+                return;
+            }
+        }
         if self.scope.types.contains(first) {
             return self.note("module", first, &format!("the type {first}"));
         }
@@ -287,6 +431,7 @@ fn attributes_ok(attrs: &[Attribute]) -> bool {
 }
 
 fn describe(m: &Module, s: &Scope, f: &ItemFn) -> Value {
+    let place = Place { module: &m.name, scope: s };
     let mut params = vec![];
     let mut trouble = "";
     let mut local = Locals(HashSet::new());
@@ -300,7 +445,7 @@ fn describe(m: &Module, s: &Scope, f: &ItemFn) -> Value {
         if matches!(&*a.ty, Type::Reference(r) if r.mutability.is_some()) {
             trouble = "changes its arguments";
         }
-        let k = if passing(&a.ty, "x").is_some() { kind(&a.ty) } else { String::new() };
+        let k = if passing(&a.ty, "x", true).is_some() { place.kind(&a.ty, &[]) } else { String::new() };
         params.push(json!({"name": name, "kind": k}));
     }
     local.visit_block(&f.block);
@@ -320,7 +465,7 @@ fn describe(m: &Module, s: &Scope, f: &ItemFn) -> Value {
     uses.visit_block(&f.block);
     let returns = match &f.sig.output {
         ReturnType::Default => String::new(),
-        ReturnType::Type(_, t) => kind(ok_type(t).unwrap_or(t)),
+        ReturnType::Type(_, t) => place.kind(ok_type(t).unwrap_or(t), &[]),
     };
     let (from, to) = (f.sig.span().start().line, f.block.span().end().line);
     json!({"module": m.name, "name": f.sig.ident.to_string(), "line": from, "lines": to - from + 1, "trouble": trouble,
@@ -338,7 +483,7 @@ fn facts(src: &str) {
     let (modules, skipped) = load(src);
     let mut out = vec![];
     for m in &modules {
-        let s = scope(&m.file);
+        let s = scope(&m.name, &m.file);
         out.extend(functions(&m.file).map(|f| describe(m, &s, f)));
     }
     println!("{}", json!({"root": src, "functions": out, "skipped": skipped}));
@@ -348,10 +493,85 @@ fn source(text: &str, span: Span) -> &str {
     &text[span.byte_range()]
 }
 
+/// The module's data types that something names, and those inside them.
+fn mentions(what: &impl ToTokens, s: &Scope) -> HashSet<String> {
+    fn words(tokens: proc_macro2::TokenStream, out: &mut Vec<String>) {
+        for t in tokens {
+            match t {
+                proc_macro2::TokenTree::Ident(i) => out.push(i.to_string()),
+                proc_macro2::TokenTree::Group(g) => words(g.stream(), out),
+                _ => {}
+            }
+        }
+    }
+    let (mut found, mut left) = (HashSet::new(), vec![]);
+    words(what.to_token_stream(), &mut left);
+    while let Some(name) = left.pop() {
+        if let Some(item) = s.data.get(&name) {
+            if found.insert(name) { words(item.to_token_stream(), &mut left) }
+        }
+    }
+    found
+}
+
+/// A data type without the attributes that need its crate. Everything gets Clone, to be passed more than once.
+fn copied(item: &Item) -> String {
+    let mut derived = vec!["Clone".to_string()];
+    let mut keep = |attrs: &[Attribute]| {
+        for a in attrs.iter().filter(|a| a.path().is_ident("derive")) {
+            let Ok(names) = a.parse_args_with(punctuated::Punctuated::<Path0, Token![,]>::parse_terminated) else { continue };
+            derived.extend(names.iter().map(|p| p.segments.last().unwrap().ident.to_string())
+                .filter(|n| ["Copy", "Debug", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash", "Default"].contains(&n.as_str())));
+        }
+    };
+    let public: Visibility = parse_quote!(pub);
+    let mut item = item.clone();
+    match &mut item {
+        Item::Struct(s) => {
+            keep(&s.attrs);
+            s.attrs.clear();
+            s.vis = public.clone();
+            s.fields.iter_mut().for_each(|f| { f.attrs.clear(); f.vis = public.clone() });
+        }
+        Item::Enum(e) => {
+            keep(&e.attrs);
+            e.attrs.clear();
+            e.vis = public;
+            e.variants.iter_mut().for_each(|v| v.attrs.retain(|a| a.path().is_ident("default")));
+        }
+        Item::Type(t) => {
+            t.attrs.clear();
+            t.vis = public;
+            return format!("{}\n", t.to_token_stream());
+        }
+        _ => {}
+    }
+    format!("#[derive({})] {}\n", derived.join(", "), item.to_token_stream())
+}
+
+/// How a copied type is read and written: a struct as an object, an enum as its variant's name.
+fn encoding(item: &Item, ns: &str) -> String {
+    match item {
+        Item::Struct(s) => {
+            let names: Vec<String> = s.fields.iter().map(|f| f.ident.as_ref().unwrap().to_string()).collect();
+            let read: String = names.iter().map(|n| format!("{n}: p2b::Arg::arg(v.get({n:?})), ")).collect();
+            let write: String = names.iter().enumerate().map(|(i, n)| format!("out.push_str({:?}); ok &= self.{n}.put(out); ", format!("{}\"{n}\":", if i > 0 { "," } else { "" }))).collect();
+            format!("impl p2b::Arg for {ns}::{0} {{ fn arg(v: &p2b::Json) -> Self {{ {ns}::{0} {{ {read}}} }} }}\nimpl p2b::Reply for {ns}::{0} {{ fn put(&self, out: &mut String) -> bool {{ let mut ok = true; out.push('{{'); {write}out.push('}}'); ok }} }}\n", s.ident)
+        }
+        Item::Enum(e) => {
+            let read: String = e.variants.iter().map(|v| format!("{:?} => {ns}::{}::{}, ", v.ident.to_string(), e.ident, v.ident)).collect();
+            let write: String = e.variants.iter().map(|v| format!("{ns}::{}::{} => {:?}, ", e.ident, v.ident, v.ident.to_string())).collect();
+            format!("impl p2b::Arg for {ns}::{0} {{ fn arg(v: &p2b::Json) -> Self {{ match v.text() {{ {read}_ => panic!() }} }} }}\nimpl p2b::Reply for {ns}::{0} {{ fn put(&self, out: &mut String) -> bool {{ (match self {{ {write}}}).put(out) }} }}\n", e.ident)
+        }
+        _ => String::new(),
+    }
+}
+
 /// Write the copied functions. Also returns each function's lines in the result.
 fn assemble(modules: &[Module], wanted: &HashSet<String>) -> (String, Vec<(String, usize, usize)>) {
     let mut out = String::from("#![allow(warnings)]\n");
     let (mut calls, mut times, mut places) = (String::new(), String::new(), vec![]);
+    let mut glue = String::new();
     let mut n = 0;
     for m in modules {
         if !functions(&m.file).any(|f| wanted.contains(&format!("{}.{}", m.name, f.sig.ident))) {
@@ -360,7 +580,7 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>) -> (String, Vec<(Strin
         n += 1;
         let ns = format!("m{n}");
         out += &format!("pub mod {ns} {{\nuse super::p2b::Arg as _P2bArg;\n");
-        let s = scope(&m.file);
+        let s = scope(&m.name, &m.file);
         for item in &m.file.items {
             match item {
                 Item::Use(u) => {
@@ -375,12 +595,23 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>) -> (String, Vec<(Strin
                     let mut users = Uses { scope: &s, local: HashSet::new(), out: vec![] };
                     users.visit_expr(&c.expr);
                     users.visit_type(&c.ty);
+                    if !mentions(c, &s).is_empty() { continue }
                     if users.out.iter().all(|u| u["what"] == "constant" || u["origin"].as_str().is_some_and(is_std)) {
                         out += &format!("{}\n", source(&m.text, c.const_token.span().join(c.semi_token.span()).unwrap()));
                     }
                 }
                 _ => {}
             }
+        }
+        // The types its functions need, whose compile errors belong to all of those functions.
+        let used: Vec<(String, HashSet<String>)> = functions(&m.file).map(|f| (format!("{}.{}", m.name, f.sig.ident), mentions(f, &s))).filter(|(k, _)| wanted.contains(k)).collect();
+        let mut names: Vec<&String> = s.data.keys().filter(|n| used.iter().any(|(_, u)| u.contains(*n))).collect();
+        names.sort();
+        for name in names {
+            let start = out.lines().count() + 1;
+            out += &copied(&s.data[name]);
+            glue += &encoding(&s.data[name], &ns);
+            places.extend(used.iter().filter(|(_, u)| u.contains(name)).map(|(k, _)| (k.clone(), start, out.lines().count())));
         }
         for f in functions(&m.file) {
             let name = f.sig.ident.to_string();
@@ -394,8 +625,9 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>) -> (String, Vec<(Strin
             let (mut decode, mut types, mut pass, mut send) = (vec![], vec![], vec![], vec![]);
             for (i, a) in f.sig.inputs.iter().enumerate() {
                 let FnArg::Typed(a) = a else { continue };
-                let (t, p) = passing(&a.ty, &format!("a{i}")).unwrap();
-                let (_, q) = passing(&a.ty, &format!("x.{i}")).unwrap();
+                let t = owned(&a.ty, &s, &ns);
+                let p = passing(&a.ty, &format!("(&a{i})"), true).unwrap();
+                let q = passing(&a.ty, &format!("(&x.{i})"), true).unwrap();
                 decode.push(format!("<{t} as p2b::Arg>::arg(r.at({i}))"));
                 types.push(t);
                 pass.push(p);
@@ -423,7 +655,7 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>) -> (String, Vec<(Strin
     for (i, k) in keys.iter().enumerate() {
         places.push((k.clone(), start + 1 + 2 * i, start + 2 + 2 * i));
     }
-    (out + include_str!("runtime.rs"), places)
+    (out + &glue + include_str!("runtime.rs"), places)
 }
 
 fn rustc(file: &Path, out: &Path, edition: &str, release: bool) -> std::result::Result<(), Vec<(usize, String)>> {
