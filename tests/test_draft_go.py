@@ -520,7 +520,7 @@ class DraftGo(unittest.TestCase):
             config = json.loads((port / "paint.json").read_text())
             config["source"] = "../go"
             (port / "paint.json").write_text(json.dumps(config))
-            self.assertIn("6 of 6 unwritten functions drafted", run("draft", port).stdout)
+            self.assertIn("6 of 7 unwritten functions drafted", run("draft", port).stdout)
             self.assertIn("6 painted, 0 differ", run("check", port, "--all").stdout)
 
 

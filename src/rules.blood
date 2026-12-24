@@ -36,7 +36,7 @@ fn words(text: str) -> Vec<str> { std.text.split_whitespace(text) }
 fn library(language: str) -> Library {
     match language {
         "python" => Library {
-            modules: words("math string re itertools functools collections bisect heapq operator unicodedata typing __future__"),
+            modules: words("math string re itertools functools collections dataclasses bisect heapq operator unicodedata typing __future__"),
             members: [],
             impure: words("open print input exec eval compile globals locals vars setattr delattr id hash __import__"),
         },

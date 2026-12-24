@@ -4,7 +4,7 @@ import json, pathlib, re, shutil, subprocess, tempfile, unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 PYTHON = '''
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal, NamedTuple, Optional, TypedDict
 
 from shapes import Size
@@ -64,6 +64,9 @@ def invert(d: dict[int, str]) -> dict[str, list[int]]:
 
 def turn(b: Size) -> tuple[int, Size]:
     return b.w * b.h, Size(b.h, b.w)
+
+def moved(p: Point) -> Point:
+    return replace(p, x=p.x + 1)
 
 def step(way: Literal["up", "down"], n: int) -> int:
     return n + 1 if way == "up" else n - 1
@@ -223,6 +226,9 @@ pub struct Node { pub next: Vec<Node> }
 pub struct Twice { pub a: i32 }
 impl Twice { fn twice(&self) -> i32 { self.a * 2 } }
 
+pub struct Odd { pub a: i32 }
+impl Clone for Odd { fn clone(&self) -> Self { Odd { a: self.a + 1 } } }
+
 pub fn flip(p: &Point) -> Point { Point { x: -p.x, label: p.label.clone() } }
 pub fn swap(t: (i32, i32)) -> (i32, i32) { (t.1, t.0) }
 pub fn count(words: &[&str]) -> HashMap<String, usize> {
@@ -242,6 +248,7 @@ pub fn borrowed(xs: &[(&str, i32)], o: Option<&[u8]>, g: &Grid) -> usize {
 }
 pub fn hidden(h: Hidden) -> i32 { h.a }
 pub fn nested(n: Node) -> usize { n.next.len() }
+pub fn cloned(o: Vec<Odd>) -> usize { o.to_vec().len() }
 pub fn method(t: Twice) -> i32 { t.twice() }
 pub fn forever(s: &'static str) -> usize { s.len() }
 pub fn shown(s: &Shape) -> String { format!("{:?}", s) }
@@ -306,6 +313,7 @@ class Types(unittest.TestCase):
         pick = "let out: Vec<(str, Option<Point>)> = []\n    for k in d.keys_view() {\n        if d.get_view(k) is .Some(v) { out.push((k.clone(), if v.0 % 2 != 0 { .Some(v.1.clone()) } else { .None })) }\n    }\n    out"
         self.painted({"geo": {
             "flip": "Point { x: 0.0 - p.x, y: p.y, label: p.label.clone() }", "swap": "(t.1, t.0)", "pair": "Pair { a: p.a + 1, b: p.b.clone() }",
+            "moved": "Point { x: p.x + 1.0, y: p.y, label: p.label.clone() }",
             "conf": 'Conf { name: "${c.name}${c.name}", size: c.size }', "count": chars + "out", "invert": invert,
             "turn": "(b.w * b.h, shapes.Size { w: b.h, h: b.w })", "step": 'if way == "up" { n + 1 } else { n - 1 }', "pick": pick,
             "hidden_change": "d.len().to_i64()", "not_a_tuple": "(n, n)",
@@ -395,7 +403,8 @@ class Types(unittest.TestCase):
             "flip": ["Point { x: 0.0 - p.x, label: .None }"], "swap": ["t"], "count": [count.replace("{}", self.LOSE)],
             "sum": [sums.replace("a += k", "a -= k")], "side": [side.replace('"Right"', '"right"')], "borrowed": [borrowed.replace("g.len()", "0")],
         }}, {
-            "hidden": "missing or unsupported type", "nested": "missing or unsupported type", "method": "depends on the method twice",
+            "hidden": "missing or unsupported type", "nested": "missing or unsupported type", "cloned": "missing or unsupported type",
+            "method": "depends on the method twice",
             "shown": "doesn't compile on its own", "forever": "doesn't compile on its own",
         })
 

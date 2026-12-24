@@ -307,6 +307,13 @@ fn scope(module: &str, file: &File) -> Scope {
             }
         }
     }
+    // A copied type gets a derived Clone, which must not stand in for one written by hand.
+    for item in &file.items {
+        let Item::Impl(i) = item else { continue };
+        if i.trait_.as_ref().is_some_and(|(_, t, _)| t.segments.last().unwrap().ident == "Clone") {
+            s.data.remove(&type_name(&i.self_ty));
+        }
+    }
     // A type that has no kind can't be copied out either.
     let names: Vec<String> = s.data.keys().cloned().collect();
     let place = Place { module, scope: &s };
