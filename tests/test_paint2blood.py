@@ -242,12 +242,12 @@ class Draft(unittest.TestCase):
         self.original.write_text("import nowhere\n\ndef f(x: int) -> int:\n    return x\n")
         self.assertIn("nothing to paint", run("prime", self.original, self.port).stderr)
 
-    @unittest.skipUnless(shutil.which("go"), "needs go")
+    @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_other_languages_are_refused(self):
-        shutil.copytree(ROOT / "examples/go", self.root / "go", ignore=IGNORE)
-        done = run("draft", self.root / "go/port")
+        shutil.copytree(ROOT / "examples/typescript", self.root / "typescript", ignore=IGNORE)
+        done = run("draft", self.root / "typescript/port")
         self.assertEqual(done.returncode, 1)
-        self.assertIn("draft reads only Python so far, not go", done.stderr)
+        self.assertIn("draft reads only Python and Go so far, not typescript", done.stderr)
 
 
 class Languages(unittest.TestCase):

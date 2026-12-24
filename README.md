@@ -45,12 +45,12 @@ Paste this into your coding agent:
 Set up paint2blood from https://github.com/haalp/paint2blood, read its skill, and paint src/mylib.
 ```
 
-By hand, it's five commands, or four if your project isn't Python:
+By hand, it's five commands. `draft` reads Python and Go; for TypeScript and Rust, skip it:
 
 ```sh
 paint2blood scan  src/mylib          # what can be painted, and why the rest can't
 paint2blood prime src/mylib blood/   # typed stubs and all the JSON glue
-paint2blood draft blood/             # Python only: write the simple bodies, keep what matches
+paint2blood draft blood/             # write the simple bodies, keep what matches
 paint2blood check blood/             # build, compare, redraw blood/map.svg
 paint2blood bench blood/             # check, then time both versions
 ```
@@ -65,7 +65,7 @@ pub fn parse_port(s: str) -> i64 fails { paint.Raise } {
 
 Your bodies are never overwritten. New functions get new stubs on the next run.
 
-`draft` translates the Python functions it knows how to, builds them, and compares each with the original. One that doesn't
+`draft` translates the Python and Go functions it knows how to, builds them, and compares each with the original. One that doesn't
 compile or gives another answer goes back to a stub, with the reason, and so does whatever calls it. The rest is yours to write.
 On folders of [TheAlgorithms/Python](https://github.com/TheAlgorithms/Python) at commit
 [`9059f70`](https://github.com/TheAlgorithms/Python/tree/9059f70e80e3be3c987b9e7c20d63f5053b0d440), with Python 3.13 and
@@ -86,6 +86,17 @@ with 300 inputs and two other seeds found three functions, all in `maths`, that 
 
 Powers, sines and sums of floats can differ from Python in the last digit, so `draft` leaves them out unless `paint.json` sets a
 `tolerance`. With `1e-9`, `maths` goes from 114 to 160. Dicts, sets, classes, `try` and nested functions aren't translated.
+
+On folders of [TheAlgorithms/Go](https://github.com/TheAlgorithms/Go) at commit
+[`5ba447e`](https://github.com/TheAlgorithms/Go/tree/5ba447ec5ff3d1213de65b92e726ee74c5d5cc19), with `draft PORT --seed 11`:
+
+| Folder | Stubs | Drafted and matching | Drafted, not checked |
+|---|---:|---:|---:|
+| `math` | 44 | 37 | 3 |
+| `strings` | 26 | 13 | 1 |
+| `conversion` | 5 | 5 | 0 |
+
+`math.Pow` and logarithms, regular expressions, function values and slices shared under two names are left out.
 
 ## A real library
 
@@ -157,7 +168,7 @@ functions needs that language, so each one has a small [adapter](adapters/). Sup
 - "Pure" is a guess from the source. `scan` misses side effects hidden behind other objects.
 - Matching on sampled inputs isn't a proof.
 - Rust functions are copied out with their module's constants and `std` imports. One that needs more of its crate is set aside, with the compiler's reason.
-- `draft` writes only simple functions, and only from Python. Nothing switches your project over to the port.
+- `draft` writes only simple functions, and only from Python and Go. A Go string that isn't UTF-8 can't be a Blood `str`, so a port traps there. Nothing switches your project over to the port.
 - Blood is pre-alpha and changes often. This was tested with 0.0.22 on Linux x86-64.
 
 ## Tests

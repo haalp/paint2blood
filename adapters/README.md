@@ -4,7 +4,7 @@ paint2blood is written in Blood. The one part that has to be in another language
 a small program in the source language that describes the code and calls the original functions.
 There is one each for Python, Go, TypeScript and Rust. A new language needs `facts`, `prepare`, `run` and `time`, a line in
 `language_of` and `adapter` in `src/app.blood`, and the pure part of its library in `src/rules.blood`. `trees` is only for
-`draft`, and only the Python adapter has it.
+`draft`, and only the Python and Go adapters have it.
 
 ## `facts SRC`
 
@@ -48,6 +48,9 @@ The same requests, all for one function and all known to return. Decode them, ca
 Print one line per function: `{"key": "module.name", "problem": "", "body": NODE}`. When the body uses something that has no
 node, `problem` names it (`"a lambda"`) and `body` is an empty block. `src/draft.blood` turns the nodes into Blood and refuses
 what it can't translate surely. It calls the helpers in `python.blood`, which `draft` copies into the port as `src/py.blood`.
+
+The Go adapter's nodes also have `t`, the Blood type of the expression, and go through `src/draft_go.blood` with the helpers in
+`go.blood` (`src/golang.blood` in the port). The kinds below are Python's.
 
 A node is `{"k": kind, "v": text, "a": [nodes]}`. Values:
 

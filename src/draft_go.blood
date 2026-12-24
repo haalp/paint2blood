@@ -1,0 +1,857 @@
+/// Writes a first version of a Go function's body from the typed tree its adapter prints.
+/// It refuses anything it has no sure translation for; `check` judges the rest against the original.
+namespace draft_go
+
+/// `t` is the Blood type of the value; an array is `Array<length,type>`, because Go copies those.
+/// `builder` is a strings.Builder, kept as its bytes.
+@derive(std.Json)
+pub struct Node { pub k: str, pub v: str, pub t: str, pub a: Vec<Node> }
+
+@derive(std.Json)
+pub struct Body { pub key: str, pub problem: str, pub body: Node }
+
+/// A piece of Blood. `place`: it names something that must be cloned to be kept.
+/// `loose`: it needs parentheses inside a larger expression.
+struct Code { t: str, place: bool, loose: bool }
+
+struct Maker {
+    known: Map<str, rules.Function>,
+    /// What to do before each `continue`: the last clause of the loops around, innermost last.
+    ends: Vec<Node>,
+    temporaries: u64,
+    /// Whether some integer arithmetic may have to wrap around.
+    wraps: bool,
+    /// Variables that are the function's own, which can be given away in a return.
+    locals: Set<str>,
+}
+
+fn code(t: str) -> Code { Code { t: t.clone(), place: false, loose: false } }
+fn loose(t: str) -> Code { Code { t: t.clone(), place: false, loose: true } }
+fn tight(c: Code) -> str { if c.loose { "(${c.t})" } else { c.t.clone() } }
+fn cannot(why: str) -> draft.Cannot { draft.Cannot { why: why.clone() } }
+
+fn whole(t: str) -> bool { fuzz.whole(t) }
+fn floating(t: str) -> bool { t == "f64" || t == "f32" }
+fn signed(t: str) -> bool { t.starts_with("i") }
+fn copies(t: str) -> bool { whole(t) || floating(t) || t == "bool" }
+fn owned(c: Code, t: str) -> str { if c.place && !copies(t) { "${tight(c)}.clone()" } else { c.t.clone() } }
+
+fn bits(t: str) -> i64 { std.num.parse_i64(t[1..t.len()]) ?? 64 }
+
+/// The type inside a Vec or an Array, or the value type of a Map.
+pub fn element(t: str) -> str {
+    if t.starts_with("Vec<") { return t[4..t.len() - 1].clone() }
+    if t.starts_with("Array<") || t.starts_with("Map<") {
+        let comma = t.find(",") ?? 0
+        return t[comma + 1..t.len() - 1].clone()
+    }
+    ""
+}
+
+/// How Blood spells the type.
+pub fn shown(t: str) -> str {
+    if t == "builder" { return "Vec<u8>" }
+    if t.starts_with("Vec<") || t.starts_with("Array<") { return "Vec<${shown(element(t))}>" }
+    if t.starts_with("Map<") { return "Map<${t[4..t.find(",") ?? 4]}, ${shown(element(t))}>" }
+    t.clone()
+}
+
+fn zero(t: str) -> str fails { draft.Cannot } {
+    if whole(t) { return "0" }
+    if floating(t) { return "0.0" }
+    if t == "bool" { return "false" }
+    if t == "str" { return "\"\"" }
+    if t == "builder" || t.starts_with("Vec<") { return "[]" }
+    if t.starts_with("Array<") { return "Vec.filled(${t[6..t.find(",") ?? 6]}, ${typed_zero(element(t))?})" }
+    fail cannot("a map that is nil")
+}
+
+fn typed_zero(t: str) -> str fails { draft.Cannot } {
+    if whole(t) { "0$t" } else if floating(t) { "0.0$t" } else { zero(t)? }
+}
+
+fn inner_text(text: str) -> str fails { draft.Cannot } {
+    let out = ""
+    for c in text.chars() {
+        if c == '"' { out.push("\\\"") }
+        else if c == '\\' { out.push("\\\\") }
+        else if c == '$' { out.push("$$$$") }
+        else if c == '\n' { out.push("\\n") }
+        else if c == '\t' { out.push("\\t") }
+        else if c == '\r' { out.push("\\r") }
+        else if c < 32 || c == 127 { fail cannot("a control character in a string") }
+        else { out.push_char(c) }
+    }
+    out
+}
+
+fn as_u64(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
+    if n.k == "const" {
+        if n.v.starts_with("-") { fail cannot("a negative position") }
+        return n.v.clone()
+    }
+    let c = expr(n, mut m)?
+    if n.t == "u64" { return c.t }
+    // Undo a length that was only made signed for Go's sake.
+    if c.t.ends_with(".len().to_i64()") && !c.loose { return c.t[0..c.t.len() - 9].clone() }
+    "${tight(c)}.to_u64()"
+}
+
+fn as_i64(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
+    if n.k == "const" { return n.v.clone() }
+    let c = expr(n, mut m)?
+    if n.t == "i64" { c.t } else { "${tight(c)}.to_i64()" }
+}
+
+/// An integer in another integer type, bit by bit as Go does it.
+fn resized(c: str, from: str, to: str) -> str { if from == to { c.clone() } else { "$c.to_$to()" } }
+
+fn shifted(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
+    let by = n.a[1].clone()
+    if by.k == "const" {
+        let count = std.num.parse_i64(by.v) ?? 99
+        if count < bits(n.t) && n.a[0].k != "const" { return loose("${tight(expr(n.a[0], mut m)?)} ${n.v} $count") }
+    }
+    let count = if by.k == "const" || !signed(by.t) { as_u64(by, mut m)? } else { "golang.count(${as_i64(by, mut m)?})" }
+    let x = expr(n.a[0], mut m)?
+    let on = if n.a[0].k == "const" { if n.a[0].v.starts_with("-") { "(${n.a[0].v}${n.t})" } else { "${n.a[0].v}${n.t}" } } else { tight(x) }
+    if n.v == "<<" { return code(resized("golang.shl(${resized(on, n.t, "u64")}, $count)", "u64", n.t)) }
+    if signed(n.t) { return code(resized("golang.shr(${resized(on, n.t, "i64")}, $count)", "i64", n.t)) }
+    code(resized("golang.shr_unsigned(${resized(on, n.t, "u64")}, $count)", "u64", n.t))
+}
+
+fn arithmetic(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
+    let op = n.v.clone()
+    if n.t == "str" { return code("\"${pieces(n, mut m)?}\"") }
+    if op == "<<" || op == ">>" { return shifted(n, mut m)? }
+    let a = expr(n.a[0], mut m)?
+    let b = expr(n.a[1], mut m)?
+    if floating(n.t) { return loose("${tight(a)} $op ${tight(b)}") }
+    if !whole(n.t) { fail cannot("$op on a value of type ${n.t}") }
+    if op == "+" || op == "-" || op == "*" { m.wraps = true }
+    if op == "&^" { return loose("${tight(a)} & ~${tight(b)}") }
+    let certain = n.a[1].k == "const" && n.a[1].v != "-1"
+    if (op == "/" || op == "%") && signed(n.t) && !certain {
+        let name = if op == "/" { "golang.div" } else { "golang.rem" }
+        return code(resized("$name(${as_i64(n.a[0], mut m)?}, ${as_i64(n.a[1], mut m)?})", "i64", n.t))
+    }
+    loose("${tight(a)} $op ${tight(b)}")
+}
+
+/// The inside of a string literal for a concatenation.
+fn pieces(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
+    if n.k == "const" { return inner_text(n.v)? }
+    if n.k == "bin" { return "${pieces(n.a[0], mut m)?}${pieces(n.a[1], mut m)?}" }
+    let c = expr(n, mut m)?
+    // Unwrap what is a literal already.
+    if c.t.starts_with("\"") && (n.k == "call" && (n.v == "fmt.Sprintf" || n.v == "strconv.Itoa")) { return c.t[1..c.t.len() - 1].clone() }
+    "$${${c.t}}"
+}
+
+fn convert(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
+    let from = n.a[0].t.clone()
+    let to = n.t.clone()
+    let x = expr(n.a[0], mut m)?
+    if from == to { return x }
+    if whole(from) && (whole(to) || floating(to)) || floating(from) && floating(to) { return code("${tight(x)}.to_$to()") }
+    if floating(from) && whole(to) {
+        let wide = if from == "f32" { "${tight(x)}.to_f64()" } else { x.t.clone() }
+        if to == "i64" || to == "u64" { return code("golang.to_$to($wide)") }
+        let (low, high) = fuzz.limits(to)
+        return code("golang.within($wide, $low, $high).to_$to()")
+    }
+    if whole(from) && to == "str" { return code("golang.char(${as_i64(n.a[0], mut m)?})") }
+    if from == "str" && to == "Vec<u8>" { return code("std.bytes.of_str(${x.t})") }
+    if from == "str" && to == "Vec<i32>" { return code("golang.runes(${x.t})") }
+    if from == "Vec<u8>" && to == "str" { return code("golang.text(${x.t})") }
+    if from == "Vec<i32>" && to == "str" { return code("golang.from_runes(${x.t})") }
+    fail cannot("a conversion from $from to $to")
+}
+
+fn make(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
+    if n.t.starts_with("Map<") {
+        for x in n.a { if x.k == "index" || x.k.starts_with("own") { fail cannot("a map sized by ${x.k}") } }
+        return code("Map.new()")
+    }
+    let size = n.a[0].clone()
+    if n.a.len() > 1 && n.a[1].k != "const" {
+        if size.k != "const" || size.v != "0" { fail cannot("make with a varying capacity") }
+        return code("golang.room(${as_i64(n.a[1], mut m)?})")
+    }
+    if n.a.len() > 1 && size.k != "const" { fail cannot("make with a capacity that may be too small") }
+    if size.k == "const" && size.v == "0" { return code("[]") }
+    // Rows need their type said.
+    let item = element(n.t)
+    let blank = if item.starts_with("Vec<") { "Vec.new<${shown(element(item))}>()" } else { typed_zero(item)? }
+    code("golang.filled(${as_i64(size, mut m)?}, $blank)")
+}
+
+fn args(nodes: Vec<Node>, mut m: Maker) -> Vec<str> fails { draft.Cannot } { [expr(n, mut m)?.t.clone() for n in nodes] }
+
+/// fmt.Sprintf, for the verbs and types whose output is certain.
+fn sprintf(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
+    if n.a[0].k != "const" { fail cannot("a format that varies") }
+    let format = n.a[0].v.clone()
+    let out = ""
+    let next: u64 = 1
+    let i: u64 = 0
+    while i < format.len() {
+        let stop = format.find_from("%", i) ?? format.len()
+        out.push(inner_text(format[i..stop])?)
+        if stop == format.len() { break }
+        i = stop + 1
+        let zeros = i < format.len() && format.byte(i) == '0'
+        let width: u64 = 0
+        while i < format.len() && format.byte(i) >= '0' && format.byte(i) <= '9' {
+            width = width * 10 + (format.byte(i) - '0').to_u64()
+            i += 1
+        }
+        if i >= format.len() || width > 99 { fail cannot("the format $format") }
+        let verb = format.byte(i)
+        i += 1
+        if verb == '%' && width == 0 {
+            out.push("%")
+            continue
+        }
+        if next >= n.a.len() { fail cannot("a format with too few values") }
+        let x = n.a[next].clone()
+        next += 1
+        let c = expr(x, mut m)?
+        if (verb == 's' || verb == 'v') && x.t == "str" && width == 0 {
+            out.push(if x.k == "const" { inner_text(x.v)? } else { "$${${c.t}}" })
+            continue
+        }
+        if (verb == 't' || verb == 'v') && x.t == "bool" && width == 0 {
+            out.push("$${${c.t}}")
+            continue
+        }
+        if !whole(x.t) { fail cannot("a format of type ${x.t}") }
+        if (verb == 'd' || verb == 'v') && width == 0 {
+            out.push(if x.k == "const" { x.v.clone() } else { "$${${c.t}}" })
+            continue
+        }
+        if verb == 'c' && width == 0 {
+            out.push("$${golang.char(${as_i64(x, mut m)?})}")
+            continue
+        }
+        let base = if verb == 'd' { "10" } else if verb == 'x' || verb == 'X' { "16" } else if verb == 'o' { "8" } else if verb == 'b' { "2" }
+            else { fail cannot("the format $format") }
+        let how = "$base, $width, $zeros, ${verb == 'X'}"
+        out.push(if signed(x.t) { "$${golang.digits(${as_i64(x, mut m)?}, $how)}" } else { "$${golang.unsigned_digits(${as_u64(x, mut m)?}, false, $how)}" })
+    }
+    if next != n.a.len() { fail cannot("a format with too many values") }
+    code("\"$out\"")
+}
+
+/// Go's library, where Blood or a helper does exactly the same.
+fn library(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
+    let name = n.v.clone()
+    if name == "fmt.Sprintf" { return sprintf(n, mut m)? }
+    let a = args(n.a, mut m)?
+    let all = std.text.join(a, ", ")
+    let first = if a.is_empty() { "" } else { tight(expr(n.a[0], mut m)?) }
+    let direct = match name {
+        "strings.Index" => "index",
+        "strings.LastIndex" => "last_index",
+        "strings.IndexByte" => "index_byte",
+        "strings.IndexRune" => "index_rune",
+        "strings.ContainsAny" => "contains_any",
+        "strings.Count" => "count_of",
+        "strings.Split" => "split",
+        "strings.Join" => "joined",
+        "strings.Repeat" => "repeat",
+        "strings.ReplaceAll" => "replace",
+        "strings.Fields" => "fields",
+        "strings.TrimSpace" => "trim_space",
+        "strings.Trim" => "trim",
+        "strings.TrimLeft" => "trim_left",
+        "strings.TrimRight" => "trim_right",
+        "strings.TrimPrefix" => "trim_prefix",
+        "strings.TrimSuffix" => "trim_suffix",
+        "strings.ToLower" => "lower",
+        "strings.ToUpper" => "upper",
+        "unicode.ToLower" => "lower_rune",
+        "unicode.ToUpper" => "upper_rune",
+        "unicode.IsSpace" => "is_space",
+        "strconv.Atoi, _" => "atoi_anyway",
+        "math.Max" => "larger",
+        "math.Min" => "smaller",
+        "bytes.Repeat" => "repeated",
+        _ => "",
+    }
+    if !direct.is_empty() { return code("golang.$direct($all)") }
+    let float = match name {
+        "math.Sqrt" => "sqrt",
+        "math.Abs" => "abs",
+        "math.Floor" => "floor",
+        "math.Ceil" => "ceil",
+        "math.Trunc" => "trunc",
+        "math.Round" => "round",
+        "math.RoundToEven" => "round_ties_even",
+        "math.IsNaN" => "is_nan",
+        "math.Float64bits" => "to_bits",
+        "math.Float64frombits" => "from_bits",
+        _ => "",
+    }
+    if !float.is_empty() { return code("std.f64.$float($all)") }
+    if name == "math.Float32bits" { return code("std.f32.to_bits($all)") }
+    if name == "math.Float32frombits" { return code("std.f32.from_bits($all)") }
+    if name == "strings.Contains" { return code("$first.contains(${a[1]})") }
+    if name == "strings.HasPrefix" { return code("$first.starts_with(${a[1]})") }
+    if name == "strings.HasSuffix" { return code("$first.ends_with(${a[1]})") }
+    if name == "strings.ContainsRune" { return loose("golang.index_rune($all) >= 0") }
+    if name == "strconv.Atoi" { return code("golang.atoi($all)?") }
+    if name == "strconv.Itoa" { return code("\"$${$all}\"") }
+    if (name == "strconv.FormatInt" || name == "strconv.FormatUint") && n.a[1].k == "const" {
+        let base = std.num.parse_i64(n.a[1].v) ?? 0
+        if base < 2 || base > 36 { fail cannot("the number base $base") }
+        return code(if name == "strconv.FormatInt" { "golang.digits(${a[0]}, $base, 0, false, false)" } else { "golang.unsigned_digits(${a[0]}, false, $base, 0, false, false)" })
+    }
+    if name == "unicode/utf8.RuneCountInString" { return code("std.text.char_count($all).to_i64()") }
+    if name.starts_with("math/bits.OnesCount") { return code("golang.ones(${as_u64(n.a[0], mut m)?})") }
+    if name.starts_with("math/bits.Len") { return code("golang.bit_length(${as_u64(n.a[0], mut m)?})") }
+    if name.starts_with("math/bits.RotateLeft") {
+        // The count's low bits decide, also for a negative one.
+        return code("$first.rotate_left(${if n.a[1].k == "const" { "${n.a[1].v}i64" } else { tight(expr(n.a[1], mut m)?) }}.to_${n.t}())")
+    }
+    if name.starts_with("math/bits.Reverse") && !name.contains("Bytes") { return code("$first.reverse_bits()") }
+    fail cannot("a call to $name")
+}
+
+fn call(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
+    let name = n.v.clone()
+    if name == "len" {
+        return code("${tight(expr(n.a[0], mut m)?)}.len().to_i64()")
+    }
+    if name == "min" || name == "max" {
+        if !whole(n.t) && n.t != "f64" { fail cannot("$name of type ${n.t}") }
+        let given = args(n.a, mut m)?
+        let out = given[0].clone()
+        for i in 1..given.len() {
+            out = if whole(n.t) { "std.num.$name($out, ${given[i]})" } else { "std.f64.${name}imum($out, ${given[i]})" }
+        }
+        return code(out)
+    }
+    if name == "append..." {
+        let more = if n.a[1].t == "str" { "std.bytes.of_str(${expr(n.a[1], mut m)?.t})" } else { expr(n.a[1], mut m)?.t }
+        return code("golang.added(${expr(n.a[0], mut m)?.t}, $more)")
+    }
+    if name == "append" {
+        let more: Vec<str> = []
+        for i in 1..n.a.len() { more.push(owned(expr(n.a[i], mut m)?, n.a[i].t)) }
+        return code("golang.added(${expr(n.a[0], mut m)?.t}, [${std.text.join(more, ", ")}])")
+    }
+    if !name.contains(".") { fail cannot("$name()") }
+    library(n, mut m)?
+}
+
+/// Something that can be changed: a variable, or an element of one.
+fn place(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
+    if n.k == "name" { return prime.function_name(n.v) }
+    if n.k == "index" && (n.a[0].t.starts_with("Vec<") || n.a[0].t.starts_with("Array<")) {
+        return "${place(n.a[0], mut m)?}[${as_u64(n.a[1], mut m)?}]"
+    }
+    fail cannot("a change inside ${n.a[0].t}")
+}
+
+/// A string's bytes: part of one needn't be UTF-8, and comparing doesn't mind.
+fn bytes(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
+    if n.k != "slice" { return "std.bytes.of_str(${expr(n, mut m)?.t})" }
+    let from = if n.a[1].k == "none" { "0" } else { as_i64(n.a[1], mut m)? }
+    let on = bytes(n.a[0], mut m)?
+    if n.a[2].k == "none" { "golang.part_from($on, $from)" } else { "golang.part($on, $from, ${as_i64(n.a[2], mut m)?})" }
+}
+
+fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
+    match n.k {
+        "const" => {
+            if n.t == "str" { return code("\"${inner_text(n.v)?}\"") }
+            if n.v == "-9223372036854775808" { return code("std.i64.MIN") }
+            Code { t: n.v.clone(), place: false, loose: n.v.starts_with("-") }
+        },
+        "zero" => code(zero(n.t)?),
+        "name" => Code { t: prime.function_name(n.v), place: true, loose: false },
+        "bin" => arithmetic(n, mut m)?,
+        "cmp" => {
+            if (n.v == "==" || n.v == "!=") && n.a[0].t == "str" && (n.a[0].k == "slice" || n.a[1].k == "slice") {
+                return loose("${bytes(n.a[0], mut m)?} ${n.v} ${bytes(n.a[1], mut m)?}")
+            }
+            loose("${tight(expr(n.a[0], mut m)?)} ${n.v} ${tight(expr(n.a[1], mut m)?)}")
+        },
+        "and" | "or" => {
+            // Comparisons bind tighter than && and ||, and so does the same operator on the left.
+            let a = expr(n.a[0], mut m)?
+            let b = expr(n.a[1], mut m)?
+            let left = if n.a[0].k == "cmp" || n.a[0].k == n.k { a.t.clone() } else { tight(a) }
+            loose("$left ${n.v} ${if n.a[1].k == "cmp" { b.t.clone() } else { tight(b) }}")
+        },
+        "neg" => {
+            m.wraps = true
+            let c = expr(n.a[0], mut m)?
+            loose(if whole(n.t) && !signed(n.t) { "0 - ${tight(c)}" } else { "-${tight(c)}" })
+        },
+        "pos" => expr(n.a[0], mut m)?,
+        "flip" => loose("~${tight(expr(n.a[0], mut m)?)}"),
+        "not" => code("!${tight(expr(n.a[0], mut m)?)}"),
+        "index" => {
+            let on = n.a[0].t.clone()
+            let c = expr(n.a[0], mut m)?
+            if on == "str" { return code("${tight(c)}.byte(${as_u64(n.a[1], mut m)?})") }
+            if on.starts_with("Map<") { return loose("${tight(c)}.lookup(${expr(n.a[1], mut m)?.t}) ?? ${zero(n.t)?}") }
+            Code { t: "${tight(c)}[${as_u64(n.a[1], mut m)?}]", place: true, loose: false }
+        },
+        "slice" => {
+            let on = n.a[0].clone()
+            let c = expr(on, mut m)?
+            let bare = n.a[1].k == "none" || (n.a[1].k == "const" && n.a[1].v == "0")
+            if bare && n.a[2].k == "none" { return Code { place: true, ..c } }
+            let from = if bare { "0" } else { as_i64(n.a[1], mut m)? }
+            let name = if on.t == "str" { "cut" } else { "part" }
+            if n.a[2].k == "none" { return code("golang.${name}_from(${c.t}, $from)") }
+            code("golang.$name(${c.t}, $from, ${as_i64(n.a[2], mut m)?})")
+        },
+        "convert" => convert(n, mut m)?,
+        "list" => {
+            let parts: Vec<str> = []
+            for x in n.a { parts.push(owned(expr(x, mut m)?, x.t)) }
+            code("[${std.text.join(parts, ", ")}]")
+        },
+        "map" => {
+            if !n.a.is_empty() { fail cannot("a map literal with values here") }
+            code("Map.new()")
+        },
+        "make" => make(n, mut m)?,
+        "call" => call(n, mut m)?,
+        "own" | "own!" => {
+            let .Some(f) = m.known.lookup(n.v) else { fail cannot("a call to ${n.v}") }
+            code("${prime.module_namespace(f.module)}.${prime.function_name(f.name)}(${std.text.join(args(n.a, mut m)?, ", ")})?")
+        },
+        "method" => {
+            let on = expr(n.a[0], mut m)?
+            if n.v == "String" { return code("golang.text(${on.t})") }
+            if n.v == "Len" { return code("${on.t}.len().to_i64()") }
+            fail cannot("the method ${n.v}")
+        },
+        _ => fail cannot(n.k),
+    }
+}
+
+fn pad(depth: u64) -> str { "    ".repeat(depth) }
+
+/// Whether two expressions are written the same.
+pub fn same(a: Node, b: Node) -> bool {
+    if a.k != b.k || a.v != b.v || a.a.len() != b.a.len() { return false }
+    for i in 0..a.a.len() { if !same(a.a[i], b.a[i]) { return false } }
+    true
+}
+
+pub fn mentions(n: Node, name: str) -> bool { times(n, name) > 0 }
+
+pub fn times(n: Node, name: str) -> u64 {
+    let found: u64 = if (n.k == "name" || n.k == "new") && n.v == name { 1 } else { 0 }
+    for x in n.a { found += times(x, name) }
+    found
+}
+
+pub fn once(n: Node, name: str) -> bool { times(n, name) == 1 }
+
+/// The variable an element or a part belongs to.
+fn root(n: Node) -> str {
+    if n.k == "name" || n.k == "new" { return n.v.clone() }
+    if n.k == "index" || n.k == "slice" { return root(n.a[0]) }
+    ""
+}
+
+/// The targets of a statement, without those inside it.
+pub fn targets(n: Node) -> Vec<Node> {
+    match n.k {
+        "set" | "change" | "try" | "do" => if n.a.is_empty() { [] } else { [n.a[0].clone()] },
+        "lookup" => [n.a[0].clone(), n.a[1].clone()],
+        "sets" => [n.a[i].clone() for i in 0..n.a.len() / 2],
+        _ => [],
+    }
+}
+
+/// Whether a variable is set, or with `deep` whether anything in it changes.
+fn changed(n: Node, name: str, deep: bool) -> bool {
+    for t in targets(n) {
+        if root(t) == name && (deep || t.k == "name") { return true }
+    }
+    for x in n.a { if changed(x, name, deep) { return true } }
+    false
+}
+
+/// Whether an expression gives the same value all through a loop's body.
+fn steady(n: Node, body: Node) -> bool {
+    if n.k == "name" { return !changed(body, n.v, true) }
+    if n.k == "call" && n.v == "len" && n.a[0].k == "name" { return !changed(body, n.a[0].v, false) }
+    for x in n.a { if !steady(x, body) { return false } }
+    true
+}
+
+/// Whether nothing after the statement can run. A loop without a condition ends only through its body.
+fn stops(n: Node) -> bool {
+    if n.k == "return" || n.k == "fail" { return true }
+    if n.k == "if" { return stops(n.a[1]) && stops(n.a[2]) }
+    if n.k == "try" { return false }
+    if n.k == "switch" {
+        let other = false
+        for i in 1..n.a.len() {
+            if n.a[i].k == "default" { other = true }
+            if !stops(n.a[i].a[1]) { return false }
+        }
+        return other
+    }
+    (n.k == "block" || n.k == "seq") && !n.a.is_empty() && stops(n.a[n.a.len() - 1])
+}
+
+fn jumps(n: Node) -> bool {
+    if n.k == "break" || n.k == "continue" || stops(n) { return true }
+    (n.k == "block" || n.k == "seq") && !n.a.is_empty() && jumps(n.a[n.a.len() - 1])
+}
+
+fn block(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
+    let out = ""
+    for s in n.a { out.push(statement(s, depth, mut m)?) }
+    out
+}
+
+fn fresh(what: str, mut m: Maker) -> str {
+    m.temporaries += 1
+    "${what}_${m.temporaries}_"
+}
+
+/// `target = value` for a value that is already Blood.
+fn put(to: Node, value: str, t: str, spelled: bool, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
+    let gap = pad(depth)
+    if to.k == "skip" { return "${gap}let ${fresh("unused", mut m)}${if spelled { ": ${shown(t)}" } else { "" }} = $value\n" }
+    if to.k == "new" {
+        m.locals.insert(to.v.clone())
+        return "${gap}let ${prime.function_name(to.v)}${if spelled { ": ${shown(to.t)}" } else { "" }} = $value\n"
+    }
+    if to.k == "index" && to.a[0].t.starts_with("Map<") {
+        let on = place(to.a[0], mut m)?
+        // Worked out first: it may read the map.
+        let held = fresh("next", mut m)
+        let key = expr(to.a[1], mut m)?
+        return "${gap}let $held: ${shown(to.t)} = $value\n$gap$on.insert(${owned(key, to.a[1].t)}, $held)\n"
+    }
+    "$gap${place(to, mut m)?} = $value\n"
+}
+
+/// Types that Blood can't always see from the value itself.
+fn unclear(n: Node) -> bool {
+    n.k == "const" || n.k == "zero" || n.k == "list" || n.k == "map" || n.k == "make" || (n.k == "call" && (n.v == "min" || n.v == "max"))
+}
+
+fn set(to: Node, value: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
+    let gap = pad(depth)
+    if value.t == "builder" && value.k != "zero" { fail cannot("a copy of a strings.Builder") }
+    if value.k == "map" && !value.a.is_empty() {
+        if to.k != "new" { fail cannot("a map literal with values here") }
+        let name = prime.function_name(to.v)
+        let out = "${gap}let $name: ${shown(to.t)} = Map.new()\n"
+        for i in 0..value.a.len() / 2 {
+            let (k, v) = (value.a[i * 2].clone(), value.a[i * 2 + 1].clone())
+            out.push("$gap$name.insert(${owned(expr(k, mut m)?, k.t)}, ${owned(expr(v, mut m)?, v.t)})\n")
+        }
+        return out
+    }
+    let adds = value.k == "call" && (value.v == "append" || value.v == "append...")
+    if adds && same(to, value.a[0]) && !(to.k == "index" && to.a[0].t.starts_with("Map<")) {
+        let on = place(to, mut m)?
+        let itself = false
+        for i in 1..value.a.len() { if mentions(value.a[i], root(to)) { itself = true } }
+        if value.v == "append..." {
+            if itself || value.a[1].t == "str" { return "$gap$on = ${call(value, mut m)?.t}\n" }
+            let step = fresh("added", mut m)
+            return "${gap}for $step in ${expr(value.a[1], mut m)?.t} { $on.push($step${if copies(element(value.t)) { "" } else { ".clone()" }}) }\n"
+        }
+        if itself && value.a.len() > 2 { return "$gap$on = ${call(value, mut m)?.t}\n" }
+        let out = ""
+        for i in 1..value.a.len() { out.push("$gap$on.push(${owned(expr(value.a[i], mut m)?, value.a[i].t)})\n") }
+        return out
+    }
+    put(to, owned(expr(value, mut m)?, value.t), value.t, unclear(value), depth, mut m)?
+}
+
+/// Several assignments at once: every right side is worked out before any name changes.
+fn sets(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
+    let half = n.a.len() / 2
+    let gap = pad(depth)
+    let names: Vec<str> = []
+    for i in 0..half { if n.a[i].k == "name" { names.push(n.a[i].v.clone()) } }
+    for i in 0..half {
+        if n.a[i].k != "index" { continue }
+        for name in names { if mentions(n.a[i], name) { fail cannot("$name, set and used on the left at once") } }
+    }
+    if half == 2 && n.a[0].k == "name" && n.a[1].k == "name" && same(n.a[0], n.a[3]) && same(n.a[1], n.a[2]) {
+        return "${gap}std.mem.swap(mut ${place(n.a[0], mut m)?}, mut ${place(n.a[1], mut m)?})\n"
+    }
+    let tangled = false
+    for i in 0..half { for j in i + 1..half { if mentions(n.a[half + j], root(n.a[i])) { tangled = true } } }
+    let out = ""
+    if !tangled {
+        for i in 0..half { out.push(set(n.a[i], n.a[half + i], depth, mut m)?) }
+        return out
+    }
+    let held: Vec<str> = []
+    for i in 0..half {
+        let v = n.a[half + i].clone()
+        let c = expr(v, mut m)?
+        if v.k == "const" {
+            held.push(c.t)
+            continue
+        }
+        let name = fresh("next", mut m)
+        out.push("${gap}let $name${if unclear(v) { ": ${shown(v.t)}" } else { "" }} = ${owned(c, v.t)}\n")
+        held.push(name)
+    }
+    for i in 0..half { out.push(put(n.a[i], held[i], n.a[half + i].t, n.a[half + i].k == "const", depth, mut m)?) }
+    out
+}
+
+fn change(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
+    let gap = pad(depth)
+    let to = n.a[0].clone()
+    let op = n.v.clone()
+    let within = to.k == "index" && to.a[0].t.starts_with("Map<")
+    if to.t == "str" && !within && !mentions(n.a[1], root(to)) { return "$gap${place(to, mut m)?}.push(${expr(n.a[1], mut m)?.t})\n" }
+    let simple = op == "+" || op == "-" || op == "*" || ((op == "&" || op == "|" || op == "^") && whole(to.t)) || (op == "/" && floating(to.t))
+    if simple && !within && to.t != "str" {
+        if whole(to.t) { m.wraps = true }
+        return "$gap${place(to, mut m)?} $op= ${expr(n.a[1], mut m)?.t}\n"
+    }
+    let all = Node { k: "bin", v: op, t: to.t.clone(), a: [to.clone(), n.a[1].clone()] }
+    put(to, expr(all, mut m)?.t, to.t, false, depth, mut m)?
+}
+
+/// `for i := a; i < b; i++` when nothing in the body disturbs it: the type, the first value and the range.
+fn counted(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
+    if n.a[0].k != "set" || n.a[1].k != "cmp" || n.a[2].k != "change" || n.a[2].v != "+" { return "" }
+    let i = n.a[0].a[0].clone()
+    let check = n.a[1].clone()
+    let step = n.a[2].clone()
+    if i.k != "new" || !whole(i.t) || check.a[0].v != i.v || check.a[0].k != "name" || (check.v != "<" && check.v != "<=") { return "" }
+    if step.a[0].v != i.v || step.a[1].k != "const" || step.a[1].v != "1" { return "" }
+    let limit = check.a[1].clone()
+    if mentions(limit, i.v) || changed(n.a[3], i.v, true) || !steady(limit, n.a[3]) { return "" }
+    let from = n.a[0].a[1].clone()
+    let low = if from.k == "const" { "${from.v}${i.t}" } else { expr(from, mut m)?.t }
+    "${if from.k == "const" && !from.v.starts_with("-") { low } else { "($low)" }}..${if check.v == "<=" { "=" } else { "" }}${tight(expr(limit, mut m)?)}"
+}
+
+fn while_loop(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
+    let gap = pad(depth)
+    let range = counted(n, mut m)?
+    if !range.is_empty() {
+        m.ends.push(Node { k: "seq", v: "", t: "", a: [] })
+        let body = block(n.a[3], depth + 1, mut m)?
+        let _last = m.ends.pop() catch { std.NotFound => n.clone() }
+        return "${gap}for ${prime.function_name(n.a[0].a[0].v)} in $range {\n$body$gap}\n"
+    }
+    let out = statement(n.a[0], depth, mut m)?
+    let check = if n.a[1].k == "none" { "true" } else { expr(n.a[1], mut m)?.t }
+    m.ends.push(n.a[2].clone())
+    out.push("${gap}while $check {\n${block(n.a[3], depth + 1, mut m)?}")
+    let _last = m.ends.pop() catch { std.NotFound => n.clone() }
+    if !jumps(n.a[3]) { out.push(statement(n.a[2], depth + 1, mut m)?) }
+    out.push("$gap}\n")
+    out
+}
+
+fn range_loop(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
+    let gap = pad(depth)
+    let deeper = pad(depth + 1)
+    let over = n.a[0].clone()
+    let (key, item, body) = (n.a[1].clone(), n.a[2].clone(), n.a[3].clone())
+    let out = ""
+    let head = ""
+    let first = ""
+    // A name from the loop can be used as it is unless the body sets it.
+    let key_name = if key.k == "skip" || changed(body, key.v, true) { fresh("at", mut m) } else { prime.function_name(key.v) }
+    let item_name = if item.k == "skip" || changed(body, item.v, true) { fresh("item", mut m) } else { prime.function_name(item.v) }
+    if key.k == "new" && key_name != prime.function_name(key.v) { first.push("${deeper}let ${prime.function_name(key.v)} = $key_name\n") }
+    if whole(over.t) {
+        head = "for $key_name in ${if over.k == "const" { "0${over.t}..${over.v}" } else { "0..${tight(expr(over, mut m)?)}" }}"
+    } else {
+        let name = root(over)
+        let from = expr(over, mut m)?
+        if over.k == "name" && changed(body, name, false) {
+            // Go goes on over the old value; elements that change under it are another matter.
+            if over.t != "str" && deeply(body, name) { fail cannot("a loop over $name, which its body replaces and changes") }
+            let held = fresh("over", mut m)
+            out.push("${gap}let $held = ${from.t}.clone()\n")
+            from = code(held)
+        } else if over.k != "name" && over.k != "const" {
+            let held = fresh("over", mut m)
+            out.push("${gap}let $held${if unclear(over) { ": ${shown(over.t)}" } else { "" }} = ${owned(from, over.t)}\n")
+            from = code(held)
+            // The copy hides later changes, which Go would see in a slice.
+            if !name.is_empty() && over.t != "str" && changed(body, name, true) { fail cannot("a loop over part of $name, which its body changes") }
+        }
+        if over.t == "str" {
+            let c = fresh("c", mut m)
+            let kept = item.k == "new"
+            if kept { first.push("${deeper}let ${prime.function_name(item.v)} = $c.to_i32()\n") }
+            if key.k == "new" {
+                let at = fresh("byte", mut m)
+                head = "for ($at, $c) in ${tight(from)}.char_indices()"
+                first = "${deeper}let ${prime.function_name(key.v)} = $at.to_i64()\n"
+                if kept { first.push("${deeper}let ${prime.function_name(item.v)} = $c.to_i32()\n") }
+            } else { head = "for $c in ${tight(from)}.chars()" }
+        } else {
+            let of = element(over.t)
+            let moving = !name.is_empty() && changed(body, name, true) && over.k == "name"
+            if moving && over.t.starts_with("Array<") && item.k == "new" { fail cannot("a loop over a copy of the array $name") }
+            let keep = if copies(of) { "" } else { ".clone()" }
+            if key.k == "skip" && !(moving && item.k == "new") {
+                head = "for $item_name in ${tight(from)}"
+                if item.k == "new" && item_name != prime.function_name(item.v) { first.push("${deeper}let ${prime.function_name(item.v)} = $item_name$keep\n") }
+            } else {
+                head = "for $key_name in 0i64..${tight(from)}.len().to_i64()"
+                if item.k == "new" { first.push("${deeper}let ${prime.function_name(item.v)} = ${tight(from)}[$key_name.to_u64()]$keep\n") }
+            }
+        }
+    }
+    m.ends.push(Node { k: "seq", v: "", t: "", a: [] })
+    let inner = block(body, depth + 1, mut m)?
+    let _last = m.ends.pop() catch { std.NotFound => n.clone() }
+    out.push("$gap$head {\n$first$inner$gap}\n")
+    out
+}
+
+/// Whether elements of a variable are set.
+fn deeply(n: Node, name: str) -> bool {
+    for t in targets(n) { if t.k != "name" && root(t) == name { return true } }
+    if n.k == "do" && root(n.a[0]) == name { return true }
+    for x in n.a { if deeply(x, name) { return true } }
+    false
+}
+
+fn choice(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
+    let gap = pad(depth)
+    let out = ""
+    let on = n.a[0].clone()
+    let tag = ""
+    if on.k != "none" {
+        let c = expr(on, mut m)?
+        tag = tight(c)
+        if on.k != "name" {
+            tag = fresh("chosen", mut m)
+            out.push("${gap}let $tag${if unclear(on) { ": ${shown(on.t)}" } else { "" }} = ${owned(c, on.t)}\n")
+        }
+    }
+    let other = ""
+    let begun = false
+    for i in 1..n.a.len() {
+        let body = block(n.a[i].a[1], depth + 1, mut m)?
+        if n.a[i].k == "default" {
+            other = body
+            continue
+        }
+        let tests: Vec<str> = []
+        for x in n.a[i].a[0].a {
+            let c = tight(expr(x, mut m)?)
+            tests.push(if on.k == "none" { c } else { "$tag == $c" })
+        }
+        out.push("${if begun { " else " } else { gap }}if ${std.text.join(tests, " || ")} {\n$body$gap}")
+        begun = true
+    }
+    if !begun { return if n.a.len() > 1 { "$out${block(n.a[1].a[1], depth, mut m)?}" } else { out } }
+    if !other.is_empty() { out.push(" else {\n$other$gap}") }
+    out.push("\n")
+    out
+}
+
+fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
+    let gap = pad(depth)
+    match n.k {
+        // Every variable has its own name already, so a block needs no braces.
+        "block" | "seq" => block(n, depth, mut m)?,
+        "return" => {
+            let c = expr(n.a[0], mut m)?
+            "${gap}return ${if n.a[0].k == "name" && m.locals.contains(n.a[0].v) { c.t.clone() } else { owned(c, n.a[0].t) }}\n"
+        },
+        "fail" => "${gap}fail paint.Raise { kind: \"${n.v}\" }\n",
+        "break" => "${gap}break\n",
+        "continue" => {
+            let last = m.ends[m.ends.len() - 1].clone()
+            "${statement(last, depth, mut m)?}${gap}continue\n"
+        },
+        "if" => {
+            let out = "${gap}if ${expr(n.a[0], mut m)?.t} {\n${block(n.a[1], depth + 1, mut m)?}$gap}"
+            if !n.a[2].a.is_empty() {
+                if n.a[2].a.len() == 1 && n.a[2].a[0].k == "if" { out.push(" else ${statement(n.a[2].a[0], depth, mut m)?.trim()}") }
+                else { out.push(" else {\n${block(n.a[2], depth + 1, mut m)?}$gap}") }
+            }
+            "$out\n"
+        },
+        "for" => while_loop(n, depth, mut m)?,
+        "range" => range_loop(n, depth, mut m)?,
+        "switch" => choice(n, depth, mut m)?,
+        "set" => set(n.a[0], n.a[1], depth, mut m)?,
+        "sets" => sets(n, depth, mut m)?,
+        "change" => change(n, depth, mut m)?,
+        "try" => {
+            let value = expr(n.a[1], mut m)?.t
+            let handler = n.a[2].clone()
+            if handler.a.len() == 1 && handler.a[0].k == "fail" && handler.a[0].v == "error" { return put(n.a[0], value, n.t, false, depth, mut m)? }
+            let inner = block(handler, depth + 2, mut m)?
+            let kind = fresh("kind", mut m)
+            let caught = "try { $value } catch {\n$gap    paint.Raise { kind: $kind } => {\n$gap        if $kind != \"error\" { fail paint.Raise { kind: $kind } }\n$inner$gap    },\n$gap}"
+            put(n.a[0], caught, n.t, false, depth, mut m)?
+        },
+        "lookup" => {
+            let found = fresh("found", mut m)
+            let out = "${gap}let $found = ${tight(expr(n.a[2], mut m)?)}.lookup(${expr(n.a[3], mut m)?.t})\n"
+            let of = element(n.a[2].t)
+            if n.a[1].k != "skip" { out.push(put(n.a[1], "$found.is_some()", "bool", false, depth, mut m)?) }
+            if n.a[0].k != "skip" { out.push(put(n.a[0], "$found ?? ${zero(of)?}", of, false, depth, mut m)?) }
+            out
+        },
+        "do" => {
+            if n.v == "Grow" && n.a[1].k == "const" { return "" }
+            let on = place(n.a[0], mut m)?
+            if n.v == "sort" && !floating(element(n.a[0].t)) { return "$gap$on.sort()\n" }
+            if n.v == "copy" {
+                if root(n.a[1]) == root(n.a[0]) { fail cannot("copy() within one slice") }
+                let from = expr(n.a[1], mut m)?.t
+                return "${gap}golang.copy(mut $on, ${if n.a[1].t == "str" { "std.bytes.of_str($from)" } else { from }})\n"
+            }
+            if n.v == "delete" { return "${gap}let ${fresh("gone", mut m)} = $on.remove(${expr(n.a[1], mut m)?.t})\n" }
+            if n.v == "WriteString" { return "${gap}golang.write(mut $on, ${expr(n.a[1], mut m)?.t})\n" }
+            if n.v == "WriteByte" { return "$gap$on.push(${expr(n.a[1], mut m)?.t})\n" }
+            if n.v == "WriteRune" { return "${gap}golang.write(mut $on, golang.char(${as_i64(n.a[1], mut m)?}))\n" }
+            if n.v == "Reset" { return "$gap$on = []\n" }
+            fail cannot("${n.v}() for its effect")
+        },
+        _ => fail cannot(n.k),
+    }
+}
+
+/// The body of a Blood function, indented, without its braces. When integers may wrap around it
+/// starts with the attribute that allows that, which `put_body` moves in front of the function.
+pub fn body(item: rules.Item, tree: Node, known: Map<str, rules.Function>) -> str fails { draft.Cannot } {
+    sharing.check(tree, [p.name.clone() for p in item.f.params])?
+    let m = Maker { known: known.clone(), ends: [], temporaries: 0, wraps: false, locals: Set.new() }
+    let out = ""
+    for p in item.f.params {
+        let name = prime.function_name(p.name)
+        if changed(tree, p.name, true) { out.push("    let $name = $name${if copies(p.kind) { "" } else { ".clone()" }}\n") }
+    }
+    out.push(block(tree, 1, mut m)?)
+    // Go ends here only through a loop without a condition, or a switch that Blood can't see is complete.
+    if !stops(tree) { out.push("    fail paint.Raise { kind: \"panic\" }\n") }
+    if m.wraps { "$WRAP$out" } else { out }
+}
+
+const WRAP: str = "@overflow(wrap)\n"
+
+/// `draft.put_body`, with the attribute kept in front of the function; an empty `body` removes both.
+pub fn put_body(text: str, name: str, body: str) -> str {
+    let wraps = body.starts_with(WRAP)
+    let out = draft.put_body(text, name, if wraps { body[WRAP.len()..body.len()] } else { body })
+    out = out.replace("\n${WRAP}pub fn $name(", "\npub fn $name(")
+    if wraps { out.replace("\npub fn $name(", "\n${WRAP}pub fn $name(") } else { out }
+}
