@@ -1,0 +1,1232 @@
+// The `trees` command of the TypeScript adapter: every function's body as a typed tree. See README.md.
+//
+// Types are those of the port. Beside them there is `text`, a string that may hold half of a surrogate
+// pair, `none`, the type of null and undefined, and `?`, one that isn't known yet.
+"use strict"
+
+class Cannot extends Error {}
+const cannot = why => { throw new Cannot(why) }
+
+const node = (k, v = "", t = "", a = []) => ({ k, v, t, a })
+const inner = t => t.slice(t.indexOf("<") + 1, -1)
+const isVec = t => t.startsWith("Vec<"), isOption = t => t.startsWith("Option<")
+const isString = t => t === "str" || t === "text"
+const number = x => node("num", Object.is(x, -0) ? "-0" : String(x), "f64")
+
+/** The smallest type that holds both. */
+function join(a, b) {
+  if (a === b || b === "?") return a
+  if (a === "?") return b
+  if (a === "none") return isOption(b) ? b : `Option<${b}>`
+  if (b === "none") return join(b, a)
+  if (isString(a) && isString(b)) return "text"
+  if (isOption(a) || isOption(b)) return `Option<${join(isOption(a) ? inner(a) : a, isOption(b) ? inner(b) : b)}>`
+  if (isVec(a) && isVec(b)) return `Vec<${join(inner(a), inner(b))}>`
+  cannot(`a value that is ${a} or ${b}`)
+}
+
+/** Whether the tree can be worked out twice: it changes nothing and calls no function of the project. */
+const plain = n => !["own", "each", "replace", "valued"].includes(n.k) && n.a.every(plain)
+const times = (n, name) => n.a.reduce((sum, x) => sum + times(x, name), n.k === "name" && n.v === name ? 1 : 0)
+
+const FOLDED = new Set(["floor", "ceil", "round", "trunc", "sqrt", "abs", "pow", "min", "max", "sign", "log", "log2", "log10", "exp", "sin", "cos", "tan", "cbrt"])
+const CONSTANTS = { Math, Number }
+const RESERVED = ["ecma", "std", "paint", "self"]
+const same = name => name.toLowerCase().replaceAll("_", "")
+
+/** Refuse a regular expression that the helper doesn't know; say how many groups it has, and which may repeat. */
+function readRegex(source, flags) {
+  const no = why => cannot(`a regular expression with ${why}`)
+  if (/[^gims]/.test(flags)) no(`the flag ${flags.match(/[^gims]/)[0]}`)
+  if (flags.includes("i") && /[^\x00-\x7f]/.test(source)) no("the i flag and other letters than ASCII")
+  let i = 0, groups = 0, repeats = false
+  const escape = () => { // after the backslash
+    const c = source[i++]
+    if (/[1-9ckpP]/.test(c) || (c === "0" && /\d/.test(source[i] ?? ""))) no(`\\${c}`)
+    if (c === "u" || c === "x") {
+      const n = c === "u" ? 4 : 2, code = source.slice(i, i + n)
+      if (!new RegExp(`^[0-9a-fA-F]{${n}}$`).test(code) || (flags.includes("i") && parseInt(code, 16) > 127)) no(`\\${c}`)
+      i += n
+    } else if (/[a-zA-Z]/.test(c) && !/[bBdDsSwWnrtfv]/.test(c)) no(`\\${c}`)
+    return c
+  }
+  /** Each of these gives the shortest length it can match. */
+  const choice = () => { let least = sequence(); while (source[i] === "|") { i++; least = Math.min(least, sequence()) } return least }
+  const sequence = () => {
+    let total = 0
+    while (i < source.length && source[i] !== "|" && source[i] !== ")") {
+      const before = groups
+      let c = source[i++], least = 1
+      if (c === "^" || c === "$") { if (/[*+?{]/.test(source[i] ?? "")) no("a repeated edge"); continue }
+      if (c === "\\") { c = escape(); if (c === "b" || c === "B") continue }
+      else if (c === "[") {
+        while (source[i] !== "]") if (source[i++] === "\\" && escape() === "B") no("\\B in a class")
+        i++
+        if (/\\[dswDSW]-[^\]]|-\\[dswDSW]/.test(source)) no("such a range")
+      } else if (c === "(") {
+        if (source[i] === "?") { if (source[i + 1] !== ":") no("(?" + source[i + 1]); i += 2 } else groups++
+        least = choice()
+        i++
+      } else if (c === "{" || c === "}" || c === "]") no(`a bare ${c}`)
+      const times = /^(?:[*+?]|\{(\d+)(,(\d*))?\})\??/.exec(source.slice(i))
+      if (times) {
+        i += times[0].length
+        if (least === 0) no("a repeated part that can be empty")
+        if (Number(times[1] ?? 0) > 100 || Number(times[3] ?? 0) > 100) no("so many repeats")
+        if (groups > before) repeats = true
+        least *= times[1] !== undefined ? Number(times[1]) : times[0][0] === "+" ? 1 : 0
+      } else if (source[i] === "{") no("a bare {")
+      total += least
+    }
+    return total
+  }
+  choice()
+  return { groups, repeats }
+}
+
+function lower(p, f, tools) {
+  const { ts, checker } = p, K = ts.SyntaxKind, F = ts.TypeFlags
+  const variables = new Map() // symbol -> { name, type }
+  const taken = new Set(RESERVED)
+  let temporaries = 0, changed = false
+  let pre // statements to run before the current one, or undefined where nothing may be moved there
+  let loops = []
+
+  const strip = e => {
+    while (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isTypeAssertionExpression(e)) e = e.expression
+    return e
+  }
+  const symbolOf = id => {
+    let s = checker.getSymbolAtLocation(id)
+    if (s && s.flags & ts.SymbolFlags.Alias) s = checker.getAliasedSymbol(s)
+    return s
+  }
+  const kindAt = e => { const t = checker.getTypeAtLocation(e); return t.flags & F.Any ? "" : tools.resultKind(p, t) }
+  const parts = e => { const t = checker.getTypeAtLocation(e); return t.isUnion() ? t.types : [t] }
+  const has = (e, flag) => parts(e).some(t => t.flags & flag)
+  const nullable = e => has(e, F.Null | F.Undefined)
+
+  const claim = wanted => {
+    let name = wanted
+    for (let i = 2; taken.has(same(name)); i++) name = `${wanted}_${i}`
+    taken.add(same(name))
+    return name
+  }
+  const declare = (id, type) => {
+    const s = checker.getSymbolAtLocation(id)
+    let v = variables.get(s)
+    if (!v) variables.set(s, v = { name: claim(id.text), type: "?" })
+    if (type) widen(v, type)
+    return v
+  }
+  const widen = (v, type) => {
+    const wide = join(v.type, type)
+    if (wide !== v.type) { v.type = wide; changed = true }
+  }
+  const temporary = (what, value) => {
+    const name = `${what}_${++temporaries}_`
+    pre.push(node("let", name, value.t, [settled(value)]))
+    return Object.assign(node("name", name, value.t), { hole: maybeHole(value) })
+  }
+
+  /** The value in another type. What can't be converted surely is refused. */
+  const fit = (n, t) => {
+    if (n.t === t || t === "?") return n
+    if (n.t === "f64" && isOption(t)) n = sure(n)
+    if (n.k === "list" && isVec(t)) return node("list", "", t, n.a.map(x => (x.k === "spread" ? node("spread", "", t, [fit(x.a[0], t)]) : fit(x, inner(t)))))
+    if (isVec(n.t) && inner(n.t) === "?") return { ...n, t }
+    if (n.k === "none" && isOption(t)) return node("none", "", t)
+    if (n.k === "cond") return node("cond", "", t, [n.a[0], fit(n.a[1], t), fit(n.a[2], t)])
+    const known = (from, to) => from === to || (isString(from) && isString(to)) || (isVec(from) && isVec(to) && isString(inner(from)) && isString(inner(to))) ||
+      (isOption(to) && known(isOption(from) ? inner(from) : from, inner(to)))
+    if (isOption(n.t) && !isOption(t)) return fit(node("must", "", inner(n.t), [n]), t)
+    if (!known(n.t, t)) cannot(`${n.t || "an unknown type"} used as ${t}`)
+    return node("fit", "", t, [n])
+  }
+  // A variable that holds `xs[i]` may hold undefined, although its type says number. It is kept as a NaN of
+  // its own, which arithmetic and comparisons can't tell from NaN; where they could be told apart it traps.
+  const maybeHole = n => n.hole || (n.k === "own" && tools.holey.has(n.v)) || (n.k === "cond" && n.a.slice(1).some(maybeHole))
+  const tainted = n => maybeHole(n) || (n.t !== "bool" && n.a.some(tainted))
+  const settled = n => (n.t === "f64" && !maybeHole(n) && tainted(n) ? node("call", "plain", "f64", [n]) : n)
+  const sure = n => (n.t === "f64" && maybeHole(n) ? node("call", "sure", "f64", [n]) : settled(n))
+  const kept = (v, n) => {
+    if (n.k === "at" && !n.v && n.t === "f64" && !n.counted) n = { ...n, v: "peek", hole: true }
+    if (n.t === "f64" && maybeHole(n) && !v.hole) { v.hole = true; changed = true }
+    return settled(n)
+  }
+  const units = n => fit(n, "text")
+  /** A string as it is, or cannot. */
+  const string = n => (isOption(n.t) && isString(inner(n.t)) ? node("must", "", inner(n.t), [n]) : isString(n.t) ? n : cannot(`${n.t || n.k} as a string`))
+  const num = e => {
+    const n = ex(e, "num")
+    if (n.t === "bool") return node("cond", "", "f64", [n, number(1), number(0)])
+    return fit(n, "f64")
+  }
+
+  const mapData = e => {
+    // A constant Map or object: its keys and values.
+    e = strip(e)
+    if (!ts.isIdentifier(e)) return
+    const d = symbolOf(e)?.valueDeclaration
+    if (!d || !ts.isVariableDeclaration(d) || !d.initializer || !(d.parent.flags & ts.NodeFlags.Const) || d.parent.parent.parent.kind !== K.SourceFile) return
+    const init = strip(d.initializer)
+    let pairs, object = false
+    if (ts.isNewExpression(init) && init.expression.getText() === "Map" && init.arguments?.length === 1 && ts.isArrayLiteralExpression(strip(init.arguments[0])))
+      pairs = strip(init.arguments[0]).elements.map(x => { x = strip(x); return ts.isArrayLiteralExpression(x) && x.elements.length === 2 ? [ex(x.elements[0]), ex(x.elements[1])] : cannot("a Map built like this") })
+    else if (ts.isObjectLiteralExpression(init)) {
+      object = true
+      pairs = init.properties.map(x => ts.isPropertyAssignment(x) && !ts.isComputedPropertyName(x.name) ? [node("str", x.name.text, "str"), ex(x.initializer)] : cannot("an object like this"))
+    } else return
+    if (!pairs.length) return
+    const list = i => { const t = pairs.map(x => x[i].t).reduce(join); return node("list", "", `Vec<${t}>`, pairs.map(x => fit(x[i], t))) }
+    return { keys: list(0), values: list(1), object }
+  }
+  const pick = (data, key) => {
+    if (!["str", "f64"].includes(inner(data.keys.t))) cannot("a Map with such keys")
+    const of = inner(data.values.t)
+    return node("call", data.object ? "pick object" : "pick", isOption(of) ? cannot("a Map of optional values") : `Option<${of}>`, [data.keys, data.values, fit(key, inner(data.keys.t))])
+  }
+
+  /** `xs[i]`. `mode`: "num" where a missing one counts as NaN or false, "maybe" to keep that it is
+   * missing, "row" where using a missing one throws a TypeError, or "" where that must not happen. */
+  const element = (e, mode) => {
+    const data = mapData(e.expression)
+    if (data) {
+      const found = pick(data, ex(e.argumentExpression))
+      return mode === "maybe" ? found : node("must", "", inner(found.t), [found])
+    }
+    const on = receiver(e.expression)
+    const at = num(e.argumentExpression)
+    if (isString(on.t)) {
+      if (mode === "row" || mode === "num") mode = ""
+      return node("at", mode, mode === "maybe" ? "Option<text>" : "text", [units(on), at])
+    }
+    if (!isVec(on.t)) cannot(`an element of ${on.t || "an object"}`)
+    let of = inner(on.t)
+    if (mode === "num" && of !== "f64" && of !== "bool") mode = ""
+    if (mode === "maybe") return isOption(of) ? cannot("an element that may be missing twice") : node("at", "maybe", `Option<${of}>`, [on, at])
+    const n = node("at", mode, of, [on, at])
+    // The position of a counting loop is hardly ever outside.
+    const i = strip(e.argumentExpression), d = ts.isIdentifier(i) && symbolOf(i)?.valueDeclaration
+    n.counted = !!d && ts.isVariableDeclaration(d) && ts.isForStatement(d.parent.parent)
+    return n
+  }
+
+  /** What a method or an element is taken from. */
+  /** A value in a template. A missing string is written as what it is. */
+  const spelled = (n, e) => {
+    if (!isOption(n.t)) return n
+    if (!isString(inner(n.t)) || has(e, F.Null) === has(e, F.Undefined)) return must(n)
+    return node("orelse", "", inner(n.t), [n, fit(node("str", has(e, F.Null) ? "null" : "undefined", "str"), inner(n.t))])
+  }
+  const must = n => node("must", "", inner(n.t), [n])
+  const receiver = e => {
+    const n = ex(e, "row")
+    return isOption(n.t) ? node("must", "", inner(n.t), [n]) : n
+  }
+
+  const callback = (e, given) => {
+    e = strip(e)
+    if (ts.isIdentifier(e)) {
+      const target = ownFunction(e)
+      if (target) {
+        const n = target.node.parameters.length
+        if (n > given.length) cannot("a callback that takes more arguments")
+        const vars = given.map(t => ({ name: `item_${++temporaries}_`, t }))
+        return { names: vars.slice(0, n), body: own(target, vars.slice(0, n).map(v => node("name", v.name, v.t))) }
+      }
+      if (["String", "Number", "Boolean"].includes(e.text)) {
+        const v = { name: `item_${++temporaries}_`, t: given[0] }, x = node("name", v.name, v.t)
+        return { names: [v], body: e.text === "String" ? shown(x) : e.text === "Number" ? toNumber(x) : truth(x) }
+      }
+    }
+    if (!ts.isArrowFunction(e) && !ts.isFunctionExpression(e)) cannot("a callback that isn't written in place")
+    if (e.parameters.length > given.length) cannot("a callback that takes more arguments")
+    if (e.modifiers?.length || e.asteriskToken) cannot("an async callback")
+    const names = e.parameters.map((x, i) => {
+      if (!ts.isIdentifier(x.name) || x.initializer || x.dotDotDotToken) cannot("a callback with such parameters")
+      const v = declare(x.name, given[i])
+      return { name: v.name, t: v.type }
+    })
+    const outer = [pre, loops]
+    pre = undefined
+    loops = []
+    const body = ts.isBlock(e.body) ? valued([...e.body.statements]) : ex(e.body)
+    ;[pre, loops] = outer
+    return { names, body }
+  }
+  /** The value a block returns. Every return must come last. */
+  const returns = s => {
+    if (ts.isReturnStatement(s)) return true
+    if (ts.isFunctionLike(s)) return false
+    return !!ts.forEachChild(s, returns)
+  }
+  const valued = list => {
+    const out = []
+    while (list.length) {
+      const s = list.shift()
+      if (!returns(s)) { out.push(...statement(s)); continue }
+      let last
+      if (ts.isReturnStatement(s)) last = s.expression ? ex(s.expression) : node("none", "", "none")
+      else if (ts.isIfStatement(s)) {
+        const block = x => (ts.isBlock(x) ? [...x.statements] : [x])
+        const then = block(s.thenStatement)
+        if (!always(then)) cannot("a callback with such returns")
+        const a = valued(then), b = valued([...(s.elseStatement ? block(s.elseStatement) : []), ...list])
+        const t = join(a.t, b.t)
+        last = node("cond", "", t, [condition(s.expression), fit(a, t), fit(b, t)])
+      } else cannot("a callback with such returns")
+      return out.length ? node("valued", "", last.t, [...out, last]) : last
+    }
+    return node("valued", "", "none", out)
+  }
+  const always = list => list.some(s => ts.isReturnStatement(s) || (ts.isBlock(s) && always([...s.statements])) ||
+    (ts.isIfStatement(s) && s.elseStatement && always([s.thenStatement]) && always([s.elseStatement])))
+
+  const ownFunction = e => {
+    const d = symbolOf(e)?.valueDeclaration
+    return d && p.functions.find(g => g.whole === d || g.node === d || (ts.isVariableDeclaration(d) && g.node === d.initializer))
+  }
+  const own = (target, args) => {
+    const params = target.node.parameters
+    if (args.length > params.length) cannot("a call with too many arguments")
+    const all = params.map((x, i) => {
+      const t = tools.kind(p, checker.getTypeAtLocation(x))
+      if (!t || x.dotDotDotToken) cannot(`a call to ${target.name}`)
+      let given = args[i]
+      if (given && x.initializer && (given.k === "none" || isOption(given.t))) cannot("undefined given for a default")
+      if (!given && x.initializer) {
+        const d = strip(x.initializer)
+        if (!ts.isLiteralExpression(d) && !(ts.isPrefixUnaryExpression(d) && ts.isLiteralExpression(d.operand)) && ![K.TrueKeyword, K.FalseKeyword].includes(d.kind)) cannot("a default that is worked out")
+        given = ex(d)
+      }
+      return fit(given ? sure(given) : node("none", "", "none"), t)
+    })
+    const t = tools.resultKind(p, checker.getSignatureFromDeclaration(target.node).getReturnType())
+    return node("own", `${target.module}.${target.name}`, t || cannot(`a call to ${target.name}`), all)
+  }
+
+  const shown = n => (isString(n.t) ? n : ["f64", "bool"].includes(n.t) ? node("concat", "", "str", [n]) : cannot(`${n.t || n.k} as a string`))
+  /** A string to read a number from. Half a pair is no digit and no space, whatever stands in for it. */
+  const digits = n => (n.t === "text" ? node("call", "str.toWellFormed", "str", [n]) : fit(shown(n), "str"))
+  const toNumber = n => (n.t === "f64" ? n : n.t === "bool" ? node("cond", "", "f64", [n, number(1), number(0)]) :
+    isString(n.t) ? node("call", "Number", "f64", [digits(n)]) : cannot(`Number() of ${n.t}`))
+  const concat = list => {
+    const all = list.flatMap(n => (n.k === "concat" ? n.a : [n])).map(n => (["str", "text", "f64", "bool"].includes(n.t) ? n : cannot(`${n.t || n.k} in a string`)))
+    return node("concat", "", all.some(n => n.t === "text") ? "text" : "str", all)
+  }
+
+  const truth = n => {
+    if (n.t === "bool") return n
+    if (n.t === "none") return node("bool", "false", "bool")
+    if (isVec(n.t)) return node("bool", "true", "bool")
+    if (["f64", "str", "text"].includes(n.t)) return node("truth", "", "bool", [n])
+    if (isOption(n.t)) return node("and", "", "bool", [node("not", "", "bool", [node("isnone", "", "bool", [n])]), truth(node("must", "", inner(n.t), [n]))])
+    cannot(`${n.t || n.k} as a condition`)
+  }
+  const isLogic = e => ts.isBinaryExpression(e) && [K.AmpersandAmpersandToken, K.BarBarToken].includes(e.operatorToken.kind)
+  /** An expression as a condition. */
+  const condition = e => {
+    const s = strip(e)
+    if (isLogic(s)) return node(s.operatorToken.kind === K.BarBarToken ? "or" : "and", "", "bool", [condition(s.left), apart(() => condition(s.right))])
+    if (ts.isPrefixUnaryExpression(s) && s.operator === K.ExclamationToken) return node("not", "", "bool", [condition(s.operand)])
+    return truth(ts.isElementAccessExpression(s) ? element(s, ["f64", "bool"].includes(kindAt(s)) ? "num" : "maybe") : ex(s, "num"))
+  }
+  /** Something that may not run at all, so nothing in it can be moved ahead. */
+  const apart = make => {
+    const outer = pre
+    pre = undefined
+    const n = make()
+    pre = outer
+    return n
+  }
+  /** A value that may be missing. */
+  const maybe = e => {
+    const s = strip(e)
+    if (ts.isElementAccessExpression(s)) return element(s, "maybe")
+    if (ts.isIdentifier(s) && variables.has(symbolOf(s))) { const v = variables.get(symbolOf(s)); return Object.assign(node("name", v.name, v.type), { hole: v.hole }) }
+    return ex(s, "maybe")
+  }
+
+  const NOTHING = e => { e = strip(e); return e.kind === K.NullKeyword ? "null" : ts.isIdentifier(e) && e.text === "undefined" ? "undefined" : "" }
+  const equality = (e, strict) => {
+    const l = strip(e.left), r = strip(e.right)
+    if (NOTHING(l) || NOTHING(r)) {
+      const what = NOTHING(r) || NOTHING(l), x = NOTHING(r) ? l : r
+      if (NOTHING(x)) cannot("null compared with undefined")
+      const n = maybe(x)
+      if (n.t === "f64" && maybeHole(n)) cannot("a number compared with undefined")
+      if (!isOption(n.t)) return node("bool", "false", "bool")
+      if (strict && !ts.isElementAccessExpression(x)) {
+        const declared = ts.isIdentifier(x) ? checker.getTypeOfSymbolAtLocation(symbolOf(x), symbolOf(x).valueDeclaration) : checker.getTypeAtLocation(x)
+        const all = declared.isUnion() ? declared.types : [declared]
+        const nulls = all.some(t => t.flags & F.Null), undefs = all.some(t => t.flags & F.Undefined) ||
+          (ts.isIdentifier(x) && !!symbolOf(x).valueDeclaration?.questionToken)
+        if (nulls === undefs || (what === "null") !== nulls) cannot("null told apart from undefined")
+      } else if (strict && what === "null") cannot("null told apart from undefined")
+      return node("isnone", "", "bool", [n])
+    }
+    for (const [a, b] of [[l, r], [r, l]]) {
+      if (ts.isTypeOfExpression(a) && ts.isStringLiteralLike(b)) {
+        const n = sure(maybe(a.expression)), t = isOption(n.t) ? inner(n.t) : n.t
+        const name = t === "f64" ? "number" : isString(t) ? "string" : t === "bool" ? "boolean" : isVec(t) ? "object" : cannot("typeof")
+        if (!isOption(n.t)) return node("bool", String(name === b.text), "bool")
+        if (b.text === "undefined" && !has(a.expression, F.Null)) return node("isnone", "", "bool", [n])
+        if (b.text === name && name !== "object") return node("not", "", "bool", [node("isnone", "", "bool", [n])])
+        cannot("typeof")
+      }
+    }
+    // One character of a string, compared without making a string of it.
+    const unit = x => {
+      if (ts.isElementAccessExpression(x) && isString(kindAt(x.expression)) && !mapData(x.expression)) return "[]"
+      return ts.isCallExpression(x) && ts.isPropertyAccessExpression(x.expression) && x.expression.name.text === "charAt" && isString(kindAt(x.expression.expression)) ? "charAt" : ""
+    }
+    const code = x => {
+      if (unit(x) === "[]") return node("unit", "", "f64", [units(receiver(x.expression)), num(x.argumentExpression)])
+      return node("unit", "", "f64", [units(receiver(x.expression.expression)), x.arguments.length ? num(x.arguments[0]) : number(0)])
+    }
+    if (unit(l) && unit(l) === unit(r)) return node("cmp", "==", "bool", [code(l), code(r)])
+    for (const [a, b] of [[l, r], [r, l]]) {
+      if (!unit(a)) continue
+      const other = ex(b)
+      if (other.k === "str" && other.v.length === 1) return node("cmp", "==", "bool", [code(a), number(other.v.charCodeAt(0))])
+      if (unit(a) === "[]" && isString(other.t)) {
+        const c = code(a)
+        return node("call", "is unit", "bool", [...c.a, units(other)])
+      }
+    }
+    // A missing number equals nothing but another missing one, as NaN does.
+    let a = ex(l, "num"), b = ex(r, a.k === "at" && a.v === "num" ? "" : "num")
+    if (maybeHole(a) && maybeHole(b)) a = sure(a)
+    if (isOption(a.t) && isOption(b.t)) cannot("two values compared that may both be missing")
+    if (isOption(b.t)) [a, b] = [b, a]
+    if (isOption(a.t)) return node("call", "holds", "bool", [a, fit(b, inner(a.t))])
+    if (isVec(a.t) || isVec(b.t)) cannot("two arrays compared")
+    const t = a.t === b.t ? a.t : isString(a.t) && isString(b.t) ? "text" : cannot(`${a.t || a.k} compared with ${b.t || b.k}`)
+    if (!["f64", "str", "text", "bool"].includes(t)) cannot(`a comparison of ${t || a.k}`)
+    return node("cmp", "==", "bool", [fit(a, t), fit(b, t)])
+  }
+
+  const BINARY = { [K.MinusToken]: "-", [K.AsteriskToken]: "*", [K.SlashToken]: "/", [K.PercentToken]: "%", [K.AsteriskAsteriskToken]: "**",
+    [K.AmpersandToken]: "&", [K.BarToken]: "|", [K.CaretToken]: "^", [K.LessThanLessThanToken]: "<<", [K.GreaterThanGreaterThanToken]: ">>", [K.GreaterThanGreaterThanGreaterThanToken]: ">>>" }
+  const folded = { "+": (a, b) => a + b, "-": (a, b) => a - b, "*": (a, b) => a * b, "/": (a, b) => a / b, "%": (a, b) => a % b, "**": (a, b) => a ** b,
+    "&": (a, b) => a & b, "|": (a, b) => a | b, "^": (a, b) => a ^ b, "<<": (a, b) => a << b, ">>": (a, b) => a >> b, ">>>": (a, b) => a >>> b }
+  const binary = (op, a, b) => (a.k === "num" && b.k === "num" ? number(folded[op](Number(a.v), Number(b.v))) : node("bin", op, "f64", [a, b]))
+  const added = (a, b) => {
+    if (isString(a.t) || isString(b.t)) return a.k === "str" && b.k === "str" ? node("str", a.v + b.v, "str") : concat([a, b])
+    if (a.t !== "f64" || b.t !== "f64") cannot(`${a.t || a.k} + ${b.t || b.k}`)
+    return binary("+", a, b)
+  }
+  /** Both sides of `+`: a missing number counts as NaN only when nothing is a string. */
+  const addition = (l, r) => {
+    const mode = [l, r].some(x => isString(kindAt(x)) || !kindAt(x)) ? "" : "num"
+    const one = e => { const n = ex(e, mode); return isOption(n.t) ? node("must", "", inner(n.t), [n]) : n }
+    return added(one(l), one(r))
+  }
+  const COMPOUND = { [K.PlusEqualsToken]: K.PlusToken, [K.MinusEqualsToken]: K.MinusToken, [K.AsteriskEqualsToken]: K.AsteriskToken, [K.SlashEqualsToken]: K.SlashToken,
+    [K.PercentEqualsToken]: K.PercentToken, [K.AsteriskAsteriskEqualsToken]: K.AsteriskAsteriskToken, [K.AmpersandEqualsToken]: K.AmpersandToken, [K.BarEqualsToken]: K.BarToken,
+    [K.CaretEqualsToken]: K.CaretToken, [K.LessThanLessThanEqualsToken]: K.LessThanLessThanToken, [K.GreaterThanGreaterThanEqualsToken]: K.GreaterThanGreaterThanToken,
+    [K.GreaterThanGreaterThanGreaterThanEqualsToken]: K.GreaterThanGreaterThanGreaterThanToken }
+
+  /** Something that can be assigned to. */
+  const place = e => {
+    e = strip(e)
+    if (ts.isIdentifier(e)) {
+      const v = variables.get(symbolOf(e))
+      if (!v) cannot(`an assignment to ${e.text}`)
+      return node("name", v.name, v.type)
+    }
+    if (ts.isElementAccessExpression(e)) {
+      const on = receiver(e.expression)
+      if (!isVec(on.t)) cannot(`an assignment inside ${on.t || "an object"}`)
+      rooted(on)
+      return node("at", "place", inner(on.t), [on, num(e.argumentExpression)])
+    }
+    cannot("an assignment to a property")
+  }
+  const rooted = n => { while (n.k === "at" && n.v === "row") n = n.a[0]; if (n.k !== "name") cannot("a change to something without a name") }
+  /** Make the variable behind a place wide enough for a value of type `t`. */
+  const store = (e, t) => {
+    e = strip(e)
+    let wrap = t
+    while (ts.isElementAccessExpression(e)) { wrap = `Vec<${wrap}>`; e = strip(e.expression) }
+    if (ts.isIdentifier(e) && variables.has(symbolOf(e))) widen(variables.get(symbolOf(e)), wrap)
+  }
+  const assign = (target, value) => {
+    store(target, value.t)
+    const to = place(target)
+    value = to.k === "name" ? kept(variables.get(symbolOf(strip(target))), value) : sure(value)
+    return [node("set", "", to.t, [to, fit(value, to.t)])]
+  }
+  const assignment = e => {
+    const op = e.operatorToken.kind
+    if (op === K.EqualsToken) {
+      const l = strip(e.left)
+      if (ts.isArrayLiteralExpression(l)) {
+        const r = strip(e.right)
+        if (!ts.isArrayLiteralExpression(r) || r.elements.length !== l.elements.length || [...l.elements, ...r.elements].some(x => ts.isSpreadElement(x) || ts.isOmittedExpression(x))) cannot("such a destructuring")
+        const values = r.elements.map(x => sure(ex(x)))
+        l.elements.forEach((x, i) => store(x, values[i].t))
+        const targets = l.elements.map(place)
+        return [node("sets", "", "", [...targets, ...values.map((v, i) => fit(v, targets[i].t))])]
+      }
+      if (ts.isPropertyAccessExpression(l) && l.name.text === "length" && isVec(kindAt(l.expression))) {
+        const on = receiver(l.expression)
+        rooted(on)
+        return [node("do", "length", "", [on, num(e.right)])]
+      }
+      return assign(l, ex(e.right))
+    }
+    const binaryOp = COMPOUND[op]
+    if (!binaryOp) cannot(`${e.operatorToken.getText()}`)
+    return assign(e.left, binaryOp === K.PlusToken ? addition(e.left, e.right) : binary(BINARY[binaryOp], num(e.left), num(e.right)))
+  }
+  const isStep = e => (ts.isPrefixUnaryExpression(e) || ts.isPostfixUnaryExpression(e)) && [K.PlusPlusToken, K.MinusMinusToken].includes(e.operator)
+  const step = e => assign(e.operand, binary(e.operator === K.PlusPlusToken ? "+" : "-", num(e.operand), number(1)))
+
+  const MATH = { floor: 1, ceil: 1, round: 1, trunc: 1, sqrt: 1, abs: 1, sign: 1, fround: 1, clz32: 1, pow: 2, imul: 2, log: 1, log2: 1, log10: 1, exp: 1, sin: 1, cos: 1, tan: 1,
+    asin: 1, acos: 1, atan: 1, atan2: 2, cbrt: 1, log1p: 1, expm1: 1, sinh: 1, cosh: 1, tanh: 1 }
+  const call = (e, mode) => {
+    const f = strip(e.expression), args = [...e.arguments]
+    if (args.some(ts.isSpreadElement) && !(ts.isPropertyAccessExpression(f) && ["max", "min", "push"].includes(f.name.text))) cannot("a call with ...")
+    if (ts.isIdentifier(f)) {
+      const target = ownFunction(f)
+      if (target) return own(target, args.map(x => (nullable(x) ? maybe(x) : ex(x))))
+      if (variables.has(symbolOf(f))) cannot("a function in a variable")
+      const lib = symbolOf(f)?.declarations?.every(d => p.program.isSourceFileDefaultLibrary(d.getSourceFile()) || /node_modules/.test(d.getSourceFile().fileName))
+      if (!lib) cannot(`a call to ${f.text}`)
+      if (f.text === "String" && args.length === 1) return shown(ex(args[0]))
+      if (f.text === "Number" && args.length === 1) return toNumber(ex(args[0]))
+      if (f.text === "Boolean" && args.length === 1) return condition(args[0])
+      if (f.text === "parseInt" && args.length) {
+        const n = ex(args[0])
+        return node("call", "parseInt", "f64", [digits(n), args[1] ? num(args[1]) : number(0)])
+      }
+      if (f.text === "parseFloat" && args.length === 1) return node("call", "parseFloat", "f64", [digits(ex(args[0]))])
+      if (f.text === "isNaN" && args.length === 1) return node("call", "isNaN", "bool", [num(args[0])])
+      if (f.text === "isFinite" && args.length === 1) return node("call", "isFinite", "bool", [num(args[0])])
+      if (f.text === "Array") return created(e, args)
+      if (f.text === "structuredClone" && args.length === 1) return node("call", "copy", ex(args[0]).t, [ex(args[0])])
+      cannot(`a call to ${f.text}`)
+    }
+    if (!ts.isPropertyAccessExpression(f)) cannot("a call to a computed function")
+    const name = f.name.text, on = strip(f.expression)
+    if (ts.isIdentifier(on) && !variables.has(symbolOf(on)) && ["Math", "Number", "String", "Array"].includes(on.text)) return library(on.text, name, args, e)
+    const data = mapData(on)
+    if (data && !data.object && args.length === 1) {
+      const found = pick(data, ex(args[0]))
+      if (name === "get") return found
+      if (name === "has") return node("not", "", "bool", [node("isnone", "", "bool", [found])])
+    }
+    if (e.questionDotToken || f.questionDotToken) {
+      const n = maybe(on)
+      if (isOption(n.t)) cannot("?. on something that may be missing")
+    }
+    const pattern = regex(on)
+    if (pattern) {
+      if (name !== "test" || args.length !== 1) cannot(`.${name}() of a regular expression`)
+      if (pattern.flags.includes("g")) cannot("test() with the g flag, which remembers a position")
+      return node("call", "regex.test", "bool", [...pattern.nodes, units(shown(ex(args[0])))])
+    }
+    const it = receiver(on)
+    if (isString(it.t)) return stringMethod(it, name, args)
+    if (it.t === "f64") return numberMethod(it, name, args)
+    if (it.t === "bool" && name === "toString") return shown(it)
+    if (isVec(it.t)) return arrayMethod(it, name, args, e, mode)
+    cannot(`the method ${name} of ${it.t || "an object"}`)
+  }
+  /** Array(n) and new Array(n), and Array(a, b). */
+  const created = (e, args) => {
+    const context = kindAt(e)
+    const known = context || (e.typeArguments?.length ? `Vec<${tools.kind(p, checker.getTypeFromTypeNode(e.typeArguments[0]))}>` : "")
+    if (args.length === 0) return node("list", "", known || "Vec<?>")
+    if (args.length > 1) return list(args)
+    const size = num(args[0])
+    // Holes can be told from values only among numbers.
+    let up = e.parent
+    while (ts.isParenthesizedExpression(up)) up = up.parent
+    if (known === "Vec<f64>" || (ts.isVariableDeclaration(up) && variables.get(checker.getSymbolAtLocation(up.name))?.type === "Vec<f64>") || resultOf(up) === "Vec<f64>") return node("call", "holes", "Vec<f64>", [size])
+    if (ts.isVariableDeclaration(up) && ts.isIdentifier(up.name)) { widen(declare(up.name), "Vec<?>") }
+    cannot("an array of holes")
+  }
+  const resultOf = up => { // `const x = new Array(n)` that is returned: any[] says nothing by itself
+    if (!ts.isVariableDeclaration(up) || !ts.isIdentifier(up.name)) return ""
+    const s = checker.getSymbolAtLocation(up.name)
+    let found = ""
+    const look = n => {
+      if (ts.isReturnStatement(n) && n.expression && ts.isIdentifier(strip(n.expression)) && symbolOf(strip(n.expression)) === s) found = tools.resultKind(p, checker.getSignatureFromDeclaration(f.node).getReturnType())
+      ts.forEachChild(n, look)
+    }
+    look(f.node.body)
+    return found
+  }
+  const hole = e => { // The size in `Array(n)`, for something that fills it at once
+    e = strip(e)
+    return (ts.isCallExpression(e) || ts.isNewExpression(e)) && ts.isIdentifier(strip(e.expression)) && strip(e.expression).text === "Array" && e.arguments?.length === 1 && !ts.isSpreadElement(e.arguments[0]) ? num(e.arguments[0]) : undefined
+  }
+  const list = elements => {
+    let t = "?"
+    const all = elements.map(x => {
+      if (ts.isOmittedExpression(x)) cannot("an array with holes")
+      if (!ts.isSpreadElement(x)) { const n = sure(nullable(x) ? maybe(x) : ex(x)); t = join(t, n.t); return n }
+      let n = ex(x.expression)
+      if (isString(n.t)) n = node("call", "chars", "Vec<str>", [fit(n, "str")])
+      if (!isVec(n.t)) cannot(`...${n.t || "something"}`)
+      t = join(t, inner(n.t))
+      return node("spread", "", n.t, [n])
+    })
+    return node("list", "", `Vec<${t}>`, all.map(n => (n.k === "spread" ? node("spread", "", `Vec<${t}>`, [fit(n.a[0], `Vec<${t}>`)]) : fit(n, t))))
+  }
+  const library = (on, name, args, e) => {
+    if (on === "Math") {
+      if (name === "max" || name === "min") {
+        if (args.length === 1 && ts.isSpreadElement(args[0])) return node("call", `Math.${name}...`, "f64", [fit(ex(args[0].expression), "Vec<f64>")])
+        if (args.some(ts.isSpreadElement)) return node("call", `Math.${name}...`, "f64", [fit(list(args), "Vec<f64>")])
+        const all = args.map(num)
+        if (all.every(n => n.k === "num")) return number(Math[name](...all.map(n => Number(n.v))))
+        return all.reduce((a, b) => node("call", `Math.${name}`, "f64", [a, b]))
+      }
+      if (MATH[name] !== args.length) cannot(`Math.${name}`)
+      const all = args.map(num)
+      if (all.every(n => n.k === "num") && FOLDED.has(name)) return number(Math[name](...all.map(n => Number(n.v))))
+      if (name === "pow") return node("bin", "**", "f64", all)
+      return node("call", `Math.${name}`, "f64", all)
+    }
+    if (on === "Number") {
+      if (["isInteger", "isNaN", "isFinite", "isSafeInteger"].includes(name) && args.length === 1) {
+        const n = name === "isNaN" ? sure(ex(args[0])) : ex(args[0], "num")
+        return n.t === "f64" ? node("call", name, "bool", [n]) : ["str", "text", "bool"].includes(n.t) ? node("bool", "false", "bool") : cannot(`Number.${name} of ${n.t}`)
+      }
+      if (name === "parseInt" && args.length) return node("call", "parseInt", "f64", [digits(ex(args[0])), args[1] ? num(args[1]) : number(0)])
+      if (name === "parseFloat" && args.length === 1) return node("call", "parseFloat", "f64", [digits(ex(args[0]))])
+    }
+    if (on === "String") {
+      if (name === "fromCharCode") return node("call", "fromCharCode", "text", [node("list", "", "Vec<f64>", args.map(num))])
+      if (name === "fromCodePoint" && args.length === 1) return node("call", "fromCodePoint", "text", args.map(num))
+    }
+    if (on === "Array") {
+      if (name === "isArray" && args.length === 1) { const n = ex(args[0]); return isOption(n.t) ? cannot("Array.isArray") : node("bool", String(isVec(n.t)), "bool") }
+      if (name === "of") return list(args)
+      if (name === "from" && args.length) {
+        const from = strip(args[0])
+        let xs
+        if (ts.isObjectLiteralExpression(from) && from.properties.length === 1 && from.properties[0].name?.getText() === "length" && (ts.isPropertyAssignment(from.properties[0]) || ts.isShorthandPropertyAssignment(from.properties[0]))) {
+          const size = ts.isPropertyAssignment(from.properties[0]) ? num(from.properties[0].initializer) : cannot("Array.from like this")
+          if (args.length !== 2) cannot("an array of holes")
+          return counted(size, args[1])
+        }
+        xs = ex(from)
+        if (isString(xs.t)) xs = node("call", "chars", "Vec<str>", [fit(xs, "str")])
+        if (!isVec(xs.t)) cannot(`Array.from of ${xs.t || "an object"}`)
+        if (args.length === 1) return node("call", "copy", xs.t, [xs])
+        const g = callback(args[1], [inner(xs.t), "f64"])
+        return each("map", xs, g, `Vec<${g.body.t}>`)
+      }
+    }
+    cannot(`${on}.${name}`)
+  }
+  const each = (what, xs, g, t, more = []) => node("each", what, t, [xs, ...[0, 1].map(i => (g.names[i] ? node("name", g.names[i].name, g.names[i].t) : node("skip"))), g.body, ...more])
+  /** Array.from({ length: n }, (_, i) => ..): the item is undefined, so it can't be used. */
+  const counted = (size, fn) => {
+    fn = strip(fn)
+    if (!ts.isArrowFunction(fn) && !ts.isFunctionExpression(fn)) cannot("a callback that isn't written in place")
+    const first = fn.parameters[0]
+    if (first && ts.isIdentifier(first.name)) {
+      const s = checker.getSymbolAtLocation(first.name)
+      const used = n => (ts.isIdentifier(n) && n !== first.name && checker.getSymbolAtLocation(n) === s) || !!ts.forEachChild(n, used)
+      if (used(fn.body)) cannot("a callback that uses undefined")
+    }
+    const g = callback(fn, ["f64", "f64"])
+    return node("each", "times", `Vec<${g.body.t}>`, [size, node("skip"), g.names[1] ? node("name", g.names[1].name, "f64") : node("skip"), g.body])
+  }
+
+  /** A regular expression written in place, or a constant one. */
+  const regex = e => {
+    e = strip(e)
+    if (ts.isIdentifier(e) && !variables.has(symbolOf(e))) {
+      const d = symbolOf(e)?.valueDeclaration
+      if (d && ts.isVariableDeclaration(d) && d.initializer && d.parent.flags & ts.NodeFlags.Const && ts.isRegularExpressionLiteral(strip(d.initializer))) e = strip(d.initializer)
+    }
+    if (!ts.isRegularExpressionLiteral(e)) return
+    const end = e.text.lastIndexOf("/"), source = e.text.slice(1, end), flags = e.text.slice(end + 1)
+    if (!source.isWellFormed() || /[\ud800-\udfff]/.test(source)) cannot("a regular expression with such characters")
+    return { ...readRegex(source, flags), flags, nodes: [node("str", source, "str"), node("str", flags, "str")] }
+  }
+  const regexMethod = (it, name, pattern, args) => {
+    const s = units(it)
+    if (name === "search" && args.length === 1) return node("call", "regex.search", "f64", [...pattern.nodes, s])
+    if (name === "split" && args.length === 1 && !pattern.groups) return node("call", "regex.split", "Vec<text>", [s, ...pattern.nodes])
+    if (name === "match" && pattern.flags.includes("g")) return node("call", "regex.match", "Option<Vec<text>>", [...pattern.nodes, s])
+    if ((name !== "replace" && name !== "replaceAll") || args.length !== 2) cannot(`.${name}() with a regular expression`)
+    if (name === "replaceAll" && !pattern.flags.includes("g")) cannot("replaceAll() without the g flag")
+    const whole = node("call", "regex.found", "", [...pattern.nodes])
+    const to = strip(args[1])
+    const group = (n, strict) => node("group", strict ? "group" : "group_text", "text", [number(n)])
+    if (ts.isArrowFunction(to) || ts.isFunctionExpression(to)) {
+      const n = to.parameters.length
+      if (n > pattern.groups + 1) cannot("a callback that asks where the match is")
+      if (n > 1 && pattern.repeats) cannot("a group that repeats")
+      const g = callback(to, Array(n).fill("text"))
+      return node("replace", "", "text", [s, whole, fit(shown(g.body), "text"), ...g.names.flatMap((x, i) => [node("name", x.name, x.t), group(i, true)])])
+    }
+    let by = string(ex(to))
+    if (by.k === "str" && by.v.includes("$")) {
+      const all = []
+      let rest = by.v
+      while (rest) {
+        const at = rest.indexOf("$")
+        if (at !== 0) { all.push(node("str", at < 0 ? rest : rest.slice(0, at), "str")); rest = at < 0 ? "" : rest.slice(at); continue }
+        const m = /^\$(?:(\$)|(&)|([1-9])(?!\d))/.exec(rest)
+        if (!m || (m[3] && (Number(m[3]) > pattern.groups || pattern.repeats))) cannot("such a replacement with $")
+        all.push(m[1] ? node("str", "$", "str") : group(m[2] ? 0 : Number(m[3]), false))
+        rest = rest.slice(m[0].length)
+      }
+      by = all.length === 1 ? all[0] : concat(all)
+    } else if (by.k !== "str") by = node("call", "literal", "str", [fit(by, "str")])
+    return node("replace", "", "text", [s, whole, fit(by, "text")])
+  }
+
+  const numberMethod = (it, name, args) => {
+    if (name === "toString" && !args.length) return shown(it)
+    if (name === "toString" && args.length === 1) return node("call", "toString", "str", [it, num(args[0])])
+    if (name === "toFixed" && args.length < 2) return node("call", "toFixed", "str", [it, args.length ? num(args[0]) : number(0)])
+    cannot(`the method ${name} of a number`)
+  }
+  const stringMethod = (it, name, args) => {
+    const s = i => fit(string(ex(args[i])), "str"), n = (i, other) => (i < args.length ? num(args[i]) : number(other))
+    const pattern = args.length && regex(args[0])
+    if (pattern) return regexMethod(it, name, pattern, args)
+    if (args.length > 2) cannot(`the string method ${name}`)
+    for (const x of args) if (!["str", "f64", "bool"].includes(kindAt(x)) && !isOption(kindAt(x)) && kindAt(x)) cannot(`.${name}() with ${kindAt(x)}`)
+    if (args.some(x => isOption(kindAt(x)))) cannot(`.${name}() with something that may be missing`)
+    const method = (t, ...a) => node("call", `str.${name}`, t, a)
+    const str = () => fit(it, "str")
+    switch (name) {
+      case "toString": case "valueOf": if (!args.length) return it; break
+      case "charAt": return method("text", units(it), n(0, 0))
+      case "charCodeAt": return method("f64", units(it), n(0, 0))
+      case "codePointAt": if (args.length === 1) return method("Option<f64>", units(it), n(0, 0)); break
+      case "at": if (args.length === 1) return method("Option<text>", units(it), n(0, 0)); break
+      case "slice": case "substring": return method("text", units(it), n(0, 0), n(1, Infinity))
+      case "substr": return method("text", units(it), n(0, 0), n(1, Infinity))
+      case "indexOf": case "includes": case "startsWith": if (args.length) return method(name === "indexOf" ? "f64" : "bool", units(it), units(string(ex(args[0]))), n(1, 0)); break
+      case "endsWith": if (args.length) return method("bool", units(it), units(string(ex(args[0]))), n(1, Infinity)); break
+      case "lastIndexOf": if (args.length === 1) return method("f64", units(it), units(string(ex(args[0])))); break
+      case "trim": case "trimStart": case "trimEnd": case "trimLeft": case "trimRight": if (!args.length) return method("str", str()); break
+      case "toUpperCase": case "toLowerCase": if (!args.length) return method(it.t, it); break
+      case "toWellFormed": if (!args.length) return method("str", units(it)); break
+      case "isWellFormed": if (!args.length) return method("bool", units(it)); break
+      case "repeat": if (args.length === 1) return method(it.t, it, num(args[0])); break
+      case "padStart": case "padEnd": if (args.length) return method("text", units(it), num(args[0]), units(args[1] ? string(ex(args[1])) : node("str", " ", "str"))); break
+      case "concat": return concat([it, ...args.map(x => shown(ex(x)))])
+      case "split":
+        if (args.length !== 1) break
+        if (strip(args[0]).text === "") return method("Vec<text>", units(it))
+        return method("Vec<str>", str(), s(0))
+      case "replace": case "replaceAll": {
+        if (args.length !== 2) break
+        // In a replacement $ has a meaning of its own.
+        const to = strip(args[1])
+        if (ts.isArrowFunction(to)) break
+        const by = s(1)
+        if (by.k === "str") {
+          if (/\$[&`']/.test(by.v.replaceAll("$$", ""))) cannot("a replacement with $")
+          by.v = by.v.replaceAll("$$", "$")
+        }
+        return method("str", str(), s(0), by.k === "str" ? by : node("call", "literal", "str", [by]))
+      }
+    }
+    cannot(`the string method ${name}`)
+  }
+  const arrayMethod = (it, name, args, e) => {
+    const of = inner(it.t), fail = () => cannot(`the array method ${name}`)
+    const method = (t, ...a) => node("call", `array.${name}`, t, a), n = (i, other) => (i < args.length ? num(args[i]) : number(other))
+    const basic = ["f64", "str", "text", "bool"].includes(of)
+    switch (name) {
+      case "map": case "filter": case "some": case "every": case "find": case "findIndex": case "flatMap": case "findLast": case "findLastIndex": {
+        if (args.length !== 1) fail()
+        const g = callback(args[0], [of, "f64"])
+        g.body = sure(g.body)
+        if (name === "map") return each("map", it, g, `Vec<${g.body.t === "none" ? fail() : g.body.t}>`)
+        if (name === "flatMap") return isVec(g.body.t) ? each(name, it, g, g.body.t) : each("map", it, g, `Vec<${g.body.t}>`)
+        g.body = truth(g.body)
+        const t = name === "filter" ? it.t : ["some", "every"].includes(name) ? "bool" : name.endsWith("Index") ? "f64" : isOption(of) ? fail() : `Option<${of}>`
+        return each(name, it, g, t)
+      }
+      case "reduce": case "reduceRight": {
+        if (args.length < 1 || args.length > 2) fail()
+        const first = args[1] && ex(args[1])
+        let t = first ? first.t : of
+        const known = kindAt(e)
+        if (known && known !== "Vec<?>") t = join(t, known)
+        for (;;) {
+          const g = callback(args[0], [t, of, "f64"]), wide = join(t, g.body.t)
+          if (wide !== t) { t = wide; continue }
+          const [acc, x, i] = [0, 1, 2].map(k => (g.names[k] ? node("name", g.names[k].name, g.names[k].t) : node("skip")))
+          return node("each", name, t, [it, x, i, fit(sure(g.body), t), acc, ...(first ? [fit(sure(first), t)] : [])])
+        }
+      }
+      case "slice": return method(it.t, it, n(0, 0), n(1, Infinity))
+      case "concat": {
+        const all = args.map(x => { const v = sure(ex(x)); return isVec(v.t) ? node("spread", "", v.t, [v]) : v })
+        let t = of
+        for (const v of all) t = join(t, v.k === "spread" ? inner(v.t) : v.t)
+        const whole = `Vec<${t}>`
+        return node("list", "", whole, [node("spread", "", whole, [fit(it, whole)]), ...all.map(v => (v.k === "spread" ? node("spread", "", whole, [fit(v.a[0], whole)]) : fit(v, t)))])
+      }
+      case "join": {
+        if (!basic || args.length > 1) fail()
+        const gap = args.length ? string(ex(args[0])) : node("str", ",", "str")
+        const wide = of === "text" || gap.t === "text"
+        const x = node("name", `item_${++temporaries}_`, of)
+        const strings = isString(of) ? it : node("each", "map", "Vec<str>", [it, x, node("skip"), shown(x)])
+        return method(wide ? "text" : "str", fit(strings, wide ? "Vec<text>" : "Vec<str>"), fit(gap, wide ? "text" : "str"))
+      }
+      case "includes": case "indexOf": case "lastIndexOf": {
+        if (!basic || args.length !== 1) fail()
+        let x = sure(nullable(args[0]) ? maybe(args[0]) : ex(args[0]))
+        if (isOption(x.t)) x = node("must", "", inner(x.t), [x])
+        if (isString(of) && isString(x.t) && (of === "text" || x.t === "text")) return method(name === "includes" ? "bool" : "f64", fit(it, "Vec<text>"), units(x))
+        return method(name === "includes" ? "bool" : "f64", it, fit(x, of))
+      }
+      case "at": if (args.length !== 1 || isOption(of)) fail(); return method(`Option<${of}>`, it, num(args[0]))
+      case "toReversed": return method(it.t, it)
+      case "toSorted": return sorted(it, args)
+      case "flat": if (args.length || !isVec(of)) fail(); return method(of, it)
+      case "fill": {
+        const size = hole(e.expression.expression)
+        if (args.length !== 1 || size === undefined) fail()
+        break
+      }
+      case "reverse": case "sort":
+        // On a new array, or in place on one with a name.
+        if (it.k !== "name" && !(it.k === "at")) return name === "sort" ? sorted(it, args) : node("call", "array.toReversed", it.t, [it])
+        if (!pre) break
+        rooted(it)
+        pre.push(...change(it, name, args, e))
+        return it
+      case "push": case "unshift": {
+        if (!pre) break
+        rooted(it)
+        pre.push(...change(it, name, args, e))
+        return node("length", "", "f64", [it])
+      }
+      case "pop": case "shift": {
+        if (!pre || args.length || isOption(of)) break
+        rooted(it)
+        return temporary(name === "pop" ? "last" : "first", node("take", name, `Option<${of}>`, [it]))
+      }
+    }
+    cannot(`the array method ${name} here`)
+  }
+  const sorted = (it, args) => {
+    const of = inner(it.t)
+    if (!args.length) return ["f64", "str", "text"].includes(of) ? node("call", "sorted", it.t, [it]) : cannot(`sort() of ${it.t}`)
+    const g = callback(args[0], [of, of])
+    if (g.names.length !== 2 || g.body.t !== "f64" || !plainDeep(g.body)) cannot("such a sort()")
+    const [a, b] = g.names, x = g.body
+    const direct = (l, r) => x.k === "bin" && x.v === "-" && x.a[0].k === "name" && x.a[0].v === l.name && x.a[1].k === "name" && x.a[1].v === r.name
+    if (of === "f64" && direct(a, b)) return node("call", "ascending", it.t, [it])
+    if (of === "f64" && direct(b, a)) return node("call", "descending", it.t, [it])
+    return node("sortby", "", it.t, [it, node("name", a.name, of), node("name", b.name, of), x])
+  }
+  const plainDeep = n => !["own", "take", "valued"].includes(n.k) && !(n.k === "at" && n.v === "row") && n.a.every(plainDeep)
+  /** Statements that change an array in place. */
+  const change = (it, name, args, e) => {
+    const of = inner(it.t)
+    if (name === "push" || name === "unshift") {
+      const all = args.map(x => (ts.isSpreadElement(x) ? node("spread", "", "", [ex(x.expression)]) : sure(ex(x))))
+      for (const x of all) store(e.expression.expression, `Vec<${x.k === "spread" ? inner(x.a[0].t) : x.t}>`)
+      const now = receiver(e.expression.expression), t = inner(now.t)
+      return [node("do", name, "", [now, ...all.map(x => (x.k === "spread" ? node("spread", "", now.t, [fit(x.a[0], now.t)]) : fit(x, t)))])]
+    }
+    if (name === "sort") return [node("set", "", it.t, [it, sorted(it, args)])]
+    if (name === "reverse") return [node("do", "reverse", "", [it])]
+    if (name === "pop" || name === "shift") return [node("do", name, "", [it])]
+    if (name === "fill" && args.length === 1 && !isVec(of)) return [node("do", "fill", "", [it, fit(sure(ex(args[0])), of)])]
+    if (name === "splice" && args.length) {
+      const all = args.slice(2).map(x => (ts.isSpreadElement(x) ? cannot("splice with ...") : fit(sure(ex(x)), of)))
+      return [node("do", "splice", "", [it, num(args[0]), args[1] ? num(args[1]) : number(Infinity), ...all])]
+    }
+    cannot(`the array method ${name} for its effect`)
+  }
+
+  const ex = (e, mode = "") => {
+    e = strip(e)
+    if (ts.isNumericLiteral(e)) return number(Number(e.text))
+    if (ts.isStringLiteralLike(e)) return e.text.isWellFormed() ? node("str", e.text, "str") : cannot("half a surrogate pair")
+    if (e.kind === K.TrueKeyword || e.kind === K.FalseKeyword) return node("bool", String(e.kind === K.TrueKeyword), "bool")
+    if (e.kind === K.NullKeyword) return node("none", "", "none")
+    if (ts.isIdentifier(e)) {
+      if (e.text === "undefined") return node("none", "", "none")
+      const s = symbolOf(e), v = variables.get(s)
+      if (v) {
+        const n = node("name", v.name, v.type)
+        n.hole = v.hole
+        const t = checker.getTypeAtLocation(e)
+        return isOption(v.type) && mode !== "maybe" && !nullable(e) && !(t.flags & (F.Any | F.Never)) ? node("must", "", inner(v.type), [n]) : n
+      }
+      const d = s?.valueDeclaration
+      if (d && p.program.isSourceFileDefaultLibrary(d.getSourceFile())) {
+        if (e.text === "NaN") return number(NaN)
+        if (e.text === "Infinity") return number(Infinity)
+      }
+      if (d && ts.isVariableDeclaration(d) && d.initializer && d.parent.flags & ts.NodeFlags.Const && d.parent.parent.parent.kind === K.SourceFile && !ts.isFunctionLike(strip(d.initializer))) {
+        const n = apart(() => ex(d.initializer))
+        const data = x => ["num", "str", "bool", "list"].includes(x.k) && x.a.every(data)
+        return data(n) ? n : cannot(`the constant ${e.text}`)
+      }
+      cannot(`the name ${e.text}`)
+    }
+    if (ts.isTemplateExpression(e)) {
+      const all = [node("str", e.head.text, "str")]
+      for (const s of e.templateSpans) {
+        const n = ex(s.expression)
+        all.push(spelled(n, s.expression), node("str", s.literal.text, "str"))
+      }
+      if (all.some(n => n.k === "str" && !n.v.isWellFormed())) cannot("half a surrogate pair")
+      return concat(all.filter(n => n.k !== "str" || n.v))
+    }
+    if (isStep(e)) {
+      if (!pre) cannot("a change inside a condition")
+      const old = num(e.operand)
+      if (ts.isPrefixUnaryExpression(e)) { pre.push(...step(e)); return temporary("now", num(e.operand)) }
+      const kept = temporary("old", old)
+      pre.push(...step(e))
+      return kept
+    }
+    if (ts.isPrefixUnaryExpression(e)) {
+      if (e.operator === K.ExclamationToken) return condition(e)
+      if (e.operator === K.PlusToken) return toNumber(ex(e.operand, "num"))
+      const x = num(e.operand)
+      if (x.k === "num") return number(e.operator === K.MinusToken ? -Number(x.v) : ~Number(x.v))
+      return node(e.operator === K.MinusToken ? "neg" : "flip", "", "f64", [x])
+    }
+    if (ts.isConditionalExpression(e)) {
+      const c = condition(e.condition), [a, b] = apart(() => [e.whenTrue, e.whenFalse].map(x => (nullable(x) ? maybe(x) : ex(x)))), t = join(a.t, b.t)
+      return node("cond", "", t, [c, fit(a, t), fit(b, t)])
+    }
+    if (ts.isBinaryExpression(e)) {
+      const op = e.operatorToken.kind
+      if (op >= K.FirstAssignment && op <= K.LastAssignment) {
+        if (!pre) cannot("an assignment inside a condition")
+        pre.push(...assignment(e))
+        return temporary("kept", ex(e.left))
+      }
+      if (isLogic(e)) {
+        const isBool = x => kindAt(x) === "bool"
+        if (isBool(e.left) && isBool(e.right)) return condition(e)
+        const a = maybe(e.left), b = apart(() => (nullable(e.right) ? maybe(e.right) : ex(e.right)))
+        if (!plain(a)) cannot("|| or && after a call")
+        const or = op === K.BarBarToken
+        const kept = isOption(a.t) && or ? node("must", "", inner(a.t), [a]) : a
+        const t = join(kept.t, b.t)
+        return node("cond", "", t, or ? [truth(a), fit(kept, t), fit(b, t)] : [truth(a), fit(b, t), fit(a, t)])
+      }
+      if (op === K.QuestionQuestionToken) {
+        const a = maybe(e.left), b = apart(() => (nullable(e.right) ? maybe(e.right) : ex(e.right)))
+        if (!isOption(a.t)) return a.t === "none" ? b : a
+        const t = join(inner(a.t), b.t)
+        if (isOption(b.t) || b.t === "none") cannot("?? with something that may be missing on the right")
+        return node("orelse", "", t, [fit(a, `Option<${t}>`), fit(b, t)])
+      }
+      if ([K.EqualsEqualsEqualsToken, K.EqualsEqualsToken].includes(op)) return equality(e, op === K.EqualsEqualsEqualsToken)
+      if ([K.ExclamationEqualsEqualsToken, K.ExclamationEqualsToken].includes(op)) return node("not", "", "bool", [equality(e, op === K.ExclamationEqualsEqualsToken)])
+      if ([K.LessThanToken, K.LessThanEqualsToken, K.GreaterThanToken, K.GreaterThanEqualsToken].includes(op)) {
+        const [a, b] = [e.left, e.right].map(x => { const n = ex(x, "num"); return isOption(n.t) ? node("must", "", inner(n.t), [n]) : n })
+        if (isString(a.t) && isString(b.t)) return node("order", e.operatorToken.getText(), "bool", [units(a), units(b)])
+        if (a.t !== "f64" || b.t !== "f64") cannot(`${a.t || a.k} ordered against ${b.t || b.k}`)
+        return node("cmp", e.operatorToken.getText(), "bool", [a, b])
+      }
+      if (op === K.PlusToken) return addition(e.left, e.right)
+      if (BINARY[op]) return binary(BINARY[op], num(e.left), num(e.right))
+      cannot(`the operator ${e.operatorToken.getText()}`)
+    }
+    if (ts.isElementAccessExpression(e)) {
+      if (e.questionDotToken) cannot("?.[]")
+      return element(e, mode === "maybe" ? "" : mode)
+    }
+    if (ts.isPropertyAccessExpression(e)) {
+      const on = strip(e.expression)
+      if (ts.isIdentifier(on) && CONSTANTS[on.text] && !variables.has(symbolOf(on)) && typeof CONSTANTS[on.text][e.name.text] === "number") return number(CONSTANTS[on.text][e.name.text])
+      if (e.name.text === "length") {
+        const n = e.questionDotToken ? maybe(on) : receiver(on)
+        if (isOption(n.t)) cannot("?. on something that may be missing")
+        if (n.k === "str") return number(n.v.length)
+        if (isVec(n.t) || isString(n.t)) return node("length", "", "f64", [n])
+      }
+      cannot(`the property ${e.name.text}`)
+    }
+    if (ts.isArrayLiteralExpression(e)) {
+      const n = list(e.elements)
+      const t = n.t.includes("?") ? kindAt(e) : ""
+      return t && !t.includes("never") ? fit(n, t) : n
+    }
+    if (ts.isNewExpression(e)) {
+      if (e.expression.getText() === "Array") return created(e, [...(e.arguments ?? [])])
+      cannot(`new ${e.expression.getText()}`)
+    }
+    if (ts.isCallExpression(e)) {
+      // Array(n).fill(x), which has no holes in the end
+      const f = strip(e.expression)
+      if (ts.isPropertyAccessExpression(f) && f.name.text === "fill" && e.arguments.length === 1) {
+        const size = hole(f.expression)
+        if (size) {
+          const x = sure(ex(e.arguments[0]))
+          return isVec(x.t) || x.t === "none" ? cannot("fill() with an array") : node("call", "filled", `Vec<${x.t}>`, [size, x])
+        }
+      }
+      return call(e, mode)
+    }
+    if (ts.isFunctionLike(e)) cannot("a function as a value")
+    if (ts.isRegularExpressionLiteral(e)) cannot("a regular expression")
+    if (ts.isObjectLiteralExpression(e)) cannot("an object")
+    cannot(ts.SyntaxKind[e.kind])
+  }
+
+  /** One statement, with what has to run before it. Whatever was moved ahead must not matter to the rest. */
+  const whole = make => {
+    const outer = pre
+    pre = []
+    const out = make(), before = pre
+    pre = outer
+    const roots = new Set()
+    const root = n => { while (n.k === "at") n = n.a[0]; return n.v }
+    for (const s of before) {
+      if (s.k === "set" || s.k === "do") roots.add(root(s.a[0]))
+      if (s.k === "let" && s.a[0].k === "take") roots.add(root(s.a[0].a[0]))
+    }
+    const list = Array.isArray(out) ? out : [out]
+    // What push(), sort() and reverse() give back is read from the changed array itself, once.
+    const itself = before.length === 1 && before[0].k !== "let" && isVec(before[0].a[0].t) ? 1 : 0
+    for (const name of roots) if (times(node("", "", "", list), name) > itself) cannot(`${name} used and changed in one statement`)
+    return [before, out]
+  }
+  const simple = make => { const [before, out] = whole(make); return [...before, ...out] }
+  const block = s => (ts.isBlock(s) ? s.statements.flatMap(x => statement(x)) : statement(s))
+  const body = s => node("block", "", "", block(s))
+
+  const loop = (test, next, inside) => {
+    // `continue` runs `next` first.
+    loops.push({ next })
+    const [before, check] = test ? whole(() => condition(test)) : [[], node("bool", "true", "bool")]
+    const does = inside()
+    loops.pop()
+    if (!before.length) return node("while", "", "", [check, node("block", "", "", does), node("block", "", "", next)])
+    return node("while", "", "", [node("bool", "true", "bool"), node("block", "", "", [...before, node("if", "", "", [node("not", "", "bool", [check]), node("block", "", "", [node("break")]), node("block")]), ...does]), node("block", "", "", next)])
+  }
+  const declaration = d => {
+    if (ts.isArrayBindingPattern(d.name)) {
+      const from = temporary("parts", ex(d.initializer))
+      if (!isVec(from.t)) cannot("such a destructuring")
+      return d.name.elements.flatMap((x, i) => {
+        if (ts.isOmittedExpression(x)) return []
+        if (x.dotDotDotToken || x.initializer || !ts.isIdentifier(x.name)) cannot("such a destructuring")
+        const v = declare(x.name, inner(from.t))
+        return [node("let", v.name, v.type, [fit(node("at", "", inner(from.t), [from, number(i)]), v.type)])]
+      })
+    }
+    if (!ts.isIdentifier(d.name)) cannot("a destructured object")
+    if (d.initializer && ts.isFunctionLike(strip(d.initializer))) cannot("a function inside")
+    const known = kindAt(d.name)
+    const v = declare(d.name, d.type || !d.initializer ? known : "")
+    if (!d.initializer) {
+      if (v.type === "?") cannot(`${d.name.text}, whose type isn't clear`)
+      return [node("let", v.name, v.type, [])]
+    }
+    const value = kept(v, nullable(d.initializer) ? maybe(d.initializer) : ex(d.initializer))
+    widen(v, value.t)
+    if (v.type.includes("?") && known) widen(v, known)
+    return [node("let", v.name, v.type, [fit(value, v.type)])]
+  }
+  const declarations = l => {
+    if (!(l.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const))) cannot("var")
+    return l.declarations.flatMap(d => simple(() => declaration(d)))
+  }
+
+  const given = e => {
+    const n = settled(nullable(e) ? maybe(e) : ex(e))
+    if (result === "f64" && maybeHole(n)) tools.holey.add(`${f.module}.${f.name}`)
+    return [node("return", "", "", [fit(n, result)])]
+  }
+
+  const statement = s => {
+    if (ts.isEmptyStatement(s) || ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s)) return []
+    if (ts.isBlock(s)) return block(s)
+    if (ts.isVariableStatement(s)) return declarations(s.declarationList)
+    if (ts.isReturnStatement(s)) {
+      if (!s.expression) return result.startsWith("Option<") ? [node("return", "", "", [node("none", "", result)])] : cannot("a return without a value")
+      return simple(() => given(s.expression))
+    }
+    if (ts.isThrowStatement(s)) {
+      const e = strip(s.expression)
+      if (!ts.isNewExpression(e) || !ts.isIdentifier(e.expression)) cannot("a throw of something else than a new error")
+      return [node("throw", e.expression.text)]
+    }
+    if (ts.isIfStatement(s)) {
+      const [before, check] = whole(() => condition(s.expression))
+      return [...before, node("if", "", "", [check, body(s.thenStatement), s.elseStatement ? body(s.elseStatement) : node("block")])]
+    }
+    if (ts.isWhileStatement(s)) return [loop(s.expression, [], () => block(s.statement))]
+    if (ts.isDoStatement(s)) {
+      const [before, check] = whole(() => condition(s.expression))
+      const last = [...before, node("if", "", "", [node("not", "", "bool", [check]), node("block", "", "", [node("break")]), node("block")])]
+      return [loop(undefined, last, () => block(s.statement))]
+    }
+    if (ts.isForStatement(s)) {
+      const first = !s.initializer ? [] : ts.isVariableDeclarationList(s.initializer) ? declarations(s.initializer) : effects(s.initializer)
+      const inside = loop(s.condition, s.incrementor ? effects(s.incrementor) : [], () => block(s.statement))
+      return [node("block", "scope", "", [...first, inside])]
+    }
+    if (ts.isForOfStatement(s)) {
+      if (s.awaitModifier || !ts.isVariableDeclarationList(s.initializer)) cannot("such a for loop")
+      const name = s.initializer.declarations[0].name
+      let over = strip(s.expression), pair = false
+      if (ts.isArrayBindingPattern(name)) {
+        // for (const [i, x] of xs.entries())
+        if (!ts.isCallExpression(over) || !ts.isPropertyAccessExpression(over.expression) || over.expression.name.text !== "entries" || name.elements.length !== 2) cannot("a destructuring loop")
+        over = over.expression.expression
+        pair = true
+      } else if (!ts.isIdentifier(name)) cannot("a destructuring loop")
+      return simple(() => {
+        let xs = receiver(over)
+        if (isString(xs.t) && !pair) xs = node("call", "chars", "Vec<str>", [fit(xs, "str")])
+        if (!isVec(xs.t)) cannot(`a loop over ${xs.t || "an object"}`)
+        const ids = pair ? name.elements.map(x => (ts.isOmittedExpression(x) ? undefined : ts.isIdentifier(x.name) && !x.initializer ? x.name : cannot("a destructuring loop"))) : [undefined, name]
+        const at = ids[0] ? declare(ids[0], "f64") : undefined, x = ids[1] ? declare(ids[1], inner(xs.t)) : undefined
+        const outer = pre
+        pre = undefined
+        loops.push({ next: [] })
+        const does = body(s.statement)
+        loops.pop()
+        pre = outer
+        return [node("for", "", "", [xs, x ? node("name", x.name, x.type) : node("skip"), at ? node("name", at.name, "f64") : node("skip"), does])]
+      })
+    }
+    if (ts.isSwitchStatement(s)) return choice(s)
+    if (ts.isBreakStatement(s)) return s.label ? cannot("a label") : loops.at(-1)?.choice ? cannot("a break in the middle of a case") : [node("break")]
+    if (ts.isContinueStatement(s)) {
+      if (s.label) cannot("a label")
+      const around = loops.findLast(x => !x.choice)
+      return [...around.next, node("continue")]
+    }
+    if (ts.isExpressionStatement(s)) return effects(s.expression)
+    if (ts.isFunctionDeclaration(s)) cannot("a function inside")
+    if (ts.isTryStatement(s)) cannot("try")
+    cannot(ts.SyntaxKind[s.kind])
+  }
+  /** An expression for what it does. */
+  const effects = e => {
+    e = strip(e)
+    if (ts.isStringLiteral(e)) return [] // "use strict"
+    if (ts.isBinaryExpression(e) && e.operatorToken.kind === K.CommaToken) return [...effects(e.left), ...effects(e.right)]
+    if (ts.isBinaryExpression(e) && e.operatorToken.kind >= K.FirstAssignment && e.operatorToken.kind <= K.LastAssignment) return simple(() => assignment(e))
+    if (isStep(e)) return simple(() => step(e))
+    if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression)) {
+      const name = e.expression.name.text
+      const on = kindAt(e.expression.expression) || (ts.isIdentifier(strip(e.expression.expression)) && variables.get(symbolOf(strip(e.expression.expression)))?.type) || ""
+      if (isVec(on) || !on) {
+        if (name === "forEach" && e.arguments.length === 1) return simple(() => {
+          const it = receiver(e.expression.expression)
+          const fn = strip(e.arguments[0])
+          if (!ts.isArrowFunction(fn) || returns(fn.body)) cannot("such a forEach()")
+          const names = fn.parameters.map((x, i) => (ts.isIdentifier(x.name) && i < 2 ? declare(x.name, i ? "f64" : inner(it.t)) : cannot("a callback with such parameters")))
+          const outer = [pre, loops]
+          pre = undefined
+          loops = []
+          const does = ts.isBlock(fn.body) ? body(fn.body) : node("block", "", "", effects(fn.body))
+          ;[pre, loops] = outer
+          return [node("for", "", "", [it, ...[0, 1].map(i => (names[i] ? node("name", names[i].name, names[i].type) : node("skip"))), does])]
+        })
+        return simple(() => {
+          const it = receiver(e.expression.expression)
+          rooted(it)
+          return change(it, name, [...e.arguments], e)
+        })
+      }
+    }
+    cannot("an expression whose value isn't used")
+  }
+  const choice = s => {
+    const [before, on] = whole(() => ex(s.expression))
+    if (!["f64", "str", "text", "bool"].includes(on.t)) cannot(`a switch on ${on.t || on.k}`)
+    const tag = node("name", `chosen_${++temporaries}_`, on.t)
+    const groups = []
+    let tests = [], other = false
+    s.caseBlock.clauses.forEach((c, i) => {
+      if (ts.isDefaultClause(c)) other = true
+      else tests.push(c.expression)
+      const last = i === s.caseBlock.clauses.length - 1
+      if (!c.statements.length && !last) return
+      let list = [...c.statements]
+      if (list.length === 1 && ts.isBlock(list[0])) list = [...list[0].statements]
+      const end = list.at(-1)
+      const leaves = x => x && (ts.isReturnStatement(x) || ts.isThrowStatement(x) || ts.isContinueStatement(x) || (ts.isIfStatement(x) && x.elseStatement && leaves(tail(x.thenStatement)) && leaves(tail(x.elseStatement))))
+      const tail = x => (ts.isBlock(x) ? x.statements.at(-1) : x)
+      if (end && ts.isBreakStatement(end) && !end.label) list.pop()
+      else if (!last && !leaves(end)) cannot("a case that falls through")
+      loops.push({ choice: true, next: [] })
+      const does = node("block", "", "", list.flatMap(x => statement(x)))
+      loops.pop()
+      groups.push({ tests, other, does })
+      tests = []
+      other = false
+    })
+    let out = groups.find(g => g.other)?.does ?? node("block")
+    for (const g of groups.filter(g => !g.other).reverse()) {
+      const checks = g.tests.map(t => { const n = ex(t); return n.t === on.t || (isString(n.t) && isString(on.t)) ? node("cmp", "==", "bool", [fit(tag, on.t), fit(n, on.t)]) : cannot("a case of another type") })
+      out = node("block", "", "", [node("if", "", "", [checks.reduce((a, b) => node("or", "", "bool", [a, b])), g.does, out])])
+    }
+    return [...before, node("let", tag.v, on.t, [on]), ...(out.a.length ? out.a : [])]
+  }
+
+  const result = tools.resultKind(p, checker.getSignatureFromDeclaration(f.node).getReturnType())
+  if (!result) cannot("the type it returns")
+  const params = f.node.parameters.map(x => {
+    const t = tools.kind(p, checker.getTypeAtLocation(x))
+    if (!t || !ts.isIdentifier(x.name)) cannot("a parameter of another type")
+    return { v: declare(x.name, t), t }
+  })
+  const uninitialised = []
+  const look = n => { if (ts.isVariableDeclaration(n) && !n.initializer && !ts.isForOfStatement(n.parent.parent)) uninitialised.push(n); ts.forEachChild(n, look) }
+  look(f.node.body)
+  // 2454: used before being assigned
+  if (uninitialised.length && p.program.getSemanticDiagnostics(f.sf).some(d => d.code === 2454 && d.start >= f.node.pos && d.start < f.node.end)) cannot("a variable used before it is set")
+  // A variable's type can grow as its values are seen, so go again until nothing does.
+  for (let round = 0; round < 12; round++) {
+    changed = false
+    temporaries = 0
+    loops = []
+    pre = undefined
+    const out = ts.isBlock(f.node.body) ? block(f.node.body) : simple(() => given(f.node.body))
+    if (!changed) {
+      const writes = (n, name) => (n.k === "set" || n.k === "do" ? n.a.slice(0, 1) : n.k === "sets" ? n.a.slice(0, n.a.length / 2) : n.k === "take" ? n.a : [])
+        .some(x => { while (x.k === "at") x = x.a[0]; return x.v === name }) || n.a.some(x => writes(x, name))
+      const tree = node("block", "", "", out)
+      const starts = params.filter(x => x.v.type !== x.t || writes(tree, x.v.name)).map(x => node("let", x.v.name, x.v.type, [fit(node("name", x.v.name, x.t), x.v.type)]))
+      const unclear = n => n.t.includes("?") || n.a.some(unclear)
+      if (unclear(tree)) cannot("a value whose type isn't clear")
+      return node("block", "", result, [...starts, ...out])
+    }
+  }
+  cannot("a type that keeps growing")
+}
+
+exports.trees = (p, tools) => {
+  // The functions that may give back undefined where a number is expected.
+  tools.holey = new Set()
+  let lines, known
+  do {
+    known = tools.holey.size
+    lines = p.functions.map(f => {
+      let problem = "", body = node("block")
+      try { body = lower(p, f, tools) } catch (error) {
+        if (error instanceof Cannot) problem = error.message
+        else problem = process.env.PAINT2BLOOD_DEBUG ? String(error.stack) : "something its adapter doesn't expect"
+      }
+      const clean = n => ({ k: n.k, v: n.v, t: n.t, a: n.a.map(clean) })
+      return JSON.stringify({ key: `${f.module}.${f.name}`, problem, body: problem ? node("block") : clean(body) }) + "\n"
+    })
+  } while (tools.holey.size > known)
+  process.stdout.write(lines.join(""))
+}

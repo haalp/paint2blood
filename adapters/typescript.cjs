@@ -295,7 +295,9 @@ function time(src, work) {
   fs.writeSync(1, JSON.stringify({ ns: best }) + "\n")
 }
 
-const commands = { facts, prepare, run, time }
+const trees = src => require("./typescript_trees.cjs").trees(load(src), { kind, resultKind })
+
+const commands = { facts, prepare, run, time, trees }
 const [command, ...args] = process.argv.slice(2)
-if (!Object.hasOwn(commands, command)) fail("usage: facts SRC | prepare SRC WORK | run SRC WORK | time SRC WORK")
+if (!Object.hasOwn(commands, command)) fail("usage: facts SRC | prepare SRC WORK | run SRC WORK | time SRC WORK | trees SRC")
 commands[command](...args)
