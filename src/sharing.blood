@@ -1,0 +1,270 @@
+/// Go slices and maps can share memory, so a change through one name shows through another. Blood's
+/// values never do. This refuses functions where that could make a difference.
+namespace sharing
+
+struct Seen {
+    /// Pairs of variables that may share memory.
+    pairs: Vec<(str, str)>,
+    /// A variable kept in another and not used again: nothing is shared unless it shared before.
+    moves: Vec<(str, str)>,
+    written: Set<str>,
+    grown: Set<str>,
+    /// Variables that hold only a part, so growing them writes into the rest.
+    parts: Set<str>,
+    params: Vec<str>,
+    /// Where each variable was declared, as a position in `later`.
+    declared: Map<str, u64>,
+    /// What can still run, from the outermost block in.
+    later: Vec<draft_go.Node>,
+}
+
+/// Whether a value of this type refers to memory elsewhere.
+fn refers(t: str) -> bool { t.contains("Vec<") || t.contains("Map<") }
+
+fn root(n: draft_go.Node) -> str {
+    if n.k == "name" || n.k == "new" { return n.v.clone() }
+    if n.k == "index" || n.k == "slice" { return root(n.a[0]) }
+    ""
+}
+
+fn adds(n: draft_go.Node) -> bool { n.k == "call" && (n.v == "append" || n.v == "append...") }
+
+/// The variables whose memory a value may refer to.
+fn sources(n: draft_go.Node) -> Vec<str> {
+    if !refers(n.t) { return [] }
+    let out: Vec<str> = []
+    if n.k == "name" || n.k == "index" || n.k == "slice" {
+        let name = root(n)
+        if !name.is_empty() { return [name] }
+    }
+    if n.k == "zero" || n.k == "make" || (n.k == "convert" && !refers(n.a[0].t)) { return [] }
+    for i in 0..n.a.len() {
+        // The elements of `more...` are copied; only what they refer to is shared.
+        if adds(n) && n.v == "append..." && i == 1 && !refers(draft_go.element(n.t)) { continue }
+        for s in sources(n.a[i]) { out.push(s.clone()) }
+    }
+    out
+}
+
+fn partial(n: draft_go.Node) -> bool {
+    if n.k == "slice" { return true }
+    adds(n) && partial(n.a[0])
+}
+
+/// Whether a variable's value is never used after this statement.
+fn finished(name: str, value: draft_go.Node, s: Seen) -> bool {
+    if s.params.contains(name) || !draft_go.once(value, name) { return false }
+    let .Some(from) = s.declared.lookup(name) else { return false }
+    for i in from..s.later.len() { if draft_go.mentions(s.later[i], name) { return false } }
+    true
+}
+
+/// `whole` is everything the statement reads.
+fn share(q: str, value: draft_go.Node, whole: draft_go.Node, mut s: Seen) {
+    for r in sources(value) {
+        if r != q && finished(r, whole, s) { s.moves.push((q.clone(), r.clone())) } else { s.pairs.push((q.clone(), r.clone())) }
+    }
+}
+
+fn store(to: draft_go.Node, value: draft_go.Node, whole: draft_go.Node, mut s: Seen) fails { draft.Cannot } {
+    let q = root(to)
+    if to.k == "index" { s.written.insert(q.clone()) }
+    if q.is_empty() || !refers(value.t) { return }
+    let base = value.clone()
+    if (to.k == "name" || to.k == "index") && adds(value) && draft_go.same(to, unsliced(value.a[0])) {
+        // x = append(x, ..)
+        s.grown.insert(q.clone())
+        if partial(value) { s.parts.insert(q.clone()) }
+        if refers(draft_go.element(value.t)) { for i in 1..value.a.len() { share(q, value.a[i], whole, mut s) } }
+        return
+    }
+    if value.k == "slice" && draft_go.same(to, unsliced(value)) {
+        s.parts.insert(q)
+        return
+    }
+    if adds(value) {
+        for r in sources(value.a[0]) {
+            if !finished(r, whole, s) { fail draft.Cannot { why: "an append that may write into $r" } }
+        }
+        s.grown.insert(q.clone())
+    }
+    if partial(value) { s.parts.insert(q.clone()) }
+    share(q, value, whole, mut s)
+}
+
+fn unsliced(n: draft_go.Node) -> draft_go.Node { if n.k == "slice" { unsliced(n.a[0]) } else { n.clone() } }
+
+/// Appends that aren't kept in a variable still write where their first argument ends, and so do
+/// functions that append to an argument. `last` is what a return works out: nothing runs after it.
+fn appends(n: draft_go.Node, kept: bool, last: Option<draft_go.Node>, mut s: Seen) fails { draft.Cannot } {
+    if (adds(n) && !kept) || n.k == "own!" {
+        for i in 0..(if adds(n) { 1 } else { n.a.len() }) {
+            for r in sources(n.a[i]) {
+                if last is .Some(all) { if !s.params.contains(r) && draft_go.times(all, r) == draft_go.times(n, r) { continue } }
+                if partial(n.a[i]) { fail draft.Cannot { why: "an append that writes into $r" } }
+                s.grown.insert(r.clone())
+            }
+        }
+    }
+    for x in n.a { appends(x, false, last, mut s)? }
+}
+
+fn walk(n: draft_go.Node, mut s: Seen) fails { draft.Cannot } {
+    match n.k {
+        "block" | "seq" => {
+            for i in 0..n.a.len() {
+                let base = s.later.len()
+                for t in draft_go.targets(n.a[i]) { if t.k == "new" { s.declared.insert(t.v.clone(), base) } }
+                if n.a[i].k == "seq" {
+                    // Its variables belong to this block.
+                    for x in n.a[i].a { for t in draft_go.targets(x) { if t.k == "new" { s.declared.insert(t.v.clone(), base) } } }
+                }
+                s.later.push(draft_go.Node { k: "block", v: "", t: "", a: [n.a[j].clone() for j in i + 1..n.a.len()] })
+                walk(n.a[i], mut s)?
+                drop_last(mut s)
+            }
+        },
+        "for" => {
+            let base = s.later.len()
+            for t in draft_go.targets(n.a[0]) { if t.k == "new" { s.declared.insert(t.v.clone(), base) } }
+            s.later.push(n.clone())
+            for x in n.a { walk(x, mut s)? }
+            drop_last(mut s)
+        },
+        "range" => {
+            if n.a[2].k == "new" && refers(n.a[2].t) {
+                for r in sources(n.a[0]) { s.pairs.push((n.a[2].v.clone(), r.clone())) }
+            }
+            appends(n.a[0], false, .None, mut s)?
+            s.later.push(n.clone())
+            walk(n.a[3], mut s)?
+            drop_last(mut s)
+        },
+        "set" => {
+            store(n.a[0], n.a[1], n.a[1], mut s)?
+            appends(n.a[1], true, .None, mut s)?
+        },
+        "sets" => {
+            let half = n.a.len() / 2
+            // Exchanging variables shares nothing.
+            let exchange = true
+            for i in 0..half {
+                let found = false
+                for j in 0..half { if n.a[i].k == "name" && draft_go.same(n.a[i], n.a[half + j]) { found = true } }
+                if !found { exchange = false }
+            }
+            if exchange { return }
+            let whole = draft_go.Node { k: "list", v: "", t: "", a: [n.a[i].clone() for i in half..n.a.len()] }
+            for i in 0..half {
+                store(n.a[i], n.a[half + i], whole, mut s)?
+                appends(n.a[half + i], true, .None, mut s)?
+            }
+        },
+        "change" => {
+            if n.a[0].k == "index" { s.written.insert(root(n.a[0])) }
+            appends(n.a[1], false, .None, mut s)?
+        },
+        "try" => {
+            store(n.a[0], n.a[1], n.a[1], mut s)?
+            appends(n.a[1], false, .None, mut s)?
+            walk(n.a[2], mut s)?
+        },
+        "lookup" => {
+            if n.a[0].k == "index" || n.a[1].k == "index" { fail draft.Cannot { why: "a lookup kept in an element" } }
+            if refers(n.a[0].t) { for r in sources(n.a[2]) { s.pairs.push((root(n.a[0]), r.clone())) } }
+        },
+        "do" => {
+            s.written.insert(root(n.a[0]))
+            if n.v == "copy" && refers(draft_go.element(n.a[0].t)) { for r in sources(n.a[1]) { s.pairs.push((root(n.a[0]), r.clone())) } }
+            for x in n.a { appends(x, false, .None, mut s)? }
+        },
+        "return" => for x in n.a {
+            if adds(x) && partial(x) {
+                for r in sources(x.a[0]) { if s.params.contains(r) { fail draft.Cannot { why: "an append that writes into $r" } } }
+            }
+            appends(x, true, .Some(x.clone()), mut s)?
+        },
+        "if" => {
+            appends(n.a[0], false, .None, mut s)?
+            walk(n.a[1], mut s)?
+            walk(n.a[2], mut s)?
+        },
+        "switch" => {
+            appends(n.a[0], false, .None, mut s)?
+            for i in 1..n.a.len() {
+                appends(n.a[i].a[0], false, .None, mut s)?
+                walk(n.a[i].a[1], mut s)?
+            }
+        },
+        _ => {},
+    }
+}
+
+fn drop_last(mut s: Seen) { let _last = s.later.pop() catch { std.NotFound => return } }
+
+/// Every variable that may share memory with this one, itself included.
+fn group(name: str, pairs: Vec<(str, str)>) -> Vec<str> {
+    let out: Vec<str> = [name.clone()]
+    let i: u64 = 0
+    while i < out.len() {
+        for p in pairs {
+            if p.0 == out[i] && !out.contains(p.1) { out.push(p.1.clone()) }
+            if p.1 == out[i] && !out.contains(p.0) { out.push(p.0.clone()) }
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn check(tree: draft_go.Node, params: Vec<str>) fails { draft.Cannot } {
+    let s = Seen {
+        pairs: [], moves: [], written: Set.new(), grown: Set.new(), parts: Set.new(), params: params.clone(), declared: Map.new(), later: [],
+    }
+    walk(tree, mut s)?
+    // A move from something that is shared is no move.
+    let more = true
+    while more {
+        more = false
+        let left: Vec<(str, str)> = []
+        for x in s.moves {
+            let shared = false
+            for p in s.pairs { if p.0 == x.1 || p.1 == x.1 { shared = true } }
+            if shared {
+                s.pairs.push(x.clone())
+                more = true
+            } else { left.push(x.clone()) }
+        }
+        s.moves = left
+    }
+    for p in s.pairs {
+        if p.0 == p.1 && s.written.contains(p.0) { fail draft.Cannot { why: "parts of ${p.0} that share memory and change" } }
+    }
+    let names: Vec<str> = []
+    for x in s.written.items_view() { names.push(x.clone()) }
+    for x in s.grown.items_view() { names.push(x.clone()) }
+    for name in names {
+        let all = group(name, s.pairs)
+        let grown: u64 = 0
+        let parts = false
+        let given = false
+        for x in all {
+            if s.grown.contains(x) { grown += 1 }
+            if s.parts.contains(x) { parts = true }
+            if s.params.contains(x) { given = true }
+        }
+        let shared = all.len() > 1 || given
+        if s.written.contains(name) && shared && !(all.len() == 1 && !refers_param(tree, name)) {
+            fail draft.Cannot { why: "slices that share memory and change: ${std.text.join(all, ", ")}" }
+        }
+        if grown > 1 || (grown == 1 && parts && shared) {
+            if all.len() > 1 || given { fail draft.Cannot { why: "slices that share memory and grow: ${std.text.join(all, ", ")}" } }
+        }
+    }
+}
+
+/// Whether the name stands for memory at all: a changed number or text is the function's own.
+fn refers_param(n: draft_go.Node, name: str) -> bool {
+    if n.k == "name" && n.v == name && refers(n.t) { return true }
+    for x in n.a { if refers_param(x, name) { return true } }
+    false
+}

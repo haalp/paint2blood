@@ -1,0 +1,969 @@
+// The `trees` command: function bodies as typed trees, for src/draft_go.blood to translate.
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"go/ast"
+	"go/constant"
+	"go/importer"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
+
+// Node is one piece of a body: what it is, its text, its Blood type and its parts.
+type Node struct {
+	K string `json:"k"`
+	V string `json:"v"`
+	T string `json:"t"`
+	A []Node `json:"a"`
+}
+
+type untranslatable string
+
+func no(why string, args ...any) { panic(untranslatable(fmt.Sprintf(why, args...))) }
+
+func node(k, v, t string, a ...Node) Node {
+	if a == nil {
+		a = []Node{}
+	}
+	return Node{k, v, t, a}
+}
+
+// checker finds the types of the project's packages, and of the ones they import.
+type checker struct {
+	p    *project
+	std  types.Importer
+	done map[string]*types.Package
+	info *types.Info
+	// Every function's declaration, and whether it appends to its arguments once that is known.
+	bodies  map[*types.Func]*ast.FuncDecl
+	growing map[*types.Func]bool
+}
+
+func (c *checker) Import(path string) (*types.Package, error) {
+	if path != c.p.path && !strings.HasPrefix(path, c.p.path+"/") {
+		return c.std.Import(path)
+	}
+	if found := c.done[path]; found != nil {
+		return found, nil
+	}
+	dir := filepath.Join(c.p.root, strings.TrimPrefix(path, c.p.path))
+	for _, k := range c.p.pkgs {
+		if k.dir == dir {
+			return c.check(path, k.files), nil
+		}
+	}
+	files := []*ast.File{}
+	names, _ := filepath.Glob(filepath.Join(dir, "*.go"))
+	for _, name := range names {
+		if !strings.HasSuffix(name, "_test.go") {
+			if f, err := parser.ParseFile(c.p.fset, name, nil, parser.SkipObjectResolution); err == nil {
+				files = append(files, f)
+			}
+		}
+	}
+	return c.check(path, files), nil
+}
+
+func (c *checker) check(path string, files []*ast.File) *types.Package {
+	// What has an error has no usable type, and is refused where it is used.
+	config := types.Config{Importer: c, Error: func(error) {}}
+	made, _ := config.Check(path, c.p.fset, files, c.info)
+	c.done[path] = made
+	return made
+}
+
+// grows tells whether a function of the project appends to memory it was given.
+func (c *checker) grows(f *types.Func) bool {
+	if known, ok := c.growing[f]; ok {
+		return known
+	}
+	c.growing[f] = false // for recursion; the outer call finds it
+	d := c.bodies[f]
+	if d == nil {
+		c.growing[f] = true
+		return true
+	}
+	given := map[types.Object]bool{}
+	for v := range f.Type().(*types.Signature).Params().Variables() {
+		given[v] = true
+	}
+	var from func(e ast.Expr) bool
+	from = func(e ast.Expr) bool {
+		switch e := e.(type) {
+		case *ast.Ident:
+			return given[c.info.ObjectOf(e)]
+		case *ast.ParenExpr:
+			return from(e.X)
+		case *ast.SliceExpr:
+			return from(e.X)
+		case *ast.IndexExpr:
+			return from(e.X)
+		case *ast.CallExpr:
+			for _, x := range e.Args {
+				if from(x) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	found := false
+	for range 3 { // names given on to other names
+		ast.Inspect(d, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.AssignStmt:
+				for i, to := range n.Lhs {
+					if id, ok := to.(*ast.Ident); ok && from(n.Rhs[min(i, len(n.Rhs)-1)]) {
+						given[c.info.ObjectOf(id)] = true
+					}
+				}
+			case *ast.ValueSpec:
+				for i, id := range n.Names {
+					if len(n.Values) > 0 && from(n.Values[min(i, len(n.Values)-1)]) {
+						given[c.info.ObjectOf(id)] = true
+					}
+				}
+			case *ast.RangeStmt:
+				if id, ok := n.Value.(*ast.Ident); ok && from(n.X) {
+					given[c.info.ObjectOf(id)] = true
+				}
+			case *ast.CallExpr:
+				if id, ok := n.Fun.(*ast.Ident); ok && c.info.Types[id].IsBuiltin() {
+					found = found || id.Name == "append" && from(n.Args[0])
+				} else if ok {
+					if g, ok := c.info.Uses[id].(*types.Func); ok && from(n) && c.grows(g) {
+						found = true
+					}
+				} else if s, ok := n.Fun.(*ast.SelectorExpr); ok {
+					if g, ok := c.info.Uses[s.Sel].(*types.Func); ok && g.Pkg() != nil && strings.HasPrefix(g.Pkg().Path(), c.p.path) && from(n) && c.grows(g) {
+						found = true
+					}
+				}
+			}
+			return true
+		})
+	}
+	c.growing[f] = found
+	return found
+}
+
+type maker struct {
+	c       *checker
+	names   map[types.Object]string
+	taken   map[string]bool
+	results []*types.Var
+	fails   bool                  // the function also returns an error
+	nonnil  map[types.Object]bool // errors known to be set here
+	breaks  []string              // what an unlabelled break would leave
+}
+
+// blood is the Blood type for a Go type, or "". Arrays keep their length, because Go copies them.
+func blood(t types.Type) string {
+	t = types.Unalias(t)
+	if named, ok := t.(*types.Named); ok {
+		if named.String() == "strings.Builder" {
+			return "builder"
+		}
+		if named.String() == "error" {
+			return "error"
+		}
+		if named.NumMethods() > 0 {
+			return ""
+		}
+	}
+	inner := func(t types.Type) string {
+		if k := blood(t); k != "builder" && k != "error" {
+			return k
+		}
+		return ""
+	}
+	switch t := t.Underlying().(type) {
+	case *types.Basic:
+		if t.Info()&types.IsUntyped != 0 {
+			t = types.Default(t).(*types.Basic)
+		}
+		return scalars[t.Name()]
+	case *types.Slice:
+		if of := inner(t.Elem()); of != "" {
+			return "Vec<" + of + ">"
+		}
+	case *types.Array:
+		if of := inner(t.Elem()); of != "" {
+			return fmt.Sprintf("Array<%d,%s>", t.Len(), of)
+		}
+	case *types.Map:
+		key, of := inner(t.Key()), inner(t.Elem())
+		if of != "" && (key == "str" || key == "bool" || strings.HasPrefix(key, "i") || strings.HasPrefix(key, "u")) {
+			return "Map<" + key + "," + of + ">"
+		}
+	}
+	return ""
+}
+
+func (m *maker) typeOf(e ast.Expr) types.Type {
+	if t := m.c.info.TypeOf(e); t != nil {
+		return t
+	}
+	no("something without a known type")
+	return nil
+}
+
+func (m *maker) kind(e ast.Expr) string {
+	t := m.typeOf(e)
+	if k := blood(t); k != "" {
+		return k
+	}
+	no("a value of type %s", types.TypeString(t, func(p *types.Package) string { return p.Name() }))
+	return ""
+}
+
+func squeeze(name string) string { return strings.ToLower(strings.ReplaceAll(name, "_", "")) }
+
+// name gives every variable its own name, so that Go's shadowing can't be misread.
+func (m *maker) name(o types.Object) string {
+	if name, ok := m.names[o]; ok {
+		return name
+	}
+	name := o.Name()
+	for i := 2; m.taken[squeeze(name)]; i++ {
+		name = o.Name() + "_" + strconv.Itoa(i)
+	}
+	m.taken[squeeze(name)] = true
+	m.names[o] = name
+	return name
+}
+
+func literal(v constant.Value, t string) Node {
+	switch {
+	case t == "bool":
+		return node("const", v.ExactString(), t)
+	case t == "str":
+		text := constant.StringVal(v)
+		if !utf8.ValidString(text) {
+			no("a string that isn't UTF-8")
+		}
+		return node("const", text, t)
+	case t == "f64" || t == "f32":
+		bits := 64
+		x, _ := constant.Float64Val(constant.ToFloat(v))
+		if t == "f32" {
+			bits = 32
+			y, _ := constant.Float32Val(constant.ToFloat(v))
+			x = float64(y)
+		}
+		text := strconv.FormatFloat(x, 'f', -1, bits)
+		if len(text) > 25 {
+			text = strings.Replace(strconv.FormatFloat(x, 'e', -1, bits), "e+", "e", 1)
+		}
+		if !strings.ContainsAny(text, ".") {
+			if at := strings.Index(text, "e"); at >= 0 {
+				text = text[:at] + ".0" + text[at:]
+			} else {
+				text += ".0"
+			}
+		}
+		return node("const", text, t)
+	case strings.HasPrefix(t, "i") || strings.HasPrefix(t, "u"):
+		return node("const", constant.ToInt(v).ExactString(), t)
+	}
+	no("a constant of an unknown type")
+	return Node{}
+}
+
+func (m *maker) expr(e ast.Expr) Node {
+	if tv, ok := m.c.info.Types[e]; ok && tv.Value != nil {
+		return literal(tv.Value, m.kind(e))
+	}
+	switch e := e.(type) {
+	case *ast.ParenExpr:
+		return m.expr(e.X)
+	case *ast.Ident:
+		o := m.c.info.ObjectOf(e)
+		if v, ok := o.(*types.Var); ok {
+			if v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
+				no("the module variable %s", e.Name)
+			}
+			k := m.kind(e)
+			if k == "error" {
+				no("an error used as a value")
+			}
+			return node("name", m.name(o), k)
+		}
+		if _, ok := o.(*types.Nil); ok {
+			no("nil")
+		}
+		no("%s used as a value", e.Name)
+	case *ast.UnaryExpr:
+		k := map[token.Token]string{token.SUB: "neg", token.XOR: "flip", token.NOT: "not", token.ADD: "pos"}[e.Op]
+		if k == "" {
+			no("the operator %s", e.Op)
+		}
+		return node(k, "", m.kind(e), m.expr(e.X))
+	case *ast.BinaryExpr:
+		for _, x := range []ast.Expr{e.X, e.Y} {
+			if m.c.info.Types[x].IsNil() {
+				no("a comparison with nil")
+			}
+		}
+		k := "bin"
+		switch e.Op {
+		case token.LAND:
+			k = "and"
+		case token.LOR:
+			k = "or"
+		case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
+			k = "cmp"
+		}
+		return node(k, e.Op.String(), m.kind(e), m.expr(e.X), m.expr(e.Y))
+	case *ast.IndexExpr:
+		return node("index", "", m.kind(e), m.expr(e.X), m.expr(e.Index))
+	case *ast.SliceExpr:
+		if e.Slice3 {
+			no("a slice with a capacity")
+		}
+		return node("slice", "", m.kind(e), m.expr(e.X), m.maybe(e.Low), m.maybe(e.High))
+	case *ast.CompositeLit:
+		return m.composite(e)
+	case *ast.CallExpr:
+		return m.call(e)
+	case *ast.FuncLit:
+		no("a function value")
+	case *ast.SelectorExpr:
+		no("a field or method value")
+	}
+	no("%T", e)
+	return Node{}
+}
+
+func (m *maker) maybe(e ast.Expr) Node {
+	if e == nil {
+		return node("none", "", "")
+	}
+	return m.expr(e)
+}
+
+func (m *maker) composite(e *ast.CompositeLit) Node {
+	k := m.kind(e)
+	parts := []Node{}
+	for _, x := range e.Elts {
+		pair, keyed := x.(*ast.KeyValueExpr)
+		if keyed != strings.HasPrefix(k, "Map<") {
+			no("a literal with positions")
+		}
+		if keyed {
+			parts = append(parts, m.expr(pair.Key), m.expr(pair.Value))
+		} else {
+			parts = append(parts, m.expr(x))
+		}
+	}
+	if strings.HasPrefix(k, "Map<") {
+		return node("map", "", k, parts...)
+	}
+	if strings.HasPrefix(k, "Array<") && !strings.HasPrefix(k, fmt.Sprintf("Array<%d,", len(parts))) {
+		if len(parts) == 0 {
+			return node("zero", "", k)
+		}
+		no("an array literal with values left out")
+	}
+	return node("list", "", k, parts...)
+}
+
+func (m *maker) all(es []ast.Expr) []Node {
+	out := []Node{}
+	for _, e := range es {
+		out = append(out, m.one(e))
+	}
+	return out
+}
+
+// function is the declared function a call goes to, or nil.
+func (m *maker) function(e *ast.CallExpr) *types.Func {
+	f := ast.Unparen(e.Fun)
+	if s, ok := f.(*ast.SelectorExpr); ok {
+		f = s.Sel
+	}
+	if id, ok := f.(*ast.Ident); ok {
+		found, _ := m.c.info.Uses[id].(*types.Func)
+		return found
+	}
+	return nil
+}
+
+func (m *maker) call(e *ast.CallExpr) Node {
+	if m.c.info.Types[e.Fun].IsType() {
+		if len(e.Args) == 1 && m.c.info.Types[e.Args[0]].IsNil() {
+			return node("zero", "", m.kind(e))
+		}
+		return node("convert", "", m.kind(e), m.expr(e.Args[0]))
+	}
+	if m.c.info.Types[e.Fun].IsBuiltin() {
+		name := ast.Unparen(e.Fun).(*ast.Ident).Name
+		switch name {
+		case "make":
+			return node("make", "", m.kind(e), m.all(e.Args[1:])...)
+		case "panic", "copy", "delete", "clear":
+			no("%s() inside an expression", name)
+		case "append":
+			if e.Ellipsis.IsValid() {
+				name = "append..."
+			}
+			if m.c.info.Types[e.Args[0]].IsNil() {
+				no("append to nil")
+			}
+		}
+		return node("call", name, m.kind(e), m.all(e.Args)...)
+	}
+	f := m.function(e)
+	if f == nil {
+		no("a call to a function value")
+	}
+	signature := f.Type().(*types.Signature)
+	if signature.Recv() != nil {
+		s := ast.Unparen(e.Fun).(*ast.SelectorExpr)
+		if blood(m.typeOf(s.X)) != "builder" {
+			no("the method %s", f.Name())
+		}
+		t := ""
+		if signature.Results().Len() == 1 {
+			t = m.kind(e)
+		}
+		return node("method", f.Name(), t, append([]Node{m.expr(s.X)}, m.all(e.Args)...)...)
+	}
+	if e.Ellipsis.IsValid() {
+		no("a call with ...")
+	}
+	t := ""
+	if signature.Results().Len() > 0 {
+		t = blood(signature.Results().At(0).Type())
+	}
+	if t == "" {
+		no("a call to %s", f.Name())
+	}
+	path := f.Pkg().Path()
+	if path == m.c.p.path || strings.HasPrefix(path, m.c.p.path+"/") {
+		module := strings.TrimPrefix(strings.TrimPrefix(path, m.c.p.path), "/")
+		if module == "" {
+			module = f.Pkg().Name()
+		}
+		kind := "own"
+		if m.c.grows(f) {
+			kind = "own!" // it may write past the end of an argument
+		}
+		return node(kind, module+"."+f.Name(), t, m.all(e.Args)...)
+	}
+	return node("call", path+"."+f.Name(), t, m.all(e.Args)...)
+}
+
+// one is a call for a single value; the second result of others needs handling.
+func (m *maker) one(e ast.Expr) Node {
+	if t, ok := m.typeOf(e).(*types.Tuple); ok {
+		no("%d results used at once", t.Len())
+	}
+	return m.expr(e)
+}
+
+func isErrorType(t types.Type) bool { return t != nil && t.String() == "error" }
+
+// harmless: working this out can't panic, so leaving it out changes nothing.
+func (m *maker) harmless(e ast.Expr) bool {
+	ok := true
+	ast.Inspect(e, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.IndexExpr, *ast.SliceExpr, *ast.StarExpr, *ast.FuncLit, *ast.TypeAssertExpr:
+			ok = false
+		case *ast.BinaryExpr:
+			if n.Op == token.QUO || n.Op == token.REM || n.Op == token.SHL || n.Op == token.SHR {
+				ok = ok && m.c.info.Types[n.Y].Value != nil
+			}
+		case *ast.CallExpr:
+			if m.c.info.Types[n.Fun].IsType() {
+				return true
+			}
+			if id, is := n.Fun.(*ast.Ident); is && id.Name == "len" {
+				return true
+			}
+			f := m.function(n)
+			ok = ok && f != nil && (f.FullName() == "errors.New" || f.FullName() == "fmt.Errorf" ||
+				f.FullName() == "strconv.Itoa" || f.FullName() == "fmt.Sprintf" || f.FullName() == "(error).Error")
+		}
+		return ok
+	})
+	return ok
+}
+
+// failure tells whether an error result is surely set (true) or surely nil (false).
+func (m *maker) failure(e ast.Expr) bool {
+	e = ast.Unparen(e)
+	if m.c.info.Types[e].IsNil() {
+		return false
+	}
+	if id, ok := e.(*ast.Ident); ok && m.nonnil[m.c.info.ObjectOf(id)] {
+		return true
+	}
+	if c, ok := e.(*ast.CallExpr); ok {
+		if f := m.function(c); f != nil && (f.FullName() == "errors.New" || f.FullName() == "fmt.Errorf") && m.harmless(e) {
+			return true
+		}
+	}
+	no("an error that may or may not be set")
+	return false
+}
+
+func (m *maker) block(list []ast.Stmt) Node {
+	out := []Node{}
+	for i := 0; i < len(list); i++ {
+		if i+1 < len(list) {
+			if check, ok := list[i+1].(*ast.IfStmt); ok && check.Init == nil {
+				if made, ok := m.attempt(list[i], check); ok {
+					out = append(out, made)
+					i++
+					continue
+				}
+			}
+		}
+		out = append(out, m.statement(list[i]))
+	}
+	return node("block", "", "", out...)
+}
+
+// attempt reads `v, err := f(); if err != nil { .. }`.
+func (m *maker) attempt(first ast.Stmt, check *ast.IfStmt) (Node, bool) {
+	set, ok := first.(*ast.AssignStmt)
+	if !ok || len(set.Lhs) != 2 || len(set.Rhs) != 1 || !isErrorType(m.lhsType(set.Lhs[1])) {
+		return Node{}, false
+	}
+	id, _ := set.Lhs[1].(*ast.Ident)
+	test, _ := ast.Unparen(check.Cond).(*ast.BinaryExpr)
+	call, _ := set.Rhs[0].(*ast.CallExpr)
+	if id == nil || id.Name == "_" || test == nil || test.Op != token.NEQ || call == nil || !m.c.info.Types[test.Y].IsNil() {
+		return Node{}, false
+	}
+	failed := m.c.info.ObjectOf(id)
+	if seen, ok := test.X.(*ast.Ident); !ok || m.c.info.ObjectOf(seen) != failed {
+		return Node{}, false
+	}
+	if !m.leaves(check.Body.List) {
+		no("an error that is handled and then forgotten")
+	}
+	if to, ok := set.Lhs[0].(*ast.Ident); !ok {
+		no("a result with an error put into an element")
+	} else if o := m.c.info.ObjectOf(to); o != nil && to.Name != "_" {
+		ast.Inspect(check.Body, func(n ast.Node) bool {
+			if x, ok := n.(*ast.Ident); ok && m.c.info.ObjectOf(x) == o && !m.onlyReturned(check.Body, x) {
+				no("a result used although there was an error")
+			}
+			return true
+		})
+	}
+	value := m.expr(call)
+	to := m.target(set.Lhs[0], set.Tok)
+	m.nonnil[failed] = true
+	handler := m.block(check.Body.List)
+	delete(m.nonnil, failed)
+	made := node("try", "", value.T, to, value, handler)
+	if check.Else != nil {
+		return node("seq", "", "", made, m.statement(check.Else)), true
+	}
+	return made, true
+}
+
+// onlyReturned: x is the value beside an error in a return, which the caller never sees.
+func (m *maker) onlyReturned(body *ast.BlockStmt, x *ast.Ident) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if r, ok := n.(*ast.ReturnStmt); ok && len(r.Results) == 2 && r.Results[0] == x && !m.c.info.Types[r.Results[1]].IsNil() {
+			found = true
+		}
+		return true
+	})
+	return found
+}
+
+// leaves: the statements never run on into what follows them.
+func (m *maker) leaves(list []ast.Stmt) bool {
+	if len(list) == 0 {
+		return false
+	}
+	switch s := list[len(list)-1].(type) {
+	case *ast.ReturnStmt:
+		return true
+	case *ast.BranchStmt:
+		return s.Tok == token.CONTINUE || s.Tok == token.BREAK
+	case *ast.ExprStmt:
+		if c, ok := s.X.(*ast.CallExpr); ok {
+			id, ok := c.Fun.(*ast.Ident)
+			return ok && id.Name == "panic" && m.c.info.Types[c.Fun].IsBuiltin()
+		}
+	case *ast.IfStmt:
+		other, ok := s.Else.(*ast.BlockStmt)
+		return ok && m.leaves(s.Body.List) && m.leaves(other.List)
+	}
+	return false
+}
+
+func (m *maker) lhsType(e ast.Expr) types.Type {
+	if id, ok := e.(*ast.Ident); ok {
+		if o := m.c.info.ObjectOf(id); o != nil {
+			return o.Type()
+		}
+		return nil
+	}
+	return m.typeOf(e)
+}
+
+// target is what an assignment sets: `new` declares, `skip` is the blank name.
+func (m *maker) target(e ast.Expr, tok token.Token) Node {
+	if id, ok := ast.Unparen(e).(*ast.Ident); ok {
+		if id.Name == "_" {
+			return node("skip", "", "")
+		}
+		if o := m.c.info.Defs[id]; o != nil && tok == token.DEFINE {
+			k := blood(o.Type())
+			if k == "" || k == "error" {
+				no("a variable of type %s", types.TypeString(o.Type(), func(p *types.Package) string { return p.Name() }))
+			}
+			return node("new", m.name(o), k)
+		}
+	}
+	return m.expr(e)
+}
+
+func (m *maker) returned(s *ast.ReturnStmt) Node {
+	if len(s.Results) == 0 {
+		if m.fails || len(m.results) != 1 || m.results[0].Name() == "" || m.results[0].Name() == "_" {
+			no("a bare return")
+		}
+		return node("return", "", "", node("name", m.name(m.results[0]), blood(m.results[0].Type())))
+	}
+	if !m.fails {
+		return node("return", "", "", m.one(s.Results[0]))
+	}
+	if len(s.Results) == 1 { // return f(), which has the same two results
+		return node("return", "error", "", m.expr(s.Results[0]))
+	}
+	if m.failure(s.Results[1]) {
+		if !m.harmless(s.Results[0]) {
+			no("a value that may panic beside an error")
+		}
+		return node("fail", "error", "")
+	}
+	return node("return", "", "", m.one(s.Results[0]))
+}
+
+func (m *maker) statement(s ast.Stmt) Node {
+	switch s := s.(type) {
+	case *ast.BlockStmt:
+		return m.block(s.List)
+	case *ast.EmptyStmt:
+		return node("seq", "", "")
+	case *ast.ReturnStmt:
+		return m.returned(s)
+	case *ast.DeclStmt:
+		return m.declared(s)
+	case *ast.AssignStmt:
+		return m.assigned(s)
+	case *ast.IncDecStmt:
+		to := m.expr(s.X)
+		one := "1"
+		if to.T == "f64" || to.T == "f32" {
+			one = "1.0"
+		}
+		return node("change", s.Tok.String()[:1], "", to, node("const", one, to.T))
+	case *ast.ExprStmt:
+		return m.effect(s)
+	case *ast.BranchStmt:
+		if s.Label != nil || s.Tok != token.BREAK && s.Tok != token.CONTINUE {
+			no("a jump to a label")
+		}
+		if s.Tok == token.BREAK && m.breaks[len(m.breaks)-1] == "switch" {
+			no("a break out of a switch")
+		}
+		return node(s.Tok.String(), "", "")
+	case *ast.IfStmt:
+		if s.Init != nil {
+			bare := *s
+			bare.Init = nil
+			if made, ok := m.attempt(s.Init, &bare); ok {
+				return node("block", "", "", made)
+			}
+			return node("block", "", "", m.statement(s.Init), m.statement(&bare))
+		}
+		test, body, other := m.expr(s.Cond), m.block(s.Body.List), node("block", "", "")
+		if s.Else != nil {
+			other = m.statement(s.Else)
+			if other.K != "block" {
+				other = node("block", "", "", other)
+			}
+		}
+		return node("if", "", "", test, body, other)
+	case *ast.ForStmt:
+		return m.loop(s)
+	case *ast.RangeStmt:
+		return m.ranged(s)
+	case *ast.SwitchStmt:
+		return m.choice(s)
+	case *ast.LabeledStmt:
+		no("a label")
+	case *ast.DeferStmt:
+		no("defer")
+	case *ast.TypeSwitchStmt:
+		no("a type switch")
+	}
+	no("%T", s)
+	return Node{}
+}
+
+func (m *maker) declared(s *ast.DeclStmt) Node {
+	d := s.Decl.(*ast.GenDecl)
+	out := []Node{}
+	if d.Tok == token.CONST {
+		return node("seq", "", "") // every use has its value
+	}
+	if d.Tok != token.VAR {
+		no("a type declared inside")
+	}
+	for _, one := range d.Specs {
+		v := one.(*ast.ValueSpec)
+		if len(v.Values) > 0 && len(v.Values) != len(v.Names) {
+			no("several results at once")
+		}
+		for i, id := range v.Names {
+			if id.Name == "_" {
+				no("a blank variable")
+			}
+			to := m.target(id, token.DEFINE)
+			value := node("zero", "", to.T)
+			if len(v.Values) > 0 && !m.c.info.Types[v.Values[i]].IsNil() {
+				value = m.one(v.Values[i])
+			}
+			out = append(out, node("set", "", "", to, value))
+		}
+	}
+	return node("seq", "", "", out...)
+}
+
+func (m *maker) assigned(s *ast.AssignStmt) Node {
+	if s.Tok != token.ASSIGN && s.Tok != token.DEFINE {
+		op := strings.TrimSuffix(s.Tok.String(), "=")
+		return node("change", op, "", m.target(s.Lhs[0], s.Tok), m.one(s.Rhs[0]))
+	}
+	if len(s.Lhs) == 2 && len(s.Rhs) == 1 {
+		return m.pair(s)
+	}
+	if len(s.Lhs) != len(s.Rhs) {
+		no("several results at once")
+	}
+	targets, values := []Node{}, []Node{}
+	for i := range s.Lhs {
+		if m.c.info.Types[s.Rhs[i]].IsNil() {
+			values = append(values, node("zero", "", m.kind(s.Lhs[i])))
+		} else {
+			values = append(values, m.one(s.Rhs[i]))
+		}
+	}
+	for i := range s.Lhs {
+		targets = append(targets, m.target(s.Lhs[i], s.Tok))
+	}
+	if len(targets) == 1 {
+		return node("set", "", "", targets[0], values[0])
+	}
+	return node("sets", "", "", append(targets, values...)...)
+}
+
+// pair reads the two-valued forms that aren't followed by an error check.
+func (m *maker) pair(s *ast.AssignStmt) Node {
+	if at, ok := ast.Unparen(s.Rhs[0]).(*ast.IndexExpr); ok {
+		on := m.expr(at.X)
+		return node("lookup", "", "", m.target(s.Lhs[0], s.Tok), m.target(s.Lhs[1], s.Tok), on, m.expr(at.Index))
+	}
+	call, ok := s.Rhs[0].(*ast.CallExpr)
+	blank, is := s.Lhs[1].(*ast.Ident)
+	if ok && is && blank.Name == "_" {
+		if f := m.function(call); f != nil && f.FullName() == "strconv.Atoi" {
+			return node("set", "", "", m.target(s.Lhs[0], s.Tok), node("call", "strconv.Atoi, _", "i64", m.all(call.Args)...))
+		}
+		no("a result kept although its error is ignored")
+	}
+	no("a second result that isn't checked at once")
+	return Node{}
+}
+
+// effect is a call made for what it does.
+func (m *maker) effect(s *ast.ExprStmt) Node {
+	call, ok := s.X.(*ast.CallExpr)
+	if !ok {
+		no("a value without a use")
+	}
+	if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok && m.c.info.Types[call.Fun].IsBuiltin() {
+		switch id.Name {
+		case "panic":
+			if !m.harmless(call.Args[0]) || m.c.info.Types[call.Args[0]].IsNil() {
+				no("a panic with a value that may itself fail")
+			}
+			return node("fail", "panic", "")
+		case "copy", "delete":
+			return node("do", id.Name, "", m.all(call.Args)...)
+		}
+		no("%s() for its effect", id.Name)
+	}
+	f := m.function(call)
+	if f != nil {
+		switch f.FullName() {
+		case "sort.Ints", "sort.Strings", "slices.Sort":
+			return node("do", "sort", "", m.all(call.Args)...)
+		}
+		if f.Type().(*types.Signature).Recv() != nil {
+			x := ast.Unparen(call.Fun).(*ast.SelectorExpr).X
+			if blood(m.typeOf(x)) == "builder" {
+				return node("do", f.Name(), "", append([]Node{m.expr(x)}, m.all(call.Args)...)...)
+			}
+		}
+	}
+	no("a call used for its effect")
+	return Node{}
+}
+
+func (m *maker) inside(what string, list []ast.Stmt) Node {
+	m.breaks = append(m.breaks, what)
+	made := m.block(list)
+	m.breaks = m.breaks[:len(m.breaks)-1]
+	return made
+}
+
+func (m *maker) loop(s *ast.ForStmt) Node {
+	first, last := node("seq", "", ""), node("seq", "", "")
+	if s.Init != nil {
+		first = m.statement(s.Init)
+	}
+	test := m.maybe(s.Cond)
+	if s.Post != nil {
+		last = m.statement(s.Post)
+	}
+	return node("for", "", "", first, test, last, m.inside("loop", s.Body.List))
+}
+
+func (m *maker) ranged(s *ast.RangeStmt) Node {
+	step := func(e ast.Expr) Node {
+		if e == nil {
+			return node("skip", "", "")
+		}
+		if id, ok := e.(*ast.Ident); s.Tok != token.DEFINE && !(ok && id.Name == "_") {
+			no("a loop that sets a variable from outside")
+		}
+		return m.target(e, token.DEFINE)
+	}
+	over := m.expr(s.X)
+	if strings.HasPrefix(over.T, "Map<") {
+		no("a loop over a map, whose order varies")
+	}
+	return node("range", "", "", over, step(s.Key), step(s.Value), m.inside("loop", s.Body.List))
+}
+
+func (m *maker) choice(s *ast.SwitchStmt) Node {
+	out := []Node{node("none", "", "")}
+	if s.Tag != nil {
+		out[0] = m.expr(s.Tag)
+	}
+	for _, c := range s.Body.List {
+		c := c.(*ast.CaseClause)
+		if len(c.Body) > 0 {
+			if b, ok := c.Body[len(c.Body)-1].(*ast.BranchStmt); ok && b.Tok == token.FALLTHROUGH {
+				no("fallthrough")
+			}
+		}
+		what := "case"
+		if c.List == nil {
+			what = "default"
+		}
+		out = append(out, node(what, "", "", node("list", "", "", m.all(c.List)...), m.inside("switch", c.Body)))
+	}
+	made := node("switch", "", "", out...)
+	if s.Init != nil {
+		return node("block", "", "", m.statement(s.Init), made)
+	}
+	return made
+}
+
+func (m *maker) body(d *ast.FuncDecl) (made Node, problem string) {
+	defer func() {
+		if why := recover(); why != nil {
+			text, ok := why.(untranslatable)
+			if !ok {
+				panic(why)
+			}
+			made, problem = node("block", "", ""), string(text)
+		}
+	}()
+	f, ok := m.c.info.Defs[d.Name].(*types.Func)
+	if !ok {
+		no("a function without a known type")
+	}
+	signature := f.Type().(*types.Signature)
+	for i := range signature.Params().Len() {
+		v := signature.Params().At(i)
+		m.names[v] = v.Name()
+		m.taken[squeeze(v.Name())] = true
+		m.taken["arg"+strconv.Itoa(i)] = true
+	}
+	first := []Node{}
+	for i := range signature.Results().Len() {
+		v := signature.Results().At(i)
+		m.results = append(m.results, v)
+		if i == 1 {
+			m.fails = isErrorType(v.Type())
+		}
+		if k := blood(v.Type()); v.Name() != "" && v.Name() != "_" && k != "error" {
+			if k == "" {
+				no("a result of an unknown type")
+			}
+			first = append(first, node("set", "", "", node("new", m.name(v), k), node("zero", "", k)))
+		}
+	}
+	made = m.block(d.Body.List)
+	made.A = append(first, made.A...)
+	return made, ""
+}
+
+func trees(src string) {
+	p := load(src)
+	c := &checker{p: p, std: importer.Default(), done: map[string]*types.Package{},
+		bodies: map[*types.Func]*ast.FuncDecl{}, growing: map[*types.Func]bool{}, info: &types.Info{
+			Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}}
+	reserved := []string{"golang", "std", "paint", "app"}
+	for _, k := range p.pkgs {
+		reserved = append(reserved, squeeze(k.module))
+	}
+	sort.Slice(p.pkgs, func(i, j int) bool { return p.pkgs[i].dir < p.pkgs[j].dir })
+	for _, k := range p.pkgs {
+		rel, _ := filepath.Rel(p.root, k.dir)
+		path := p.path
+		if rel != "." {
+			path += "/" + filepath.ToSlash(rel)
+		}
+		c.Import(path)
+	}
+	p.each(func(k *pkg, f *ast.File, d *ast.FuncDecl) {
+		if o, ok := c.info.Defs[d.Name].(*types.Func); ok {
+			c.bodies[o] = d
+		}
+	})
+	out := json.NewEncoder(os.Stdout)
+	out.SetEscapeHTML(false)
+	p.each(func(k *pkg, f *ast.File, d *ast.FuncDecl) {
+		m := &maker{c: c, names: map[types.Object]string{}, taken: map[string]bool{}, nonnil: map[types.Object]bool{}, breaks: []string{""}}
+		for _, name := range reserved {
+			m.taken[name] = true
+		}
+		made, problem := m.body(d)
+		out.Encode(map[string]any{"key": k.module + "." + d.Name.Name, "problem": problem, "body": made})
+	})
+}
