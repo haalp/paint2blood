@@ -1,0 +1,62 @@
+// app dump|bench CORPUS_DIR
+namespace app
+
+fn report(name: str, mut rounds: Vec<u64>, items: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    rounds.sort()
+    let median = rounds[rounds.len() / 2]
+    let least = rounds[0]
+    std.sys.Stdio.write_out("$name $median $least $items\n")?
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let bench = args[0] == "bench"
+        let dir = args[1].clone()
+        let diffs = std.sys.Fs.read_text("$dir/diffs.txt")?.split("\n@@@@RECORD@@@@\n")
+        let paths = std.sys.Fs.read_text("$dir/paths.txt")?.split("\n")
+        let patterns: Vec<str> = []
+        for p in std.sys.Fs.read_text("$dir/patterns.txt")?.split("\n") { patterns.push(glob.compile(p)) }
+        let sets: Vec<Vec<isotonic.Point>> = []
+        for line in std.sys.Fs.read_text("$dir/points.txt")?.split("\n") {
+            let row: Vec<isotonic.Point> = []
+            let cells = line.split(" ")
+            let k: u64 = 0
+            while k < cells.len() {
+                row.push(isotonic.Point { x: std.num.parse_f64(cells[k])?, y: std.num.parse_f64(cells[k + 1])? })
+                k += 2
+            }
+            sets.push(row)
+        }
+        if !bench {
+            for d in diffs { std.sys.Stdio.write_out("${patchid.diff(d)}\n")? }
+            for s in sets {
+                let out = ""
+                for v in isotonic.grid(s) { out.push("${v.to_bits()} ") }
+                std.sys.Stdio.write_out("$out\n")?
+            }
+            for p in paths { std.sys.Stdio.write_out("$p ${glob.match_any(patterns, p)}\n")? }
+            return
+        }
+        let sink: u64 = 0
+        let a: Vec<u64> = []
+        let b: Vec<u64> = []
+        let c: Vec<u64> = []
+        for _round in 0..15 {
+            let t0 = std.sys.Clock.now()
+            for d in diffs { sink += patchid.diff(d).len() }
+            let t1 = std.sys.Clock.now()
+            for _rep in 0..20 { for s in sets { sink += isotonic.grid(s).len() } }
+            let t2 = std.sys.Clock.now()
+            for _rep in 0..20 { for p in paths { if glob.match_any(patterns, p) { sink += 1 } } }
+            let t3 = std.sys.Clock.now()
+            a.push(t1 - t0)
+            b.push((t2 - t1) / 20)
+            c.push((t3 - t2) / 20)
+        }
+        report("patchid", mut a, diffs.len())?
+        report("isotonic", mut b, sets.len())?
+        report("glob", mut c, paths.len())?
+        std.sys.Stdio.eprintln("$sink")
+    }
+}

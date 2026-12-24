@@ -1,4 +1,4 @@
-# paint2blood 🩸
+<h1><img src="assets/logo.svg" alt="paint2blood" width="620"></h1>
 
 **Paint your code in blood.** Point it at a Python project. It finds the pure
 functions, writes the [Blood](https://github.com/anomalyco/blood) package around
@@ -77,6 +77,12 @@ Narrow an argument in the port's `paint.json`, for example where results would o
 ```
 
 Use `values` for exact choices, `length` for list sizes and `tolerance` for floats.
+
+## Is it faster?
+
+Sometimes. We ported three pure parts of [mergeone](bench/mergeone/), a merge gateway in Go.
+Against Go code using the same algorithm, Blood was 1.7x faster on one, about even on another (1.1x),
+and slower on the third (0.8x). [Numbers, method and caveats](bench/mergeone/).
 
 ## Limits
 

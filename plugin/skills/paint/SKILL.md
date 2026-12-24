@@ -19,6 +19,7 @@ project it checks, so run it only on code the user trusts.
    - Call a sibling as `gcd(a, b)?`.
    - Python `//` and `%` round toward negative infinity; Blood rounds toward zero.
    - Python strings index code points; Blood strings index bytes. Use `.chars()`.
+   - `std.text.char_width` is the width on screen, not the UTF-8 length.
    - Blood traps on i64 overflow, where Python keeps growing.
 4. Run `python3 "$paint" check PORT`. For each function that differs, the output
    gives a failing call and both answers. Fix the Blood body, then rerun with the

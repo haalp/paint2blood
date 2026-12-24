@@ -1,0 +1,91 @@
+// Port of gate/internal/patchid/patchid.go (Diff).
+namespace patchid
+
+fn hex(sum: [u8]) -> str {
+    let out = ""
+    for b in sum {
+        out.push_byte(std.enc.hex_digit_lower((b >> 4).to_u64()))
+        out.push_byte(std.enc.hex_digit_lower((b & 15).to_u64()))
+    }
+    out
+}
+
+// Where the line ends once trailing whitespace is cut.
+fn trimmed_end(text: str, start: u64, limit: u64) -> u64 {
+    let end = limit
+    while end > start {
+        let last = text.byte(end - 1)
+        if last < 128 {
+            if last != ' ' && (last < 9 || last > 13) { break }
+            end -= 1
+        } else {
+            let at = std.text.char_start_before(text, end)
+            if !std.text.is_whitespace(std.text.decode_char(text, at).c) { break }
+            end = at
+        }
+    }
+    end
+}
+
+// A context line without any whitespace; nothing at all when it is blank.
+// std.text.char_width is a display width, so the UTF-8 length is worked out here; all whitespace is below U+10000.
+fn push_context(mut out: std.bytes.Bytes, line: str) {
+    let any = false
+    let from: u64 = 0
+    for (at, c) in line.char_indices() {
+        if std.text.is_whitespace(c) {
+            if at > from {
+                if !any { out.push_byte(' ') }
+                any = true
+                out.push_str(line[from..at])
+            }
+            from = at + (if c < 128 { 1 } else if c < 2048 { 2 } else { 3 })
+        }
+    }
+    if line.len() > from {
+        if !any { out.push_byte(' ') }
+        any = true
+        out.push_str(line[from..line.len()])
+    }
+    if any { out.push_byte('\n') }
+}
+
+pub fn diff(text: str) -> str {
+    let sums: Vec<str> = []
+    let file = std.bytes.Bytes.new()
+    let open = false
+    let n = text.len()
+    let start: u64 = 0
+    while start <= n {
+        let newline = std.bytes.find_byte(text, start, n, '\n')
+        let end = newline
+        while end > start && text.byte(end - 1) == '\r' { end -= 1 }
+        let line = text[start..end]
+        if line.starts_with("diff --git ") {
+            if open { sums.push(hex(std.crypto.sha256(file))) }
+            file.clear()
+            open = true
+        }
+        if open {
+            if line.starts_with("index ") || line.starts_with("@@") {
+                // dropped: moves with the base
+            } else if line.starts_with("+++ ") || line.starts_with("--- ") {
+                file.push_str(line)
+                file.push_byte('\n')
+            } else if line.starts_with("+") || line.starts_with("-") {
+                file.push_str(text[start..trimmed_end(text, start, end)])
+                file.push_byte('\n')
+            } else if line.starts_with(" ") {
+                push_context(mut file, line)
+            } else if !line.is_empty() {
+                file.push_str(line)
+                file.push_byte('\n')
+            }
+        }
+        start = newline + 1
+    }
+    if !open { return "" }
+    sums.push(hex(std.crypto.sha256(file)))
+    sums.sort()
+    hex(std.crypto.sha256(std.text.join(sums, "\n")))
+}

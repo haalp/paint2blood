@@ -1,0 +1,61 @@
+// Same results as compileGlob and matchAny in gate/internal/engine/pathrules.go,
+// with a direct matcher where the original compiles a regular expression.
+namespace glob
+
+pub fn compile(pattern: str) -> str {
+    let p = pattern.trim()
+    if p.starts_with("./") { p = p[2..p.len()].clone() }
+    if p.starts_with("/") { p = p[1..p.len()].clone() }
+    if p.ends_with("/") { p.push("**") }
+    if p.contains("/") { return p }
+    "**/$p"
+}
+
+fn matches(p: str, i0: u64, f: str, j0: u64) -> bool {
+    let i = i0
+    let j = j0
+    while i < p.len() {
+        let c = p.byte(i)
+        if c == '*' && i + 1 < p.len() && p.byte(i + 1) == '*' {
+            if i + 2 < p.len() && p.byte(i + 2) == '/' {
+                if matches(p, i + 3, f, j) { return true }
+                for k in j..f.len() {
+                    if f.byte(k) == '/' && matches(p, i + 3, f, k + 1) { return true }
+                }
+                return false
+            }
+            if i + 2 == p.len() { return true }
+            for k in j..f.len() + 1 {
+                if matches(p, i + 2, f, k) { return true }
+            }
+            return false
+        }
+        if c == '*' {
+            let k = j
+            loop {
+                if matches(p, i + 1, f, k) { return true }
+                if k == f.len() || f.byte(k) == '/' { return false }
+                k += 1
+            }
+        }
+        if j == f.len() { return false }
+        if c == '?' {
+            if f.byte(j) == '/' { return false }
+            j += 1
+            while j < f.len() && f.byte(j) >= 128 && f.byte(j) < 192 { j += 1 }
+        } else {
+            if f.byte(j) != c { return false }
+            j += 1
+        }
+        i += 1
+    }
+    j == f.len()
+}
+
+pub fn match_any(patterns: Vec<str>, file: str) -> bool {
+    let clean = std.path.normalize(file)
+    for p in patterns {
+        if matches(p, 0, clean, 0) { return true }
+    }
+    false
+}

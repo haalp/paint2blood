@@ -1,0 +1,71 @@
+// Port of gate/internal/engine/isotonic.go (IsotonicFit, IsotonicPredict on the 101-point grid).
+namespace isotonic
+
+@derive(Copy)
+pub struct Point { x: f64, y: f64 }
+
+@derive(Copy)
+struct Block { v: f64, w: f64, n: u64 }
+
+fn interp(x: f64, xs: Vec<f64>, ys: Vec<f64>) -> f64 {
+    let last = xs.len() - 1
+    if x <= xs[0] { return ys[0] }
+    if x >= xs[last] { return ys[last] }
+    let low: u64 = 0
+    let high = xs.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if xs[mid] < x { low = mid + 1 } else { high = mid }
+    }
+    if xs[low] == x { return ys[low] }
+    let x0 = xs[low - 1]
+    let y0 = ys[low - 1]
+    y0 + (ys[low] - y0) * (x - x0) / (xs[low] - x0)
+}
+
+pub fn grid(points: Vec<Point>) -> Vec<f64> {
+    let sorted = points.clone()
+    sorted.sort_by { a, b =>
+        if a.x < b.x { return .Less }
+        if a.x > b.x { return .Greater }
+        if a.y < b.y { return .Less }
+        if a.y > b.y { return .Greater }
+        .Equal
+    }
+    let n = sorted.len()
+    let xs: Vec<f64> = []
+    let stack: Vec<Block> = []
+    let i: u64 = 0
+    while i < n {
+        let x = sorted[i].x
+        let sum = 0.0
+        let j = i
+        while j < n && sorted[j].x == x {
+            sum += sorted[j].y
+            j += 1
+        }
+        let count = (j - i).to_f64()
+        xs.push(x)
+        let top = Block { v: sum / count, w: count, n: 1 }
+        // Pool while the previous block is higher.
+        while !stack.is_empty() && stack[stack.len() - 1].v > top.v {
+            let a = stack[stack.len() - 1]
+            stack.truncate(stack.len() - 1)
+            let w = a.w + top.w
+            top = Block { v: (a.v * a.w + top.v * top.w) / w, w, n: a.n + top.n }
+        }
+        stack.push(top)
+        i = j
+    }
+    let ys: Vec<f64> = []
+    for b in stack {
+        let v = if b.v < 0.0 { 0.0 } else if b.v > 1.0 { 1.0 } else { b.v }
+        for _k in 0..b.n { ys.push(v) }
+    }
+    let out: Vec<f64> = Vec.with_capacity(101)
+    for k in 0..101 {
+        let g = if k == 100 { 1.0 } else { k.to_f64() * 0.01 }
+        out.push(if xs.len() == 1 { ys[0] } else { interp(g, xs, ys) })
+    }
+    out
+}
