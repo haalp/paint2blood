@@ -64,7 +64,7 @@ function load(src) {
   const own = new Set(files.map(f => path.resolve(f)))
   for (const file of files) {
     const sf = program.getSourceFile(file)
-    const module = path.relative(root, file).replace(/\.[cm]?tsx?$/, "").split(path.sep).join("/")
+    const module = moduleOf(root, file)
     for (const s of sf.statements) {
       if (ts.isFunctionDeclaration(s) && s.name && s.body) functions.push({ module, name: s.name.text, node: s, whole: s, sf })
       if (ts.isVariableStatement(s) && s.declarationList.flags & ts.NodeFlags.Const) {
@@ -78,43 +78,96 @@ function load(src) {
   return { ts, root, files, program, checker, functions, own }
 }
 
-/** The Blood type for a TypeScript type, or "". */
-function kind({ ts, checker }, type) {
-  const F = ts.TypeFlags
-  if (type.flags & F.Number) return "f64"
-  if (type.flags & F.String) return "str"
-  if (type.flags & F.Boolean) return "bool"
-  if (type.isUnion()) {
-    const rest = type.types.filter(t => !(t.flags & (F.Null | F.Undefined)))
-    if (rest.length < type.types.length) {
-      const inner = kindOfParts({ ts, checker }, rest)
-      return inner && !inner.startsWith("Option<") ? `Option<${inner}>` : ""
-    }
-    return kindOfParts({ ts, checker }, rest)
+const PLAIN = /^[\w./$-]+$/
+
+/**
+ * What a TypeScript type is: its `kind`, as README.md spells it, and a `shape` that `build` and `flat` follow.
+ * Undefined when nothing fits. `c` has the compiler, the project, the function's module, whether this is a
+ * result, and the types being described, because one that contains itself has no kind. `name` is for an object type without one.
+ */
+function describeType(c, type, name) {
+  const { ts, checker } = c.p, F = ts.TypeFlags, leaf = kind => ({ kind, shape: { is: "leaf" } })
+  const all = type.isUnion() ? type.types : [type], parts = all.filter(t => !(t.flags & (F.Null | F.Undefined)))
+  if (!parts.length) return
+  if (parts.length < all.length) {
+    const inner = describeParts(c, parts, name)
+    const none = all.some(t => t.flags & F.Null) ? null : undefined
+    return inner && inner.shape.is !== "maybe" ? { kind: `Option<${inner.kind}>`, shape: { is: "maybe", of: inner.shape, undefined: none === undefined } } : undefined
   }
+  if (type.isUnion()) return describeParts(c, parts, name)
+  if (type.flags & F.Number) return leaf("f64")
+  if (type.flags & F.String) return leaf("str")
+  if (type.flags & F.Boolean) return leaf("bool")
+  if (!(type.flags & F.Object) || c.open.includes(type)) return
+  c = { ...c, open: [...c.open, type] }
   if (checker.isArrayType(type)) {
-    const inner = kind({ ts, checker }, checker.getTypeArguments(type)[0])
-    return inner && `Vec<${inner}>`
+    const inner = describeType(c, checker.getTypeArguments(type)[0], name + "Item")
+    return inner && { kind: `Vec<${inner.kind}>`, shape: { is: "list", of: inner.shape } }
   }
-  return ""
+  if (checker.isTupleType(type)) {
+    const inner = checker.getTypeArguments(type).map((t, i) => describeType(c, t, name + i))
+    if (inner.length < 2 || !inner.every(Boolean) || type.target.elementFlags.some(f => f !== ts.ElementFlags.Required)) return
+    return { kind: `(${inner.map(x => x.kind).join(", ")})`, shape: { is: "tuple", parts: inner.map(x => x.shape) } }
+  }
+  const table = (is, key, value) => {
+    const inner = key.flags & F.String ? describeType(c, value, name + "Value") : undefined
+    return inner && { kind: `Map<str, ${inner.kind}>`, shape: { is, of: inner.shape } }
+  }
+  const declared = s => s?.declarations?.some(d => c.p.own.has(path.resolve(d.getSourceFile().fileName)))
+  if (["Map", "ReadonlyMap"].includes(type.symbol?.name) && !declared(type.symbol)) return table("map", ...checker.getTypeArguments(type))
+  const fields = checker.getPropertiesOfType(type), indexes = checker.getIndexInfosOfType(type)
+  if (indexes.length === 1 && !fields.length) return table("dict", indexes[0].keyType, indexes[0].type)
+  if (indexes.length || !fields.length || type.symbol?.flags & ts.SymbolFlags.Class) return
+  if (type.getCallSignatures().length || type.getConstructSignatures().length) return
+  // Types such as Error and Date have only simple fields, but aren't only their fields.
+  if (fields.some(s => s.declarations?.length && !declared(s) || !/^[A-Za-z_$][\w$]*$/.test(s.name) || s.name === "__proto__")) return
+  let module = c.module
+  const given = !type.aliasTypeArguments && declared(type.aliasSymbol) ? type.aliasSymbol
+    : type.symbol?.flags & ts.SymbolFlags.Interface && !checker.getTypeArguments(type).length ? type.symbol : undefined
+  if (given) {
+    name = given.name
+    module = moduleOf(c.p.root, given.declarations.find(d => c.p.own.has(path.resolve(d.getSourceFile().fileName))).getSourceFile().fileName)
+  }
+  if (!PLAIN.test(module + name)) return
+  const inner = fields.map(s => describeType(c, checker.getTypeOfSymbolAtLocation(s, c.node), name + capital(s.name)))
+  if (!inner.every(Boolean)) return
+  return { kind: `${module}.${name}{${fields.map((s, i) => `${s.name}: ${inner[i].kind}`).join(", ")}}`, shape: { is: "record",
+    fields: fields.map((s, i) => ({ name: s.name, optional: !!(s.flags & ts.SymbolFlags.Optional), of: inner[i].shape })) } }
 }
 
-function kindOfParts(c, parts) {
-  const F = c.ts.TypeFlags
-  if (parts.length === 1) return kind(c, parts[0])
-  return parts.length === 2 && parts.every(t => t.flags & F.BooleanLiteral) ? "bool" : ""
+/** The kind of a union without null and undefined. */
+function describeParts(c, parts, name) {
+  const F = c.p.ts.TypeFlags, leaf = kind => ({ kind, shape: { is: "leaf" } })
+  if (c.result) {
+    // A result may be a narrower type than an input: a union of literals is still a string or a number.
+    if (parts.every(t => t.flags & F.StringLike)) return leaf("str")
+    if (parts.every(t => t.flags & F.NumberLike)) return leaf("f64")
+  }
+  if (parts.every(t => t.flags & F.BooleanLike) && (c.result || parts.length === 2)) return leaf("bool")
+  if (parts.every(t => t.isStringLiteral())) return leaf(`str{${parts.map(t => JSON.stringify(t.value)).join(", ")}}`)
+  return parts.length === 1 ? describeType(c, parts[0], name) : undefined
 }
 
-/** A result may be a narrower type than an input: a union of literals is still a string or a number. */
-function resultKind(c, type) {
-  const F = c.ts.TypeFlags, parts = type.isUnion() ? type.types : [type]
-  if (parts.every(t => t.flags & (F.StringLike))) return "str"
-  if (parts.every(t => t.flags & (F.NumberLike))) return "f64"
-  if (parts.every(t => t.flags & (F.BooleanLike))) return "bool"
-  return kind(c, type)
+const capital = name => name[0].toUpperCase() + name.slice(1)
+const moduleOf = (root, file) => path.relative(root, file).replace(/\.[cm]?tsx?$/, "").split(path.sep).join("/")
+
+/** The described arguments and result of a function. */
+function signatureOf(p, f) {
+  const { checker } = p, c = { p, module: f.module, node: f.node, open: [], result: false }
+  const names = f.node.parameters.map((x, i) => (p.ts.isIdentifier(x.name) ? x.name.text : `arg${i}`))
+  const params = f.node.parameters.map((x, i) => {
+    const found = describeType(c, checker.getTypeAtLocation(x), capital(f.name) + capital(names[i]))
+    // An argument with a default or a question mark is left out, not null.
+    if (found && x.questionToken && found.shape.is === "maybe") found.shape.undefined = true
+    return { name: names[i], ...found }
+  })
+  const type = checker.getSignatureFromDeclaration(f.node).getReturnType()
+  const result = { ...c, result: true }, returns = type.isUnion() ? describeType(result, type, capital(f.name) + "Result")
+    : describeParts(result, [type], capital(f.name) + "Result")
+  return { params, returns }
 }
 
-const MUTATORS = new Set(["push", "pop", "shift", "unshift", "splice", "sort", "reverse", "fill", "copyWithin"])
+const MUTATORS = new Set(["push", "pop", "shift", "unshift", "splice", "sort", "reverse", "fill", "copyWithin", "set", "delete", "clear"])
 
 /** What a body touches outside itself, in reading order. */
 function uses(p, f) {
@@ -139,7 +192,11 @@ function uses(p, f) {
     if (!ts.isIdentifier(e)) return
     const d = symbolOf(e)?.declarations?.[0]
     if (!d) return
-    if (inside(d)) { if (deep && ts.isParameter(d) && d.parent === f.node) note("mutates", e.text) }
+    if (inside(d)) {
+      let from = d // a name taken out of an argument with { } or [ ] still shares its contents
+      while (ts.isBindingElement(from)) from = from.parent.parent
+      if (deep && ts.isParameter(from) && from.parent === f.node) note("mutates", e.text)
+    }
     else note("outer")
   }
   const visit = n => {
@@ -171,7 +228,7 @@ function uses(p, f) {
     const target = p.functions.find(g => g.sf === file && (g.whole === d || g.node === d.initializer || g.node === d))
     if (target) return note("function", target.name, target.sf === f.sf ? "" : target.module)
     if (file !== f.sf) return note("module", id.text, p.own.has(path.resolve(file.fileName)) ? path.relative(p.root, file.fileName) : packageOf(file.fileName))
-    const constant = ts.isVariableDeclaration(d) && d.parent.flags & ts.NodeFlags.Const && d.initializer && frozen(d.initializer)
+    const constant = ts.isEnumDeclaration(d) || ts.isVariableDeclaration(d) && d.parent.flags & ts.NodeFlags.Const && d.initializer && frozen(d.initializer)
     note(constant ? "constant" : "variable", id.text)
   }
   // A constant whose initializer is data. Nothing in the function writes to it, or `written` says so.
@@ -198,18 +255,16 @@ function packageOf(file) {
 }
 
 function describe(p, f) {
-  const { ts, checker } = p, node = f.node
-  const signature = checker.getSignatureFromDeclaration(node)
+  const { ts } = p, node = f.node
+  const signature = signatureOf(p, f)
   let trouble = ""
   if (node.typeParameters) trouble = "is generic"
   if (node.parameters.some(x => x.dotDotDotToken)) trouble = "takes a variable number of arguments"
-  if (node.parameters.some(x => !ts.isIdentifier(x.name))) trouble = "takes a destructured argument"
   if (node.asteriskToken || node.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword)) trouble = "is a generator or coroutine"
   const line = f.sf.getLineAndCharacterOfPosition(f.whole.getStart()).line
-  const params = node.parameters.map((x, i) => ({
-    name: ts.isIdentifier(x.name) ? x.name.text : `arg${i}`, kind: kind(p, checker.getTypeAtLocation(x)) }))
+  const params = signature.params.map(x => ({ name: x.name, kind: x.kind ?? "" }))
   return { module: f.module, name: f.name, line: line + 1, lines: f.sf.getLineAndCharacterOfPosition(f.whole.end).line - line + 1,
-    trouble, params, returns: resultKind(p, signature.getReturnType()), uses: uses(p, f) }
+    trouble, params, returns: signature.returns?.kind ?? "", uses: uses(p, f) }
 }
 
 function facts(src) {
@@ -220,18 +275,16 @@ function facts(src) {
 
 function prepare(src, work) {
   const wanted = new Set(fs.readFileSync(0, "utf8").split("\n").filter(Boolean).map(l => { const f = JSON.parse(l); return f.module + "." + f.name }))
-  const p = load(src), { ts, checker } = p, out = path.join(work, "js")
+  const p = load(src), { ts } = p, out = path.join(work, "js")
   fs.rmSync(out, { recursive: true, force: true })
   fs.mkdirSync(out, { recursive: true })
-  const undefs = {} // which arguments spell "nothing" as undefined, not null
+  const shapes = {}
   for (const file of p.files) {
-    const module = path.relative(p.root, file).replace(/\.[cm]?tsx?$/, "").split(path.sep).join("/")
+    const module = moduleOf(p.root, file)
     const mine = p.functions.filter(f => f.module === module && wanted.has(f.module + "." + f.name))
     for (const f of mine) {
-      undefs[f.module + "." + f.name] = f.node.parameters.map(x => {
-        const t = checker.getTypeAtLocation(x), parts = t.isUnion() ? t.types : [t]
-        return !!x.questionToken || (parts.some(q => q.flags & ts.TypeFlags.Undefined) && !parts.some(q => q.flags & ts.TypeFlags.Null))
-      })
+      const { params, returns } = signatureOf(p, f)
+      shapes[f.module + "." + f.name] = { names: params.map(x => x.name), params: params.map(x => x.shape), returns: returns.shape }
     }
     const text = ts.transpileModule(fs.readFileSync(file, "utf8"), { fileName: file, compilerOptions: { module: ts.ModuleKind.CommonJS,
       target: ts.ScriptTarget.ES2022, esModuleInterop: true, jsx: ts.JsxEmit.ReactJSX } }).outputText
@@ -240,14 +293,47 @@ function prepare(src, work) {
     fs.writeFileSync(to, `${text}\nexports.__paint2blood = { ${mine.map(f => f.name).join(", ")} };\n`)
   }
   fs.writeFileSync(path.join(out, "package.json"), '{"type":"commonjs"}\n')
-  fs.writeFileSync(path.join(work, "undefs.json"), JSON.stringify(undefs))
+  fs.writeFileSync(path.join(work, "shapes.json"), JSON.stringify(shapes))
 }
 
-function plain(v) {
-  if (v === null || v === undefined || typeof v === "boolean") return true
-  if (typeof v === "number") return Number.isFinite(v)
-  if (typeof v === "string") return v.isWellFormed ? v.isWellFormed() : true
-  return Array.isArray(v) && v.every(plain)
+/** The JavaScript value for a decoded one: maps come as lists of pairs, and null can mean undefined. */
+function build(shape, v) {
+  switch (shape.is) {
+    case "maybe": return v !== null ? build(shape.of, v) : shape.undefined ? undefined : null
+    case "list": return v.map(x => build(shape.of, x))
+    case "tuple": return v.map((x, i) => build(shape.parts[i], x))
+    case "dict": return Object.fromEntries(v.map(([key, x]) => [key, build(shape.of, x)]))
+    case "map": return new Map(v.map(([key, x]) => [key, build(shape.of, x)]))
+    case "record": {
+      const out = {}
+      for (const f of shape.fields) if (v[f.name] !== null || !f.optional) out[f.name] = build(f.of, v[f.name])
+      return out
+    }
+  }
+  return v
+}
+
+/** The reverse of `build`, or undefined for a value that isn't of its shape. */
+function flat(shape, v) {
+  const every = list => (list.includes(undefined) ? undefined : list)
+  const pairs = entries => every(entries.map(([key, x]) => every([flat({ is: "leaf" }, key), flat(shape.of, x)])))
+  const object = v => typeof v === "object" && v !== null && [Object.prototype, null].includes(Object.getPrototypeOf(v))
+  if (v === null || v === undefined) return null // whether nothing is allowed here is checked later
+  switch (shape.is) {
+    case "maybe": return flat(shape.of, v)
+    case "list": return Array.isArray(v) ? every(Array.from(v, x => flat(shape.of, x))) : undefined
+    case "tuple": return Array.isArray(v) && v.length === shape.parts.length ? every(shape.parts.map((s, i) => flat(s, v[i]))) : undefined
+    case "dict": return object(v) ? pairs(Object.entries(v)) : undefined
+    case "map": return v instanceof Map ? pairs([...v]) : undefined
+    case "record": {
+      if (!object(v) || Reflect.ownKeys(v).some(key => !shape.fields.some(f => f.name === key))) return undefined
+      const values = every(shape.fields.map(f => flat(f.of, v[f.name])))
+      return values && Object.fromEntries(shape.fields.map((f, i) => [f.name, values[i]]))
+    }
+  }
+  if (typeof v === "number") return Number.isFinite(v) ? v : undefined
+  if (typeof v === "string") return v.isWellFormed && !v.isWellFormed() ? undefined : v
+  return typeof v === "boolean" ? v : undefined
 }
 
 function opener(src, work) {
@@ -260,10 +346,10 @@ function opener(src, work) {
       return resolve.call(this, request, parent, false, { paths: [root] }) // packages come from the project
     }
   }
-  const undefs = JSON.parse(fs.readFileSync(path.join(work, "undefs.json"), "utf8"))
+  const shapes = JSON.parse(fs.readFileSync(path.join(work, "shapes.json"), "utf8"))
   return r => {
-    const call = require(path.join(out, r.module + ".js")).__paint2blood[r.name], none = undefs[r.module + "." + r.name]
-    return [call, args => args.map((a, i) => (a === null && none[i] ? undefined : a))]
+    const call = require(path.join(out, r.module + ".js")).__paint2blood[r.name], shape = shapes[r.module + "." + r.name]
+    return { call, ...shape, build: args => args.map((a, i) => build(shape.params[i], a)) }
   }
 }
 
@@ -273,18 +359,24 @@ function run(src, work) {
   for (const line of fs.readFileSync(0, "utf8").split("\n")) {
     if (!line) continue
     const r = JSON.parse(line)
-    let reply
+    let reply, check = () => {}
     try {
-      const [call, shape] = open(r), value = call(...shape(r.args))
-      reply = plain(value) ? { ok: value ?? null } : { skip: "not JSON" }
+      const f = open(r), args = f.build(r.args), text = (a, i) => JSON.stringify(flat(f.params[i], a)), before = args.map(text)
+      check = () => {
+        const at = args.findIndex((a, i) => text(a, i) !== before[i])
+        if (at >= 0) reply = { changes: f.names[at] }
+      }
+      const value = flat(f.returns, f.call(...args))
+      reply = value === undefined ? { skip: "not JSON" } : { ok: value }
     } catch (error) { reply = { error: error?.constructor?.name ?? "thrown" } }
+    check()
     fs.writeSync(1, JSON.stringify(reply) + "\n")
   }
 }
 
 function time(src, work) {
   const open = opener(src, work), requests = fs.readFileSync(0, "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l))
-  const [call, shape] = open(requests[0]), inputs = requests.map(r => shape(r.args)), kept = new Array(inputs.length)
+  const { call, build } = open(requests[0]), inputs = requests.map(r => build(r.args)), kept = new Array(inputs.length)
   let best = Infinity
   const began = process.hrtime.bigint()
   for (let i = 0; i < 5 || process.hrtime.bigint() - began < 200_000_000n; i++) {
