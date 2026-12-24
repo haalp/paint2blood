@@ -1,0 +1,297 @@
+"""End-to-end tests of `draft` on TypeScript: python3 -m unittest discover tests. They need blood and node on PATH."""
+import json, pathlib, re, shutil, subprocess, tempfile, unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+# Every function here must be drafted and match, whatever Blood would do by itself.
+FINE = r'''
+const HEX = "0123456789abcdef"
+const WEIGHTS = [3, 1, 4, 1, 5]
+const NAMES = new Map([["a", "first"], ["b", "second"], ["a", "last"]])
+const CODES: Record<string, number> = { "0": 7, a: 1, "-": 2 }
+const SPACE = /\s/
+
+export function remainder(a: number, b: number): number { return a % b + -a % 7 }
+export function bits(a: number, b: number): number { return ((a & b) ^ (a | 5)) + (~b) + (a << 3) - (b >> 1) + (a >>> 28) }
+export function wrapped(a: number): number { return Math.imul(a, 0x9e3779b1) + (a * 4294967296.5 | 0) + Math.clz32(a) }
+export function roundings(x: number): string { return [Math.round(x), Math.floor(x), Math.ceil(x), Math.trunc(x), Math.sign(x), Math.round(-x / 8)].join(" ") }
+export function zeros(x: number): string { return `${1 / (x * 0)} ${1 / Math.round(-0.2 * Math.abs(x) / 1000)} ${-0} ${0 / (x - x)}` }
+export function shown(x: number, y: number): string { return `${x / 3}|${x * 1e19}|${y / 1e9}|${x * 1e21}|` + y + x / 1e5 }
+export function fixed(x: number): string { return x.toFixed(2) + " " + x.toFixed() + " " + (Math.trunc(x) / 8).toFixed(2) + " " + Math.trunc(x).toString(16) + Math.trunc(x).toString(2) }
+export function powers(x: number): number { return Math.trunc(x / 40) ** 2 + 2 ** 10 + Math.pow(Math.trunc(x / 100), 3) }
+export function largest(xs: number[]): number { return Math.max(...xs, 1) + Math.min(3, xs.length) }
+export function limits(xs: number[]): string { return `${Math.max(...xs)} ${Math.min(...xs)}` }
+
+export function units(s: string): number { let sum = s.length; for (let i = 0; i < s.length; i++) sum = (sum * 31 + s.charCodeAt(i)) % 65521; return sum }
+export function points(s: string): string { let out = ""; for (const c of s) out += (c.codePointAt(0) ?? 0).toString(36) + "."; return out }
+export function backwards(s: string): string { return [...s].reverse().join("") + s.split("").length }
+export function halves(s: string): string { let out = ""; for (let i = 0; i < s.length; i++) out += s[i]; return out + s.charAt(0).charCodeAt(0) }
+export function pieces(s: string, i: number): string { return `${s.slice(1, -1).length},${s.substring(3, 1).length},${s.slice(-2).length},${s.substring(i).length}` }
+export function searches(s: string, t: string): string { return [s.indexOf(t), s.lastIndexOf(t), s.indexOf("a", 2)].join() + s.includes(t) + s.startsWith(t) + s.endsWith("e") }
+export function cases(s: string): string { return s.toUpperCase() + "/" + s.toLowerCase() + "/" + s.trim() + "|" + s.trimStart() + "|" + s.trimEnd() + "|" }
+export function capital(s: string): string { return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase() }
+export function padded(s: string, n: number): string { return s.padStart(n / 100, "ab") + s.padEnd(12) + "-".repeat(3) }
+export function numbers(s: string): string { return `${parseInt(s)} ${parseFloat(s)} ${Number(s)} ${parseInt(s, 16)}` }
+export function ordered(a: string, b: string): number { return a < b ? -1 : a > b ? 1 : 0 }
+export function swapped(s: string): string { return s.replace("a", "$$").replaceAll(" ", "_").split("_").join("$") }
+export function sameEnds(s: string): boolean { for (let i = 0, j = s.length - 1; i < j; i++, j--) if (s[i] !== s[j]) return false; return true }
+export function digits(s: string): number { let n = 0; for (let i = 0; i < s.length; i++) { if (s[i] >= "0" && s[i] <= "9") n = n * 10 + Number(s[i]) } return n }
+export function past(s: string): string { return (s[2] ?? "none") === "c" ? "yes" : s[3] === undefined ? "short" : "no" }
+
+export function squeezed(s: string): string { return SPACE.test(s) + s.replace(/\s+/g, " ").replace(/^-|-$/g, "") }
+export function snake(s: string): string { return s.replace(/([a-z])([A-Z])/g, "$1_$2").replace(/[^a-z0-9_]/gi, m => `<${m.length}>`).toLowerCase() }
+export function matched(s: string): string { return `${/^\d+(?:\.\d{1,3})?$/.test(s)} ${s.search(/[aeiou]{1,2}?/)} ${(s.match(/\w+|\$/g) || []).length} ${s.split(/[,\s]/).length} ${/\bab/i.test(s)}` }
+
+export function chosen(n: number): string {
+  switch (Math.trunc(n) % 5) {
+    case 0: return "zero"
+    case 1:
+    case -1: {
+      const s = "one"
+      return s + n
+    }
+    case 2: n += 100; break
+    default: n = -n
+  }
+  return String(n)
+}
+export function clauses(n: number): number {
+  let total = 0
+  for (let i = 0; i < n % 50; i++) {
+    if (i % 3 === 0) continue
+    if (i > 40) break
+    total += i
+  }
+  let k = 5
+  do { k--; if (k === 2) continue; total += k } while (k > 0)
+  while (k++ < 4) total *= 2
+  return total + k
+}
+export function shadow(x: number): number {
+  let y = x
+  { const y = x * 2; if (y > 10) { const x = y + 1; return x } }
+  for (let x = 0; x < 3; x++) y += x
+  return x + y
+}
+export function steps(n: number): string {
+  const xs = [1, 2, 3, 4]
+  let i = 0
+  xs[i++] = n
+  xs[i] += xs[i + 1]
+  const last = xs.pop()
+  const first = xs.shift() ?? 0
+  xs.push(first, 9)
+  xs.unshift(n)
+  let a = 1, b = 2;
+  [a, b] = [b, a + b];
+  [xs[0], xs[1]] = [xs[1], xs[0]]
+  return xs.join("+") + a + b + i + (last === undefined ? 0 : last)
+}
+export function truthy(n: number, s: string, xs: number[]): string {
+  return String(n || 5) + (s && "some") + (xs.length ? 1 : 0) + (!s ? "empty" : "") + (n > 3 && s.length > 2)
+}
+export function optional(a?: number, b?: string | null): string {
+  if (a === undefined) return b ?? "nothing"
+  if (b == null) return "null" + a
+  return b + (a > 0 ? a : -a)
+}
+export function either(a?: number): number | undefined { return a === undefined ? undefined : a > 0 ? a : undefined }
+export function failing(n: number): number {
+  if (n < -500) throw new RangeError("low")
+  if (n > 500) throw new TypeError(`high ${n}`)
+  if (n === 0) throw new Error()
+  return n
+}
+
+export function callbacks(xs: number[]): string {
+  const big = xs.map((x, i) => x * i).filter(x => x > 10)
+  const sum = xs.reduce((a, b) => a + b, 0)
+  const near = xs.find(x => x < 0), at = xs.findIndex(x => x > 5)
+  let seen = 0
+  xs.forEach((x, i) => { if (x > i) seen += 1 })
+  return `${big.length} ${sum} ${near ?? 0} ${at} ${xs.some(x => x > 900)} ${xs.every(x => x > -900)} ${seen}`
+}
+export function folded(xs: number[]): number { return xs.reduce((a, b) => (a > b ? a : b)) }
+export function sorted(xs: number[]): string { return [...xs].sort().join(" ") + xs.slice().sort((a, b) => b - a).join(" ") + [3, 20, 100].sort().join() }
+export function words(s: string): string { return s.split(" ").map(w => { if (w === "") return "?"; const n = w.length; return w + n }).sort().join("-") }
+export function byLength(xs: string[]): string { return xs.slice().sort((a, b) => a.length - b.length).join("|") + xs.includes("a") + xs.indexOf("abc") }
+export function table(n: number): number {
+  const size = Math.abs(Math.trunc(n)) % 6 + 1
+  const rows: number[][] = Array.from({ length: size }, () => new Array(size).fill(0))
+  for (let i = 0; i < size; i++) for (let j = 0; j < size; j++) rows[i][j] = i * j + (i > 0 ? rows[i - 1][j] : 1)
+  return rows.flat().length + rows[size - 1][size - 1] + rows.length
+}
+export function triangle(n: number): number[] {
+  const rows: number[][] = [[1]]
+  for (let i = 1; i < Math.abs(n) % 9; i++) {
+    const last = rows[i - 1]
+    const next: number[] = []
+    for (let j = 0; j <= last.length; j++) next.push(j === 0 || j === last.length ? 1 : last[j - 1] + last[j])
+    rows.push(next)
+  }
+  return rows[rows.length - 1]
+}
+export function missing(xs: number[]): boolean { return xs[3] === undefined || xs[4] > 0 }
+export function beyond(xs: number[]): string { let best = xs[0]; let n = 0; for (const x of xs) { if (x > best) { best = x; n++ } } return best > 5 ? "big" + n : "small" }
+export function ragged(xs: number[][]): number { return xs[1][0] > 0 ? 1 : 2 }
+export function sieve(n: number): number {
+  const size = Math.trunc(Math.abs(n)) + 2, prime = new Array(size).fill(true)
+  let count = 0
+  for (let i = 2; i < size; i++) { if (!prime[i]) continue; count++; for (let j = i * i; j < size; j += i) prime[j] = false }
+  return count
+}
+export function spread(xs: number[], ys: number[]): number[] { const all = [0, ...xs, 1, ...ys]; all.splice(1, 2, 7); all.reverse(); return all.concat([5], ys).slice(-6) }
+
+export function constants(n: number): string { return HEX[n] ?? NAMES.get("a") + "!" + WEIGHTS[1] + Math.PI + Number.MAX_SAFE_INTEGER }
+export function looked(s: string): string { return `${NAMES.get(s)} ${CODES[s] ?? 0} ${NAMES.has(s)}` }
+const scaled = (n: number, by = 3, offset?: number) => n * by + (offset ?? 1)
+export function defaults(n: number): number { return scaled(n) + scaled(n, 2) + scaled(n, 2, 5) }
+export const twice = (s: string): string => quoted(quoted(s))
+function quoted(s: string): string { return `"${s}\\{$` + '"}' }
+export function fib(n: number): number { return n % 15 < 2 ? 1 : fib(Math.trunc(n % 15) - 1) + fib(Math.trunc(n % 15) - 2) }
+export function reduced(xs: number[]): number { return xs.reduce(add, 0) }
+function add(a: number, b: number): number { return a + b }
+'''
+
+# None of these has a sure translation. Each comes with the reason that must be given.
+REFUSED = r'''
+export function alias(n: number): number { // arrays that may be the same one and change
+  const a = [1, 2, 3], b = a
+  b[0] = n
+  return a[0]
+}
+export function rows(n: number): number { // arrays that may be the same one and change
+  const row = [0, 0], all: number[][] = []
+  for (let i = 0; i < 3; i++) { row[0] = i + n; all.push(row) }
+  return all[0][0]
+}
+export function inner(n: number): number { // arrays that may be the same one and change
+  const grid = [[1], [2]]
+  const first = grid[0]
+  first.push(n)
+  return grid[0].length
+}
+export function filled(n: number): number { // fill() with an array
+  const grid = new Array(3).fill([])
+  return grid.length + n
+}
+function same(xs: number[]): number[] { return xs }
+export function through(n: number): number { // arrays that may be the same one and change
+  const a = [1, n], b = same(a)
+  b[0] = n
+  return a[0]
+}
+export function given(xs: number[]): number { // a change to its argument xs
+  const ys = xs;
+  [ys[0], ys[1]] = [1, 2]
+  return xs[0]
+}
+export function moving(n: number): number { // a loop over xs, which its body changes
+  const xs = [1, 2]
+  for (const x of xs) if (xs.length < 5) xs.push(x + n)
+  return xs.length
+}
+export function twice(n: number): number { return n + n++ + n } // n used and changed in one statement
+export function maybe(n: number): number { return n > 0 && n++ > 3 ? n : 0 } // a change inside a condition
+export function falling(n: number): number { // a case that falls through
+  switch (n) { case 1: n++; case 2: n++ }
+  return n
+}
+export function leaving(n: number): number { // a break in the middle of a case
+  switch (n) { case 1: if (n > 0) break; n++; break; default: n-- }
+  return n
+}
+export function caught(n: number): number { try { return n } catch { return 0 } } // try
+export function curve(x: number): number { return Math.sin(x) } // Math.sin, whose last digit may differ, without a tolerance
+export function local(s: string, t: string): number { return s.localeCompare(t) } // the string method localeCompare
+export function normal(s: string): string { return s.normalize("NFD") } // the string method normalize
+export function ahead(s: string): boolean { return /a(?=b)/.test(s) } // a regular expression with (?=
+export function empties(s: string): string { return s.replace(/(a*)*/g, "") } // a regular expression with a repeated part that can be empty
+export function named(s: string): boolean { return /\p{L}/u.test(s) } // a regular expression with the flag u
+export function nested(n: number): number { const f = (x: number) => x + 1; return f(n) } // a function inside
+export function told(n: number | null | undefined): number { return n === null ? 1 : 2 } // null told apart from undefined
+export function object(n: number): number { const o = { n }; return o.n } // an object
+export function big(n: number): number { return Number(BigInt(3)) + n } // a call to BigInt
+export function compared(n: number): boolean { const a = [n]; return a === [n] } // two arrays compared
+'''
+
+
+def run(*args):
+    return subprocess.run([str(ROOT / "paint2blood"), *map(str, args)], capture_output=True, text=True)
+
+
+@unittest.skipUnless(shutil.which("node"), "needs node")
+class DraftTypeScript(unittest.TestCase):
+    def draft(self, name, source, *options, tolerance=0):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = pathlib.Path(folder.name)
+        (root / f"{name}.ts").write_text(source)
+        port = root / "port"
+        done = run("prime", root / f"{name}.ts", port)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        if tolerance:
+            config = json.loads((port / "paint.json").read_text())
+            (port / "paint.json").write_text(json.dumps({**config, "tolerance": tolerance}))
+        done = run("draft", port, *options)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return port, done.stdout
+
+    def test_what_javascript_does_is_kept(self):
+        port, out = self.draft("fine", FINE, "--seed", 5)
+        names = re.findall(r"^(?:export )?(?:function|const) (\w+)(?: = )?\(", FINE, re.M)
+        for name in names:
+            with self.subTest(name):
+                self.assertRegex(out, rf"█ fine\.{name} +drafted, \d+ inputs")
+        self.assertIn(f"{len(names)} of {len(names)} unwritten functions drafted", out)
+        done = run("check", port, "--all", "--seed", 6)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_what_is_not_sure_is_refused(self):
+        port, out = self.draft("refused", REFUSED)
+        reasons = re.findall(r"^export function (\w+)\(.*// (.+)$", REFUSED, re.M)
+        self.assertGreater(len(reasons), 20)
+        for name, why in reasons:
+            with self.subTest(name):
+                self.assertRegex(out, rf"░ refused\.{name} +can't translate {re.escape(why)}")
+        text = (port / "src/refused.blood").read_text()
+        self.assertEqual(text.count('kind: "Unpainted"'), len(reasons))
+
+    def test_a_difference_is_put_back(self):
+        """Half of a surrogate pair can't be a Blood str, and passing one on stops the port."""
+        port, out = self.draft("cut", "function size(s: string): number { return s.length }\n"
+                                      "export function first(s: string): number { return s === '' ? 0 : size(s[0]) + s.length }\n")
+        self.assertRegex(out, r"░ cut\.first +translated, but it differs: first\(")
+        self.assertIn('kind: "Unpainted"', (port / "src/cut.blood").read_text())
+
+    def test_sines_need_a_tolerance(self):
+        _, out = self.draft("wave", "export const wave = (x: number): number => Math.sin(x) + Math.log(x * x + 1) + Math.abs(x) ** 0.3\n", tolerance=1e-9)
+        self.assertIn("1 of 1 unwritten functions drafted and matching", out)
+
+    def test_written_bodies_are_left_alone(self):
+        port, _ = self.draft("own", "export function next(n: number): number { return n + 1 }\n")
+        source = port / "src/own.blood"
+        mine = source.read_text().replace("return n + 1.0", "return 1.0 + n")
+        self.assertIn("1.0 + n", mine)
+        source.write_text(mine)
+        self.assertIn("Every function already has a body", run("draft", port).stdout)
+        self.assertEqual(source.read_text(), mine)
+
+    def test_a_port_with_its_own_ecma_is_left_alone(self):
+        port, _ = self.draft("own", "export function next(n: number): number { return n + 1 }\n")
+        (port / "src/ecma.blood").write_text("namespace ecma\n")
+        self.assertIn("rename yours", run("draft", port).stderr)
+
+    def test_example(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            shutil.copy(ROOT / "examples/typescript/kit.ts", root)
+            port = root / "port"
+            run("prime", root / "kit.ts", port)
+            shutil.copy(ROOT / "examples/typescript/port/paint.json", port)
+            self.assertIn("7 of 7 unwritten functions drafted", run("draft", port).stdout)
+            self.assertIn("7 painted, 0 differ", run("check", port, "--all").stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
