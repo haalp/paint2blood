@@ -1,0 +1,124 @@
+namespace draft_ts
+
+fn node(k: str, v: str, t: str, a: Vec<Node>) -> Node { Node { k: k.clone(), v: v.clone(), t: t.clone(), a: a.clone() } }
+fn name(v: str, t: str) -> Node { node("name", v, t, []) }
+fn number(v: str) -> Node { node("num", v, "f64", []) }
+fn string(v: str) -> Node { node("str", v, "str", []) }
+fn part(k: str, a: Vec<Node>) -> Node { node(k, "", "", a) }
+fn gives(n: Node) -> Node { part("return", [n.clone()]) }
+fn sum(op: str, a: Node, b: Node) -> Node { node("bin", op, "f64", [a.clone(), b.clone()]) }
+fn at(mode: str, t: str, xs: Node, i: Node) -> Node { node("at", mode, t, [xs.clone(), i.clone()]) }
+fn sets(v: str, t: str, value: Node) -> Node { node("let", v, t, [value.clone()]) }
+fn items(t: str, a: Vec<Node>) -> Node { node("list", "", t, a) }
+
+fn param(name: str, kind: str) -> rules.Param { rules.Param { name: name.clone(), kind: kind.clone() } }
+fn written(statements: Vec<Node>, tolerant: bool) -> str {
+    let params: Vec<rules.Param> = [param("x", "f64"), param("s", "str"), param("xs", "Vec<f64>"), param("m", "Option<f64>")]
+    let f = rules.Function { module: "m", name: "f", line: 1, trouble: "", lines: 2, params, returns: "f64", uses: [] }
+    let known: Map<str, rules.Function> = Map.new()
+    known.insert("m.f", f.clone())
+    let item = rules.Item { f, key: "m.f", reason: "", calls: [] }
+    try { body(item, part("block", statements), known, tolerant)? } catch { draft.Cannot { why } => "cannot: $why" }
+}
+fn result(n: Node) -> str { written([gives(n)], false) }
+fn x() -> Node { name("x", "f64") }
+fn xs() -> Node { name("xs", "Vec<f64>") }
+
+test "numbers are floats, and bitwise operators go through 32 bits" {
+    assert result(sum("+", x(), number("1"))) == "    return x + 1.0\n"
+    assert result(sum("-", x(), number("-1"))) == "    return x - (-1.0)\n"
+    assert result(sum("*", x(), number("1e+21"))) == "    return x * 1e21\n"
+    assert result(sum("%", x(), number("Infinity"))) == "    return x % std.f64.INFINITY\n"
+    assert result(sum(">>>", x(), number("0"))) == "    return ecma.shr_unsigned(x, 0.0)\n"
+}
+
+test "powers are exact, or need a tolerance" {
+    assert result(sum("**", x(), number("2"))) == "    return ecma.power(x, 2.0)\n"
+    assert written([gives(sum("**", x(), number("2")))], true) == "    return ecma.near_power(x, 2.0)\n"
+    let sine = node("call", "Math.sin", "f64", [x()])
+    assert result(sine) == "cannot: Math.sin, whose last digit may differ, without a tolerance"
+    assert written([gives(sine)], true) == "    return std.f64.sin(x)\n"
+}
+
+test "an element says what happens when it is missing" {
+    assert result(at("", "f64", xs(), x())) == "    return ecma.value(xs, x)\n"
+    assert result(at("num", "f64", xs(), x())) == "    return ecma.num(xs, x)\n"
+    assert result(at("maybe", "Option<f64>", xs(), x())) == "    return ecma.maybe_number(xs, x)\n"
+    let rows = name("rows", "Vec<Vec<f64>>")
+    let inner = at("num", "f64", at("row", "Vec<f64>", rows, x()), number("0"))
+    assert result(inner) == "    return ecma.num(rows[ecma.row(x, rows.len())?], 0.0)\n"
+}
+
+test "strings are cut as UTF-16" {
+    let s = node("fit", "", "text", [name("s", "str")])
+    let cut = node("call", "str.slice", "text", [s, number("1"), number("Infinity")])
+    assert result(node("fit", "", "str", [cut])) == "    return ecma.text(ecma.part(ecma.units(s), 1.0, std.f64.INFINITY))\n"
+    assert result(node("length", "", "f64", [name("s", "str")])) == "    return ecma.length(s)\n"
+}
+
+test "text in a template keeps its characters" {
+    let all = node("concat", "", "str", [string("$${a}\"\\\n\u{200B}"), x(), name("s", "str")])
+    assert result(all) == "    return \"$$$${a}\\\"\\\\\\n\\u{200B}$${ecma.show(x)}$${s}\"\n"
+}
+
+test "a string that grows is pushed to" {
+    let to = name("s", "str")
+    let grown = node("concat", "", "str", [to.clone(), string("!")])
+    assert written([part("set", [to.clone(), grown.clone()]), gives(x())], false) == "    s.push(\"!\")\n    return x\n"
+    let twice = node("concat", "", "str", [to.clone(), to.clone()])
+    assert written([part("set", [to.clone(), twice.clone()]), gives(x())], false) == "    s = \"$${s}$${s}\"\n    return x\n"
+}
+
+test "a value that reads the array it goes into is worked out first" {
+    let ys = name("ys", "Vec<f64>")
+    let to = at("place", "f64", ys.clone(), number("0"))
+    let start = sets("ys", "Vec<f64>", items("Vec<f64>", [x()]))
+    let out = written([start.clone(), part("set", [to.clone(), sum("+", at("num", "f64", ys.clone(), number("1")), x())]), gives(x())], false)
+    assert out == "    let ys: Vec<f64> = [x]\n    let next_1__: f64 = ecma.num(ys, 1.0) + x\n    ecma.put_number(mut ys, 0.0, next_1__)\n    return x\n"
+}
+
+fn change(v: str) -> Node { node("do", "push", "", [name(v, "Vec<f64>"), number("1")]) }
+
+test "two names for one array may not change it" {
+    let first = sets("a", "Vec<f64>", items("Vec<f64>", [x()]))
+    let second = sets("b", "Vec<f64>", name("a", "Vec<f64>"))
+    let shared = "cannot: arrays that may be the same one and change: b, a"
+    assert written([first.clone(), second.clone(), change("b"), gives(node("length", "", "f64", [name("a", "Vec<f64>")]))], false) == shared
+    assert written([first.clone(), second.clone(), change("a"), gives(node("length", "", "f64", [name("b", "Vec<f64>")]))], false) == shared
+    // Nobody looks at the first name again.
+    assert !written([first.clone(), second.clone(), change("b"), gives(x())], false).starts_with("cannot")
+    // Nobody changes either.
+    assert !written([first.clone(), second.clone(), gives(node("length", "", "f64", [name("a", "Vec<f64>")]))], false).starts_with("cannot")
+}
+
+test "an argument may not change under another name" {
+    let other = sets("b", "Vec<f64>", xs())
+    assert written([other.clone(), change("b"), gives(x())], false) == "cannot: arrays that may be the same one and change: b, xs"
+    let copy = sets("b", "Vec<f64>", items("Vec<f64>", [node("spread", "", "Vec<f64>", [xs()])]))
+    assert written([copy.clone(), change("b"), gives(x())], false) == "    let b: Vec<f64> = ecma.copied(xs)\n    b.push(1.0f64)\n    return x\n"
+}
+
+test "a row kept in a table that a loop reuses is shared" {
+    let row = name("row", "Vec<f64>")
+    let all = name("all", "Vec<Vec<f64>>")
+    let keep = node("do", "push", "", [all.clone(), row.clone()])
+    let start: Vec<Node> = [sets("row", "Vec<f64>", items("Vec<f64>", [])), sets("all", "Vec<Vec<f64>>", items("Vec<Vec<f64>>", []))]
+    let loops = part("while", [node("bool", "true", "bool", []), part("block", [change("row"), keep.clone()]), part("block", [])])
+    assert written([start[0].clone(), start[1].clone(), loops.clone(), gives(x())], false) == "cannot: arrays that may be the same one and change: all, row"
+    let fresh_row = part("while", [node("bool", "true", "bool", []), part("block", [start[0].clone(), change("row"), keep.clone()]), part("block", [])])
+    assert !written([start[1].clone(), fresh_row.clone(), gives(x())], false).starts_with("cannot")
+}
+
+test "a loop whose body changes its array is refused" {
+    let ys = name("ys", "Vec<f64>")
+    let over = part("for", [ys.clone(), name("y", "f64"), part("skip", []), part("block", [change("ys")])])
+    assert written([sets("ys", "Vec<f64>", items("Vec<f64>", [])), over.clone(), gives(x())], false) == "cannot: a loop over ys, which its body changes"
+}
+
+test "continue runs the last clause, and nothing is written after a jump" {
+    let next = part("set", [name("i", "f64"), sum("+", name("i", "f64"), number("1"))])
+    let check = node("cmp", "<", "bool", [name("i", "f64"), x()])
+    let loops = part("while", [check.clone(), part("block", [next.clone(), part("continue", [])]), part("block", [next.clone()])])
+    assert written([sets("i", "f64", number("0")), loops.clone(), gives(x())], false) ==
+        "    let i: f64 = 0.0\n    while i < x {\n        i += 1.0\n        continue\n    }\n    return x\n"
+}

@@ -1,0 +1,219 @@
+/// Two JavaScript variables can hold the same array, so a change through one shows through the other.
+/// Blood's values never do. This refuses functions where that could make a difference.
+namespace aliases
+
+/// Where a value's memory may come from: its level `k` is the variable's level `k + up - down`, for
+/// every `k` from `from`. Level 0 is the array itself, level 1 the arrays in it.
+struct Source { name: str, up: u64, down: u64, from: u64 }
+
+/// Two pieces of memory that may be one, written as a variable and a level.
+struct Link { a: str, b: str }
+
+struct Seen {
+    shares: Vec<Link>,
+    /// `a` took over what `b` held, and `b` isn't used again.
+    moves: Vec<Link>,
+    changed: Vec<str>,
+    params: Vec<str>,
+    /// Where each variable was declared, as a position in `later`.
+    declared: Map<str, u64>,
+    /// What can still run, from the outermost block in.
+    later: Vec<draft_ts.Node>,
+}
+
+fn cannot(why: str) -> draft.Cannot { draft.Cannot { why: why.clone() } }
+
+/// How many arrays deep a type is.
+fn depth(t: str) -> u64 {
+    if t.starts_with("Vec<") { return 1 + depth(draft_ts.inside(t)) }
+    if t.starts_with("Option<") { depth(draft_ts.inside(t)) } else { 0 }
+}
+fn core(t: str) -> str {
+    let inner = draft_ts.inside(t)
+    if inner.is_empty() { if t == "text" { "str" } else { t.clone() } } else { core(inner) }
+}
+
+fn deeper(all: Vec<Source>) -> Vec<Source> { [Source { name: s.name.clone(), up: s.up + 1, down: s.down, from: if s.from > 0 { s.from - 1 } else { 0 } } for s in all] }
+fn wrapped(all: Vec<Source>) -> Vec<Source> { [Source { name: s.name.clone(), up: s.up, down: s.down + 1, from: s.from + 1 } for s in all] }
+fn copied(all: Vec<Source>) -> Vec<Source> { [Source { name: s.name.clone(), up: s.up, down: s.down, from: std.num.max(s.from, 1) } for s in all] }
+
+/// The variables whose memory a value may be.
+fn sources(n: draft_ts.Node) -> Vec<Source> {
+    let out: Vec<Source> = []
+    let d = depth(n.t)
+    if d == 0 { return out }
+    if n.k == "name" { return [Source { name: n.v.clone(), up: 0, down: 0, from: 0 }] }
+    if n.k == "at" { return deeper(sources(n.a[0])) }
+    if n.k == "list" {
+        for x in n.a { for s in (if x.k == "spread" { copied(sources(x.a[0])) } else { wrapped(sources(x)) }) { out.push(s.clone()) } }
+        return out
+    }
+    if n.k == "take" { return deeper(sources(n.a[0])) }
+    if n.k == "call" || n.k == "sortby" || n.k == "own" {
+        for x in n.a {
+            let own = depth(x.t)
+            if own == 0 || core(x.t) != core(n.t) { continue }
+            // Only the project's functions can give back an argument; the library makes a new array.
+            let fresh = n.k != "own" && own == d
+            for s in sources(x) {
+                let moved = Source { name: s.name.clone(), up: s.up + (if own > d { own - d } else { 0 }), down: s.down + (if d > own { d - own } else { 0 }), from: std.num.max(s.from, if d > own { d - own } else { 0 }) }
+                if fresh { moved.from = std.num.max(moved.from, 1) }
+                out.push(moved)
+            }
+        }
+        return out
+    }
+    if n.k == "each" {
+        let whole = n.v == "map" || n.v == "times"
+        let kept = n.v == "filter" || n.v == "find" || n.v == "findLast"
+        if kept { for s in (if n.v == "filter" { copied(sources(n.a[0])) } else { deeper(sources(n.a[0])) }) { out.push(s.clone()) } }
+        else {
+            for s in (if whole { wrapped(sources(n.a[3])) } else if n.v == "flatMap" { copied(sources(n.a[3])) } else { sources(n.a[3]) }) { out.push(s.clone()) }
+            if n.v.starts_with("reduce") { for s in (if n.a.len() > 5 { sources(n.a[5]) } else { deeper(sources(n.a[0])) }) { out.push(s.clone()) } }
+        }
+        return out
+    }
+    // `cond`, `orelse`, `must`, `fit` and `valued`: one of the values inside.
+    if n.k == "valued" { return sources(n.a[n.a.len() - 1]) }
+    for x in n.a { for s in sources(x) { out.push(s.clone()) } }
+    out
+}
+
+/// Whether a variable's value is never used after this statement, in which it is used once.
+fn finished(name: str, value: draft_ts.Node, s: Seen) -> bool {
+    if s.params.contains(name) || draft_ts.times(value, name) != 1 { return false }
+    let .Some(from) = s.declared.lookup(name) else { return false }
+    for i in from..s.later.len() { if draft_ts.mentions(s.later[i], name) { return false } }
+    true
+}
+
+/// A variable's memory from level `at` on is now this value.
+fn keep(q: str, at: u64, value: draft_ts.Node, whole: draft_ts.Node, mut s: Seen) {
+    let d = depth(value.t)
+    for r in sources(value) {
+        let taken = r.name != q && r.up == 0 && r.from == r.down && finished(r.name, whole, s)
+        for k in r.from..d {
+            if k + r.up < r.down { continue }
+            let link = Link { a: "$q:${at + k}", b: "${r.name}:${k + r.up - r.down}" }
+            if taken { s.moves.push(link) } else { s.shares.push(link) }
+        }
+    }
+}
+
+fn level(n: draft_ts.Node) -> u64 { if n.k == "at" { 1 + level(n.a[0]) } else { 0 } }
+
+fn store(to: draft_ts.Node, value: draft_ts.Node, whole: draft_ts.Node, mut s: Seen) {
+    if to.k == "at" { s.changed.push("${draft_ts.root(to)}:${level(to.a[0])}") }
+    keep(draft_ts.root(to), level(to), value, whole, mut s)
+}
+
+/// Whether anything inside changes one of these variables' arrays.
+fn changes(n: draft_ts.Node, name: str) -> bool {
+    let to: Vec<draft_ts.Node> = if n.k == "set" || n.k == "do" || n.k == "take" { [n.a[0].clone()] } else if n.k == "sets" { [n.a[i].clone() for i in 0..n.a.len() / 2] } else { [] }
+    for t in to { if draft_ts.root(t) == name { return true } }
+    for x in n.a { if changes(x, name) { return true } }
+    false
+}
+
+fn over(xs: draft_ts.Node, inner: draft_ts.Node) fails { draft.Cannot } {
+    for r in sources(xs) { if changes(inner, r.name) { fail cannot("a loop over ${r.name}, which its body changes") } }
+    if xs.k == "name" && changes(inner, xs.v) { fail cannot("a loop over ${xs.v}, which its body changes") }
+}
+
+/// Arrays that expressions change or hand to a callback.
+fn inside(n: draft_ts.Node, mut s: Seen) fails { draft.Cannot } {
+    if n.k == "take" { s.changed.push("${draft_ts.root(n.a[0])}:${level(n.a[0])}") }
+    if n.k == "call" && n.v == "filled" && depth(n.a[1].t) > 0 { fail cannot("fill() with an array") }
+    if n.k == "each" {
+        over(n.a[0], n.a[3])?
+        if n.a[1].k == "name" {
+            let item = draft_ts.Node { k: "at", v: "", t: n.a[1].t.clone(), a: [n.a[0].clone(), n.a[0].clone()] }
+            keep(n.a[1].v, 0, item, item, mut s)
+        }
+        if n.v.starts_with("reduce") && n.a[4].k == "name" { keep(n.a[4].v, 0, n, n, mut s) }
+    }
+    if n.k == "valued" {
+        for i in 0..n.a.len() - 1 { walk(n.a[i], mut s)? }
+        inside(n.a[n.a.len() - 1], mut s)?
+        return
+    }
+    for x in n.a { inside(x, mut s)? }
+}
+
+fn walk(n: draft_ts.Node, mut s: Seen) fails { draft.Cannot } {
+    match n.k {
+        "block" => {
+            for i in 0..n.a.len() {
+                if n.a[i].k == "let" { s.declared.insert(n.a[i].v.clone(), s.later.len()) }
+                s.later.push(draft_ts.Node { k: "block", v: "", t: "", a: [n.a[j].clone() for j in i + 1..n.a.len()] })
+                walk(n.a[i], mut s)?
+                drop_last(mut s)
+            }
+        },
+        "while" | "for" => {
+            if n.k == "for" {
+                over(n.a[0], n.a[3])?
+                if n.a[1].k == "name" {
+                    let item = draft_ts.Node { k: "at", v: "", t: n.a[1].t.clone(), a: [n.a[0].clone(), n.a[0].clone()] }
+                    keep(n.a[1].v, 0, item, item, mut s)
+                }
+            }
+            s.later.push(n.clone())
+            for x in n.a { if x.k == "block" { walk(x, mut s)? } else { inside(x, mut s)? } }
+            drop_last(mut s)
+        },
+        "if" => {
+            inside(n.a[0], mut s)?
+            walk(n.a[1], mut s)?
+            walk(n.a[2], mut s)?
+        },
+        "let" => if !n.a.is_empty() {
+            inside(n.a[0], mut s)?
+            keep(n.v, 0, n.a[0], n.a[0], mut s)
+        },
+        "set" => {
+            for x in n.a { inside(x, mut s)? }
+            store(n.a[0], n.a[1], n, mut s)
+        },
+        "sets" => {
+            for x in n.a { inside(x, mut s)? }
+            let half = n.a.len() / 2
+            for i in 0..half { store(n.a[i], n.a[half + i], n, mut s) }
+        },
+        "do" => {
+            for x in n.a { inside(x, mut s)? }
+            let q = draft_ts.root(n.a[0])
+            let at = level(n.a[0])
+            s.changed.push("$q:$at")
+            for i in 1..n.a.len() {
+                if n.a[i].k == "spread" { for r in copied(sources(n.a[i].a[0])) { if depth(n.a[0].t) > 1 { fail cannot("a push() of arrays with ..., from ${r.name}") } } }
+                else { keep(q, at + 1, n.a[i], n, mut s) }
+            }
+        },
+        _ => for x in n.a { inside(x, mut s)? },
+    }
+}
+
+fn drop_last(mut s: Seen) { let _last = s.later.pop() catch { std.NotFound => return } }
+
+pub fn check(tree: draft_ts.Node, params: Vec<rules.Param>) fails { draft.Cannot } {
+    let given: Vec<str> = [p.name.clone() for p in params if depth(p.kind) > 0]
+    let s = Seen { shares: [], moves: [], changed: [], params: given, declared: Map.new(), later: [] }
+    walk(tree, mut s)?
+    for x in s.changed { if s.params.contains(name_of(x)) { fail cannot("a change to its argument ${name_of(x)}") } }
+    for start in s.changed {
+        // Everything that may be the memory that changes here.
+        let reached: Vec<str> = [start.clone()]
+        let i: u64 = 0
+        while i < reached.len() {
+            for x in s.shares {
+                if x.a == reached[i] || x.b == reached[i] { fail cannot("arrays that may be the same one and change: ${name_of(x.a)}, ${name_of(x.b)}") }
+            }
+            for x in s.moves { if x.a == reached[i] && !reached.contains(x.b) { reached.push(x.b.clone()) } }
+            i += 1
+        }
+        for r in reached { if s.params.contains(name_of(r)) { fail cannot("a change to its argument ${name_of(r)}") } }
+    }
+}
+
+fn name_of(place: str) -> str { place[0..place.find(":") ?? place.len()].clone() }

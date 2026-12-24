@@ -6,7 +6,7 @@ pub struct Stop { pub message: str }
 
 const HELP: str = r#"usage: paint2blood scan SRC          list what can be painted, and why the rest can't
        paint2blood prime SRC PORT    write typed Blood stubs and the JSON glue
-       paint2blood draft PORT        translate what it can by itself, and keep only what matches (Python and Go)
+       paint2blood draft PORT        translate what it can by itself, and keep only what matches (not from Rust)
        paint2blood check PORT        build, compare with the original, draw PORT/map.svg
        paint2blood bench PORT        check, then time both versions of every painted function
 
@@ -441,11 +441,12 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     fails { std.sys.IoError, std.json.Bad, std.Malformed, std.os.Errno, Stop } {
     let began = std.sys.Clock.now()
     let p = open_port(port)?
-    if p.language != "python" && p.language != "go" {
-        fail Stop { message: "draft reads only Python and Go so far, not ${p.language}; write the bodies in $port/src" }
+    if p.language == "rust" {
+        fail Stop { message: "draft reads only Python, Go and TypeScript so far, not ${p.language}; write the bodies in $port/src" }
     }
     let go = p.language == "go"
-    let helper = if go { "golang" } else { "py" }
+    let typescript = p.language == "typescript"
+    let helper = if go { "golang" } else if typescript { "ecma" } else { "py" }
     let helpers = std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/helpers/src/$helper.blood")?
     if std.sys.Fs.exists("$port/src/$helper.blood")? && !std.sys.Fs.read_text("$port/src/$helper.blood")?.starts_with(helpers.lines()[0]) {
         fail Stop { message: "draft needs the name $port/src/$helper.blood for its helpers; rename yours" }
@@ -457,7 +458,14 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     if !ran.ok { fail Stop { message: "the adapter failed on ${p.origin}\n${ran.err.trim()}" } }
     let trees: Map<str, draft.Body> = Map.new()
     let go_trees: Map<str, draft_go.Body> = Map.new()
+    let ts_trees: Map<str, draft_ts.Body> = Map.new()
     for line in ran.out.lines() {
+        if typescript {
+            let b: draft_ts.Body = std.json.decode(line)?
+            trees.insert(b.key.clone(), draft.Body { key: b.key.clone(), problem: b.problem.clone(), body: draft.Node { k: "", v: "", a: [] } })
+            ts_trees.insert(b.key.clone(), b)
+            continue
+        }
         if go {
             let b: draft_go.Body = std.json.decode(line)?
             trees.insert(b.key.clone(), draft.Body { key: b.key.clone(), problem: b.problem.clone(), body: draft.Node { k: "", v: "", a: [] } })
@@ -485,6 +493,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
         if why.is_empty() {
             try {
                 d.bodies.insert(i.key.clone(), if go_trees.get_view(i.key) is .Some(g) { draft_go.body(i, g.body, known)? }
+                    else if ts_trees.get_view(i.key) is .Some(x) { draft_ts.body(i, x.body, known, p.tolerance > 0.0)? }
                     else { draft.body(i, b.body, known, p.tolerance > 0.0)? })
             } catch { draft.Cannot { why: reason } => { why = reason } }
         }
@@ -504,7 +513,8 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     while !problem.is_empty() {
         let before = d.bodies.len()
         for i in p.items {
-            if d.bodies.contains(i.key) && problem.contains("(${prime.module_namespace(i.f.module)}.${prime.function_name(i.f.name)})") {
+            let name = "${prime.module_namespace(i.f.module)}.${prime.function_name(i.f.name)})"
+            if d.bodies.contains(i.key) && (problem.contains("($name") || problem.contains("(painted:$name")) {
                 drop_draft(mut d, p.items, i.key, "the translation doesn't compile")
             }
         }
