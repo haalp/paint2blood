@@ -5,6 +5,7 @@ The unit tests are in Blood: run `blood test` in the repository root.
 import json, pathlib, shutil, subprocess, sys, tempfile, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+IGNORE = shutil.ignore_patterns(".blood", "painted", "__pycache__")
 
 
 def run(*args):
@@ -39,7 +40,7 @@ class Command(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         self.root = pathlib.Path(self.dir.name, "textkit")
-        shutil.copytree(ROOT / "examples/textkit", self.root, ignore=shutil.ignore_patterns(".blood", "painted", "__pycache__"))
+        shutil.copytree(ROOT / "examples/python", self.root, ignore=IGNORE)
         self.port = self.root / "port"
         self.original = self.root / "textkit.py"
         self.source = self.port / "src/textkit.blood"
@@ -135,6 +136,59 @@ class Command(unittest.TestCase):
         self.assertIn("run prime first", run("check", self.root).stderr)
         self.assertIn("unknown option --sed", run("check", self.port, "--sed", 1).stderr)
         self.assertEqual(run().returncode, 2)
+
+    def test_bench_times_painted_functions(self):
+        done = run("bench", self.port, "--cases", 40)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertRegex(done.stdout, r"textkit\.gcd +[\d.]+ [nu]s +[\d.]+ [nu]s +[\d.]+x")
+
+
+class Languages(unittest.TestCase):
+    """Each example port is right, and a change to it is caught."""
+
+    CASES = {
+        "go": ("kit", 6, [("checksum", ".wrapping_mul(16_777_619)", ".wrapping_mul(16_777_617)"),
+                          ("ParsePort", "n > 65_535", "n > 65_536"),
+                          ("Largest", "let best = xs[0]", "if xs.is_empty() { return 0 }\n    let best = xs[0]"),
+                          ("RunLengths", "j - i < 255", "j - i < 9")]),
+        "typescript": ("kit", 7, [("truncate", "used += 1\n        }\n        out", "}\n        out"),
+                                  ("toHex", 'kind: "RangeError"', 'kind: "Error"'),
+                                  ("roundHalfUp", ">= 0.5", "> 0.5"),
+                                  ("average", "return .None", "return .Some(0.0)")]),
+        "rust": ("lib", 6, [("mix", "y >> 27", "y >> 28"), ("parse_hex", "n > 4_294_967_295", "n > 4_294_967_294"),
+                            ("window_sum", "xs[i] +", "(if i < xs.len() { xs[i] } else { 0 }) +"),
+                            ("most_common", "> longest", ">= longest")]),
+    }
+
+    def test_languages(self):
+        for language, (module, count, faults) in self.CASES.items():
+            if not shutil.which({"go": "go", "typescript": "node", "rust": "cargo"}[language]):
+                continue
+            with self.subTest(language), tempfile.TemporaryDirectory() as d:
+                root = pathlib.Path(d, language)
+                shutil.copytree(ROOT / "examples" / language, root, ignore=IGNORE)
+                before = sorted(p for p in root.rglob("*") if "port" not in p.parts)
+                done = run("check", root / "port", "--all")
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn(f"{count} painted, 0 differ", done.stdout)
+                self.assertEqual(before, sorted(p for p in root.rglob("*") if "port" not in p.parts))
+                source = root / f"port/src/{module}.blood"
+                text = source.read_text()
+                for name, old, new in faults:
+                    self.assertEqual(text.count(old), 1, old)
+                    source.write_text(text.replace(old, new))
+                    self.assertRegex(run("check", root / "port", "--seed", 3).stdout, rf"✗ {module}\.{name} ")
+
+    @unittest.skipUnless(shutil.which("cargo"), "needs cargo")
+    def test_rust_function_that_needs_its_crate_is_set_aside(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = pathlib.Path(d, "a.rs")
+            src.write_text("use other::Extra;\npub fn f(x: i64) -> i64 { x.extra() }\npub fn g(x: i64) -> i64 { f(x) }\npub fn h(x: i64) -> i64 { x + 1 }\n")
+            port = pathlib.Path(d, "port")
+            self.assertIn("Wrote 1 stubs", run("prime", src, port).stdout)
+            out = run("check", port).stdout
+            self.assertRegex(out, r"· a\.f .*doesn't compile on its own")
+            self.assertRegex(out, r"· a\.g .*calls f, which can't be painted")
 
 
 if __name__ == "__main__":

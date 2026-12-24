@@ -1,0 +1,11 @@
+{
+  "source": "..",
+  "language": "rust",
+  "tolerance": 0,
+  "domains": {
+    "lib.mix": {"x": {"range": [0, 9223372036854775807]}},
+    "lib.parse_hex": {"text": {"values": ["0", "ff", "0xff", "0xFF", "+1", "0x+1", "++1", "-1", "", "0x", "0x0x1", "ffffffff", "100000000", "g", "12g", "dead", "BEEF", " 1", "1 ", "0X1", "000000000001", "7f", "1_0", "é"]}},
+    "lib.window_sum": {"xs": {"values": [1, 2, -7, 2147483647, -2147483648]}, "i": {"range": [0, 9]}},
+    "lib.most_common": {"words": {"values": ["a", "b", "ab", "", "é"]}}
+  }
+}

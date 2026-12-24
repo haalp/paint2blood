@@ -4,8 +4,8 @@ namespace rules
 @derive(std.Json)
 pub struct Param { pub name: str, pub kind: str }
 
-/// Something a body touches outside itself. `what` is one of outer, generator, import, mutates,
-/// function, module, constant, variable, builtin.
+/// Something a body touches outside itself. `what` is one of outer, generator, concurrent, unsafe,
+/// import, mutates, function, module, constant, variable, builtin.
 @derive(std.Json)
 pub struct Use { pub what: str, pub name: str, pub origin: str }
 
@@ -25,23 +25,48 @@ pub struct Function {
 pub struct Facts { pub root: str, pub functions: Vec<Function>, pub skipped: Vec<str> }
 
 /// A function with its verdict: `reason` is empty when it can be painted.
+/// `calls` holds the keys of the project's own functions it calls.
 pub struct Item { pub f: Function, pub key: str, pub reason: str, pub calls: Vec<str> }
 
-const PURE_MODULES: [str; 12] = [
-    "math", "string", "re", "itertools", "functools", "collections", "bisect", "heapq", "operator",
-    "unicodedata", "typing", "__future__",
-]
+/// What a language's library offers that never touches the outside world.
+struct Library { modules: Vec<str>, members: Vec<str>, impure: Vec<str> }
 
-const IMPURE_BUILTINS: [str; 14] = [
-    "open", "print", "input", "exec", "eval", "compile", "globals", "locals", "setattr", "delattr",
-    "id", "hash", "__import__", "vars",
-]
+fn words(text: str) -> Vec<str> { std.text.split_whitespace(text) }
 
-fn listed(names: [str], name: str) -> bool {
-    for n in names {
-        if n == name { return true }
+fn library(language: str) -> Library {
+    match language {
+        "python" => Library {
+            modules: words("math string re itertools functools collections bisect heapq operator unicodedata typing __future__"),
+            members: [],
+            impure: words("open print input exec eval compile globals locals vars setattr delattr id hash __import__"),
+        },
+        "go" => Library {
+            modules: words("""
+                bytes cmp container/heap container/list crypto/md5 crypto/sha1 crypto/sha256 crypto/sha512 encoding/base64
+                encoding/binary encoding/hex encoding/json errors hash/adler32 hash/crc32 hash/crc64 hash/fnv html maps math
+                math/big math/bits path regexp slices sort strconv strings unicode unicode/utf16 unicode/utf8
+                """),
+            members: words("fmt.Sprint fmt.Sprintf fmt.Sprintln fmt.Errorf"),
+            impure: words("print println recover"),
+        },
+        "typescript" => Library {
+            modules: [],
+            members: [],
+            impure: words("""
+                Date Function Intl Math.random Promise WebSocket XMLHttpRequest alert console crypto document eval fetch
+                globalThis localStorage performance process prompt queueMicrotask require sessionStorage setInterval
+                setTimeout window
+                """),
+        },
+        _ => Library {
+            modules: words("""
+                std::borrow std::char std::cmp std::collections std::convert std::fmt std::iter std::mem std::num std::ops
+                std::slice std::str std::string std::vec std::f32 std::f64 std::hash std::rc std::result std::option
+                """),
+            members: [],
+            impure: words("print! println! eprint! eprintln! dbg! env! option_env! include! include_str! include_bytes!"),
+        },
     }
-    false
 }
 
 fn signature_problem(f: Function) -> str {
@@ -54,71 +79,90 @@ fn signature_problem(f: Function) -> str {
     ""
 }
 
-fn body_problem(f: Function) -> str {
+fn body_problem(f: Function, lib: Library) -> str {
     for u in f.uses {
         if u.what == "outer" { return "changes outer variables" }
         if u.what == "generator" { return "is a generator or coroutine" }
+        if u.what == "concurrent" { return "uses concurrency" }
+        if u.what == "unsafe" { return "uses unsafe code" }
         if u.what == "import" { return "imports inside the function" }
         if u.what == "mutates" { return "changes its argument ${u.name}" }
-        if u.what == "builtin" && listed(IMPURE_BUILTINS, u.name) { return "uses ${u.name}" }
-        if u.what == "module" && !listed(PURE_MODULES, u.origin) { return "depends on ${u.origin}" }
+        if u.what == "builtin" && lib.impure.contains(u.name) { return "uses ${u.name}" }
+        if u.what == "module" && !lib.modules.contains(u.origin) && !lib.members.contains("${u.origin}.${u.name}") {
+            return "depends on ${u.origin}"
+        }
         if u.what == "variable" { return "reads the module variable ${u.name}" }
     }
     ""
 }
 
-fn index_of(items: Vec<Item>, module: str, name: str) -> Option<u64> {
-    for i in 0..items.len() {
-        if items[i].f.name == name && items[i].f.module == module { return .Some(i) }
-    }
-    .None
-}
-
-fn visit(items: Vec<Item>, i: u64, mut state: Vec<u8>, mut order: Vec<u64>) {
+fn visit(items: Vec<Item>, at: Map<str, u64>, i: u64, mut state: Vec<u8>, mut order: Vec<u64>) {
     if state[i] != 0 { return }
     state[i] = 1
     for callee in items[i].calls {
-        if index_of(items, items[i].f.module, callee) is .Some(j) { visit(items, j, mut state, mut order) }
+        if at.lookup(callee) is .Some(j) { visit(items, at, j, mut state, mut order) }
     }
     order.push(i)
 }
 
 /// Judge every function, and put callees before their callers.
-pub fn judge(facts: Facts) -> Vec<Item> {
+pub fn judge(facts: Facts, language: str) -> Vec<Item> {
+    let lib = library(language)
     let items: Vec<Item> = []
+    let at: Map<str, u64> = Map.new()
     for f in facts.functions {
         let reason = signature_problem(f)
-        if reason.is_empty() { reason = body_problem(f) }
+        if reason.is_empty() { reason = body_problem(f, lib) }
+        let key = "${f.module}.${f.name}"
         let calls: Vec<str> = []
         for u in f.uses {
-            if u.what == "function" && u.name != f.name && !calls.contains(u.name) { calls.push(u.name.clone()) }
+            if u.what != "function" { continue }
+            // An empty origin means the same module.
+            let callee = if u.origin.is_empty() { "${f.module}.${u.name}" } else { "${u.origin}.${u.name}" }
+            if callee != key && !calls.contains(callee) { calls.push(callee) }
         }
         calls.sort()
-        items.push(Item { key: "${f.module}.${f.name}", f: f.clone(), reason, calls })
+        at.insert(key.clone(), items.len())
+        items.push(Item { key, f: f.clone(), reason, calls })
     }
-    // An unpaintable callee makes its callers unpaintable.
+    spread(mut items, at)
+    let order: Vec<u64> = []
+    let state = Vec.filled(items.len(), 0u8)
+    for i in 0..items.len() { visit(items, at, i, mut state, mut order) }
+    [items[i].clone() for i in order]
+}
+
+/// An unpaintable callee makes its callers unpaintable.
+fn spread(mut items: Vec<Item>, at: Map<str, u64>) {
     let changed = true
     while changed {
         changed = false
         for i in 0..items.len() {
             if !items[i].reason.is_empty() { continue }
-            let blame = ""
+            let reason = ""
             for callee in items[i].calls {
-                if index_of(items, items[i].f.module, callee) is .Some(j) {
+                if at.lookup(callee) is .Some(j) {
                     if !items[j].reason.is_empty() {
-                        blame = callee.clone()
-                        break
+                        let shown = if items[j].f.module == items[i].f.module { items[j].f.name.clone() } else { callee.clone() }
+                        reason = "calls $shown, which can't be painted"
                     }
-                }
+                } else { reason = "depends on $callee" }
+                if !reason.is_empty() { break }
             }
-            if !blame.is_empty() {
-                items[i].reason = "calls $blame, which can't be painted"
+            if !reason.is_empty() {
+                items[i].reason = reason
                 changed = true
             }
         }
     }
-    let order: Vec<u64> = []
-    let state = Vec.filled(items.len(), 0u8)
-    for i in 0..items.len() { visit(items, i, mut state, mut order) }
-    [items[i].clone() for i in order]
+}
+
+/// Mark functions the adapter couldn't build on their own, and whatever calls them.
+pub fn refuse(mut items: Vec<Item>, problems: Map<str, str>) {
+    let at: Map<str, u64> = Map.new()
+    for i in 0..items.len() {
+        at.insert(items[i].key.clone(), i)
+        if problems.lookup(items[i].key) is .Some(why) { items[i].reason = why }
+    }
+    spread(mut items, at)
 }

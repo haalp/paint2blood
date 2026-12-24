@@ -9,7 +9,7 @@ fn item(kinds: Vec<str>) -> rules.Item {
 }
 
 test "every input is valid for its type and distinct" (seed: u64) {
-    let kinds: Vec<str> = ["i64", "f64", "str", "bool", "Vec<f64>", "Option<Vec<str>>"]
+    let kinds: Vec<str> = ["i64", "u8", "i8", "u64", "f32", "f64", "str", "bool", "Vec<f64>", "Option<Vec<str>>"]
     let seen: Set<str> = Set.new()
     for args in cases(item(kinds), .Null, 200, seed) {
         for i in 0..kinds.len() { assert verdict.fits(kinds[i], std.json.Value.parse(args[i])?) }

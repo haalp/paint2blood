@@ -1,0 +1,80 @@
+namespace kit
+
+// JavaScript counts UTF-16 units: two for a character above U+FFFF.
+fn units(text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in text.chars() {
+        let n: u32 = c
+        if n < 65_536 { out.push(n) } else {
+            out.push(55_296 + ((n - 65_536) >> 10))
+            out.push(56_320 + ((n - 65_536) & 1023))
+        }
+    }
+    out
+}
+
+pub fn truncate(text: str, max: f64, tail: str) -> str fails { paint.Raise } {
+    if units(text).len().to_f64() <= max { return text.clone() }
+    let keep = std.f64.floor(std.f64.max(0.0, max - units(tail).len().to_f64())).to_u64()
+    let out = ""
+    let used: u64 = 0
+    for c in text.chars() {
+        if used == keep { break }
+        if c >= 65_536 {
+            if used + 1 == keep {
+                out.push("\u{FFFD}")  // half a pair, as toWellFormed writes it
+                break
+            }
+            used += 1
+        }
+        out.push_char(c)
+        used += 1
+    }
+    out.push(tail)
+    out
+}
+
+pub fn average(xs: Vec<f64>) -> Option<f64> fails { paint.Raise } {
+    if xs.is_empty() { return .None }
+    let total = 0.0
+    for x in xs { total += x }
+    .Some(total / xs.len().to_f64())
+}
+
+pub fn nibble(n: f64) -> str fails { paint.Raise } {
+    if n < 0.0 || n > 15.0 || std.f64.floor(n) != n { return "?" }
+    let out = ""
+    out.push_byte(std.enc.hex_digit_lower(n.to_u64()))
+    out
+}
+
+pub fn to_hex(byte: f64) -> str fails { paint.Raise } {
+    if std.f64.floor(byte) != byte || byte < 0.0 || byte > 255.0 { fail paint.Raise { kind: "RangeError" } }
+    let high = std.f64.floor(byte / 16.0)
+    "${nibble(high)?}${nibble(byte - high * 16.0)?}"
+}
+
+pub fn round_half_up(x: f64) -> f64 fails { paint.Raise } {
+    let down = std.f64.floor(x)
+    if x - down >= 0.5 { down + 1.0 } else { down }
+}
+
+pub fn distance(a: str, b: str) -> f64 fails { paint.Raise } {
+    let xs = units(a)
+    let ys = units(b)
+    let row = [i for i in 0..ys.len() + 1]
+    for i in 0..xs.len() {
+        let corner = row[0]
+        row[0] = i + 1
+        for j in 0..ys.len() {
+            let swap = corner + (if xs[i] == ys[j] { 0 } else { 1 })
+            corner = row[j + 1]
+            row[j + 1] = std.num.min(std.num.min(row[j + 1], row[j]) + 1, swap)
+        }
+    }
+    row[ys.len()].to_f64()
+}
+
+pub fn either(a: bool, b: Option<bool>) -> bool fails { paint.Raise } {
+    a != (b ?? false)
+}

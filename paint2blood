@@ -24,4 +24,4 @@ if [ ! -x "$cache/$key" ]; then
   rm -rf "$work"
   trap - EXIT
 fi
-PAINT2BLOOD_HOME=$home exec "$cache/$key" "$@"
+PAINT2BLOOD_HOME=$home PAINT2BLOOD_CACHE=$cache exec "$cache/$key" "$@"

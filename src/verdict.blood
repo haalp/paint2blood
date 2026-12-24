@@ -16,10 +16,15 @@ pub fn label(s: Status) -> str {
     }
 }
 
-fn whole(v: std.json.Value) -> Option<i64> {
+/// An integer's exact text, or `.None` for anything else.
+fn digits(kind: str, v: std.json.Value) -> Option<str> {
     let text = v.encode()
     if !v.is_number() || text.contains(".") || text.contains("e") || text.contains("E") { return .None }
-    v.as_i64()
+    if kind == "u64" { return if v.as_u64().is_some() { .Some(text) } else { .None } }
+    let .Some(n) = v.as_i64() else { return .None }
+    let (least, most) = fuzz.limits(kind)
+    if n < least || n > most { return .None }
+    .Some(text)
 }
 
 /// Whether the original's own result can be written in the port's type.
@@ -32,8 +37,8 @@ pub fn fits(kind: str, v: std.json.Value) -> bool {
         }
         return true
     }
-    if kind == "i64" { return whole(v).is_some() }
-    if kind == "f64" { return v.as_f64().is_some() }
+    if fuzz.whole(kind) { return digits(kind, v).is_some() }
+    if kind == "f64" || kind == "f32" { return v.as_f64().is_some() }
     if kind == "bool" { return v.is_bool() }
     v.is_str()
 }
@@ -50,12 +55,12 @@ pub fn same(kind: str, a: std.json.Value, b: std.json.Value, tolerance: f64) -> 
         }
         return true
     }
-    if kind == "i64" {
-        let .Some(x) = whole(a) else { return false }
-        let .Some(y) = whole(b) else { return false }
+    if fuzz.whole(kind) {
+        let .Some(x) = digits(kind, a) else { return false }
+        let .Some(y) = digits(kind, b) else { return false }
         return x == y
     }
-    if kind == "f64" {
+    if kind == "f64" || kind == "f32" {
         let .Some(x) = a.as_f64() else { return false }
         let .Some(y) = b.as_f64() else { return false }
         if x == y { return true }
@@ -92,7 +97,9 @@ pub fn judge(item: rules.Item, inputs: Vec<Vec<str>>, wants: Vec<str>, gots: Vec
             }
             if field(got, "ok") is .Some(mine) { agree = same(item.f.returns, value, mine, tolerance) }
         } else if field(want, "error") is .Some(error) {
-            agree = !got_error.is_empty() && (error.as_str() ?? "") == got_error
+            let kind = error.as_str() ?? ""
+            // A trap in Blood is what a panic is in Go and Rust.
+            agree = kind == got_error || (kind == "panic" && field(got, "crash").is_some())
         } else {
             skipped += 1
             continue
@@ -105,7 +112,10 @@ pub fn judge(item: rules.Item, inputs: Vec<Vec<str>>, wants: Vec<str>, gots: Vec
         compared += 1
         outcomes.insert(want.encode())
     }
-    if compared < 16 {
+    // Yes-or-no arguments have few combinations; the generator finds them all.
+    let small = true
+    for p in item.f.params { if p.kind != "bool" && p.kind != "Option<bool>" { small = false } }
+    if compared < 16 && !small {
         row.detail = "only $compared usable inputs ($skipped skipped); widen its domain"
         return row
     }

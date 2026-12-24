@@ -1,9 +1,11 @@
 """Python adapter for paint2blood. See ADAPTERS.md for the protocol. Standard library only.
 
 facts SRC   describe every top-level function under SRC, as JSON on stdout
-run ROOT    call the original functions: one JSON request per line in, one reply per line out
+prepare ROOT WORK   nothing to build for Python
+run ROOT WORK       call the original functions: one JSON request per line in, one reply per line out
+time ROOT WORK      call one function on all requests, over and over; print its best time per call
 """
-import ast, builtins, importlib, json, os, pathlib, sys
+import ast, builtins, importlib, json, os, pathlib, sys, time
 
 SCALARS = {"int": "i64", "float": "f64", "str": "str", "bool": "bool"}
 MUTATORS = {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse"}
@@ -126,5 +128,17 @@ def run(root):
         channel.flush()
 
 
+def clock(root):
+    sys.path.insert(0, root)
+    requests = [json.loads(line) for line in sys.stdin.buffer]
+    call = getattr(importlib.import_module(requests[0]["module"]), requests[0]["name"])
+    inputs, best, began, passes = [r["args"] for r in requests], float("inf"), time.perf_counter(), 0
+    while passes < 5 or time.perf_counter() - began < 0.2:
+        start = time.perf_counter_ns()
+        kept = [call(*args) for args in inputs]
+        best, passes = min(best, (time.perf_counter_ns() - start) / len(kept)), passes + 1
+    print(json.dumps({"ns": best}))
+
+
 if __name__ == "__main__":
-    {"facts": facts, "run": run}[sys.argv[1]](sys.argv[2])
+    {"facts": facts, "prepare": lambda root: None, "run": run, "time": clock}[sys.argv[1]](sys.argv[2])

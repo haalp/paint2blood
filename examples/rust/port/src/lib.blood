@@ -1,0 +1,60 @@
+namespace lib
+
+pub fn adler32(data: Vec<u8>) -> u32 fails { paint.Raise } {
+    let a: u32 = 1
+    let b: u32 = 0
+    for byte in data {
+        a = (a + byte.to_u32()) % 65_521
+        b = (b + a) % 65_521
+    }
+    (b << 16) | a
+}
+
+pub fn mix(x: u64) -> u64 fails { paint.Raise } {
+    let y = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9)
+    y ^ (y >> 27)
+}
+
+pub fn parse_hex(text: str) -> u32 fails { paint.Raise } {
+    let digits = if text.starts_with("0x") { text[2..text.len()].clone() } else { text.clone() }
+    if digits.starts_with("+") { digits = digits[1..digits.len()].clone() }  // from_str_radix takes a plus sign
+    if digits.is_empty() { fail paint.Raise { kind: "error" } }
+    let n: u64 = 0
+    for i in 0..digits.len() {
+        let .Some(d) = std.enc.hex_nibble(digits.byte(i)) else { fail paint.Raise { kind: "error" } }
+        n = n * 16 + d.to_u64()
+        if n > 4_294_967_295 { fail paint.Raise { kind: "error" } }
+    }
+    n.to_u32()
+}
+
+// Both the index and the sum trap where Rust panics.
+pub fn window_sum(xs: Vec<i32>, i: u64) -> i32 fails { paint.Raise } {
+    xs[i] + (if i + 1 < xs.len() { xs[i + 1] } else { 0 })
+}
+
+pub fn median(xs: Vec<f64>) -> Option<f64> fails { paint.Raise } {
+    let sorted = xs.clone()
+    sorted.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let n = sorted.len()
+    if n == 0 { return .None }
+    if n % 2 == 1 { return .Some(sorted[n / 2]) }
+    .Some((sorted[n / 2 - 1] + sorted[n / 2]) / 2.0)
+}
+
+// On a tie the original keeps the word that sorts first.
+pub fn most_common(words: Vec<str>) -> Option<str> fails { paint.Raise } {
+    let sorted = words.clone()
+    sorted.sort()
+    let best: u64 = 0
+    let longest: u64 = 0
+    let start: u64 = 0
+    for i in 0..sorted.len() {
+        if sorted[i] != sorted[start] { start = i }
+        if i + 1 - start > longest {
+            longest = i + 1 - start
+            best = start
+        }
+    }
+    if longest == 0 { .None } else { .Some(sorted[best].clone()) }
+}

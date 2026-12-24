@@ -14,6 +14,14 @@ test "types matter when comparing" {
     assert same("f64", json("0.30000000000000004"), json("0.3"), 0.000000001)
 }
 
+test "integers keep their size" {
+    assert fits("u8", json("255"))
+    assert !fits("u8", json("256"))
+    assert !fits("u32", json("-1"))
+    assert fits("u64", json("18446744073709551615"))
+    assert !same("u64", json("18446744073709551615"), json("18446744073709551614"), 0.0)
+}
+
 test "results outside the port's type don't fit" {
     assert fits("i64", json("9223372036854775807"))
     assert !fits("i64", json("9223372036854775808"))

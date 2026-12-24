@@ -1,36 +1,40 @@
 <h1><img src="assets/logo.png" alt="paint2blood" width="100%"></h1>
 
-**Paint your code in blood.** Point it at a Python project. It finds the pure
-functions, writes the [Blood](https://github.com/anomalyco/blood) package around
-them, and leaves only the function bodies to you or your coding agent. Then it
-checks every port against the original. The tool itself is written in Blood.
+**Paint your code in Blood. Check every function. Benchmark it.**
 
-![Map of the example: each block is a function, red once it matches the original](examples/textkit/port/map.svg)
+Point it at a Python, Go, TypeScript or Rust project. It finds the pure functions, writes the
+[Blood](https://github.com/anomalyco/blood) package around them, and leaves only the function bodies to
+you or your coding agent. Then it runs both versions on the same inputs, shows where they differ, and
+times them. The tool itself is written in Blood.
+
+![Map of an example: each block is a function, red once it matches the original](examples/python/port/map.svg)
 
 Each block is one function, and longer functions get wider blocks. Red means the
-Blood version gave the same answers as the Python one.
+Blood version gave the same answers as the original.
 
 ## Try it
 
-You need [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22) and Python 3.10+.
+You need [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22) and the tools of the language you port from.
 The script builds the tool the first time you run it.
 
 ```sh
 git clone https://github.com/haalp/paint2blood && cd paint2blood
-./paint2blood check examples/textkit/port
+./paint2blood bench examples/python/port
 ```
 
 ```text
-█ textkit.gcd                      painted           300 inputs, 26 distinct results
-█ textkit.slug                     painted           300 inputs, 229 distinct results
+█ textkit.gcd                      painted           300 inputs, 24 distinct results
+█ textkit.slug                     painted           300 inputs, 222 distinct results
 ...
-11 painted, 0 differ, 0 too few inputs, 0 not written, 2 can't be painted. Seed 1, 0.7s.
+time per call                    python       blood        blood is
+textkit.gcd                      169.8 ns     9.2 ns       18.4x
+textkit.slug                     802.3 ns     61.9 ns      13.0x
 ```
 
-Now break something in `examples/textkit/port/src/textkit.blood` and run it again:
+Now break something in `examples/python/port/src/textkit.blood` and run `check`:
 
 ```text
-✗ textkit.floor_mod                differs           floor_mod(1, -20): original {"ok": -19}, Blood {"ok": 1}
+✗ textkit.floor_mod                differs           floor_mod(1, -20): original {"ok":-19}, Blood {"ok":1}
 ```
 
 ## Paint your own project
@@ -41,35 +45,64 @@ Paste this into your coding agent:
 Set up paint2blood from https://github.com/haalp/paint2blood, read its skill, and paint src/mylib.
 ```
 
-By hand, it's three commands:
+By hand, it's four commands:
 
 ```sh
 paint2blood scan  src/mylib          # what can be painted, and why the rest can't
 paint2blood prime src/mylib blood/   # typed stubs and all the JSON glue
 paint2blood check blood/             # build, compare, redraw blood/map.svg
+paint2blood bench blood/             # check, then time both versions
 ```
 
-`prime` turns `def clamp(x: int, low: int, high: int) -> int` into this, and you fill it in:
+`prime` turns `func ParsePort(s string) (int, error)` into this, and you fill it in:
 
 ```blood
-pub fn clamp(x: i64, low: i64, high: i64) -> i64 fails { paint.Raise } {
+pub fn parse_port(s: str) -> i64 fails { paint.Raise } {
     fail paint.Raise { kind: "Unpainted" }
 }
 ```
 
 Your bodies are never overwritten. New functions get new stubs on the next run.
 
-## How it's built
+## Languages
 
-The rules, code generation, test inputs, comparison and map are Blood, in [`src/`](src/). One small part
-can't be: something has to read Python and call the original. That is the [adapter](adapters/), about 130 lines
-of Python. Supporting another source language means writing another adapter.
+| From | Types | A failure is | Needs |
+|---|---|---|---|
+| Python 3.10+ | `int`, `float`, `str`, `bool`, `list`, optional | the exception's class | `python3` |
+| Go | all integers, floats, `string`, `bool`, slices | `error`, or a panic | `go` |
+| TypeScript | `number`, `string`, `boolean`, arrays, `null` and `undefined` | the error's class | `node` 20+ |
+| Rust | all integers but 128-bit, floats, `&str`, `String`, `bool`, `Vec`, slices, `Option`, `Result` | `Err`, or a panic | `cargo` |
+
+How much of a real project that covers, from `scan`:
+
+| Project | Language | Can be painted |
+|---|---|---:|
+| [es-toolkit](https://github.com/toss/es-toolkit) | TypeScript | 79 of 834 |
+| [mergeone](https://github.com/haalp/mergeone) gateway | Go | 42 of 276 |
+| [rust-anything](https://github.com/erkamyaman/rust-anything) | Rust | 1,205 of 8,137 |
+
+Generics, classes, maps and functions with side effects are left out, and `scan` says so for each one.
+
+## Is it faster?
+
+Coming from Python, usually a lot. Coming from Rust, usually not. From `bench` on the [examples](examples/):
+
+| From | Functions | Blood is faster on | Range |
+|---|---:|---:|---|
+| Python | 11 | 11 | 4.0x to 53.5x |
+| TypeScript | 7 | 5 | 0.4x to 20.3x |
+| Go | 6 | 4 | 0.5x to 2.6x |
+| Rust | 6 | 1 | 0.4x to 1.9x |
+
+These are small functions, timed inside each language's own process, on a shared 2 vCPU cloud machine. Calling
+Blood from another language costs extra and isn't included. For larger pieces of a real program, see
+[mergeone in Go, Rust and Blood](bench/mergeone/).
 
 ## How it checks
 
-- `check` runs the current Python original each time, so a change there shows up as a difference.
+- `check` runs the current original each time, so a change there shows up as a difference.
 - Inputs come from the types: edge cases first, then random values with a new seed every run. `--seed` repeats a run.
-- Exceptions count: if Python raises `ValueError`, the port must fail with `ValueError`. Messages aren't compared.
+- Failures count: if Python raises `ValueError`, the port must fail with `ValueError`. Messages aren't compared. A panic in Go or Rust matches a trap in Blood.
 - A crash or a hang is reported with the input that caused it.
 - Fewer than 16 usable inputs, or the same answer for all of them, isn't called painted.
 - `check --all` also fails on functions that aren't written yet, for CI.
@@ -77,33 +110,30 @@ of Python. Supporting another source language means writing another adapter.
 Narrow an argument in the port's `paint.json`, for example where results would outgrow 64 bits:
 
 ```json
-{"source": "../textkit.py", "tolerance": 0,
+{"source": "../textkit.py", "language": "python", "tolerance": 0,
  "domains": {"textkit.fibonacci": {"n": {"range": [-20, 92]}}}}
 ```
 
-Use `values` for exact choices, `length` for list sizes and `tolerance` for floats.
+Use `values` for exact choices, `length` for list sizes, `"whole": true` for a TypeScript `number` that must be an
+integer, and `tolerance` for floats.
 
-## Is it faster?
+## How it's built
 
-It depends on what you port from. We wrote three pure parts of [mergeone](bench/mergeone/), a merge gateway
-in Go, in tuned Go, Rust and Blood. Rust was 10 to 17% faster than Blood on two and about even on the third.
-Blood was 1.2x and 1.7x faster than tuned Go on those two. Everyday Python is a different story, but we haven't
-measured it. [Numbers, method and caveats](bench/mergeone/).
+The rules, code generation, test inputs, comparison and map are Blood, in [`src/`](src/). Reading a language and calling its
+functions needs that language, so each one has a small [adapter](adapters/). Supporting another language means writing another adapter.
 
 ## Limits
 
-- **It imports and runs your project.** Use it only on code you trust.
-- It paints top-level functions with annotated `int`, `float`, `str`, `bool`, lists of those, and optional values. Classes, dicts and tuples are left out.
+- **It builds and runs your project.** Use it only on code you trust.
 - "Pure" is a guess from the source. `scan` misses side effects hidden behind other objects.
 - Matching on sampled inputs isn't a proof.
-- Integers are `i64`. Results that don't fit are skipped and counted.
-- It checks ports. It doesn't switch your Python project over to them.
-- Only Python so far.
+- Rust functions are copied out with their module's constants and `std` imports. One that needs more of its crate is set aside, with the compiler's reason.
+- It checks ports. It doesn't write them, or switch your project over to them.
 - Blood is pre-alpha and changes often. This was tested with 0.0.22 on Linux x86-64.
 
 ## Tests
 
-`blood test` runs the unit tests. `python3 -m unittest discover tests` runs the command end to end,
+`blood test` runs the unit tests. `python3 -m unittest discover tests` runs the command end to end in every language,
 including ports that are deliberately wrong, crash or hang and must be caught.
 
 ## Thanks

@@ -1,0 +1,13 @@
+[package]
+name = "paint2blood-rust"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+syn = { version = "2", features = ["full", "visit", "extra-traits"] }
+
+[workspace]

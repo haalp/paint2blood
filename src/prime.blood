@@ -20,6 +20,24 @@ pub fn safe(name: str) -> str {
     name.clone()
 }
 
+/// A Blood function name: parseHTTPDate becomes parse_http_date.
+pub fn function_name(name: str) -> str {
+    let out = ""
+    let n = name.len()
+    for i in 0..n {
+        let c = name.byte(i)
+        if c >= 'A' && c <= 'Z' {
+            let after = i > 0 && name.byte(i - 1) != '_'
+            let lower_before = after && !(name.byte(i - 1) >= 'A' && name.byte(i - 1) <= 'Z')
+            let lower_next = i + 1 < n && name.byte(i + 1) >= 'a' && name.byte(i + 1) <= 'z'
+            if lower_before || (after && lower_next) { out.push("_") }
+            out.push_byte(c + 32)
+        } else if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' { out.push_byte(c) }
+        else { out.push("_") }
+    }
+    safe(out)
+}
+
 pub fn module_namespace(module: str) -> str {
     let out = ""
     for c in module.chars() {
@@ -33,9 +51,9 @@ pub fn module_namespace(module: str) -> str {
 }
 
 fn stub(item: rules.Item) -> str {
-    let params = std.text.join(["${safe(p.name)}: ${p.kind}" for p in item.f.params], ", ")
+    let params = std.text.join(["${function_name(p.name)}: ${p.kind}" for p in item.f.params], ", ")
     let out = "\n// ${item.key}, line ${item.f.line} of the original\n"
-    out.push("pub fn ${safe(item.f.name)}($params) -> ${item.f.returns} fails { paint.Raise } {\n")
+    out.push("pub fn ${function_name(item.f.name)}($params) -> ${item.f.returns} fails { paint.Raise } {\n")
     out.push("    fail paint.Raise { kind: \"Unpainted\" }\n}\n")
     out
 }
@@ -49,20 +67,34 @@ pub fn glue(items: Vec<rules.Item>) -> str {
         let fields = std.text.join(["a$n: ${params[n].kind}" for n in 0..params.len()], ", ")
         out.push("@derive(std.Json)\nstruct Args$i { $fields }\n\n")
     }
-    out.push("fn dispatch(op: str, body: str) -> str fails { paint.Raise, std.json.Bad } {\n")
+    out.push("fn p2b_dispatch(p2b_op: str, p2b_body: str) -> str fails { paint.Raise, std.json.Bad } {\n")
     for i in 0..items.len() {
         let f = items[i].f.clone()
-        let args = std.text.join(["a.a$n" for n in 0..f.params.len()], ", ")
-        out.push("    if op == \"${items[i].key}\" {\n        let a: Args$i = std.json.decode(body)?\n")
-        out.push("        return std.json.encode(${module_namespace(f.module)}.${safe(f.name)}($args)?)\n    }\n")
+        let args = std.text.join(["p2b_a.a$n" for n in 0..f.params.len()], ", ")
+        out.push("    if p2b_op == \"${items[i].key}\" {\n        let p2b_a: Args$i = std.json.decode(p2b_body)?\n")
+        out.push("        return std.json.encode(${module_namespace(f.module)}.${function_name(f.name)}($args)?)\n    }\n")
     }
-    out.push(r#"    fail paint.Raise { kind: "UnknownFunction" }
+    out.push("    fail paint.Raise { kind: \"UnknownFunction\" }\n}\n")
+    out.push("\nfn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fails { paint.Raise, std.json.Bad } {\n")
+    for i in 0..items.len() {
+        let f = items[i].f.clone()
+        let args = std.text.join(["p2b_a.a$n" for n in 0..f.params.len()], ", ")
+        out.push("    if p2b_op == \"${items[i].key}\" {\n        let p2b_inputs: Vec<Args$i> = []\n")
+        out.push("        for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }\n        let p2b_began = std.sys.Clock.now()\n")
+        out.push("        let p2b_best: u64 = std.u64.MAX\n        let p2b_passes: u64 = 0\n")
+        out.push("        while p2b_passes < 5 || std.sys.Clock.now() - p2b_began < 200_000_000 {\n            let p2b_start = std.sys.Clock.now()\n")
+        out.push("            let p2b_kept: Vec<${f.returns}> = Vec.with_capacity(p2b_inputs.len())\n")
+        out.push("            for p2b_a in p2b_inputs { p2b_kept.push(${module_namespace(f.module)}.${function_name(f.name)}($args)?) }\n")
+        out.push("            p2b_best = std.num.min(p2b_best, std.sys.Clock.now() - p2b_start)\n            p2b_passes += 1\n        }\n")
+        out.push("        return p2b_best.to_f64() / p2b_inputs.len().to_f64()\n    }\n")
+    }
+    out.push(r#"    0.0
 }
 
-fn reply(line: str) -> str fails { std.json.Bad } {
+fn p2b_reply(line: str) -> str fails { std.json.Bad } {
     let tab = line.find("\t") ?? 0
     try {
-        let ok = dispatch(line[0..tab], line[tab + 1..line.len()])?
+        let ok = p2b_dispatch(line[0..tab], line[tab + 1..line.len()])?
         "{\"ok\":$ok}"
     } catch {
         paint.Raise { kind } => {
@@ -73,12 +105,20 @@ fn reply(line: str) -> str fails { std.json.Bad } {
     }
 }
 
-pub fn main() needs { std.sys.Stdio }
-    fails { std.sys.IoError, std.Malformed, std.io.TooLong, std.json.Bad } {
+pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Clock }
+    fails { std.sys.IoError, std.Malformed, std.io.TooLong, std.json.Bad, paint.Raise } {
+    let timing = std.os.args().len() > 0
+    let op = ""
+    let bodies: Vec<str> = []
     let reader = std.io.StdinLineReader.new(std.io.Options.default())
     while reader.next_line()? is .Some(line) {
-        std.sys.Stdio.write_out("${reply(line)?}\n")?
+        if timing {
+            let tab = line.find("\t") ?? 0
+            op = line[0..tab].clone()
+            bodies.push(line[tab + 1..line.len()].clone())
+        } else { std.sys.Stdio.write_out("${p2b_reply(line)?}\n")? }
     }
+    if timing { std.sys.Stdio.write_out("{\"ns\":${p2b_time(op, bodies)?}}\n")? }
 }
 "#)
     out
@@ -103,7 +143,7 @@ pub fn write_port(port: str, items: Vec<rules.Item>) -> u64 needs { std.sys.Fs }
             "Package { name: \"painted\", entry: \"app.main\", toolchain: \"$TOOLCHAIN\" }\n")?
     }
     let raise = GENERATED.clone()
-    raise.push("namespace paint\n\n// The original's exception: kind is its class name, such as ValueError.\n")
+    raise.push("namespace paint\n\n// The original's failure: an exception's class name such as ValueError, or error or panic in Go and Rust.\n")
     raise.push("pub struct Raise { kind: str }\n")
     std.sys.write_text("$port/src/paint.blood", raise)?
     let owners: Map<str, str> = Map.new()
@@ -120,8 +160,13 @@ pub fn write_port(port: str, items: Vec<rules.Item>) -> u64 needs { std.sys.Fs }
             owners.insert(ns.clone(), item.f.module.clone())
             texts.insert(ns.clone(), if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path)? } else { "namespace $ns\n" })
         }
+        let name = function_name(item.f.name)
+        if owners.lookup("$ns.$name") is .Some(other) {
+            fail app.Stop { message: "$other and ${item.key} both map to the Blood function $ns.$name" }
+        }
+        owners.insert("$ns.$name", item.key.clone())
         let text = texts.lookup(ns) ?? ""
-        if !defines(text, safe(item.f.name)) {
+        if !defines(text, name) {
             text.push(stub(item))
             added += 1
             std.sys.write_text(path, text)?

@@ -1,0 +1,13 @@
+namespace prime
+
+test "names become Blood names" {
+    assert function_name("parseHTTPDate") == "parse_http_date"
+    assert function_name("ID") == "id"
+    assert function_name("toHex2") == "to_hex2"
+    assert function_name("already_fine") == "already_fine"
+    assert function_name("_private") == "_private"
+    assert function_name("match") == "match_"
+    assert function_name("$$x") == "_x"
+    assert module_namespace("internal/patchid") == "internal_patchid"
+    assert module_namespace("app") == "app_"
+}

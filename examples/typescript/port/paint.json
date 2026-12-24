@@ -1,0 +1,11 @@
+{
+  "source": "../kit.ts",
+  "language": "typescript",
+  "tolerance": 0,
+  "domains": {
+    "kit.truncate": {"max": {"range": [0, 20], "whole": true}},
+    "kit.nibble": {"n": {"range": [-2, 18], "whole": true}},
+    "kit.toHex": {"byte": {"range": [-20, 280], "whole": true}},
+    "kit.roundHalfUp": {"x": {"range": [-20, 20]}}
+  }
+}

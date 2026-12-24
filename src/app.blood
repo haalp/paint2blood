@@ -7,8 +7,11 @@ pub struct Stop { pub message: str }
 const HELP: str = r#"usage: paint2blood scan SRC          list what can be painted, and why the rest can't
        paint2blood prime SRC PORT    write typed Blood stubs and the JSON glue
        paint2blood check PORT        build, compare with the original, draw PORT/map.svg
+       paint2blood bench PORT        check, then time both versions of every painted function
 
-check options:
+Python, Go, TypeScript and Rust are told apart by their files; --lang NAME overrides that.
+
+check and bench options:
   --seed N       repeat an earlier run
   --cases N      inputs per function (default 300)
   --timeout N    seconds per function (default 20)
@@ -18,24 +21,93 @@ It runs the project it checks: use it only on code you trust.
 "#
 
 @derive(Copy)
-struct Options { seed: Option<u64>, cases: u64, timeout: u64, all: bool }
+struct Options { seed: Option<u64>, cases: u64, timeout: u64, all: bool, bench: bool }
+
+const SKIPPED_DIRS: [str; 8] = ["node_modules", "target", "vendor", "venv", "build", "dist", "tests", "testdata"]
 
 fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$text\n")? }
 
 fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? fallback.clone() }
 
-/// The command that starts the adapter for a source tree. Python is the only one so far.
-fn adapter() -> Vec<str> needs { std.sys.Env } {
-    [env_or("PYTHON", "python3"), "${env_or("PAINT2BLOOD_HOME", ".")}/adapters/python.py"]
+fn language_of(name: str) -> str {
+    if name.ends_with(".d.ts") || name.ends_with("_test.go") { return "" }
+    if name.ends_with(".py") { return "python" }
+    if name.ends_with(".go") { return "go" }
+    if name.ends_with(".rs") { return "rust" }
+    if name.ends_with(".ts") || name.ends_with(".tsx") || name.ends_with(".mts") || name.ends_with(".cts") { return "typescript" }
+    ""
 }
 
-fn facts(src: str, scratch: str) -> rules.Facts
+fn count_files(dir: str, depth: u64, mut counts: Map<str, u64>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(dir)? {
+        if e.kind == std.sys.FileKind.Dir {
+            let skip = e.name.starts_with(".")
+            for s in SKIPPED_DIRS { if s == e.name { skip = true } }
+            if !skip && depth < 12 { count_files("$dir/${e.name}", depth + 1, mut counts)? }
+        } else {
+            let language = language_of(e.name)
+            if !language.is_empty() { counts.insert(language.clone(), (counts.lookup(language) ?? 0) + 1) }
+        }
+    }
+}
+
+/// The language with the most files under `src`.
+fn detect(src: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Stop } {
+    if !std.sys.Fs.exists(src)? { fail Stop { message: "$src does not exist" } }
+    let best = language_of(src)
+    if !best.is_empty() { return best }
+    let counts: Map<str, u64> = Map.new()
+    if std.sys.Fs.stat(src)?.kind == std.sys.FileKind.Dir { count_files(src, 0, mut counts)? }
+    let most: u64 = 0
+    for language in ["python", "go", "typescript", "rust"] {
+        let n = counts.lookup(language) ?? 0
+        if n > most {
+            most = n
+            best = language.clone()
+        }
+    }
+    if best.is_empty() { fail Stop { message: "no Python, Go, TypeScript or Rust files in $src" } }
+    best
+}
+
+/// The command that starts a language's adapter. Each one uses only that language's own tools.
+fn adapter(language: str) -> Vec<str> needs { std.sys.Env } fails { Stop } {
+    let dir = "${env_or("PAINT2BLOOD_HOME", ".")}/adapters"
+    match language {
+        "python" => [env_or("PYTHON", "python3"), "$dir/python.py"],
+        "go" => ["go", "run", "$dir/go/main.go"],
+        "typescript" => ["node", "$dir/typescript.cjs"],
+        "rust" => ["cargo", "run", "-q", "--release", "--manifest-path", "$dir/rust/Cargo.toml", "--target-dir",
+            "${env_or("PAINT2BLOOD_CACHE", "/tmp/paint2blood")}/rust", "--"],
+        _ => fail Stop { message: "unknown language $language; use python, go, typescript or rust" },
+    }
+}
+
+/// Build whatever is needed to call the originals, and set aside functions that can't be built alone.
+fn prepare(mut items: Vec<rules.Item>, language: str, root: str, scratch: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.json.Bad, Stop } {
+    let argv = adapter(language)?
+    for a in ["prepare", root.clone(), "$scratch/original"] { argv.push(a.clone()) }
+    let input = ""
+    for i in items { if i.reason.is_empty() { input.push("${std.json.encode(i.f)}\n") } }
+    std.sys.Fs.make_dir_all("$scratch/original")?
+    let ran = child.run(argv, input, scratch, 900)?
+    if !ran.ok { fail Stop { message: "couldn't build the original\n${ran.err.trim()}" } }
+    let problems: Map<str, str> = Map.new()
+    for line in ran.out.lines() {
+        let v = std.json.Value.parse(line)?
+        problems.insert((v.get("key") ?? .Null).as_str() ?? "", (v.get("problem") ?? .Null).as_str() ?? "")
+    }
+    rules.refuse(mut items, problems)
+}
+
+fn facts(src: str, language: str, scratch: str) -> rules.Facts
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad, Stop } {
     if !std.sys.Fs.exists(src)? { fail Stop { message: "$src does not exist" } }
-    let argv = adapter()
+    let argv = adapter(language)?
     argv.push("facts")
     argv.push(src.clone())
-    let ran = child.run(argv, "", scratch, 120)?
+    let ran = child.run(argv, "", scratch, 900)?
     if !ran.ok { fail Stop { message: "the adapter failed on $src\n${ran.err.trim()}" } }
     let found: rules.Facts = std.json.decode(ran.out)?
     for s in found.skipped { std.sys.Stdio.eprintln("paint2blood: skipped $s") }
@@ -44,9 +116,9 @@ fn facts(src: str, scratch: str) -> rules.Facts
 
 fn paintable(items: Vec<rules.Item>) -> Vec<rules.Item> { [i.clone() for i in items if i.reason.is_empty()] }
 
-fn scan(src: str, scratch: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+fn scan(src: str, language: str, scratch: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { std.sys.IoError, std.json.Bad, Stop } {
-    let items = rules.judge(facts(src, scratch)?)
+    let items = rules.judge(facts(src, language, scratch)?, language)
     for i in items {
         if i.reason.is_empty() {
             let kinds = std.text.join([p.kind.clone() for p in i.f.params], ", ")
@@ -58,14 +130,17 @@ fn scan(src: str, scratch: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process
     say("\n${paintable(items).len()} of ${items.len()} functions can be painted.")?
 }
 
-fn start(src: str, port: str, scratch: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+fn start(src: str, port: str, language: str, scratch: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { std.sys.IoError, std.json.Bad, std.Malformed, Stop } {
-    let ready = paintable(rules.judge(facts(src, scratch)?))
+    let found = facts(src, language, scratch)?
+    let items = rules.judge(found, language)
+    if paintable(items).len() > 0 { prepare(mut items, language, found.root, scratch)? }
+    let ready = paintable(items)
     if ready.is_empty() { fail Stop { message: "nothing to paint; scan shows why" } }
     let added = prime.write_port(port, ready)?
     if !std.sys.Fs.exists("$port/paint.json")? {
         let source = std.json.encode(std.path.relative(port, src))
-        std.sys.write_text("$port/paint.json", "{\n  \"source\": $source,\n  \"tolerance\": 0,\n  \"domains\": {}\n}\n")?
+        std.sys.write_text("$port/paint.json", "{\n  \"source\": $source,\n  \"language\": \"$language\",\n  \"tolerance\": 0,\n  \"domains\": {}\n}\n")?
     }
     if !std.sys.Fs.exists("$port/.gitignore")? { std.sys.write_text("$port/.gitignore", ".blood/\npainted\n")? }
     say("Wrote $added stubs for ${ready.len()} functions in $port")?
@@ -91,17 +166,51 @@ fn check_domains(domains: std.json.Value, items: Vec<rules.Item>) fails { Stop }
     }
 }
 
-/// The original's replies, one line per input.
-fn ask_original(item: rules.Item, inputs: Vec<Vec<str>>, root: str, scratch: str, seconds: u64) -> Vec<str>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Stop } {
+fn requests(item: rules.Item, inputs: Vec<Vec<str>>) -> str {
     let module = std.json.encode(item.f.module)
     let name = std.json.encode(item.f.name)
-    let input = ""
-    for args in inputs { input.push("{\"module\":$module,\"name\":$name,\"args\":[${std.text.join(args, ", ")}]}\n") }
-    let argv = adapter()
-    argv.push("run")
-    argv.push(root.clone())
-    let ran = child.run(argv, input, scratch, seconds)?
+    let out = ""
+    for args in inputs { out.push("{\"module\":$module,\"name\":$name,\"args\":[${std.text.join(args, ", ")}]}\n") }
+    out
+}
+
+fn port_requests(item: rules.Item, inputs: Vec<Vec<str>>, from: u64) -> str {
+    let out = ""
+    for k in from..inputs.len() {
+        let args = inputs[k].view_of()
+        out.push("${item.key}\t{${std.text.join(["\"a$i\":${args[i]}" for i in 0..args.len()], ",")}}\n")
+    }
+    out
+}
+
+fn nanoseconds(ran: child.Ran, who: str) -> f64 fails { Stop, std.json.Bad } {
+    if !ran.ok { fail Stop { message: "timing $who failed\n${ran.err.trim()}" } }
+    (std.json.Value.parse(ran.out)?.get("ns") ?? .Null).as_f64() ?? 0.0
+}
+
+/// Time both versions on the same inputs, in their own processes: no calls between languages are included.
+fn bench_one(binary: str, item: rules.Item, inputs: Vec<Vec<str>>, language: str, root: str, scratch: str) -> (f64, f64)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.json.Bad, Stop } {
+    let argv = adapter(language)?
+    for a in ["time", root.clone(), "$scratch/original"] { argv.push(a.clone()) }
+    let theirs = nanoseconds(child.run(argv, requests(item, inputs), scratch, 600)?, "the original ${item.key}")?
+    let ours = nanoseconds(child.run([binary.clone(), "time"], port_requests(item, inputs, 0), scratch, 600)?, "the port of ${item.key}")?
+    (theirs, ours)
+}
+
+fn duration(ns: f64) -> str {
+    let out = ""
+    if ns < 1000.0 { out.push_f64(ns, 1) } else { out.push_f64(ns / 1000.0, 2) }
+    out.push(if ns < 1000.0 { " ns" } else { " us" })
+    out
+}
+
+/// The original's replies, one line per input.
+fn ask_original(item: rules.Item, inputs: Vec<Vec<str>>, language: str, root: str, scratch: str, seconds: u64) -> Vec<str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Stop } {
+    let argv = adapter(language)?
+    for a in ["run", root.clone(), "$scratch/original"] { argv.push(a.clone()) }
+    let ran = child.run(argv, requests(item, inputs), scratch, seconds)?
     if ran.timed_out {
         fail Stop { message: "the original ${item.key} took over ${seconds}s; give it a smaller domain in paint.json" }
     }
@@ -110,28 +219,27 @@ fn ask_original(item: rules.Item, inputs: Vec<Vec<str>>, root: str, scratch: str
     replies
 }
 
-/// The port's replies. A crash or hang is charged to the input that caused it; three are enough evidence.
-fn ask_port(binary: str, item: rules.Item, inputs: Vec<Vec<str>>, scratch: str, seconds: u64) -> Vec<str>
+/// The port's replies. A crash or hang is charged to the input that caused it; three are enough evidence,
+/// not counting crashes where the original panicked too.
+fn ask_port(binary: str, item: rules.Item, inputs: Vec<Vec<str>>, wants: Vec<str>, scratch: str, seconds: u64) -> Vec<str>
     needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let replies: Vec<str> = []
     let crashes: u64 = 0
     while replies.len() < inputs.len() && crashes < 3 {
-        let input = ""
-        for k in replies.len()..inputs.len() {
-            let args = inputs[k].view_of()
-            input.push("${item.key}\t{${std.text.join(["\"a$i\":${args[i]}" for i in 0..args.len()], ",")}}\n")
-        }
-        let ran = child.run([binary.clone()], input, scratch, seconds)?
+        let ran = child.run([binary.clone()], port_requests(item, inputs, replies.len()), scratch, seconds)?
         // Only whole lines count.
         let end = match std.bytes.rfind_byte(ran.out, '\n') { .Some(at) => at + 1, .None => 0 }
         for line in ran.out[0..end].lines() { replies.push(line.clone()) }
         if replies.len() < inputs.len() {
-            crashes += 1
-            let why = if ran.timed_out { "no reply in ${seconds}s" } else {
+            if ran.timed_out {
+                crashes += 1
+                replies.push("{\"hang\":\"no reply in ${seconds}s\"}")
+            } else {
+                if wants[replies.len()] != "{\"error\":\"panic\"}" { crashes += 1 }
                 let first = ran.err.trim().lines()
-                if first.is_empty() { "crashed" } else { "crashed: ${first[0]}" }
+                let why = if first.is_empty() { "crashed" } else { "crashed: ${first[0]}" }
+                replies.push("{\"crash\":${std.json.encode(why)}}")
             }
-            replies.push("{\"crash\":${std.json.encode(why)}}")
         }
     }
     replies
@@ -151,8 +259,11 @@ fn check(port: str, o: Options) -> u8 needs { std.sys.Host }
     let source = (config.get("source") ?? .Null).as_str() ?? ""
     if source.is_empty() { fail Stop { message: "$config_path has no source" } }
     let scratch = "$port/.blood/paint2blood"
-    let found = facts(std.path.normalize(std.path.join(port, source)), scratch)?
-    let items = rules.judge(found)
+    let origin = std.path.normalize(std.path.join(port, source))
+    let language = (config.get("language") ?? .Null).as_str() ?? detect(origin)?
+    let found = facts(origin, language, scratch)?
+    let items = rules.judge(found, language)
+    if paintable(items).len() > 0 { prepare(mut items, language, found.root, scratch)? }
     let ready = paintable(items)
     if ready.is_empty() { fail Stop { message: "nothing to paint; scan shows why" } }
     let domains = config.get("domains") ?? .Null
@@ -171,15 +282,26 @@ fn check(port: str, o: Options) -> u8 needs { std.sys.Host }
     let seed = match o.seed { .Some(s) => s, .None => std.rand.below(4_294_967_296)? }
     let began = std.sys.Clock.now()
     let rows: Vec<verdict.Row> = []
+    let timings = ""
     for item in items {
         if !item.reason.is_empty() {
             rows.push(verdict.Row { key: item.key.clone(), lines: item.f.lines, status: .No, detail: item.reason.clone() })
             continue
         }
         let inputs = fuzz.cases(item, domains.get(item.key) ?? .Null, o.cases, seed)
-        let wants = ask_original(item, inputs, found.root, scratch, o.timeout)?
-        let gots = ask_port(binary, item, inputs, scratch, o.timeout)?
-        rows.push(verdict.judge(item, inputs, wants, gots, tolerance)?)
+        let wants = ask_original(item, inputs, language, found.root, scratch, o.timeout)?
+        let gots = ask_port(binary, item, inputs, wants, scratch, o.timeout)?
+        let row = verdict.judge(item, inputs, wants, gots, tolerance)?
+        if o.bench && row.status == .Painted {
+            // Only calls that return: raising costs very different amounts in different languages.
+            let calm: Vec<Vec<str>> = []
+            for k in 0..inputs.len() { if wants[k].starts_with("{\"ok\"") && gots[k].starts_with("{\"ok\"") { calm.push(inputs[k].clone()) } }
+            let (theirs, ours) = bench_one(binary, item, calm, language, found.root, scratch)?
+            let ratio = ""
+            ratio.push_f64(theirs / ours, 1)
+            timings.push("${pad(item.key, 32)} ${pad(duration(theirs), 12)} ${pad(duration(ours), 12)} ${ratio}x\n")
+        }
+        rows.push(row)
     }
     let counts = Vec.filled(5, 0u64)
     for r in rows {
@@ -192,6 +314,9 @@ fn check(port: str, o: Options) -> u8 needs { std.sys.Host }
     let took = ""
     took.push_f64((std.sys.Clock.now() - began).to_f64() / 1_000_000_000.0, 1)
     say("\n${counts[0]} painted, ${counts[1]} differ, ${counts[2]} too few inputs, ${counts[3]} not written, ${counts[4]} can't be painted. Seed $seed, ${took}s.")?
+    if !timings.is_empty() {
+        say("\n${pad("time per call", 32)} ${pad(language, 12)} ${pad("blood", 12)} blood is\n${timings.trim()}")?
+    }
     if counts[1] + counts[2] > 0 || (o.all && counts[3] > 0) { 1 } else { 0 }
 }
 
@@ -202,8 +327,9 @@ fn number(args: Vec<str>, i: u64) -> u64 fails { Stop } {
 
 fn run(args: Vec<str>) -> u8 needs { std.sys.Host }
     fails { std.sys.IoError, std.json.Bad, std.Malformed, std.os.Errno, Stop } {
-    let o = Options { seed: .None, cases: 300, timeout: 20, all: false }
+    let o = Options { seed: .None, cases: 300, timeout: 20, all: false, bench: false }
     let words: Vec<str> = []
+    let chosen = ""
     let i: u64 = 0
     while i < args.len() {
         let a = args[i].clone()
@@ -212,6 +338,10 @@ fn run(args: Vec<str>) -> u8 needs { std.sys.Host }
             return 0
         }
         if a == "--all" { o.all = true }
+        else if a == "--lang" {
+            i += 1
+            chosen = args.get_cloned(i) ?? ""
+        }
         else if a == "--seed" || a == "--cases" || a == "--timeout" {
             i += 1
             let n = number(args, i)?
@@ -224,14 +354,19 @@ fn run(args: Vec<str>) -> u8 needs { std.sys.Host }
     let scratch = "${env_or("TMPDIR", "/tmp")}/paint2blood-${std.sys.Process.pid()}"
     defer { try { std.sys.Fs.remove_tree(scratch)? } catch { std.sys.IoError { .. } => {} } }  // only a leftover temp directory
     if words.len() == 2 && words[0] == "scan" {
-        scan(std.sys.Fs.resolve(words[1])?, scratch)?
+        let src = std.sys.Fs.resolve(words[1])?
+        scan(src, if chosen.is_empty() { detect(src)? } else { chosen.clone() }, scratch)?
         return 0
     }
     if words.len() == 3 && words[0] == "prime" {
-        start(std.sys.Fs.resolve(words[1])?, std.sys.Fs.resolve(words[2])?, scratch)?
+        let src = std.sys.Fs.resolve(words[1])?
+        start(src, std.sys.Fs.resolve(words[2])?, if chosen.is_empty() { detect(src)? } else { chosen.clone() }, scratch)?
         return 0
     }
-    if words.len() == 2 && words[0] == "check" { return check(std.sys.Fs.resolve(words[1])?, o)? }
+    if words.len() == 2 && (words[0] == "check" || words[0] == "bench") {
+        o.bench = words[0] == "bench"
+        return check(std.sys.Fs.resolve(words[1])?, o)?
+    }
     std.sys.Stdio.eprintln(HELP)
     2
 }

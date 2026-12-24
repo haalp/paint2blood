@@ -12,7 +12,7 @@ fn touch(what: str, name: str, origin: str) -> Use {
 }
 
 fn reasons(functions: Vec<Function>) -> Vec<str> {
-    [i.reason.clone() for i in judge(Facts { root: "/", functions: functions.clone(), skipped: [] })]
+    [i.reason.clone() for i in judge(Facts { root: "/", functions: functions.clone(), skipped: [] }, "python")]
 }
 
 test "pure code is accepted" {
@@ -27,6 +27,22 @@ test "side effects are refused" {
     assert reasons([function("f", [touch("mutates", "x", "")])]) == ["changes its argument x"]
 }
 
+test "each language has its own library" {
+    let sprintf = Facts { root: "/", functions: [function("f", [touch("module", "Sprintf", "fmt")])], skipped: [] }
+    let println = Facts { root: "/", functions: [function("f", [touch("module", "Println", "fmt")])], skipped: [] }
+    assert judge(sprintf, "go")[0].reason == ""
+    assert judge(println, "go")[0].reason == "depends on fmt"
+    assert judge(sprintf, "python")[0].reason == "depends on fmt"
+}
+
+test "functions of other modules are followed" {
+    let f = function("f", [touch("function", "g", "other")])
+    let g = function("g", [touch("builtin", "print", "")])
+    g.module = "other"
+    assert reasons([f.clone(), g]) == ["uses print", "calls other.g, which can't be painted"]
+    assert reasons([f]) == ["depends on other.g"]
+}
+
 test "an impure callee spreads to its callers" {
     let a = function("a", [touch("function", "b", "")])
     let b = function("b", [touch("function", "c", "")])
@@ -38,6 +54,6 @@ test "callees come first, and cycles end" {
     let a = function("a", [touch("function", "b", "")])
     let b = function("b", [touch("function", "a", "")])
     let c = function("c", [touch("function", "a", "")])
-    let items = judge(Facts { root: "/", functions: [c, a, b], skipped: [] })
+    let items = judge(Facts { root: "/", functions: [c, a, b], skipped: [] }, "python")
     assert [i.f.name.clone() for i in items] == ["b", "a", "c"]
 }

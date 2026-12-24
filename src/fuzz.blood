@@ -24,6 +24,24 @@ fn bound(domain: std.json.Value, key: str, i: u64) -> std.json.Value {
     pair.at(i) ?? .Null
 }
 
+pub fn whole(kind: str) -> bool {
+    kind == "i64" || kind == "i32" || kind == "i16" || kind == "i8" || kind == "u64" || kind == "u32" || kind == "u16" || kind == "u8"
+}
+
+/// The smallest and largest value of an integer type, cut to what an i64 holds.
+pub fn limits(kind: str) -> (i64, i64) {
+    match kind {
+        "i8" => (-128, 127),
+        "i16" => (-32_768, 32_767),
+        "i32" => (-2_147_483_648, 2_147_483_647),
+        "u8" => (0, 255),
+        "u16" => (0, 65_535),
+        "u32" => (0, 4_294_967_295),
+        "u64" => (0, std.i64.MAX),
+        _ => (std.i64.MIN, std.i64.MAX),
+    }
+}
+
 /// One value of a type. Small `n` gives edge cases, larger `n` random values.
 fn sample(kind: str, mut rng: std.rand.Rng, domain: std.json.Value, n: u64) -> str {
     if kind.starts_with("Vec<") {
@@ -45,24 +63,26 @@ fn sample(kind: str, mut rng: std.rand.Rng, domain: std.json.Value, n: u64) -> s
     let values = domain.get("values") ?? .Null
     if values.is_array() && values.len() > 0 {
         let v = values.at(rng.below(values.len())) ?? .Null
-        if kind == "f64" { return float(v.as_f64() ?? 0.0) }
+        if kind == "f64" || kind == "f32" { return float(v.as_f64() ?? 0.0) }
         return v.encode()
     }
-    if kind == "i64" {
-        let low = bound(domain, "range", 0).as_i64() ?? -1000
-        let high = bound(domain, "range", 1).as_i64() ?? 1000
+    if whole(kind) {
+        let (least, most) = limits(kind)
+        let low = bound(domain, "range", 0).as_i64() ?? std.num.max(least, -1000)
+        let high = bound(domain, "range", 1).as_i64() ?? std.num.min(most, 1000)
         let edges: Vec<i64> = []
         for x in [0i64, 1, -1, 2, low, high] { if x >= low && x <= high { edges.push(x) } }
         if n < edges.len() { return "${edges[n]}" }
         return "${rng.range_i64(low, high)}"
     }
-    if kind == "f64" {
+    if kind == "f64" || kind == "f32" {
         let low = bound(domain, "range", 0).as_f64() ?? -1000.0
         let high = bound(domain, "range", 1).as_f64() ?? 1000.0
         let edges: Vec<f64> = []
         for x in [0.0f64, 1.0, -1.0, 0.5, 0.1, low, high] { if x >= low && x <= high { edges.push(x) } }
-        if n < edges.len() { return float(edges[n]) }
-        return float(low + (high - low) * rng.unit())
+        let x = if n < edges.len() { edges[n] } else { low + (high - low) * rng.unit() }
+        if (domain.get("whole") ?? .Null).as_bool() ?? false { x = std.f64.floor(x) }
+        return float(x)
     }
     if n < WORDS.len() { return std.json.encode(WORDS[n].clone()) }
     let text = ""

@@ -1,0 +1,525 @@
+//! Rust adapter for paint2blood. See ../README.md for the protocol.
+//!
+//! The chosen functions are copied, with their module's constants and std imports, into one file that
+//! needs nothing else, so the project's own dependencies are never built. Functions that don't compile
+//! that way are reported back and left out.
+use proc_macro2::Span;
+use quote::ToTokens;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{exit, Command, Stdio};
+use syn::spanned::Spanned;
+use syn::visit::{self, Visit};
+use syn::*;
+
+fn fail(message: impl std::fmt::Display) -> ! {
+    eprintln!("{message}");
+    exit(1)
+}
+
+/// The Blood type for a Rust type, or "".
+fn kind(t: &Type) -> String {
+    match t {
+        Type::Paren(p) => kind(&p.elem),
+        Type::Group(g) => kind(&g.elem),
+        Type::Reference(r) if r.mutability.is_none() => match &*r.elem {
+            Type::Slice(s) => wrap("Vec", kind(&s.elem)),
+            other => kind(other),
+        },
+        Type::Path(p) if p.qself.is_none() => {
+            let last = p.path.segments.last().unwrap();
+            let inner = match &last.arguments {
+                PathArguments::AngleBracketed(a) if a.args.len() == 1 => match &a.args[0] {
+                    GenericArgument::Type(t) => kind(t),
+                    _ => return String::new(),
+                },
+                PathArguments::None => String::new(),
+                _ => return String::new(),
+            };
+            match last.ident.to_string().as_str() {
+                "Vec" => wrap("Vec", inner),
+                "Option" if !inner.starts_with("Option") => wrap("Option", inner),
+                "i64" | "isize" => "i64".into(),
+                "u64" | "usize" => "u64".into(),
+                "str" | "String" => "str".into(),
+                n @ ("i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "f32" | "f64" | "bool") => n.into(),
+                _ => String::new(),
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+fn wrap(outer: &str, inner: String) -> String {
+    if inner.is_empty() { inner } else { format!("{outer}<{inner}>") }
+}
+
+/// The value type of a `Result<T, E>`.
+fn ok_type(t: &Type) -> Option<&Type> {
+    let Type::Path(p) = t else { return None };
+    let last = p.path.segments.last()?;
+    let PathArguments::AngleBracketed(a) = &last.arguments else { return None };
+    match a.args.first()? {
+        GenericArgument::Type(t) if last.ident == "Result" => Some(t),
+        _ => None,
+    }
+}
+
+/// How to pass an owned, decoded value `v` to a parameter of type `t`, and the type to decode.
+fn passing(t: &Type, v: &str) -> Option<(String, String)> {
+    let text = |t: &Type| t.to_token_stream().to_string();
+    match t {
+        Type::Reference(r) => match &*r.elem {
+            Type::Slice(s) => match &*s.elem {
+                Type::Reference(i) if kind(&i.elem) == "str" => Some(("Vec<String>".into(), format!("&{v}.iter().map(|s| s.as_str()).collect::<Vec<_>>()"))),
+                Type::Reference(_) => None,
+                e => Some((format!("Vec<{}>", text(e)), format!("&{v}"))),
+            },
+            e if text(e) == "str" => Some(("String".into(), format!("&{v}"))),
+            e if text(e).contains('&') => None,
+            e => Some((text(e), format!("&{v}"))),
+        },
+        t if text(t).replace(' ', "") == "Option<&str>" => Some(("Option<String>".into(), format!("{v}.as_deref()"))),
+        t if text(t).replace(' ', "") == "Vec<&str>" => Some(("Vec<String>".into(), format!("{v}.iter().map(|s| s.as_str()).collect::<Vec<_>>()"))),
+        t if text(t).contains('&') => None,
+        t => Some((text(t), format!("{v}.clone()"))),
+    }
+}
+
+struct Module {
+    name: String,
+    text: String,
+    file: File,
+}
+
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for p in entries {
+        let name = p.file_name().unwrap().to_string_lossy().into_owned();
+        if p.is_dir() {
+            if !name.starts_with('.') && !["target", "tests", "benches", "examples", "vendor", "node_modules"].contains(&name.as_str()) {
+                rust_files(&p, out);
+            }
+        } else if name.ends_with(".rs") && name != "build.rs" && name != "tests.rs" {
+            out.push(p);
+        }
+    }
+}
+
+fn load(src: &str) -> (Vec<Module>, Vec<String>) {
+    let src = Path::new(src);
+    let (mut files, mut skipped) = (vec![], vec![]);
+    let root = if src.is_dir() {
+        rust_files(src, &mut files);
+        src
+    } else {
+        files.push(src.to_path_buf());
+        src.parent().unwrap_or(src)
+    };
+    let mut out = vec![];
+    for path in files {
+        let rel = path.strip_prefix(root).unwrap_or(&path).with_extension("");
+        let mut parts: Vec<String> = rel.iter().map(|p| p.to_string_lossy().into_owned()).filter(|p| p != "src").collect();
+        if parts.len() > 1 && parts.last().is_some_and(|p| p == "mod") {
+            parts.pop();
+        }
+        let parsed = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|text| {
+            parse_file(&text).map(|file| (text, file)).map_err(|e| format!("line {}: {e}", e.span().start().line))
+        });
+        match parsed {
+            Ok((text, file)) => out.push(Module { name: parts.join("/"), text, file }),
+            Err(e) => skipped.push(format!("{}: {e}", rel.display())),
+        }
+    }
+    (out, skipped)
+}
+
+/// `use` declarations, flattened to (name in scope, full path).
+fn imports(tree: &UseTree, prefix: &str, out: &mut Vec<(String, String)>) {
+    let join = |name: &str| if prefix.is_empty() { name.to_string() } else { format!("{prefix}::{name}") };
+    match tree {
+        UseTree::Path(p) => imports(&p.tree, &join(&p.ident.to_string()), out),
+        UseTree::Name(n) if n.ident == "self" => out.push((prefix.rsplit("::").next().unwrap().into(), prefix.into())),
+        UseTree::Name(n) => out.push((n.ident.to_string(), join(&n.ident.to_string()))),
+        UseTree::Rename(r) => out.push((r.rename.to_string(), join(&r.ident.to_string()))),
+        UseTree::Glob(_) => out.push(("*".into(), prefix.into())),
+        UseTree::Group(g) => g.items.iter().for_each(|t| imports(t, prefix, out)),
+    }
+}
+
+struct Scope {
+    imports: HashMap<String, String>,
+    functions: HashSet<String>,
+    constants: HashSet<String>,
+    statics: HashSet<String>,
+    types: HashSet<String>,
+}
+
+fn is_std(path: &str) -> bool {
+    matches!(path.split("::").next(), Some("std" | "core" | "alloc"))
+}
+
+fn is_test(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|a| {
+        let text = a.meta.to_token_stream().to_string();
+        text == "test" || text.replace(' ', "").contains("cfg(test")
+    })
+}
+
+fn scope(file: &File) -> Scope {
+    let mut s = Scope { imports: HashMap::new(), functions: HashSet::new(), constants: HashSet::new(), statics: HashSet::new(), types: HashSet::new() };
+    for item in &file.items {
+        match item {
+            Item::Use(u) => {
+                let mut found = vec![];
+                imports(&u.tree, "", &mut found);
+                s.imports.extend(found);
+            }
+            Item::Fn(f) => drop(s.functions.insert(f.sig.ident.to_string())),
+            Item::Const(c) => drop(s.constants.insert(c.ident.to_string())),
+            Item::Static(c) => drop(s.statics.insert(c.ident.to_string())),
+            Item::Struct(t) => drop(s.types.insert(t.ident.to_string())),
+            Item::Enum(t) => drop(s.types.insert(t.ident.to_string())),
+            Item::Type(t) => drop(s.types.insert(t.ident.to_string())),
+            Item::Trait(t) => drop(s.types.insert(t.ident.to_string())),
+            _ => {}
+        }
+    }
+    s
+}
+
+struct Uses<'a> {
+    scope: &'a Scope,
+    local: HashSet<String>,
+    out: Vec<Value>,
+}
+
+impl Uses<'_> {
+    fn note(&mut self, what: &str, name: &str, origin: &str) {
+        self.out.push(json!({"what": what, "name": name, "origin": origin}));
+    }
+}
+
+struct Locals(HashSet<String>);
+impl<'a> Visit<'a> for Locals {
+    fn visit_pat_ident(&mut self, p: &'a PatIdent) {
+        self.0.insert(p.ident.to_string());
+        visit::visit_pat_ident(self, p);
+    }
+    fn visit_item(&mut self, i: &'a Item) {
+        match i {
+            Item::Fn(f) => drop(self.0.insert(f.sig.ident.to_string())),
+            Item::Const(c) => drop(self.0.insert(c.ident.to_string())),
+            _ => {}
+        }
+        visit::visit_item(self, i);
+    }
+}
+
+impl<'a> Visit<'a> for Uses<'_> {
+    fn visit_expr_unsafe(&mut self, _: &'a ExprUnsafe) {
+        self.note("unsafe", "", "");
+    }
+    fn visit_expr_await(&mut self, _: &'a ExprAwait) {
+        self.note("generator", "", "");
+    }
+    fn visit_macro(&mut self, m: &'a Macro) {
+        let name = m.path.segments.last().unwrap().ident.to_string();
+        const STD: [&str; 16] = ["format", "vec", "matches", "assert", "assert_eq", "assert_ne", "debug_assert", "debug_assert_eq", "debug_assert_ne",
+            "panic", "unreachable", "todo", "unimplemented", "write", "writeln", "concat"];
+        if STD.contains(&name.as_str()) {
+            // The arguments are ordinary expressions; what doesn't parse is left to the compiler.
+            if let Ok(args) = m.parse_body_with(punctuated::Punctuated::<Expr, Token![,]>::parse_terminated) {
+                args.iter().for_each(|e| self.visit_expr(e));
+            }
+        } else if ["print", "println", "eprint", "eprintln", "dbg", "env", "option_env", "include", "include_str", "include_bytes"].contains(&name.as_str()) {
+            self.note("builtin", &format!("{name}!"), "");
+        } else {
+            self.note("module", &name, &format!("the macro {name}!"));
+        }
+    }
+    fn visit_path(&mut self, p: &'a Path0) {
+        visit::visit_path(self, p);
+        let parts: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
+        let first = parts[0].as_str();
+        if parts.len() == 1 {
+            if self.local.contains(first) {
+                return;
+            }
+            if self.scope.functions.contains(first) {
+                return self.note("function", first, "");
+            }
+            if self.scope.constants.contains(first) {
+                return self.note("constant", first, "");
+            }
+            if self.scope.statics.contains(first) {
+                return self.note("variable", first, "");
+            }
+        }
+        if self.scope.types.contains(first) {
+            return self.note("module", first, &format!("the type {first}"));
+        }
+        let full = match self.scope.imports.get(first) {
+            Some(path) if parts.len() == 1 => path.clone(),
+            Some(path) => format!("{path}::{}", parts[1..].join("::")),
+            None if matches!(first, "std" | "core" | "alloc" | "crate" | "super" | "self") => parts.join("::"),
+            None => return, // the prelude, a primitive type, or something only the compiler can tell
+        };
+        if is_std(&full) {
+            let part: Vec<&str> = full.split("::").collect();
+            self.note("module", part.last().unwrap(), &format!("std::{}", part.get(1).unwrap_or(&"")));
+        } else {
+            self.note("module", first, &full);
+        }
+    }
+}
+use syn::Path as Path0;
+
+fn attributes_ok(attrs: &[Attribute]) -> bool {
+    attrs.iter().all(|a| {
+        let p = a.path();
+        ["doc", "inline", "must_use", "allow", "expect", "warn", "deny", "cold", "track_caller", "rustfmt"].iter().any(|n| p.is_ident(n)) || p.segments.len() > 1
+    })
+}
+
+fn describe(m: &Module, s: &Scope, f: &ItemFn) -> Value {
+    let mut params = vec![];
+    let mut trouble = "";
+    let mut local = Locals(HashSet::new());
+    for (i, a) in f.sig.inputs.iter().enumerate() {
+        let FnArg::Typed(a) = a else { continue };
+        local.visit_pat(&a.pat);
+        let name = match &*a.pat {
+            Pat::Ident(p) => p.ident.to_string().trim_start_matches("r#").to_string(),
+            _ => format!("arg{i}"),
+        };
+        if matches!(&*a.ty, Type::Reference(r) if r.mutability.is_some()) {
+            trouble = "changes its arguments";
+        }
+        let k = if passing(&a.ty, "x").is_some() { kind(&a.ty) } else { String::new() };
+        params.push(json!({"name": name, "kind": k}));
+    }
+    local.visit_block(&f.block);
+    if f.sig.generics.params.iter().any(|g| !matches!(g, GenericParam::Lifetime(_))) {
+        trouble = "is generic";
+    }
+    if f.sig.asyncness.is_some() {
+        trouble = "is a generator or coroutine";
+    }
+    if f.sig.unsafety.is_some() {
+        trouble = "is unsafe";
+    }
+    if !attributes_ok(&f.attrs) {
+        trouble = "has an attribute that changes how it's built";
+    }
+    let mut uses = Uses { scope: s, local: local.0, out: vec![] };
+    uses.visit_block(&f.block);
+    let returns = match &f.sig.output {
+        ReturnType::Default => String::new(),
+        ReturnType::Type(_, t) => kind(ok_type(t).unwrap_or(t)),
+    };
+    let (from, to) = (f.sig.span().start().line, f.block.span().end().line);
+    json!({"module": m.name, "name": f.sig.ident.to_string(), "line": from, "lines": to - from + 1, "trouble": trouble,
+        "params": params, "returns": returns, "uses": uses.out})
+}
+
+fn functions(file: &File) -> impl Iterator<Item = &ItemFn> {
+    file.items.iter().filter_map(|i| match i {
+        Item::Fn(f) if !is_test(&f.attrs) && f.sig.ident != "main" => Some(f),
+        _ => None,
+    })
+}
+
+fn facts(src: &str) {
+    let (modules, skipped) = load(src);
+    let mut out = vec![];
+    for m in &modules {
+        let s = scope(&m.file);
+        out.extend(functions(&m.file).map(|f| describe(m, &s, f)));
+    }
+    println!("{}", json!({"root": src, "functions": out, "skipped": skipped}));
+}
+
+fn source(text: &str, span: Span) -> &str {
+    &text[span.byte_range()]
+}
+
+/// Write the copied functions. Also returns each function's lines in the result.
+fn assemble(modules: &[Module], wanted: &HashSet<String>) -> (String, Vec<(String, usize, usize)>) {
+    let mut out = String::from("#![allow(warnings)]\n");
+    let (mut calls, mut times, mut places) = (String::new(), String::new(), vec![]);
+    let mut n = 0;
+    for m in modules {
+        if !functions(&m.file).any(|f| wanted.contains(&format!("{}.{}", m.name, f.sig.ident))) {
+            continue;
+        }
+        n += 1;
+        let ns = format!("m{n}");
+        out += &format!("pub mod {ns} {{\nuse super::p2b::Arg as _P2bArg;\n");
+        let s = scope(&m.file);
+        for item in &m.file.items {
+            match item {
+                Item::Use(u) => {
+                    let mut found = vec![];
+                    imports(&u.tree, "", &mut found);
+                    for (name, path) in found.into_iter().filter(|(_, p)| is_std(p)) {
+                        let path = path.replacen("alloc::", "std::", 1);
+                        out += &if name == "*" { format!("use {path}::*;\n") } else { format!("use {path} as {name};\n") };
+                    }
+                }
+                Item::Const(c) if !is_test(&c.attrs) => {
+                    let mut users = Uses { scope: &s, local: HashSet::new(), out: vec![] };
+                    users.visit_expr(&c.expr);
+                    users.visit_type(&c.ty);
+                    if users.out.iter().all(|u| u["what"] == "constant" || u["origin"].as_str().is_some_and(is_std)) {
+                        out += &format!("{}\n", source(&m.text, c.const_token.span().join(c.semi_token.span()).unwrap()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        for f in functions(&m.file) {
+            let name = f.sig.ident.to_string();
+            let key = format!("{}.{name}", m.name);
+            if !wanted.contains(&key) {
+                continue;
+            }
+            let start = out.lines().count() + 1;
+            let from = f.sig.span().byte_range().start;
+            out += &format!("pub {}\n", &m.text[from..f.block.span().byte_range().end]);
+            let (mut decode, mut types, mut pass, mut send) = (vec![], vec![], vec![], vec![]);
+            for (i, a) in f.sig.inputs.iter().enumerate() {
+                let FnArg::Typed(a) = a else { continue };
+                let (t, p) = passing(&a.ty, &format!("a{i}")).unwrap();
+                let (_, q) = passing(&a.ty, &format!("x.{i}")).unwrap();
+                decode.push(format!("<{t} as p2b::Arg>::arg(r.at({i}))"));
+                types.push(t);
+                pass.push(p);
+                send.push(q);
+            }
+            let lets: String = decode.iter().enumerate().map(|(i, d)| format!("let a{i} = {d}; ")).collect();
+            let failing = matches!(&f.sig.output, ReturnType::Type(_, t) if ok_type(t).is_some());
+            let reply = if failing { "match v { Ok(v) => p2b::ok(&v), Err(_) => p2b::error() }" } else { "p2b::ok(&v)" };
+            calls += &format!("({:?}, {name:?}) => {{ {lets}let v = {ns}::{name}({}); {reply} }}\n", m.name, pass.join(", "));
+            times += &format!("({:?}, {name:?}) => {{ let inputs: Vec<({},)> = all.iter().map(|r| ({},)).collect();\np2b::best(inputs.len(), || {{ for x in std::hint::black_box(&inputs) {{ std::hint::black_box({ns}::{name}({})); }} }}) }}\n",
+                m.name, types.join(", "), decode.join(", "), send.join(", "));
+            places.push((key, start, out.lines().count()));
+        }
+        out += "}\n";
+    }
+    let start = out.lines().count() + 1;
+    out += &format!("fn p2b_call(module: &str, name: &str, r: &p2b::Json) -> String {{ match (module, name) {{\n{calls}_ => \"{{\\\"skip\\\":\\\"unknown\\\"}}\".into() }} }}\n");
+    // The call and timing arms belong to their function too, for error messages.
+    let keys: Vec<String> = places.iter().map(|p| p.0.clone()).collect();
+    for (i, k) in keys.iter().enumerate() {
+        places.push((k.clone(), start + 1 + i, start + 1 + i));
+    }
+    let start = out.lines().count() + 1;
+    out += &format!("fn p2b_time(module: &str, name: &str, all: &[&p2b::Json]) -> f64 {{ match (module, name) {{\n{times}_ => 0.0 }} }}\n");
+    for (i, k) in keys.iter().enumerate() {
+        places.push((k.clone(), start + 1 + 2 * i, start + 2 + 2 * i));
+    }
+    (out + include_str!("runtime.rs"), places)
+}
+
+fn rustc(file: &Path, out: &Path, edition: &str, release: bool) -> std::result::Result<(), Vec<(usize, String)>> {
+    let mut cmd = Command::new("rustc");
+    cmd.args(["--edition", edition, "--error-format=json", "-A", "warnings", "-o"]).arg(out).arg(file);
+    // Blood builds for x86-64-v3 by default, so Rust gets the same instructions.
+    let cpu = if cfg!(target_arch = "x86_64") { "target-cpu=x86-64-v3" } else { "target-cpu=native" };
+    if release { cmd.args(["-C", "opt-level=3", "-C", "codegen-units=1", "-C", cpu]); } else { cmd.args(["-C", "opt-level=1", "-C", "overflow-checks=on"]); }
+    let done = cmd.output().unwrap_or_else(|e| fail(format!("rustc: {e}")));
+    if done.status.success() {
+        return Ok(());
+    }
+    let mut errors = vec![];
+    for line in String::from_utf8_lossy(&done.stderr).lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        if v["level"] != "error" {
+            continue;
+        }
+        for s in v["spans"].as_array().into_iter().flatten().filter(|s| s["is_primary"] == true) {
+            errors.push((s["line_start"].as_u64().unwrap_or(0) as usize, v["message"].as_str().unwrap_or("").to_string()));
+        }
+    }
+    Err(errors)
+}
+
+fn edition(src: &str) -> String {
+    let mut dir = Some(Path::new(src));
+    while let Some(d) = dir {
+        if let Ok(text) = std::fs::read_to_string(d.join("Cargo.toml")) {
+            let found = text.lines().find_map(|l| l.trim().strip_prefix("edition").map(|r| r.chars().filter(char::is_ascii_digit).collect::<String>()));
+            if let Some(e) = found.filter(|e| e.len() == 4) {
+                return e;
+            }
+        }
+        dir = d.parent();
+    }
+    "2021".into()
+}
+
+fn prepare(src: &str, work: &str) {
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input).unwrap();
+    let wanted_list: Vec<Value> = input.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let key = |f: &Value| format!("{}.{}", f["module"].as_str().unwrap(), f["name"].as_str().unwrap());
+    let mut wanted: HashSet<String> = wanted_list.iter().map(key).collect();
+    let (modules, _) = load(src);
+    let (file, edition) = (Path::new(work).join("original.rs"), edition(src));
+    loop {
+        let (text, places) = assemble(&modules, &wanted);
+        std::fs::write(&file, &text).unwrap_or_else(|e| fail(e));
+        let Err(errors) = rustc(&file, &Path::new(work).join("original"), &edition, false) else { break };
+        let before = wanted.len();
+        let mut first = String::new();
+        for (line, message) in errors {
+            for (k, _, _) in places.iter().filter(|(_, from, to)| (*from..=*to).contains(&line)) {
+                if wanted.remove(k) {
+                    println!("{}", json!({"key": k, "problem": format!("doesn't compile on its own: {message}")}));
+                }
+            }
+            if first.is_empty() { first = message }
+        }
+        if wanted.len() == before {
+            fail(format!("rustc: {first}"));
+        }
+        // Whatever calls a removed function goes too; the Blood side works out the same.
+        loop {
+            let gone: Vec<String> = wanted_list.iter().filter(|f| wanted.contains(&key(f)) && f["uses"].as_array().unwrap().iter().any(|u| {
+                u["what"] == "function" && !wanted.contains(&format!("{}.{}", f["module"].as_str().unwrap(), u["name"].as_str().unwrap()))
+            })).map(key).collect();
+            if gone.is_empty() { break }
+            gone.iter().for_each(|g| drop(wanted.remove(g)));
+        }
+    }
+    // Built on demand by `time`.
+    let _ = std::fs::remove_file(Path::new(work).join("original-release"));
+}
+
+fn run(src: &str, work: &str, timing: bool) {
+    let release = Path::new(work).join("original-release");
+    if timing && !release.exists() {
+        if let Err(e) = rustc(&Path::new(work).join("original.rs"), &release, &edition(src), true) { fail(format!("{e:?}")) }
+    }
+    let mut cmd = Command::new(Path::new(work).join(if timing { "original-release" } else { "original" }));
+    if timing { cmd.arg("time"); }
+    let status = cmd.stdin(Stdio::inherit()).status().unwrap_or_else(|e| fail(e));
+    std::io::stdout().flush().unwrap();
+    exit(if status.success() { 0 } else { 1 });
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["facts", src] => facts(src),
+        ["prepare", src, work] => prepare(src, work),
+        ["run", src, work] => run(src, work, false),
+        ["time", src, work] => run(src, work, true),
+        _ => fail("usage: facts SRC | prepare SRC WORK | run SRC WORK | time SRC WORK"),
+    }
+}
