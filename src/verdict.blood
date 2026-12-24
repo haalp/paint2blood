@@ -74,6 +74,13 @@ fn field(reply: std.json.Value, name: str) -> Option<std.json.Value> {
     try { .Some(reply.get(name)?) } catch { std.NotFound => .None }
 }
 
+/// Whether a reply of the original can be compared: a failure, or a result that fits the port's type.
+pub fn usable(kind: str, reply: str) -> bool fails { std.json.Bad } {
+    let want = std.json.Value.parse(reply)?
+    if field(want, "ok") is .Some(value) { return fits(kind, value) }
+    field(want, "error").is_some()
+}
+
 pub fn judge(item: rules.Item, inputs: Vec<Vec<str>>, wants: Vec<str>, gots: Vec<str>, tolerance: f64) -> Row
     fails { std.json.Bad } {
     let row = Row { key: item.key.clone(), lines: item.f.lines, status: .Weak, detail: "" }

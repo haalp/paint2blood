@@ -30,3 +30,10 @@ test "results outside the port's type don't fit" {
     assert !fits("Vec<str>", json("[1]"))
     assert fits("Vec<Option<i64>>", json("[1, null]"))
 }
+
+test "only results that fit can be compared" {
+    assert usable("i64", "{\"ok\":1}")?
+    assert usable("i64", "{\"error\":\"ValueError\"}")?
+    assert !usable("i64", "{\"ok\":9223372036854775808}")?
+    assert !usable("i64", "{\"skip\":\"\"}")?
+}
