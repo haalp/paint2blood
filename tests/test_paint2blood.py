@@ -28,7 +28,7 @@ class Adapter(unittest.TestCase):
 
     def test_uses(self):
         for body, what in {"global g; g = 1": "outer", "yield x": "generator", "import os": "import",
-                           "x.append(1)": "mutates", "x[0] = 1": "mutates", "return os.name": "module",
+                           "x.append(1)": "mutates", "x[0] = 1": "mutates", "x[0][1] = 1": "mutates", "return os.name": "module",
                            "return state": "variable", "return LIMIT": "constant", "return open": "builtin",
                            "return g(x)": "function"}.items():
             f = self.facts(f"import os\nstate = LIMIT = 1\ndef g(x): ...\ndef f(x):\n {body}\n")["f"]
@@ -141,6 +141,113 @@ class Command(unittest.TestCase):
         done = run("bench", self.port, "--cases", 40)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertRegex(done.stdout, r"textkit\.gcd +[\d.]+ [nu]s +[\d.]+ [nu]s +[\d.]+x")
+
+
+class Draft(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = pathlib.Path(self.dir.name)
+        self.port = self.root / "port"
+
+    def prime(self, code, name="m.py"):
+        self.original = self.root / name
+        self.original.write_text(code)
+        done = run("prime", self.original, self.port)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def draft(self, *options):
+        done = run("draft", self.port, "--seed", 5, *options)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return done.stdout
+
+    def body(self, name):
+        text = (self.port / "src/m.blood").read_text()
+        return text.split(f"pub fn {name}(", 1)[1].split("{\n", 1)[1].split("\n}", 1)[0]
+
+    def test_most_of_the_example_is_drafted(self):
+        self.prime((ROOT / "examples/python/textkit.py").read_text(), "textkit.py")
+        shutil.copy(ROOT / "examples/python/port/paint.json", self.port)
+        config = json.loads((self.port / "paint.json").read_text())
+        (self.port / "paint.json").write_text(json.dumps({**config, "source": "../textkit.py"}))
+        out = self.draft()
+        # Python's integers can grow past 64 bits on the way; the port written by hand avoids the last step.
+        self.assertRegex(out, r"░ textkit\.fibonacci .*fibonacci\(92\).*integer_overflow")
+        self.assertIn("10 of 11 unwritten functions drafted and matching the original, 0 drafted but not checked", out)
+        # Another seed, and the ordinary check.
+        self.assertIn("10 painted, 0 differ, 0 too few inputs, 1 not written", run("check", self.port, "--seed", 9).stdout)
+        self.assertIn("0 of 1 unwritten", self.draft())
+
+    def test_python_corners(self):
+        self.prime((ROOT / "tests/tricks.py").read_text(), "tricks.py")
+        out = self.draft()
+        for line in out.splitlines():
+            if " tricks." in line:
+                self.assertRegex(line, r"^░ .* can't translate" if ".bad_" in line else r"^█ .* drafted, \d+ inputs")
+        self.assertIn("30 of 38", out)
+
+    def test_your_bodies_are_kept(self):
+        self.prime("def mine(x: int) -> int:\n    return x + 1\n\ndef other(x: int) -> int:\n    return mine(x) * 2\n")
+        source = self.port / "src/m.blood"
+        wrong = "    // mine, and wrong\n    return x + 2"
+        source.write_text(source.read_text().replace('    fail paint.Raise { kind: "Unpainted" }', wrong, 1))
+        out = self.draft()
+        self.assertEqual(self.body("mine"), wrong)
+        # What calls it is compared as it is, so it differs too.
+        self.assertRegex(out, r"░ m\.other .*it differs: other\(")
+        self.assertIn("Unpainted", self.body("other"))
+
+    def test_what_differs_goes_back_to_a_stub_with_its_callers(self):
+        self.prime("def big(x: int) -> int:\n    return (10 ** 20 + x) % 7\n\ndef calls(x: int) -> int:\n    return big(x) * 0 + x\n\n"
+                   "def closure(x: int) -> int:\n    f = lambda y: y\n    return f(x)\n\ndef fine(x: int) -> int:\n    return x * 3\n")
+        out = self.draft()
+        self.assertRegex(out, r"░ m\.big .*translated, but it differs: big\(")
+        self.assertRegex(out, r"░ m\.calls .*calls m\.big, which has no body yet")
+        self.assertRegex(out, r"░ m\.closure .*can't translate a lambda")
+        self.assertRegex(out, r"█ m\.fine ")
+        self.assertIn("1 of 4 unwritten functions drafted and matching the original, 0 drafted but not checked, 3 left as stubs", out)
+        for name in ("big", "calls", "closure"):
+            self.assertEqual(self.body(name), '    fail paint.Raise { kind: "Unpainted" }')
+        self.assertIn("1 painted, 0 differ, 0 too few inputs, 3 not written", run("check", self.port).stdout)
+
+    def test_inexact_floats_need_a_tolerance(self):
+        self.prime("import math\n\ndef wave(x: float) -> float:\n    return math.sin(x) + x ** 3 + math.exp(x / 1000)\n\n"
+                   "def total(xs: list[float]) -> float:\n    return sum(xs)\n")
+        self.assertRegex(self.draft(), r"░ m\.wave .*set a tolerance in paint\.json")
+        config = self.port / "paint.json"
+        config.write_text(config.read_text().replace('"tolerance": 0', '"tolerance": 1e-9'))
+        self.assertIn("2 of 2 unwritten", self.draft())
+
+    def test_too_few_inputs_are_counted_apart(self):
+        self.prime("def same(x: int) -> int:\n    return 7\n\ndef slow(x: int) -> int:\n    while x == 5 or x > 900:\n        pass\n    return x\n")
+        out = self.draft("--timeout", 2)
+        self.assertRegex(out, r"▒ m\.same .*not checked: every input gives")
+        self.assertRegex(out, r"▒ m\.slow .*not checked: the original took over 2s")
+        self.assertIn("0 of 2 unwritten functions drafted and matching the original, 2 drafted but not checked", out)
+
+    def test_a_failure_leaves_the_port_alone(self):
+        self.prime("def f(x: int) -> int:\n    return x\n")
+        (self.port / "src/extra.blood").write_text("namespace extra\n\npub fn broken( {\n")
+        before = {p: p.read_text() for p in (self.port / "src").iterdir()}
+        done = run("draft", self.port)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("nothing was drafted", done.stderr)
+        self.assertEqual(before, {p: p.read_text() for p in (self.port / "src").iterdir()})
+        (self.port / "src/extra.blood").unlink()
+        (self.port / "src/py.blood").write_text("namespace py\n")
+        self.assertIn("rename yours", run("draft", self.port).stderr)
+
+    def test_a_module_that_cannot_be_imported_is_set_aside(self):
+        self.original = self.root / "m.py"
+        self.original.write_text("import nowhere\n\ndef f(x: int) -> int:\n    return x\n")
+        self.assertIn("nothing to paint", run("prime", self.original, self.port).stderr)
+
+    @unittest.skipUnless(shutil.which("go"), "needs go")
+    def test_other_languages_are_refused(self):
+        shutil.copytree(ROOT / "examples/go", self.root / "go", ignore=IGNORE)
+        done = run("draft", self.root / "go/port")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("draft reads only Python so far, not go", done.stderr)
 
 
 class Languages(unittest.TestCase):
