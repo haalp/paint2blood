@@ -1,0 +1,633 @@
+{
+ "source": "../original/src",
+ "language": "typescript",
+ "tolerance": 0,
+ "domains": {
+  "compat/string/endsWith.endsWith": {
+   "str": {
+    "values": [
+     "abc",
+     "aab",
+     "",
+     "🩸b",
+     "çöl"
+    ]
+   },
+   "target": {
+    "values": [
+     "c",
+     "b",
+     "ab",
+     "",
+     "🩸",
+     "l",
+     "abc"
+    ]
+   },
+   "position": {
+    "range": [
+     -2,
+     6
+    ]
+   }
+  },
+  "compat/string/startsWith.startsWith": {
+   "str": {
+    "values": [
+     "abc",
+     "aab",
+     "",
+     "🩸b",
+     "çöl"
+    ]
+   },
+   "target": {
+    "values": [
+     "a",
+     "b",
+     "ab",
+     "",
+     "🩸",
+     "ç",
+     "abc"
+    ]
+   },
+   "position": {
+    "range": [
+     -2,
+     6
+    ]
+   }
+  },
+  "compat/string/template.escapeString": {
+   "match": {
+    "values": [
+     "\\",
+     "'",
+     "\n",
+     "\r",
+     " ",
+     " ",
+     "a",
+     "b",
+     "c",
+     "d",
+     "e",
+     "f",
+     "g",
+     "",
+     "'a",
+     "\n\n",
+     "\"",
+     "n"
+    ]
+   }
+  },
+  "compat/string/trimEnd.trimEndImpl": {
+   "str": {
+    "values": [
+     "a  ",
+     "  ab\t\n",
+     "xyx",
+     " ﻿",
+     "a",
+     "🩸x🩸",
+     "",
+     "-_a-_"
+    ]
+   },
+   "chars": {
+    "values": [
+     "x",
+     " ",
+     "🩸",
+     "-",
+     "_",
+     "ab",
+     ""
+    ]
+   }
+  },
+  "compat/string/trimStart.trimStartImpl": {
+   "str": {
+    "values": [
+     "a  ",
+     "  ab\t\n",
+     "xyx",
+     " ﻿",
+     "a",
+     "🩸x🩸",
+     "",
+     "-_a-_"
+    ]
+   },
+   "chars": {
+    "values": [
+     "x",
+     " ",
+     "🩸",
+     "-",
+     "_",
+     "ab",
+     ""
+    ]
+   }
+  },
+  "compat/util/toPath.isEmptySegmentEnd": {
+   "path": {
+    "values": [
+     "a.b",
+     "a[]",
+     "[",
+     "[]",
+     "..",
+     "🩸[]",
+     ""
+    ]
+   },
+   "index": {
+    "range": [
+     -2,
+     6
+    ],
+    "whole": true
+   }
+  },
+  "compat/util/toPath.isSeparator": {
+   "char": {
+    "values": [
+     ".",
+     "[",
+     "]",
+     "a",
+     "b",
+     "c",
+     "d",
+     "e",
+     "f",
+     "g",
+     "h",
+     "i",
+     "j",
+     "k",
+     "l",
+     "m",
+     "n",
+     "o",
+     "p",
+     "..",
+     ""
+    ]
+   }
+  },
+  "compat/util/toPath.isDigit": {
+   "charCode": {
+    "range": [
+     40,
+     65
+    ]
+   }
+  },
+  "compat/util/toPath.isLineTerminator": {
+   "char": {
+    "values": [
+     "\n",
+     "\r",
+     " ",
+     " ",
+     "a",
+     "b",
+     "c",
+     "d",
+     "e",
+     "f",
+     "g",
+     "h",
+     "i",
+     "j",
+     "k",
+     "l",
+     "m",
+     "n",
+     "o",
+     "p",
+     "\r\n",
+     ""
+    ]
+   }
+  },
+  "math/percentile.percentile": {
+   "percentile": {
+    "range": [
+     -10,
+     110
+    ]
+   }
+  },
+  "math/range.range": {
+   "start": {
+    "range": [
+     -40,
+     40
+    ],
+    "whole": true
+   },
+   "end": {
+    "range": [
+     -40,
+     40
+    ]
+   },
+   "step": {
+    "values": [
+     1,
+     -1,
+     2,
+     3,
+     -7,
+     0,
+     0.5
+    ]
+   }
+  },
+  "math/rangeRight.rangeRight": {
+   "start": {
+    "range": [
+     -40,
+     40
+    ],
+    "whole": true
+   },
+   "end": {
+    "range": [
+     -40,
+     40
+    ]
+   },
+   "step": {
+    "values": [
+     1,
+     -1,
+     2,
+     3,
+     -7,
+     0,
+     0.5
+    ]
+   }
+  },
+  "math/round.round": {
+   "precision": {
+    "values": [
+     0,
+     1,
+     2,
+     3,
+     5,
+     8,
+     -1,
+     -2,
+     1.5
+    ]
+   }
+  },
+  "string/deburr.isCombiningMark": {
+   "code": {
+    "values": [
+     767,
+     768,
+     800,
+     879,
+     880,
+     8399,
+     8400,
+     8447,
+     8448,
+     65055,
+     65056,
+     65071,
+     65072,
+     0,
+     1,
+     2,
+     3,
+     4
+    ]
+   }
+  },
+  "string/deburr.isLatinLetter": {
+   "code": {
+    "values": [
+     191,
+     192,
+     400,
+     563,
+     564,
+     7679,
+     7680,
+     7929,
+     7930,
+     8489,
+     8490,
+     8491,
+     8492,
+     0,
+     1,
+     2,
+     3,
+     4
+    ]
+   }
+  },
+  "string/deburr.deburrChar": {
+   "char": {
+    "values": [
+     "À",
+     "Ã",
+     "Æ",
+     "É",
+     "Ì",
+     "Ï",
+     "Ò",
+     "Õ",
+     "Ø",
+     "Û",
+     "Þ",
+     "á",
+     "ä",
+     "ç",
+     "ê",
+     "í",
+     "ð",
+     "ó",
+     "ö",
+     "ù",
+     "ü",
+     "ÿ",
+     "Ă",
+     "ą",
+     "Ĉ",
+     "ċ",
+     "Ď",
+     "đ",
+     "Ĕ",
+     "ė",
+     "Ě",
+     "ĝ",
+     "Ġ",
+     "ģ",
+     "Ħ",
+     "ĩ",
+     "Ĭ",
+     "į",
+     "Ĳ",
+     "ĵ",
+     "ĸ",
+     "Ļ",
+     "ľ",
+     "Ł",
+     "ń",
+     "Ň",
+     "Ŋ",
+     "ō",
+     "Ő",
+     "œ",
+     "Ŗ",
+     "ř",
+     "Ŝ",
+     "ş",
+     "Ţ",
+     "ť",
+     "Ũ",
+     "ū",
+     "Ů",
+     "ű",
+     "Ŵ",
+     "ŷ",
+     "ź",
+     "Ž",
+     "K",
+     "Å",
+     "Ḁ",
+     "Ấ",
+     "ỹ",
+     "́",
+     "⃐",
+     "︠",
+     "Ω",
+     "Ж",
+     "가",
+     "ȳ",
+     "ȴ",
+     "a",
+     "Z",
+     "ı",
+     "ŉ",
+     "ß"
+    ]
+   }
+  },
+  "string/deburr.deburr": {
+   "str": {
+    "values": [
+     "déjà vu",
+     "İstanbul çığ öğüş",
+     "Straße",
+     "Ångström",
+     "Crème Brûlée",
+     "Þórr",
+     "ﬁn",
+     "日本",
+     "Việt Nam",
+     "é",
+     "🩸ł",
+     "Ǆ",
+     "Œuvre",
+     "",
+     "abc",
+     "ẞ",
+     "ſ",
+     "Ŀŀ",
+     "İ",
+     "ı"
+    ]
+   }
+  },
+  "string/dedent.dedentImpl": {
+   "text": {
+    "values": [
+     "",
+     "a",
+     "  a\n    b\n",
+     "\n  a\n b\n",
+     "\r\n\ta\r\n\t\tb",
+     "\n\n\n",
+     "   \n  x\n",
+     "\n  a\n\n  b\n  ",
+     " \n  a",
+     "\n\ta\n  b\n",
+     "x\n  y",
+     "\n    a\n   \n     b",
+     "  ",
+     "\n a",
+     "\n🩸\n  b",
+     "﻿\n  z\n"
+    ]
+   }
+  },
+  "string/escape.escape": {
+   "str": {
+    "values": [
+     "<a href=\"x\">",
+     "&amp;",
+     "'",
+     "",
+     "plain",
+     "çö & 🩸",
+     "<<>>",
+     "\"'",
+     "a&b<c>d\"e'f",
+     "&&",
+     "é",
+     "\n",
+     "<!-- -->",
+     "1 < 2",
+     "x",
+     "y'"
+    ]
+   }
+  },
+  "string/unescape.unescape": {
+   "str": {
+    "values": [
+     "&lt;a&gt;",
+     "&amp;amp;",
+     "&#39;",
+     "&#0039;",
+     "&#0;39;",
+     "&#039",
+     "&",
+     "&#;",
+     "",
+     "&quot;x&quot;",
+     "🩸&lt;",
+     "&LT;",
+     "&&lt;",
+     "&amp",
+     "a&#00039;b",
+     "plain",
+     "&#390;",
+     "&lt;&lt;"
+    ]
+   }
+  },
+  "string/pad.pad": {
+   "length": {
+    "range": [
+     -5,
+     30
+    ]
+   },
+   "chars": {
+    "values": [
+     " ",
+     "-",
+     "ab",
+     "🩸",
+     ""
+    ]
+   }
+  },
+  "server/colors/_internal/wrapAnsi.wrapAnsi": {
+   "open": {
+    "values": [
+     "\u001b[1m",
+     "<",
+     ""
+    ]
+   },
+   "close": {
+    "values": [
+     "\u001b[22m",
+     ">",
+     "a",
+     ""
+    ]
+   }
+  },
+  "server/colors/_internal/wrapAnsiBg.wrapAnsiBg": {
+   "open": {
+    "values": [
+     "\u001b[1m",
+     "<",
+     ""
+    ]
+   },
+   "close": {
+    "values": [
+     "\u001b[22m",
+     ">",
+     "a",
+     ""
+    ]
+   }
+  },
+  "string/lowerFirst.lowerFirst": {
+   "str": {
+    "values": [
+     "Abc",
+     "İstanbul",
+     "ISPARTA",
+     "Élan",
+     "ΣΑΣ",
+     "ЖУК",
+     "ẞ",
+     "ǅ",
+     "",
+     "a",
+     "1a",
+     "🩸A",
+     "𐐀x",
+     "Ⅷ",
+     "Ａ",
+     "ÇA",
+     "Ǆx",
+     "K",
+     "Å",
+     "Ω"
+    ]
+   }
+  },
+  "string/upperFirst.upperFirst": {
+   "str": {
+    "values": [
+     "abc",
+     "ışık",
+     "iğne",
+     "ßtraße",
+     "ﬁn",
+     "ŉ",
+     "élan",
+     "ς",
+     "жук",
+     "ǆ",
+     "",
+     "A",
+     "1a",
+     "🩸a",
+     "𐐨x",
+     "ⅷ",
+     "ａ",
+     "ÿ",
+     "ΐ",
+     "և",
+     "ᾳ",
+     "ῷ",
+     "ẖ",
+     "µ",
+     "ſ"
+    ]
+   }
+  }
+ }
+}

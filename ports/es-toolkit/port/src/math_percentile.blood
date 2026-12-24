@@ -1,0 +1,11 @@
+namespace math_percentile
+
+// math/percentile.percentile, line 31 of the original
+pub fn percentile(arr: Vec<f64>, percentile: f64) -> f64 fails { paint.Raise } {
+    if percentile < 0.0 || percentile > 100.0 { fail paint.Raise { kind: "Error" } }
+    if arr.is_empty() { return std.f64.NAN }
+    let sorted = arr.clone()
+    sorted.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    if percentile == 0.0 { return sorted[0] }
+    sorted[std.f64.ceil(sorted.len().to_f64() * (percentile / 100.0)).to_u64() - 1]
+}

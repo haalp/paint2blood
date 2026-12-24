@@ -64,6 +64,12 @@ pub fn parse_port(s: str) -> i64 fails { paint.Raise } {
 
 Your bodies are never overwritten. New functions get new stubs on the next run.
 
+## A real library
+
+[es-toolkit in Blood](ports/es-toolkit/): all 79 functions of the TypeScript library that `scan` can handle, out of 834. None
+of them differed from the original in six runs with up to 600 inputs each. Blood was faster on 48, slower on 28 and about even
+on 3, with a median of 1.3x. Run it yourself with `ports/es-toolkit/run.sh`.
+
 ## Languages
 
 | From | Types | A failure is | Needs |

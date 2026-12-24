@@ -1,0 +1,6 @@
+namespace server_colors_underline
+
+// server/colors/underline.underline, line 14 of the original
+pub fn underline(text: str) -> str fails { paint.Raise } {
+    server_colors__internal_wrapansi.wrap_ansi("\u{1B}[4m", "\u{1B}[24m", text)?
+}

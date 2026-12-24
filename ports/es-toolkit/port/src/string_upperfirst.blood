@@ -1,0 +1,9 @@
+namespace string_upperfirst
+
+// string/upperFirst.upperFirst, line 12 of the original
+pub fn upper_first(str_: str) -> str fails { paint.Raise } {
+    if str_.is_empty() { return "" }
+    let c = std.text.decode_char(str_, 0)
+    if c.c >= 65_536 { return str_.clone() }  // the original sees half a pair, which has no case
+    "${casing.upper(str_[0..c.len])}${str_[c.len..str_.len()]}"
+}

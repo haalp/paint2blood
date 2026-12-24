@@ -1,0 +1,6 @@
+namespace server_colors_hidden
+
+// server/colors/hidden.hidden, line 14 of the original
+pub fn hidden(text: str) -> str fails { paint.Raise } {
+    server_colors__internal_wrapansi.wrap_ansi("\u{1B}[8m", "\u{1B}[28m", text)?
+}

@@ -1,0 +1,6 @@
+namespace server_colors_red
+
+// server/colors/red.red, line 14 of the original
+pub fn red(text: str) -> str fails { paint.Raise } {
+    server_colors__internal_wrapansi.wrap_ansi("\u{1B}[31m", "\u{1B}[39m", text)?
+}

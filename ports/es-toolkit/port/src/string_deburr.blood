@@ -1,0 +1,37 @@
+namespace string_deburr
+
+// string/deburr.isCombiningMark, line 110 of the original
+pub fn is_combining_mark(code: f64) -> bool fails { paint.Raise } {
+    (code >= 768.0 && code <= 879.0) || (code >= 8400.0 && code <= 8447.0) || (code >= 65_056.0 && code <= 65_071.0)
+}
+
+// string/deburr.isLatinLetter, line 106 of the original
+pub fn is_latin_letter(code: f64) -> bool fails { paint.Raise } {
+    (code >= 192.0 && code <= 563.0) || (code >= 7680.0 && code <= 7929.0) || code == 8490.0 || code == 8491.0
+}
+
+// string/deburr.deburrChar, line 70 of the original
+pub fn deburr_char(char: str) -> str fails { paint.Raise } {
+    let out = ""
+    for c in char.chars() { push_base(mut out, c) }
+    out
+}
+
+// string/deburr.deburr, line 60 of the original
+pub fn deburr(str_: str) -> str fails { paint.Raise } {
+    let out = ""
+    for c in str_.chars() { push_base(mut out, c) }
+    out
+}
+
+/// One character without its marks.
+fn push_base(mut out: str, c: std.text.Char) {
+    let code = c.to_f64()
+    if code < 128.0 { out.push_char(c) }
+    else if (is_combining_mark(code) ?? false) { }
+    else if c >= 192 && c <= 563 { out.push(latin.LOW[(c - 192).to_u64()]) }
+    else if c >= 7680 && c <= 7929 { out.push(latin.HIGH[(c - 7680).to_u64()]) }
+    else if c == 8490 { out.push("K") }
+    else if c == 8491 { out.push("A") }
+    else { out.push_char(c) }
+}

@@ -1,0 +1,6 @@
+namespace server_colors_inverse
+
+// server/colors/inverse.inverse, line 14 of the original
+pub fn inverse(text: str) -> str fails { paint.Raise } {
+    server_colors__internal_wrapansi.wrap_ansi("\u{1B}[7m", "\u{1B}[27m", text)?
+}

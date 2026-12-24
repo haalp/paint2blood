@@ -1,0 +1,22 @@
+namespace server_colors__internal_wrapansibg
+
+// server/colors/_internal/wrapAnsiBg.wrapAnsiBg, line 23 of the original
+pub fn wrap_ansi_bg(open: str, close: str, text: str) -> str fails { paint.Raise } {
+    let inner = if text.contains(close) { js.replace_all(text, close, "$close$open") } else { text.clone() }
+    if !inner.contains("\n") { return "$open$inner$close" }
+    // Close before each line break and open again after it.
+    let out = open.clone()
+    let from: u64 = 0
+    for i in 0..inner.len() {
+        if inner.byte(i) != '\n' { continue }
+        let at = if i > from && inner.byte(i - 1) == '\r' { i - 1 } else { i }
+        out.push(inner[from..at])
+        out.push(close)
+        out.push(inner[at..i + 1])
+        out.push(open)
+        from = i + 1
+    }
+    out.push(inner[from..inner.len()])
+    out.push(close)
+    out
+}

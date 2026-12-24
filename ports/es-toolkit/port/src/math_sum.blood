@@ -1,0 +1,8 @@
+namespace math_sum
+
+// math/sum.sum, line 14 of the original
+pub fn sum(nums: Vec<f64>) -> f64 fails { paint.Raise } {
+    let total = 0.0
+    for x in nums { total += x }
+    total
+}

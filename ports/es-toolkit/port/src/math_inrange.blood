@@ -1,0 +1,9 @@
+namespace math_inrange
+
+// math/inRange.inRange, line 42 of the original
+pub fn in_range(value: f64, minimum: f64, maximum: Option<f64>) -> bool fails { paint.Raise } {
+    let low = if maximum.is_some() { minimum } else { 0.0 }
+    let high = maximum ?? minimum
+    if low >= high { fail paint.Raise { kind: "Error" } }
+    low <= value && value < high
+}

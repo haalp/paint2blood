@@ -1,0 +1,6 @@
+namespace server_colors_cyan
+
+// server/colors/cyan.cyan, line 14 of the original
+pub fn cyan(text: str) -> str fails { paint.Raise } {
+    server_colors__internal_wrapansi.wrap_ansi("\u{1B}[36m", "\u{1B}[39m", text)?
+}

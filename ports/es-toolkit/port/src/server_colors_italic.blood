@@ -1,0 +1,6 @@
+namespace server_colors_italic
+
+// server/colors/italic.italic, line 14 of the original
+pub fn italic(text: str) -> str fails { paint.Raise } {
+    server_colors__internal_wrapansi.wrap_ansi("\u{1B}[3m", "\u{1B}[23m", text)?
+}

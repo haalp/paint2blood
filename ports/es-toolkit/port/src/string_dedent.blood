@@ -1,0 +1,23 @@
+namespace string_dedent
+
+// string/dedent.dedentImpl, line 125 of the original
+pub fn dedent_impl(text: str) -> str fails { paint.Raise } {
+    let lines = text.replace("\r\n", "\n").split("\n")
+    let from: u64 = if js.blank(lines[0]) { 1 } else { 0 }
+    let to = lines.len()
+    if to > from && js.blank(lines[to - 1]) { to -= 1 }
+    let common = std.u64.MAX
+    for i in from..to {
+        if js.blank(lines[i]) { continue }
+        let indent: u64 = 0
+        while indent < lines[i].len() && (lines[i].byte(indent) == ' ' || lines[i].byte(indent) == '\t') { indent += 1 }
+        common = std.num.min(common, indent)
+    }
+    if common == std.u64.MAX { return "" }
+    let out = ""
+    for i in from..to {
+        if i > from { out.push("\n") }
+        if !js.blank(lines[i]) { out.push(lines[i][common..lines[i].len()]) }
+    }
+    out
+}

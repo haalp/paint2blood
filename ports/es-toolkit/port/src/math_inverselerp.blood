@@ -1,0 +1,6 @@
+namespace math_inverselerp
+
+// math/inverseLerp.inverseLerp, line 25 of the original
+pub fn inverse_lerp(start: f64, stop: f64, value: f64) -> f64 fails { paint.Raise } {
+    if start == stop { 0.0 } else { (value - start) / (stop - start) }
+}

@@ -1,0 +1,6 @@
+namespace math_lerp
+
+// math/lerp.lerp, line 23 of the original
+pub fn lerp(start: f64, stop: f64, fraction: f64) -> f64 fails { paint.Raise } {
+    if fraction == 1.0 { stop } else { start + (stop - start) * fraction }
+}

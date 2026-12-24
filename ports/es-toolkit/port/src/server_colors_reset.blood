@@ -1,0 +1,6 @@
+namespace server_colors_reset
+
+// server/colors/reset.reset, line 14 of the original
+pub fn reset(text: str) -> str fails { paint.Raise } {
+    server_colors__internal_wrapansi.wrap_ansi("\u{1B}[0m", "\u{1B}[0m", text)?
+}

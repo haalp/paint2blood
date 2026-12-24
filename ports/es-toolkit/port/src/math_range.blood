@@ -1,0 +1,10 @@
+namespace math_range
+
+// math/range.range, line 57 of the original
+pub fn range(start: f64, end: Option<f64>, step: f64) -> Vec<f64> fails { paint.Raise } {
+    let from = if end.is_some() { start } else { 0.0 }
+    let to = end ?? start
+    if std.f64.floor(step) != step || step == 0.0 { fail paint.Raise { kind: "Error" } }
+    let length = std.f64.max(std.f64.ceil((to - from) / step), 0.0).to_u64()
+    [from + i.to_f64() * step for i in 0..length]
+}

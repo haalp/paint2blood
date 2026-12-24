@@ -1,0 +1,6 @@
+namespace server_colors_strikethrough
+
+// server/colors/strikethrough.strikethrough, line 14 of the original
+pub fn strikethrough(text: str) -> str fails { paint.Raise } {
+    server_colors__internal_wrapansi.wrap_ansi("\u{1B}[9m", "\u{1B}[29m", text)?
+}

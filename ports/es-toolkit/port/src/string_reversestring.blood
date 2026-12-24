@@ -1,0 +1,13 @@
+namespace string_reversestring
+
+// string/reverseString.reverseString, line 14 of the original
+pub fn reverse_string(value: str) -> str fails { paint.Raise } {
+    let out = ""
+    let end = value.len()
+    while end > 0 {
+        let start = std.text.char_start_before(value, end)
+        out.push(value[start..end])
+        end = start
+    }
+    out
+}

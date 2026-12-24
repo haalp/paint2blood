@@ -1,0 +1,13 @@
+namespace compat_string_endswith
+
+// compat/string/endsWith.endsWith, line 18 of the original
+pub fn ends_with(str_: Option<str>, target: Option<str>, position: Option<f64>) -> bool fails { paint.Raise } {
+    let .Some(s) = str_ else { return false }
+    let .Some(t) = target else { return false }
+    let text = js.units(s)
+    let tail = js.units(t)
+    let end = js.position(position ?? text.len().to_f64(), text.len())
+    if tail.len() > end { return false }
+    for i in 0..tail.len() { if text[end - tail.len() + i] != tail[i] { return false } }
+    true
+}

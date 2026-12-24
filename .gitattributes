@@ -2,4 +2,5 @@
 adapters/** linguist-detectable=false
 bench/** linguist-detectable=false
 examples/** linguist-detectable=false
+ports/** linguist-detectable=false
 tests/** linguist-detectable=false

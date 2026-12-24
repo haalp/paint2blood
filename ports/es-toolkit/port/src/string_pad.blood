@@ -1,0 +1,19 @@
+namespace string_pad
+
+// string/pad.pad, line 17 of the original
+pub fn pad(str_: str, length: f64, chars: str) -> str fails { paint.Raise } {
+    let units = js.units(str_)
+    let fill = js.units(chars)
+    if fill.is_empty() { return str_.clone() }
+    let size = units.len().to_f64()
+    let left = std.f64.floor((length - size) / 2.0)
+    let out: Vec<u32> = []
+    if left > 0.0 { for i in 0..left.to_u64() { out.push(fill[i % fill.len()]) } }
+    for u in units { out.push(u) }
+    let i: u64 = 0
+    while out.len().to_f64() < std.f64.floor(length) {
+        out.push(fill[i % fill.len()])
+        i += 1
+    }
+    js.text(out)
+}

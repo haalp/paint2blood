@@ -1,0 +1,6 @@
+namespace server_colors_yellow
+
+// server/colors/yellow.yellow, line 14 of the original
+pub fn yellow(text: str) -> str fails { paint.Raise } {
+    server_colors__internal_wrapansi.wrap_ansi("\u{1B}[33m", "\u{1B}[39m", text)?
+}

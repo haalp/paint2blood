@@ -1,0 +1,7 @@
+namespace math_clamp
+
+// math/clamp.clamp, line 50 of the original
+pub fn clamp(value: f64, bound1: f64, bound2: Option<f64>) -> f64 fails { paint.Raise } {
+    let .Some(high) = bound2 else { return std.f64.min(value, bound1) }
+    std.f64.min(std.f64.max(value, bound1), high)
+}

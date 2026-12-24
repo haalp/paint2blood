@@ -1,0 +1,23 @@
+namespace compat_string_trimend
+
+// compat/string/trimEnd.trimEndImpl, line 60 of the original
+pub fn trim_end_impl(str_: str, chars: Option<Vec<str>>) -> str fails { paint.Raise } {
+    let end: u64 = 0
+    for (at, c) in str_.char_indices() {
+        if !cuts(c, chars) { end = at + (if c < 128 { 1 } else if c < 2048 { 2 } else if c < 65_536 { 3 } else { 4 }) }
+    }
+    str_[0..end].clone()
+}
+
+fn cuts(c: u32, chars: Option<Vec<str>>) -> bool {
+    let .Some(list) = chars else { return js.is_space(c) }
+    // The original looks at one UTF-16 unit at a time, so it never finds a character above U+FFFF.
+    if c >= 65_536 { return false }
+    for s in list {
+        if !s.is_empty() {
+            let first = std.text.decode_char(s, 0)
+            if first.len == s.len() && first.c == c { return true }
+        }
+    }
+    false
+}

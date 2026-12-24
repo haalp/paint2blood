@@ -1,0 +1,14 @@
+namespace compat_string_template
+
+// compat/string/template.escapeString, line 29 of the original
+pub fn escape_string(match_: str) -> str fails { paint.Raise } {
+    match match_ {
+        "\\" => "\\\\",
+        "'" => "\\'",
+        "\n" => "\\n",
+        "\r" => "\\r",
+        "\u{2028}" => "\\u2028",
+        "\u{2029}" => "\\u2029",
+        _ => "\\undefined",
+    }
+}

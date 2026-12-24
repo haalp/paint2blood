@@ -1,0 +1,6 @@
+namespace math_mean
+
+// math/mean.mean, line 16 of the original
+pub fn mean(nums: Vec<f64>) -> f64 fails { paint.Raise } {
+    math_sum.sum(nums)? / nums.len().to_f64()
+}

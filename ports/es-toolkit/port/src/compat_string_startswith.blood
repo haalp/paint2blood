@@ -1,0 +1,13 @@
+namespace compat_string_startswith
+
+// compat/string/startsWith.startsWith, line 18 of the original
+pub fn starts_with(str_: Option<str>, target: Option<str>, position: Option<f64>) -> bool fails { paint.Raise } {
+    let .Some(s) = str_ else { return false }
+    let .Some(t) = target else { return false }
+    let text = js.units(s)
+    let head = js.units(t)
+    let start = js.position(position ?? 0.0, text.len())
+    if start + head.len() > text.len() { return false }
+    for i in 0..head.len() { if text[start + i] != head[i] { return false } }
+    true
+}

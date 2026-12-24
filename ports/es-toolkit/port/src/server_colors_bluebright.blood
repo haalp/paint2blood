@@ -1,0 +1,6 @@
+namespace server_colors_bluebright
+
+// server/colors/blueBright.blueBright, line 14 of the original
+pub fn blue_bright(text: str) -> str fails { paint.Raise } {
+    server_colors__internal_wrapansi.wrap_ansi("\u{1B}[94m", "\u{1B}[39m", text)?
+}

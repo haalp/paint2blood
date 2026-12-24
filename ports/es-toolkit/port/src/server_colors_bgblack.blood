@@ -1,0 +1,6 @@
+namespace server_colors_bgblack
+
+// server/colors/bgBlack.bgBlack, line 14 of the original
+pub fn bg_black(text: str) -> str fails { paint.Raise } {
+    server_colors__internal_wrapansibg.wrap_ansi_bg("\u{1B}[40m", "\u{1B}[49m", text)?
+}

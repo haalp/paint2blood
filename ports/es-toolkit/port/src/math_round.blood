@@ -1,0 +1,14 @@
+namespace math_round
+
+// math/round.round, line 19 of the original
+pub fn round(value: f64, precision: f64) -> f64 fails { paint.Raise } {
+    if std.f64.floor(precision) != precision { fail paint.Raise { kind: "Error" } }
+    let multiplier = std.f64.pow(10.0, precision)
+    let scaled = value * multiplier
+    if precision <= 0.0 { return js.round(scaled) / multiplier }
+    if std.f64.abs(scaled) >= 4_503_599_627_370_496.0 { return value }
+    let rounded = js.round(scaled)
+    if (rounded + 0.5) / multiplier <= value { rounded += 1.0 }
+    else if (rounded - 0.5) / multiplier > value { rounded -= 1.0 }
+    rounded / multiplier
+}

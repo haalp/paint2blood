@@ -1,0 +1,116 @@
+/// JavaScript behavior the ports share. Strings there count UTF-16 units.
+namespace js
+
+pub fn units(text: str) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(text.len())
+    for c in text.chars() {
+        let n: u32 = c
+        if n < 65_536 { out.push(n) } else {
+            out.push(55_296 + ((n - 65_536) >> 10))
+            out.push(56_320 + ((n - 65_536) & 1023))
+        }
+    }
+    out
+}
+
+/// Back to text. Half a surrogate pair becomes U+FFFD.
+pub fn text(units: Vec<u32>) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < units.len() {
+        let n = units[i]
+        i += 1
+        if n >= 55_296 && n < 57_344 {
+            if n < 56_320 && i < units.len() && units[i] >= 56_320 && units[i] < 57_344 {
+                out.push_char(std.text.Char(65_536 + ((n - 55_296) << 10) + (units[i] - 56_320)))
+                i += 1
+            } else { out.push("\u{FFFD}") }
+        } else { out.push_char(std.text.Char(n)) }
+    }
+    out
+}
+
+/// What \s and trim() mean.
+pub fn is_space(c: u32) -> bool {
+    c == 32 || (c >= 9 && c <= 13) || c == 160 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 ||
+        c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000 || c == 0xFEFF
+}
+
+pub fn blank(line: str) -> bool {
+    for c in line.chars() { if !is_space(c) { return false } }
+    true
+}
+
+/// Math.round: halves go up.
+pub fn round(x: f64) -> f64 {
+    let down = std.f64.floor(x)
+    if x - down >= 0.5 { down + 1.0 } else { down }
+}
+
+/// A position argument: truncated, and kept inside 0..=len.
+pub fn position(x: f64, len: u64) -> u64 {
+    if x <= 0.0 { return 0 }
+    if x >= len.to_f64() { return len }
+    std.f64.floor(x).to_u64()
+}
+
+/// replaceAll with a plain string.
+pub fn replace_all(text: str, from: str, to: str) -> str {
+    if !from.is_empty() { return text.replace(from, to) }
+    let out = to.clone()
+    for c in text.chars() {
+        out.push_char(c)
+        out.push(to)
+    }
+    out
+}
+
+/// String(x) for a finite number.
+pub fn number(x: f64) -> str {
+    if x == 0.0 { return "0" }
+    if x < 0.0 { return "-${number(-x)}" }
+    // Split the shortest form into its digits and the position of the decimal point.
+    let shortest = std.json.encode(x)
+    let digits = ""
+    let point: i64 = 0
+    let seen = false
+    let exponent: i64 = 0
+    for i in 0..shortest.len() {
+        let b = shortest.byte(i)
+        if b == 'e' || b == 'E' {
+            let rest = shortest[i + 1..shortest.len()].clone()
+            if rest.starts_with("+") { rest = rest[1..rest.len()].clone() }
+            exponent = std.num.parse_i64(rest) ?? 0
+            break
+        }
+        if b == '.' { seen = true } else {
+            digits.push_byte(b)
+            if !seen { point += 1 }
+        }
+    }
+    point += exponent
+    while digits.starts_with("0") {
+        digits = digits[1..digits.len()].clone()
+        point -= 1
+    }
+    while digits.ends_with("0") { digits = digits[0..digits.len() - 1].clone() }
+    let n = digits.len().to_i64()
+    if point > 0 && point <= 21 {
+        if n <= point {
+            for _i in n..point { digits.push("0") }
+            return digits
+        }
+        return "${digits[0..point.to_u64()]}.${digits[point.to_u64()..digits.len()]}"
+    }
+    if point > -6 && point <= 0 {
+        let out = "0."
+        for _i in 0..-point { out.push("0") }
+        out.push(digits)
+        return out
+    }
+    let power = point - 1
+    let sign = if power < 0 { "-" } else { "+" }
+    let size = if power < 0 { -power } else { power }
+    if n == 1 { return "${digits}e$sign$size" }
+    "${digits[0..1]}.${digits[1..digits.len()]}e$sign$size"
+}

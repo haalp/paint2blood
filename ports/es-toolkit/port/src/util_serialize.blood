@@ -1,0 +1,21 @@
+namespace util_serialize
+
+// util/serialize.serializeNumber, line 113 of the original
+pub fn serialize_number(value: f64) -> str fails { paint.Raise } {
+    js.number(value)
+}
+
+// util/serialize.compareStrings, line 409 of the original
+pub fn compare_strings(a: str, b: str) -> f64 fails { paint.Raise } {
+    let x = js.units(a)
+    let y = js.units(b)
+    for i in 0..std.num.min(x.len(), y.len()) {
+        if x[i] != y[i] { return if x[i] < y[i] { -1.0 } else { 1.0 } }
+    }
+    if x.len() == y.len() { 0.0 } else if x.len() < y.len() { -1.0 } else { 1.0 }
+}
+
+// util/serialize.serializeString, line 94 of the original
+pub fn serialize_string(value: str) -> str fails { paint.Raise } {
+    "'$value'"
+}

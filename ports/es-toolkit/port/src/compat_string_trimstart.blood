@@ -1,0 +1,22 @@
+namespace compat_string_trimstart
+
+// compat/string/trimStart.trimStartImpl, line 60 of the original
+pub fn trim_start_impl(str_: str, chars: Option<Vec<str>>) -> str fails { paint.Raise } {
+    for (at, c) in str_.char_indices() {
+        if !cuts(c, chars) { return str_[at..str_.len()].clone() }
+    }
+    ""
+}
+
+fn cuts(c: u32, chars: Option<Vec<str>>) -> bool {
+    let .Some(list) = chars else { return js.is_space(c) }
+    // The original looks at one UTF-16 unit at a time, so it never finds a character above U+FFFF.
+    if c >= 65_536 { return false }
+    for s in list {
+        if !s.is_empty() {
+            let first = std.text.decode_char(s, 0)
+            if first.len == s.len() && first.c == c { return true }
+        }
+    }
+    false
+}

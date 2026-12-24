@@ -1,0 +1,7 @@
+namespace compat_string_truncate
+
+// compat/string/truncate.parseLength, line 114 of the original
+pub fn parse_length(length: Option<f64>) -> f64 fails { paint.Raise } {
+    let n = length ?? 0.0
+    if n <= 0.0 { 0.0 } else { n }
+}

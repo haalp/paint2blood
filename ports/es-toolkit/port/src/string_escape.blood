@@ -1,0 +1,17 @@
+namespace string_escape
+
+// string/escape.escape, line 22 of the original
+pub fn escape(str_: str) -> str fails { paint.Raise } {
+    let out = std.bytes.Bytes.with_capacity(str_.len() + 16)
+    for i in 0..str_.len() {
+        match str_.byte(i) {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            b => out.push_byte(b),
+        }
+    }
+    out.to_str() ?? ""
+}

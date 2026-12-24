@@ -1,0 +1,38 @@
+namespace string_unescape
+
+// string/unescape.unescape, line 22 of the original
+pub fn unescape(str_: str) -> str fails { paint.Raise } {
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < str_.len() {
+        if str_.byte(i) != '&' {
+            i += 1
+            continue
+        }
+        let (size, char) = entity(str_, i)
+        if size == 0 {
+            i += 1
+            continue
+        }
+        out.push(str_[from..i])
+        out.push(char)
+        i += size
+        from = i
+    }
+    out.push(str_[from..str_.len()])
+    out
+}
+
+/// The length of the entity at `at` and its character, or 0.
+fn entity(s: str, at: u64) -> (u64, str) {
+    let rest = s[at..s.len()]
+    if rest.starts_with("&amp;") { return (5, "&") }
+    if rest.starts_with("&lt;") { return (4, "<") }
+    if rest.starts_with("&gt;") { return (4, ">") }
+    if rest.starts_with("&quot;") { return (6, "\"") }
+    if !rest.starts_with("&#") { return (0, "") }
+    let i = at + 2
+    while i < s.len() && s.byte(i) == '0' { i += 1 }
+    if s[i..s.len()].starts_with("39;") { (i + 3 - at, "'") } else { (0, "") }
+}

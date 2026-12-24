@@ -1,0 +1,25 @@
+namespace compat_util_topath
+
+// compat/util/toPath.isEmptySegmentEnd, line 103 of the original
+pub fn is_empty_segment_end(path: str, index: f64) -> bool fails { paint.Raise } {
+    let units = js.units(path)
+    if index >= units.len().to_f64() { return true }
+    if index < 0.0 || std.f64.floor(index) != index { return false }
+    let i = index.to_u64()
+    units[i] == '.' || (units[i] == '[' && i + 1 < units.len() && units[i + 1] == ']')
+}
+
+// compat/util/toPath.isSeparator, line 95 of the original
+pub fn is_separator(char: str) -> bool fails { paint.Raise } {
+    char == "." || char == "[" || char == "]"
+}
+
+// compat/util/toPath.isDigit, line 113 of the original
+pub fn is_digit(char_code: f64) -> bool fails { paint.Raise } {
+    char_code >= 48.0 && char_code <= 57.0
+}
+
+// compat/util/toPath.isLineTerminator, line 117 of the original
+pub fn is_line_terminator(char: str) -> bool fails { paint.Raise } {
+    char == "\n" || char == "\r" || char == "\u{2028}" || char == "\u{2029}"
+}

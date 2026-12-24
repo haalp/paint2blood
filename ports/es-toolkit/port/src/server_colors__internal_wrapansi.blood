@@ -1,0 +1,7 @@
+namespace server_colors__internal_wrapansi
+
+// server/colors/_internal/wrapAnsi.wrapAnsi, line 15 of the original
+pub fn wrap_ansi(open: str, close: str, text: str) -> str fails { paint.Raise } {
+    let inner = if text.contains(close) { js.replace_all(text, close, "$close$open") } else { text.clone() }
+    "$open$inner$close"
+}

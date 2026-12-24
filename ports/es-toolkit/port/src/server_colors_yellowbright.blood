@@ -1,0 +1,6 @@
+namespace server_colors_yellowbright
+
+// server/colors/yellowBright.yellowBright, line 14 of the original
+pub fn yellow_bright(text: str) -> str fails { paint.Raise } {
+    server_colors__internal_wrapansi.wrap_ansi("\u{1B}[93m", "\u{1B}[39m", text)?
+}
