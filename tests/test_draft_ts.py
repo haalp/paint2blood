@@ -181,7 +181,7 @@ export function through(n: number): number { // arrays that may be the same one 
   b[0] = n
   return a[0]
 }
-export function given(xs: number[]): number { // a change to its argument xs
+export function given(xs: number[]): number { // arrays that may be the same one and change: ys, xs
   const ys = xs;
   [ys[0], ys[1]] = [1, 2]
   return xs[0]
