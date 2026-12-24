@@ -1,0 +1,9 @@
+{
+  "source": "../textkit.py",
+  "tolerance": 0,
+  "domains": {
+    "textkit.fibonacci": {"n": {"range": [-20, 92]}},
+    "textkit.floor_mod": {"b": {"range": [-20, 20]}},
+    "textkit.run_lengths": {"xs": {"range": [0, 2]}}
+  }
+}

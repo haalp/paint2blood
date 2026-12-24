@@ -1,0 +1,15 @@
+name: check
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood 0.0.22
+        run: |
+          curl -fsSLo install.sh https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.sh
+          sh install.sh --version 0.0.22
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: python3 -m unittest discover tests -v

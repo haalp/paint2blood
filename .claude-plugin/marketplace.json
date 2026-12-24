@@ -1,0 +1,12 @@
+{
+  "name": "paint-it-blood",
+  "owner": {"name": "haalp"},
+  "metadata": {"description": "Paint your code in Blood."},
+  "plugins": [
+    {
+      "name": "paint-it-blood",
+      "source": "./plugin",
+      "description": "Port the pure functions of a Python project to Blood and check each one against the original."
+    }
+  ]
+}

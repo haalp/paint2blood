@@ -1,0 +1,114 @@
+namespace textkit
+
+pub fn clamp(x: i64, low: i64, high: i64) -> i64 fails { paint.Raise } {
+    if low > high { fail paint.Raise { kind: "ValueError" } }
+    if x < low { return low }
+    if x > high { return high }
+    x
+}
+
+fn magnitude(x: i64) -> i64 {
+    if x < 0 { return -x }
+    x
+}
+
+pub fn gcd(a: i64, b: i64) -> i64 fails { paint.Raise } {
+    let x = magnitude(a)
+    let y = magnitude(b)
+    while y != 0 {
+        let rest = x % y
+        x = y
+        y = rest
+    }
+    x
+}
+
+pub fn fibonacci(n: i64) -> i64 fails { paint.Raise } {
+    if n < 0 { fail paint.Raise { kind: "ValueError" } }
+    if n == 0 { return 0 }
+    // Stop one step early: the next number may not fit in i64.
+    let a: i64 = 0
+    let b: i64 = 1
+    for _i in 1..n {
+        let next = a + b
+        a = b
+        b = next
+    }
+    b
+}
+
+// Python rounds toward negative infinity, Blood toward zero.
+pub fn floor_mod(a: i64, b: i64) -> i64 fails { paint.Raise } {
+    if b == 0 { fail paint.Raise { kind: "ZeroDivisionError" } }
+    let rest = a % b
+    if rest != 0 && (rest < 0) != (b < 0) { return rest + b }
+    rest
+}
+
+pub fn count_vowels(text: str) -> i64 fails { paint.Raise } {
+    let count: i64 = 0
+    for c in text.chars() {
+        if c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' { count += 1 }
+    }
+    count
+}
+
+pub fn slug(text: str) -> str fails { paint.Raise } {
+    let out = ""
+    for c in text.chars() {
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+            out.push_byte(c.to_u8())
+        } else if c >= 'A' && c <= 'Z' {
+            out.push_byte((c + 32).to_u8())
+        } else if !out.is_empty() && !out.ends_with("-") {
+            out.push("-")
+        }
+    }
+    if out.ends_with("-") { return out[0..out.len() - 1].clone() }
+    out
+}
+
+pub fn is_palindrome(text: str) -> bool fails { paint.Raise } {
+    let codes: Vec<std.text.Char> = []
+    for c in text.chars() { codes.push(c) }
+    let n = codes.len()
+    for i in 0..n / 2 {
+        if codes[i] != codes[n - 1 - i] { return false }
+    }
+    true
+}
+
+pub fn run_lengths(xs: Vec<i64>) -> Vec<i64> fails { paint.Raise } {
+    let out: Vec<i64> = []
+    let run: i64 = 0
+    for i in 0..xs.len() {
+        if i > 0 && xs[i] != xs[i - 1] {
+            out.push(run)
+            run = 0
+        }
+        run += 1
+    }
+    if run > 0 { out.push(run) }
+    out
+}
+
+pub fn mean(xs: Vec<f64>) -> f64 fails { paint.Raise } {
+    if xs.is_empty() { fail paint.Raise { kind: "ZeroDivisionError" } }
+    let total = 0.0
+    for x in xs { total += x }
+    total / xs.len().to_f64()
+}
+
+pub fn first_above(xs: Vec<i64>, limit: i64) -> Option<i64> fails { paint.Raise } {
+    for x in xs {
+        if x > limit { return .Some(x) }
+    }
+    .None
+}
+
+pub fn simplify(a: i64, b: i64) -> Vec<i64> fails { paint.Raise } {
+    if b == 0 { fail paint.Raise { kind: "ZeroDivisionError" } }
+    let d = gcd(a, b)?
+    if b < 0 { d = -d }
+    [a / d, b / d]
+}
