@@ -11,3 +11,16 @@ test "names become Blood names" {
     assert module_namespace("internal/patchid") == "internal_patchid"
     assert module_namespace("app") == "app_"
 }
+
+test "stubs and records are written as Blood" {
+    let f = rules.Function {
+        module: "a/geo", name: "moveTo", line: 1, trouble: "", lines: 1, uses: [],
+        params: [rules.Param { name: "p", kind: "a/geo.Point{newX: f64}" }, rules.Param { name: "side", kind: "str{\"l\", \"r\"}" }],
+        returns: "Map<str, (i64, a/geo.Point{newX: f64})>",
+    }
+    let item = rules.Item { f, key: "a/geo.moveTo", reason: "", calls: [] }
+    assert stub(item).contains("pub fn move_to(p: Point, side: str) -> Map<str, (i64, Point)> fails")
+    let text = shared([item])
+    assert text.contains("pub struct a_geo.Point {\n    pub new_x: f64,\n}")
+    assert text.split("struct a_geo.Point").len() == 2
+}

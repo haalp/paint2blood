@@ -326,6 +326,7 @@ fn scope(module: &str, file: &File) -> Scope {
 struct Uses<'a> {
     scope: &'a Scope,
     local: HashSet<String>,
+    data: bool, // it has values of the module's data types
     out: Vec<Value>,
 }
 
@@ -360,7 +361,7 @@ impl<'a> Visit<'a> for Uses<'_> {
     }
     fn visit_expr_method_call(&mut self, m: &'a ExprMethodCall) {
         // Only the fields are copied out, not what is implemented on them.
-        if self.scope.methods.contains(&m.method.to_string()) {
+        if self.data && self.scope.methods.contains(&m.method.to_string()) {
             self.note("module", &m.method.to_string(), &format!("the method {}", m.method));
         }
         visit::visit_expr_method_call(self, m);
@@ -461,7 +462,7 @@ fn describe(m: &Module, s: &Scope, f: &ItemFn) -> Value {
     if !attributes_ok(&f.attrs) {
         trouble = "has an attribute that changes how it's built";
     }
-    let mut uses = Uses { scope: s, local: local.0, out: vec![] };
+    let mut uses = Uses { scope: s, local: local.0, data: !mentions(f, s).is_empty(), out: vec![] };
     uses.visit_block(&f.block);
     let returns = match &f.sig.output {
         ReturnType::Default => String::new(),
@@ -592,7 +593,7 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>) -> (String, Vec<(Strin
                     }
                 }
                 Item::Const(c) if !is_test(&c.attrs) => {
-                    let mut users = Uses { scope: &s, local: HashSet::new(), out: vec![] };
+                    let mut users = Uses { scope: &s, local: HashSet::new(), data: false, out: vec![] };
                     users.visit_expr(&c.expr);
                     users.visit_type(&c.ty);
                     if !mentions(c, &s).is_empty() { continue }

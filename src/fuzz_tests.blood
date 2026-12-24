@@ -31,3 +31,31 @@ test "domains are kept" (seed: u64) {
         assert args[1] == "[5, 5]"
     }
 }
+
+test "tuples, maps, records and choices are valid and keep their domains" (seed: u64) {
+    let types: Vec<str> = ["(i64, str)", "Map<str, u8>", "Map<i64, m.P{x: f64, on: Option<bool>}>", "Vec<m.P{x: f64, on: Option<bool>}>", "str{\"a\", \"b\"}"]
+    for args in cases(item(types), .Null, 100, seed) {
+        for i in 0..types.len() { assert verdict.fits(types[i], std.json.Value.parse(args[i])?) }
+    }
+    let domains = std.json.Value.parse("""
+        {"(i64, i64)": {"range": [5, 5], "parts": [null, {"range": [7, 7]}]},
+         "Map<str, i64>": {"length": [1, 1], "values": [3], "keys": {"values": ["k"]}},
+         "Vec<m.P{x: i64, name: str}>": {"length": [1, 1], "fields": {"x": {"range": [2, 2]}, "name": {"values": ["n"]}}}}
+        """)?
+    for args in cases(item(["(i64, i64)", "Map<str, i64>", "Vec<m.P{x: i64, name: str}>"]), domains, 5, seed) {
+        assert args == ["[5, 7]", "[[\"k\", 3]]", "[{\"x\": 2, \"name\": \"n\"}]"]
+    }
+}
+
+fn problem(kind: str, domain: str) -> str {
+    domain_problem(kinds.read(kind), std.json.Value.parse(domain) catch { std.json.Bad { .. } => .Null })
+}
+
+test "a domain that names nothing is refused" {
+    assert problem("m.P{x: i64}", "{\"fields\":{\"x\":{\"range\":[0,1]}}}") == ""
+    assert problem("m.P{x: i64}", "{\"fields\":{\"y\":{}}}") == "m.P has no field y"
+    assert problem("(i64, i64)", "{\"parts\":[{}]}") == "(i64, i64) has no tuple of 1 parts"
+    assert problem("Vec<i64>", "{\"keys\":{}}") == "Vec<i64> has no keys"
+    assert problem("(i64, str)", "{\"values\":[1,\"a\"]}") == ""
+    assert problem("(i64, i64)", "{\"values\":[\"a\"]}") == "the value \"a\" fits no part of (i64, i64)"
+}
