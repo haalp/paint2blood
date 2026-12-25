@@ -19,7 +19,8 @@ if [ ! -x "$cache/$key" ]; then
   work=$(mktemp -d "$cache/build.XXXXXX")
   trap 'rm -rf "$work"' EXIT
   cp -R "$home/package.blood" "$home/src" "$work/"
-  (cd "$work" && "${BLOOD:-blood}" build --release -o "$work/out") >&2
+  # `local` is the Blood that is installed: a newer one refuses a package that names an older one.
+  (cd "$work" && BLOOD_TOOLCHAIN=${BLOOD_TOOLCHAIN:-local} "${BLOOD:-blood}" build --release -o "$work/out") >&2
   mv "$work/out" "$cache/$key"
   rm -rf "$work"
   trap - EXIT

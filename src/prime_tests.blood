@@ -39,3 +39,8 @@ test "a second function with the same Blood name is set aside" {
     assert found.lookup("dynamic.LpsRec") == .Some("gets the same Blood name as dynamic.lpsRec")
     assert found.lookup("Dynamic.f") == .Some("its module gets the same Blood name as dynamic")
 }
+
+test "the version is read from what blood says" {
+    assert version_in("blood 0.0.23 (#304e45c1, store vintage #ce5d0f30)\n") == "0.0.23"
+    assert version_in("blood dev") == "" && version_in("") == "" && version_in("zig 0.13.0") == ""
+}

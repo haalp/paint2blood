@@ -2,7 +2,7 @@
 
 The unit tests are in Blood: run `blood test` in the repository root.
 """
-import json, pathlib, shutil, subprocess, sys, tempfile, unittest
+import json, os, pathlib, shutil, subprocess, sys, tempfile, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 IGNORE = shutil.ignore_patterns(".blood", "painted", "__pycache__")
@@ -291,6 +291,18 @@ class Scan(unittest.TestCase):
             port = pathlib.Path(d, "port")
             self.assertIn("Wrote 1 stubs", run("prime", root, port).stdout)
             self.assertIn("1 of 1 unwritten functions drafted", run("draft", port).stdout)
+
+    def test_a_new_port_names_the_blood_that_is_installed(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            (root / "a.py").write_text("def f(n: int) -> int:\n    return n\n")
+            other = root / "blood"
+            other.write_text('#!/bin/sh\necho "blood 9.8.7 (#abc)"\n')
+            other.chmod(0o755)
+            run("scan", root / "a.py")  # so that the tool itself is built with the real one
+            done = subprocess.run([str(ROOT / "paint2blood"), "prime", str(root / "a.py"), str(root / "port")], capture_output=True, text=True, env={**os.environ, "BLOOD": str(other)})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn('toolchain: "9.8.7"', (root / "port/package.blood").read_text())
 
     def test_a_package_with_folders_named_like_pythons_own_modules(self):
         """`math` and `string` are taken before the project is looked at, so its modules go by their full names."""

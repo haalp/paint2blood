@@ -207,7 +207,8 @@ functions needs that language, so each one has a small [adapter](adapters/). Sup
 - Matching on sampled inputs isn't a proof.
 - Rust functions are copied out with their module's constants and `std` imports. One that needs more of its crate is set aside, with the compiler's reason.
 - `draft` writes only simple functions. A Go string that isn't UTF-8, or half of a surrogate pair in TypeScript, can't be a Blood `str`, so a port traps there.
-- Blood is pre-alpha and changes often. This was tested with 0.0.23 on Linux x86-64.
+- Blood is pre-alpha and changes often. This was tested with 0.0.23 on Linux x86-64. The tool builds with the Blood you have, and a
+  new port names that version. A later Blood may refuse a port that names an older one: raise `toolchain` in its `package.blood`.
 
 ## Tests
 

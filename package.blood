@@ -1,1 +1,1 @@
-Package { name: "paint2blood", entry: "app.main", toolchain: "0.0.23" }
+Package { name: "paint2blood", version: "0.1.0", entry: "app.main", toolchain: "0.0.23" }
