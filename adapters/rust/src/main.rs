@@ -14,6 +14,8 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::*;
 
+mod trees;
+
 fn fail(message: impl std::fmt::Display) -> ! {
     eprintln!("{message}");
     exit(1)
@@ -764,8 +766,9 @@ fn main() {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["facts", src] => facts(src),
         ["prepare", src, work] => prepare(src, work),
+        ["trees", src] => trees::trees(src),
         ["run", src, work] => run(src, work, false),
         ["time", src, work] => run(src, work, true),
-        _ => fail("usage: facts SRC | prepare SRC WORK | run SRC WORK | time SRC WORK"),
+        _ => fail("usage: facts SRC | trees SRC | prepare SRC WORK | run SRC WORK | time SRC WORK"),
     }
 }
