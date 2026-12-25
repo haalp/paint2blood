@@ -538,7 +538,16 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
                 drop_draft(mut d, p.items, i.key, "the translation doesn't compile")
             }
         }
-        // A syntax error names only the file.
+        // Other errors name a file and a line.
+        for i in p.items {
+            if d.bodies.len() < before { break }
+            let file = "src/${prime.module_namespace(i.f.module)}.blood"
+            if !d.bodies.contains(i.key) || !problem.contains(file) { continue }
+            let text = std.sys.Fs.read_text("$trial/$file")?
+            for line in draft.lines_named(problem, file) {
+                if draft.function_at(text, line) == prime.function_name(i.f.name) { drop_draft(mut d, p.items, i.key, "the translation doesn't compile") }
+            }
+        }
         if d.bodies.len() == before {
             for i in p.items {
                 if d.bodies.contains(i.key) && problem.contains("src/${prime.module_namespace(i.f.module)}.blood") {

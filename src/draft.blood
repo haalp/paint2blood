@@ -1187,6 +1187,34 @@ fn bounds(text: str, name: str) -> Option<(u64, u64)> {
     } catch { std.NotFound => .None }
 }
 
+/// The name of the function that a line of a port belongs to, or "".
+pub fn function_at(text: str, line: u64) -> str {
+    let name = ""
+    let at: u64 = 0
+    for l in text.lines() {
+        at += 1
+        if l.starts_with("pub fn ") { name = l[7..try { l.find("(")? } catch { std.NotFound => l.len() }].clone() }
+        if at == line { return name }
+        if l == "}" { name = "" }
+    }
+    ""
+}
+
+/// The lines of `file` that a compiler message points at: "src/kit.blood:16:65".
+pub fn lines_named(problem: str, file: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let parts = problem.split("$file:")
+    for i in 1..parts.len() {
+        let digits = ""
+        for c in parts[i].chars() {
+            if c < '0' || c > '9' { break }
+            digits.push_char(c)
+        }
+        try { out.push(std.num.parse_i64(digits)?.to_u64()) } catch { _ => {} }
+    }
+    out
+}
+
 pub fn unwritten(text: str, name: str) -> bool {
     let .Some((start, end)) = bounds(text, name) else { return false }
     text[start..end] == UNWRITTEN

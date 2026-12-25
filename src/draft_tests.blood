@@ -82,3 +82,11 @@ test "only stubs count as unwritten" {
     assert put_body(written, "a", "") == FILE
     assert put_body(FILE, "b", "    return 1\n") == FILE
 }
+
+test "a compiler message is traced to one function" {
+    let text = "namespace kit\n\npub fn one(a: i64) -> i64 {\n    a\n}\n\npub fn two() -> i64 {\n    1\n}\n"
+    assert function_at(text, 4) == "one"
+    assert function_at(text, 6) == ""
+    assert function_at(text, 8) == "two"
+    assert lines_named("bad (src/kit.blood) at src/kit.blood:8:65\n --> src/kit.blood:8:65 src/other.blood:3:1", "src/kit.blood") == [8, 8]
+}
