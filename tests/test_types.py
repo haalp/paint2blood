@@ -345,9 +345,9 @@ class Types(unittest.TestCase):
             self.assertIn(why, run("check", self.port).stderr)
 
     def test_draft_leaves_them_alone(self):
-        self.prime({"m.py": "def f(t: tuple[int, int]) -> int:\n    return t[0]\n\ndef g(x: int) -> int:\n    return f((x, x))\n\ndef h(x: int) -> int:\n    return x * 2\n"})
+        self.prime({"m.py": "from dataclasses import dataclass\n\n@dataclass\nclass P:\n    x: int\n\ndef f(t: P) -> int:\n    return t.x\n\ndef g(x: int) -> int:\n    return f(P(x))\n\ndef h(x: int) -> int:\n    return x * 2\n"})
         out = run("draft", self.port).stdout
-        self.assertRegex(out, r"░ m\.f .*can't translate the type \(i64, i64\) yet")
+        self.assertRegex(out, r"░ m\.f .*can't translate the type m\.P yet")
         self.assertRegex(out, r"░ m\.g ")
         self.assertRegex(out, r"█ m\.h ")
 
