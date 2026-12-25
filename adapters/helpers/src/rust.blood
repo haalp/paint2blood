@@ -1,0 +1,674 @@
+// Written by paint2blood draft. Edits here are overwritten.
+/// What Rust's library does that Blood does differently. Drafts call these; replace them as you tidy a draft.
+/// Where Rust panics these trap.
+namespace rust
+
+pub const PI: f64 = 3.141592653589793
+pub const TAU: f64 = 6.283185307179586
+pub const E: f64 = 2.718281828459045
+pub const EPSILON: f64 = 2.220446049250313e-16
+pub const HIGHEST: f64 = 1.7976931348623157e308
+pub const LOWEST: f64 = -1.7976931348623157e308
+
+/// unwrap()
+pub fn must<T: Clone>(x: Option<T>) -> T {
+    if x is .Some(v) { return v.clone() }
+    assert false
+    let none: Vec<T> = []
+    none[0].clone()
+}
+pub fn none<T>() -> Option<T> { .None }
+pub fn either<T: Clone>(x: Option<T>, y: Option<T>) -> Option<T> { if x.is_some() { x.clone() } else { y.clone() } }
+
+// Order.
+
+pub fn order<T: std.Ord>(a: T, b: T) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+pub fn order_flags(a: bool, b: bool) -> Ordering { if a == b { .Equal } else if b { .Less } else { .Greater } }
+pub fn order_lists<T: std.Ord>(a: Vec<T>, b: Vec<T>) -> Ordering {
+    for i in 0..std.num.min(a.len(), b.len()) {
+        if a[i] < b[i] { return .Less }
+        if a[i] > b[i] { return .Greater }
+    }
+    order(a.len(), b.len())
+}
+pub fn reversed(o: Ordering) -> Ordering { match o { .Less => .Greater, .Greater => .Less, .Equal => .Equal } }
+pub fn then(a: Ordering, b: Ordering) -> Ordering { if a is .Equal { b } else { a } }
+/// partial_cmp on floats
+pub fn compare(a: f64, b: f64) -> Option<Ordering> { if a < b { .Some(.Less) } else if a > b { .Some(.Greater) } else if a == b { .Some(.Equal) } else { .None } }
+pub fn total_order(a: f64, b: f64) -> Ordering {
+    let x = std.f64.to_bits(a).to_i64()
+    let y = std.f64.to_bits(b).to_i64()
+    order(if x < 0 { x ^ std.i64.MAX } else { x }, if y < 0 { y ^ std.i64.MAX } else { y })
+}
+
+// Integers. What is worked out in 64 bits must still fit the type it came from.
+
+/// How far to shift: a negative count, or one of all the bits, panics.
+pub fn count(n: i64, bits: i64) -> i64 {
+    assert n >= 0 && n < bits
+    n
+}
+pub fn size(x: i64, low: i64) -> i64 {
+    assert x != low
+    if x < 0 { -x } else { x }
+}
+@overflow(wrap)
+pub fn distance(a: i64, b: i64) -> u64 { if a < b { b.to_u64() - a.to_u64() } else { a.to_u64() - b.to_u64() } }
+pub fn sign(x: i64) -> i64 { if x > 0 { 1 } else if x < 0 { -1 } else { 0 } }
+pub fn fits(x: i64, low: i64, high: u64) -> bool { x >= low && (x < 0 || x.to_u64() <= high) }
+
+pub fn checked_power_unsigned(x: u64, n: u32, high: u64) -> Option<u64> {
+    if n == 0 || x == 1 { return .Some(1) }
+    if x == 0 { return .Some(0) }
+    let out: u64 = 1
+    for _i in 0..n {
+        if out > high / x { return .None }
+        out *= x
+    }
+    .Some(out)
+}
+pub fn checked_power(x: i64, n: u32, low: i64, high: i64) -> Option<i64> {
+    if n == 0 || x == 1 { return .Some(1) }
+    if x == 0 { return .Some(0) }
+    if x == -1 { return .Some(if n % 2 == 0 { 1 } else { -1 }) }
+    let minus = x < 0 && n % 2 == 1
+    let most = if minus { distance(low, 0) } else { high.to_u64() }
+    let .Some(p) = checked_power_unsigned(distance(x, 0), n, most) else { return .None }
+    .Some(if minus { 0i64.wrapping_sub(p.to_i64()) } else { p.to_i64() })
+}
+/// A number that doesn't fit becomes the nearest one that does.
+pub fn saturating_sub(a: i64, b: i64, low: i64, high: i64) -> i64 {
+    let d = try { a.checked_sub(b)? } catch { _ => if b < 0 { high } else { low } }
+    std.num.min(std.num.max(d, low), high)
+}
+pub fn saturating_mul(a: i64, b: i64, low: i64, high: i64) -> i64 {
+    let d = try { a.checked_mul(b)? } catch { _ => if (a < 0) == (b < 0) { high } else { low } }
+    std.num.min(std.num.max(d, low), high)
+}
+pub fn power_unsigned(x: u64, n: u32, high: u64) -> u64 { must(checked_power_unsigned(x, n, high)) }
+pub fn power(x: i64, n: u32, low: i64, high: i64) -> i64 { must(checked_power(x, n, low, high)) }
+pub fn wrapping_power(x: u64, n: u32) -> u64 {
+    let out: u64 = 1
+    let base = x
+    let left = n
+    while left > 0 {
+        if left % 2 == 1 { out = out.wrapping_mul(base) }
+        base = base.wrapping_mul(base)
+        left = left / 2
+    }
+    out
+}
+
+pub fn rem_euclid(a: i64, b: i64, low: i64) -> i64 {
+    assert a != low || b != -1
+    let r = a % b
+    if r >= 0 { r } else if b < 0 { r - b } else { r + b }
+}
+pub fn div_euclid(a: i64, b: i64, low: i64) -> i64 {
+    assert a != low || b != -1
+    let q = a / b
+    if a % b >= 0 { q } else if b > 0 { q - 1 } else { q + 1 }
+}
+pub fn div_ceil(a: u64, b: u64) -> u64 { a / b + (if a % b > 0 { 1 } else { 0 }) }
+pub fn is_multiple(a: u64, b: u64) -> bool { if b == 0 { a == 0 } else { a % b == 0 } }
+pub fn lowest_one(x: u64) -> u64 { x & x.wrapping_neg() }
+/// isqrt() of a signed number
+pub fn root(x: i64) -> i64 {
+    assert x >= 0
+    std.u64.isqrt(x.to_u64()).to_i64()
+}
+pub fn above_zero(x: i64) -> u64 {
+    assert x > 0
+    x.to_u64()
+}
+/// ilog2 and ilog10
+pub fn digits_after(x: u64, base: u64) -> u32 {
+    assert x > 0
+    let n: u32 = 0
+    let left = x
+    while left >= base {
+        left = left / base
+        n += 1
+    }
+    n
+}
+pub fn clamp<T: std.Ord + Clone>(x: T, low: T, high: T) -> T {
+    assert low <= high
+    if x < low { low.clone() } else if x > high { high.clone() } else { x.clone() }
+}
+
+fn steps_of(span: u64, by: u64) -> u64 {
+    assert by > 0
+    (span - 1) / by + 1
+}
+/// How many numbers `(from..to).step_by(by)` gives; `last` for `..=`.
+pub fn steps_unsigned(from: u64, to: u64, last: bool, by: u64) -> u64 {
+    assert by > 0
+    if from > to || (from == to && !last) { return 0 }
+    steps_of(to - from + (if last { 1 } else { 0 }), by)
+}
+pub fn steps(from: i64, to: i64, last: bool, by: u64) -> u64 {
+    assert by > 0
+    if from > to || (from == to && !last) { return 0 }
+    steps_of(distance(from, to) + (if last { 1 } else { 0 }), by)
+}
+
+// Floats.
+
+/// min() and max(): a NaN gives way to the other one.
+pub fn smaller(a: f64, b: f64) -> f64 { if a != a { b } else if b != b { a } else if b < a { b } else { a } }
+pub fn larger(a: f64, b: f64) -> f64 { if a != a { b } else if b != b { a } else if b > a { b } else { a } }
+pub fn clamp_float(x: f64, low: f64, high: f64) -> f64 {
+    assert low <= high
+    if x < low { low } else if x > high { high } else { x }
+}
+pub fn midpoint(a: f64, b: f64) -> f64 {
+    let (x, y) = (std.f64.abs(a), std.f64.abs(b))
+    let (little, large) = (4.450147717014403e-308f64, 8.988465674311579e307f64)
+    if x <= large && y <= large { (a + b) / 2.0 } else if x < little { a + b / 2.0 } else if y < little { a / 2.0 + b } else { a / 2.0 + b / 2.0 }
+}
+pub fn fract(x: f64) -> f64 { x - std.f64.trunc(x) }
+pub fn signum(x: f64) -> f64 { if x != x { x } else { std.f64.copysign(1.0, x) } }
+pub fn to_radians(x: f64) -> f64 { x * (PI / 180.0) }
+pub fn to_degrees(x: f64) -> f64 { x * (180.0 / PI) }
+/// The products are made in the order the compiler's own library makes them.
+pub fn powi(x: f64, n: i32) -> f64 {
+    let left = distance(n.to_i64(), 0)
+    let base = x
+    let out = 1.0f64
+    while true {
+        if left % 2 == 1 { out = out * base }
+        left = left / 2
+        if left == 0 { break }
+        base = base * base
+    }
+    if n < 0 { 1.0 / out } else { out }
+}
+/// {:.2}
+pub fn fixed(x: f64, digits: u64) -> str {
+    if x != x { return "NaN" }
+    if std.f64.is_infinite(x) { return if x > 0.0 { "inf" } else { "-inf" } }
+    std.text.fmt_f64_fixed_ties_even(x, digits)
+}
+
+// Lists.
+
+pub fn list<T: Clone>(xs: [T]) -> Vec<T> {
+    let out: Vec<T> = []
+    for i in 0..xs.len() { out.push(xs[i].clone()) }
+    out
+}
+/// xs[from..to]
+pub fn part<T: Clone>(xs: [T], from: u64, to: u64) -> Vec<T> {
+    assert from <= to && to <= xs.len()
+    let out: Vec<T> = Vec.with_capacity(to - from)
+    for i in from..to { out.push(xs[i].clone()) }
+    out
+}
+pub fn part_from<T: Clone>(xs: [T], from: u64) -> Vec<T> { part(xs, from, xs.len()) }
+pub fn get_part<T: Clone>(xs: [T], from: u64, to: u64) -> Option<Vec<T>> { if from <= to && to <= xs.len() { .Some(part(xs, from, to)) } else { .None } }
+pub fn get<T: Clone>(xs: [T], i: u64) -> Option<T> { if i < xs.len() { .Some(xs[i].clone()) } else { .None } }
+pub fn first<T: Clone>(xs: [T]) -> Option<T> { get(xs, 0) }
+pub fn last<T: Clone>(xs: [T]) -> Option<T> { if xs.is_empty() { .None } else { .Some(xs[xs.len() - 1].clone()) } }
+pub fn split_first<T: Clone>(xs: [T]) -> Option<(T, Vec<T>)> { if xs.is_empty() { .None } else { .Some((xs[0].clone(), part_from(xs, 1))) } }
+pub fn split_last<T: Clone>(xs: [T]) -> Option<(T, Vec<T>)> { if xs.is_empty() { .None } else { .Some((xs[xs.len() - 1].clone(), part(xs, 0, xs.len() - 1))) } }
+pub fn split_at<T: Clone>(xs: [T], i: u64) -> (Vec<T>, Vec<T>) { (part(xs, 0, i), part_from(xs, i)) }
+pub fn contains<T: std.Eq>(xs: [T], x: T) -> bool {
+    for i in 0..xs.len() { if xs[i] == x { return true } }
+    false
+}
+fn matches_at<T: std.Eq>(xs: [T], at: u64, ys: [T]) -> bool {
+    for i in 0..ys.len() { if xs[at + i] != ys[i] { return false } }
+    true
+}
+pub fn list_starts_with<T: std.Eq>(xs: [T], ys: [T]) -> bool { ys.len() <= xs.len() && matches_at(xs, 0, ys) }
+pub fn list_ends_with<T: std.Eq>(xs: [T], ys: [T]) -> bool { ys.len() <= xs.len() && matches_at(xs, xs.len() - ys.len(), ys) }
+pub fn concat<T: Clone>(xs: Vec<Vec<T>>) -> Vec<T> {
+    let out: Vec<T> = []
+    for x in xs { for y in x { out.push(y.clone()) } }
+    out
+}
+pub fn repeated<T: Clone>(xs: Vec<T>, n: u64) -> Vec<T> {
+    let out: Vec<T> = []
+    for _i in 0..n { for x in xs { out.push(x.clone()) } }
+    out
+}
+pub fn windows(len: u64, size: u64) -> u64 {
+    assert size > 0
+    if len < size { 0 } else { len - size + 1 }
+}
+pub fn chunks(len: u64, size: u64) -> u64 { div_ceil(len, size) }
+pub fn chunks_exact(len: u64, size: u64) -> u64 { len / size }
+
+pub fn extend<T: Clone>(mut xs: Vec<T>, more: Vec<T>) { for x in more { xs.push(x.clone()) } }
+pub fn pop<T: Clone>(mut xs: Vec<T>) -> Option<T> {
+    if xs.is_empty() { return .None }
+    let x = xs[xs.len() - 1].clone()
+    let n = xs.len() - 1
+    xs.truncate(n)
+    .Some(x)
+}
+pub fn truncate<T>(mut xs: Vec<T>, n: u64) { if n < xs.len() { xs.truncate(n) } }
+pub fn insert<T: Clone>(mut xs: Vec<T>, i: u64, x: T) {
+    assert i <= xs.len()
+    xs.push(x.clone())
+    let k = xs.len() - 1
+    while k > i {
+        xs[k] = xs[k - 1].clone()
+        k -= 1
+    }
+    xs[i] = x.clone()
+}
+pub fn remove<T: Clone>(mut xs: Vec<T>, i: u64) -> T {
+    let x = xs[i].clone()
+    let n = xs.len() - 1
+    for k in i..n { xs[k] = xs[k + 1].clone() }
+    xs.truncate(n)
+    x
+}
+pub fn swap_remove<T: Clone>(mut xs: Vec<T>, i: u64) -> T {
+    let x = xs[i].clone()
+    let n = xs.len() - 1
+    xs[i] = xs[n].clone()
+    xs.truncate(n)
+    x
+}
+pub fn swap<T: Clone>(mut xs: Vec<T>, i: u64, k: u64) {
+    let x = xs[i].clone()
+    xs[i] = xs[k].clone()
+    xs[k] = x
+}
+pub fn reverse<T: Clone>(mut xs: Vec<T>) {
+    let n = xs.len()
+    for i in 0..n / 2 { swap(mut xs, i, n - 1 - i) }
+}
+pub fn rotate_left<T: Clone>(mut xs: Vec<T>, n: u64) {
+    let turned = part_from(xs, n)
+    extend(mut turned, part(xs, 0, n))
+    xs = turned
+}
+pub fn rotate_right<T: Clone>(mut xs: Vec<T>, n: u64) {
+    let k = xs.len() - n
+    rotate_left(mut xs, k)
+}
+pub fn fill<T: Clone>(mut xs: Vec<T>, x: T) { for i in 0..xs.len() { xs[i] = x.clone() } }
+pub fn resize<T: Clone>(mut xs: Vec<T>, n: u64, x: T) {
+    truncate(mut xs, n)
+    while xs.len() < n { xs.push(x.clone()) }
+}
+pub fn dedup<T: Clone + std.Eq>(mut xs: Vec<T>) {
+    let out: Vec<T> = []
+    for i in 0..xs.len() { if i == 0 || xs[i] != xs[i - 1] { out.push(xs[i].clone()) } }
+    xs = out
+}
+/// An iterator kept in a variable: all it had to give, and how much of that is gone at both ends.
+pub struct Iter<T> { items: Vec<T>, at: u64, to: u64 }
+pub fn iter<T: Clone>(items: Vec<T>) -> Iter<T> { Iter { items: items.clone(), at: 0, to: items.len() } }
+pub fn left<T>(it: Iter<T>) -> u64 { it.to - it.at }
+pub fn rest<T: Clone>(it: Iter<T>) -> Vec<T> { part(it.items, it.at, it.to) }
+pub fn peek<T: Clone>(it: Iter<T>) -> Option<T> { if it.at < it.to { .Some(it.items[it.at].clone()) } else { .None } }
+pub fn next<T: Clone>(mut it: Iter<T>) -> Option<T> {
+    if it.at >= it.to { return .None }
+    it.at += 1
+    .Some(it.items[it.at - 1].clone())
+}
+pub fn next_back<T: Clone>(mut it: Iter<T>) -> Option<T> {
+    if it.at >= it.to { return .None }
+    it.to -= 1
+    .Some(it.items[it.to].clone())
+}
+pub fn next_if<T: Clone>(mut it: Iter<T>, f: |T| -> bool) -> Option<T> {
+    if it.at >= it.to || !f(it.items[it.at]) { return .None }
+    it.at += 1
+    .Some(it.items[it.at - 1].clone())
+}
+
+/// Sets and maps that keep their keys in order are put in order when they are gone over.
+pub fn sorted<T: Clone + std.Ord + std.Eq + std.Hash>(s: Set<T>) -> Vec<T> {
+    let out = s.items()
+    out.sort()
+    out
+}
+pub fn pairs<K: Clone + std.Ord + std.Eq + std.Hash, V: Clone>(m: Map<K, V>) -> Vec<(K, V)> {
+    let out = m.entries()
+    out.sort_by { a, b => order(a.0, b.0) }
+    out
+}
+pub fn keys_in_order<K: Clone + std.Ord + std.Eq + std.Hash, V: Clone>(m: Map<K, V>) -> Vec<K> { [p.0.clone() for p in pairs(m)] }
+pub fn values_in_order<K: Clone + std.Ord + std.Eq + std.Hash, V: Clone>(m: Map<K, V>) -> Vec<V> { [p.1.clone() for p in pairs(m)] }
+
+// Characters, kept as their number.
+
+pub fn text(c: u32) -> str { std.text.from_scalar(c) }
+pub fn as_char(c: u32) -> Option<u32> { if c > 0x10FFFF || (c >= 0xD800 && c < 0xE000) { .None } else { .Some(c) } }
+pub fn to_digit(c: u32, base: u32) -> Option<u32> {
+    assert base >= 2 && base <= 36
+    let d: u32 = if c >= 48 && c <= 57 { c - 48 } else if low(c) >= 97 && low(c) <= 122 { low(c) - 87 } else { 99 }
+    if d < base { .Some(d) } else { .None }
+}
+pub fn is_digit(c: u32, base: u32) -> bool { to_digit(c, base).is_some() }
+pub fn from_digit(d: u32, base: u32) -> Option<u32> {
+    assert base <= 36
+    if d >= base { .None } else if d < 10 { .Some(48 + d) } else { .Some(87 + d) }
+}
+pub fn low(c: u32) -> u32 { if is_ascii_uppercase(c) { c + 32 } else { c } }
+pub fn high(c: u32) -> u32 { if is_ascii_lowercase(c) { c - 32 } else { c } }
+pub fn is_ascii_uppercase(c: u32) -> bool { c >= 65 && c <= 90 }
+pub fn is_ascii_lowercase(c: u32) -> bool { c >= 97 && c <= 122 }
+pub fn is_ascii_alphabetic(c: u32) -> bool { is_ascii_uppercase(c) || is_ascii_lowercase(c) }
+pub fn is_ascii_digit(c: u32) -> bool { c >= 48 && c <= 57 }
+pub fn is_ascii_alphanumeric(c: u32) -> bool { is_ascii_alphabetic(c) || is_ascii_digit(c) }
+pub fn is_ascii_hexdigit(c: u32) -> bool { is_ascii_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102) }
+pub fn is_ascii_whitespace(c: u32) -> bool { c == 32 || c == 9 || c == 10 || c == 12 || c == 13 }
+pub fn is_ascii_graphic(c: u32) -> bool { c >= 33 && c <= 126 }
+pub fn is_ascii_punctuation(c: u32) -> bool { is_ascii_graphic(c) && !is_ascii_alphanumeric(c) }
+pub fn is_ascii_control(c: u32) -> bool { c < 32 || c == 127 }
+pub fn is_ascii(c: u32) -> bool { c < 128 }
+pub fn is_whitespace(c: u32) -> bool { std.text.is_whitespace(std.text.Char(c)) }
+/// Letters whose class differs between Unicode versions aren't told apart: outside of Latin, Greek and Cyrillic these trap.
+fn settled(c: u32) -> bool { c < 0x530 }
+pub fn is_alphabetic(c: u32) -> bool {
+    assert settled(c)
+    std.text.is_alphabetic(std.text.Char(c))
+}
+pub fn is_alphanumeric(c: u32) -> bool {
+    assert settled(c)
+    std.text.is_alphanumeric(std.text.Char(c))
+}
+
+// Text. Positions are bytes, and must lie between characters.
+
+pub fn joined(parts: [str]) -> str {
+    let out = ""
+    for i in 0..parts.len() { out.push(parts[i]) }
+    out
+}
+pub fn cut(s: str, from: u64, to: u64) -> str { s[from..to].clone() }
+pub fn cut_from(s: str, from: u64) -> str { s[from..s.len()].clone() }
+pub fn get_cut(s: str, from: u64, to: u64) -> Option<str> {
+    if from > to || to > s.len() || !s.is_char_boundary(from) || !s.is_char_boundary(to) { return .None }
+    .Some(cut(s, from, to))
+}
+pub fn chars(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in s.chars() {
+        let x: u32 = c
+        out.push(x)
+    }
+    out
+}
+pub fn char_indices(s: str) -> Vec<(u64, u32)> {
+    let out: Vec<(u64, u32)> = []
+    for (at, c) in s.char_indices() {
+        let x: u32 = c
+        out.push((at, x))
+    }
+    out
+}
+pub fn from_utf8(b: Vec<u8>) -> Option<str> { try { Option.Some(std.text.from_utf8(b.clone())?) } catch { _ => Option.None } }
+pub fn is_ascii_text(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) > 127 { return false } }
+    true
+}
+pub fn shorten(mut s: str, n: u64) { if n < s.len() { s = cut(s, 0, n) } }
+pub fn insert_char(mut s: str, i: u64, c: u32) { s = joined([cut(s, 0, i), text(c), cut_from(s, i)]) }
+pub fn insert_text(mut s: str, i: u64, x: str) { s = joined([cut(s, 0, i), x.clone(), cut_from(s, i)]) }
+pub fn remove_char(mut s: str, i: u64) -> u32 {
+    let c = must(first(chars(cut_from(s, i))))
+    s = joined([cut(s, 0, i), cut_from(s, i + text(c).len())])
+    c
+}
+pub fn pop_char(mut s: str) -> Option<u32> {
+    let all = chars(s)
+    let .Some(c) = last(all) else { return .None }
+    s = cut(s, 0, s.len() - text(c).len())
+    .Some(c)
+}
+
+pub fn find(s: str, p: str) -> Option<u64> { try { Option.Some(s.find(p)?) } catch { _ => Option.None } }
+pub fn rfind(s: str, p: str) -> Option<u64> { try { Option.Some(s.rfind(p)?) } catch { _ => Option.None } }
+/// Every character on its own, with an empty text at both ends.
+fn apart(s: str) -> Vec<str> {
+    let out: Vec<str> = [""]
+    for c in s.chars() { out.push(text(c)) }
+    out.push("")
+    out
+}
+pub fn split(s: str, p: str) -> Vec<str> { if p.is_empty() { apart(s) } else { [x.clone() for x in s.split(p)] } }
+pub fn replace(s: str, p: str, to: str) -> str { std.text.join(split(s, p), to) }
+pub fn strip_prefix(s: str, p: str) -> Option<str> { if s.starts_with(p) { .Some(cut_from(s, p.len())) } else { .None } }
+pub fn strip_suffix(s: str, p: str) -> Option<str> { if s.ends_with(p) { .Some(cut(s, 0, s.len() - p.len())) } else { .None } }
+pub fn split_once(s: str, p: str) -> Option<(str, str)> { if find(s, p) is .Some(i) { .Some((cut(s, 0, i), cut_from(s, i + p.len()))) } else { .None } }
+pub fn rsplit_once(s: str, p: str) -> Option<(str, str)> { if rfind(s, p) is .Some(i) { .Some((cut(s, 0, i), cut_from(s, i + p.len()))) } else { .None } }
+pub fn trim_start_matches(s: str, p: str) -> str {
+    let from: u64 = 0
+    while !p.is_empty() && s[from..s.len()].starts_with(p) { from += p.len() }
+    cut_from(s, from)
+}
+pub fn trim_end_matches(s: str, p: str) -> str {
+    let to = s.len()
+    while !p.is_empty() && s[0..to].ends_with(p) { to -= p.len() }
+    cut(s, 0, to)
+}
+pub fn trim_matches(s: str, p: str) -> str { trim_end_matches(trim_start_matches(s, p), p) }
+
+/// The same for characters that pass a test.
+pub fn contains_where(s: str, f: |u32| -> bool) -> bool {
+    for c in s.chars() { if f(c) { return true } }
+    false
+}
+pub fn starts_with_where(s: str, f: |u32| -> bool) -> bool {
+    for c in s.chars() { return f(c) }
+    false
+}
+pub fn find_where(s: str, f: |u32| -> bool) -> Option<u64> {
+    for (at, c) in s.char_indices() { if f(c) { return .Some(at) } }
+    .None
+}
+pub fn split_where(s: str, f: |u32| -> bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for (at, c) in s.char_indices() {
+        if f(c) {
+            out.push(cut(s, from, at))
+            from = at + text(c).len()
+        }
+    }
+    out.push(cut_from(s, from))
+    out
+}
+pub fn trim_matches_where(s: str, f: |u32| -> bool) -> str { ends_cut(s, true, true, f) }
+fn ends_cut(s: str, left: bool, right: bool, f: |u32| -> bool) -> str {
+    let from = s.len()
+    let to: u64 = 0
+    for (at, c) in s.char_indices() {
+        if f(c) { continue }
+        if from == s.len() { from = at }
+        to = at + text(c).len()
+    }
+    if from >= to { return "" }
+    cut(s, if left { from } else { 0 }, if right { to } else { s.len() })
+}
+pub fn trim(s: str) -> str { ends_cut(s, true, true) { c => is_whitespace(c) } }
+pub fn trim_start(s: str) -> str { ends_cut(s, true, false) { c => is_whitespace(c) } }
+pub fn trim_end(s: str) -> str { ends_cut(s, false, true) { c => is_whitespace(c) } }
+pub fn split_whitespace(s: str) -> Vec<str> { [x.clone() for x in split_where(s) { c => is_whitespace(c) } if !x.is_empty()] }
+pub fn lines(s: str) -> Vec<str> {
+    let out = split(s, "\n")
+    let n = out.len() - 1
+    // Nothing after the last line break is no line; a carriage return belongs to the break after it.
+    for i in 0..n { if out[i].ends_with("\r") { out[i] = cut(out[i], 0, out[i].len() - 1) } }
+    if out[n].is_empty() { out.truncate(n) }
+    out
+}
+
+pub fn low_text(s: str) -> str { joined([text(low(c)) for c in s.chars()]) }
+pub fn high_text(s: str) -> str { joined([text(high(c)) for c in s.chars()]) }
+
+/// Letters whose other case is newer than Unicode 17.
+fn recent(c: u32) -> bool {
+    (c >= 0x1DF40 && c < 0x1DF80) || c == 0x277 || c == 0x27C || c == 0xA7DD || c == 0xA7E2 || c == 0xAB4B || c == 0xAB4C || c == 0xAB6C || c == 0xAB6D
+}
+/// Capitals of more than one character, which std leaves alone.
+fn capitals(c: u32) -> str {
+    if c >= 0x1F80 && c <= 0x1FAF {
+        let base: u32 = if c < 0x1F90 { 0x1F08 } else if c < 0x1FA0 { 0x1F28 } else { 0x1F68 }
+        return "${std.text.from_scalar(base + (c & 7))}\u{399}"
+    }
+    match c {
+        0xDF => "SS",
+        0x149 => "\u{2BC}N",
+        0x1F0 => "J\u{30C}",
+        0x390 | 0x1FD3 => "\u{399}\u{308}\u{301}",
+        0x3B0 | 0x1FE3 => "\u{3A5}\u{308}\u{301}",
+        0x587 => "\u{535}\u{552}",
+        0x1E96 => "H\u{331}",
+        0x1E97 => "T\u{308}",
+        0x1E98 => "W\u{30A}",
+        0x1E99 => "Y\u{30A}",
+        0x1E9A => "A\u{2BE}",
+        0x1F50 => "\u{3A5}\u{313}",
+        0x1F52 => "\u{3A5}\u{313}\u{300}",
+        0x1F54 => "\u{3A5}\u{313}\u{301}",
+        0x1F56 => "\u{3A5}\u{313}\u{342}",
+        0x1FB2 => "\u{1FBA}\u{399}",
+        0x1FB3 | 0x1FBC => "\u{391}\u{399}",
+        0x1FB4 => "\u{386}\u{399}",
+        0x1FB6 => "\u{391}\u{342}",
+        0x1FB7 => "\u{391}\u{342}\u{399}",
+        0x1FC2 => "\u{1FCA}\u{399}",
+        0x1FC3 | 0x1FCC => "\u{397}\u{399}",
+        0x1FC4 => "\u{389}\u{399}",
+        0x1FC6 => "\u{397}\u{342}",
+        0x1FC7 => "\u{397}\u{342}\u{399}",
+        0x1FD2 => "\u{399}\u{308}\u{300}",
+        0x1FD6 => "\u{399}\u{342}",
+        0x1FD7 => "\u{399}\u{308}\u{342}",
+        0x1FE2 => "\u{3A5}\u{308}\u{300}",
+        0x1FE4 => "\u{3A1}\u{313}",
+        0x1FE6 => "\u{3A5}\u{342}",
+        0x1FE7 => "\u{3A5}\u{308}\u{342}",
+        0x1FF2 => "\u{1FFA}\u{399}",
+        0x1FF3 | 0x1FFC => "\u{3A9}\u{399}",
+        0x1FF4 => "\u{38F}\u{399}",
+        0x1FF6 => "\u{3A9}\u{342}",
+        0x1FF7 => "\u{3A9}\u{342}\u{399}",
+        0xFB00 => "FF",
+        0xFB01 => "FI",
+        0xFB02 => "FL",
+        0xFB03 => "FFI",
+        0xFB04 => "FFL",
+        0xFB05 | 0xFB06 => "ST",
+        0xFB13 => "\u{544}\u{546}",
+        0xFB14 => "\u{544}\u{535}",
+        0xFB15 => "\u{544}\u{53B}",
+        0xFB16 => "\u{54E}\u{546}",
+        0xFB17 => "\u{544}\u{53D}",
+        _ => "",
+    }
+}
+pub fn upper_char(c: u32) -> str {
+    let more = capitals(c)
+    if !more.is_empty() { return more }
+    if recent(c) { text(c) } else { text(std.text.upper_char(std.text.Char(c))) }
+}
+pub fn lower_char(c: u32) -> str {
+    if c == 0x130 { return "i\u{307}" }
+    if recent(c) { text(c) } else { text(std.text.lower_char(std.text.Char(c))) }
+}
+pub fn upper(s: str) -> str { joined([upper_char(c) for c in s.chars()]) }
+/// A capital sigma at the end of a word has a form of its own. What stands around it is looked at only roughly, so it traps.
+pub fn lower(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        assert c != 0x3A3
+        out.push(lower_char(c))
+    }
+    out
+}
+
+// Numbers as text.
+
+pub fn parse_unsigned(s: str, base: u32, high: u64) -> Option<u64> {
+    assert base >= 2 && base <= 36
+    let from: u64 = if s.starts_with("+") { 1 } else { 0 }
+    magnitude(s, from, base, high)
+}
+fn magnitude(s: str, from: u64, base: u32, high: u64) -> Option<u64> {
+    if from >= s.len() { return .None }
+    let n: u64 = 0
+    let b = base.to_u64()
+    for i in from..s.len() {
+        let .Some(d) = to_digit(s.byte(i).to_u32(), base) else { return .None }
+        if n > (high - std.num.min(high, d.to_u64())) / b || d.to_u64() > high { return .None }
+        n = n * b + d.to_u64()
+    }
+    .Some(n)
+}
+pub fn parse(s: str, base: u32, low_: i64, high: i64) -> Option<i64> {
+    assert base >= 2 && base <= 36
+    let minus = s.starts_with("-")
+    let from: u64 = if minus || s.starts_with("+") { 1 } else { 0 }
+    let .Some(n) = magnitude(s, from, base, if minus { distance(low_, 0) } else { high.to_u64() }) else { return .None }
+    .Some(if minus { 0i64.wrapping_sub(n.to_i64()) } else { n.to_i64() })
+}
+
+fn digits_from(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && is_ascii_digit(s.byte(i).to_u32()) { i += 1 }
+    i
+}
+/// parse::<f64>()
+pub fn parse_float(s: str) -> Option<f64> {
+    let minus = s.starts_with("-")
+    let from: u64 = if minus || s.starts_with("+") { 1 } else { 0 }
+    let word = low_text(s[from..s.len()])
+    if word == "inf" || word == "infinity" { return .Some(if minus { std.f64.NEG_INFINITY } else { std.f64.INFINITY }) }
+    if word == "nan" { return .Some(std.f64.NAN) }
+    let a = digits_from(s, from)
+    let b = if a < s.len() && s.byte(a) == '.' { digits_from(s, a + 1) } else { a }
+    let fraction = if b > a { b - a - 1 } else { 0 }
+    if a - from + fraction == 0 { return .None }
+    let power = ""
+    if b < s.len() {
+        if s.byte(b) != 'e' && s.byte(b) != 'E' { return .None }
+        let sign: u64 = if b + 1 < s.len() && (s.byte(b + 1) == '-' || s.byte(b + 1) == '+') { b + 2 } else { b + 1 }
+        if sign == s.len() || digits_from(s, sign) != s.len() { return .None }
+        power = "e${if s.byte(b + 1) == '-' { "-" } else { "" }}${s[sign..s.len()]}"
+    }
+    // Written so that std reads it: digits on both sides of the point.
+    let x = "${if a > from { s[from..a].clone() } else { "0" }}.${if fraction > 0 { s[a + 1..b].clone() } else { "0" }}$power"
+    let .Some(v) = (try { Option.Some(std.num.parse_f64(x)?) } catch { _ => none<f64>() }) else {
+        assert false
+        return .None
+    }
+    .Some(if minus { -v } else { v })
+}
+
+pub fn digits(n: u64, base: u64, upper_: bool) -> str {
+    let back: Vec<u8> = []
+    let rest = n
+    while rest > 0 || back.is_empty() {
+        let d = (rest % base).to_u8()
+        back.push(if d < 10 { 48 + d } else if upper_ { 55 + d } else { 87 + d })
+        rest = rest / base
+    }
+    let out = ""
+    for i in 0..back.len() { out.push_byte(back[back.len() - 1 - i]) }
+    out
+}
+pub fn plus(s: str) -> str { if s.starts_with("-") || s == "NaN" { s.clone() } else { joined(["+", s.clone()]) } }
+/// Zeros up to a width, after the sign and after `head` characters like 0x.
+pub fn zeros(s: str, width: u64, head: u64) -> str {
+    let from = if s.starts_with("-") || s.starts_with("+") { head + 1 } else { head }
+    if s.len() >= width { return s.clone() }
+    joined([cut(s, 0, from), "0".repeat(width - s.len()), cut_from(s, from)])
+}
+/// A width in characters.
+pub fn wide(s: str, width: u64, fill: str, align: str) -> str {
+    let n = std.text.char_count(s)
+    if n >= width { return s.clone() }
+    let gap = width - n
+    let left = if align == ">" { gap } else if align == "<" { 0 } else { gap / 2 }
+    joined([fill.repeat(left), s.clone(), fill.repeat(gap - left)])
+}

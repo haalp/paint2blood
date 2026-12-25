@@ -1,0 +1,8 @@
+namespace draft_rust
+
+test "types are taken apart at their own commas" {
+    assert inside("(i64, Map<str, (u8, u8)>)") == ["i64", "Map<str, (u8, u8)>"]
+    assert inside("Vec<(i64, str)>") == ["(i64, str)"]
+    assert shown("Result<Sorted<char, u64>>") == "Option<Map<u32, u64>>"
+    assert shown("(char, Iter<u8>)") == "(u32, rust.Iter<u8>)"
+}
