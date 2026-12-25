@@ -153,6 +153,7 @@ How much of a real project that covers, from `scan`:
 | Project | Language | Can be painted |
 |---|---|---:|
 | [es-toolkit](https://github.com/toss/es-toolkit) | TypeScript | 80 of 834 |
+| [keon/algorithms](https://github.com/keon/algorithms) | Python | 305 of 583 |
 | [mergeone](https://github.com/haalp/mergeone) gateway | Go | 65 of 276 |
 | [rust-anything](https://github.com/erkamyaman/rust-anything) | Rust | 1,425 of 8,137 |
 
