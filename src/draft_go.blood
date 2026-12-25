@@ -70,7 +70,7 @@ fn typed_zero(t: str) -> str fails { draft.Cannot } {
     if whole(t) { "0$t" } else if floating(t) { "0.0$t" } else { zero(t)? }
 }
 
-fn inner_text(text: str) -> str fails { draft.Cannot } {
+pub fn inner_text(text: str) -> str fails { draft.Cannot } {
     let out = ""
     for c in text.chars() {
         if c == '"' { out.push("\\\"") }

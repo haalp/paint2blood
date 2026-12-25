@@ -125,7 +125,8 @@ impl Walk<'_> {
             Bool => "bool".into(),
             Char => "char".into(),
             Str => "str".into(),
-            Unit | Never => "()".into(),
+            Unit => "()".into(),
+            Never => "!".into(),
             Order => "Ordering".into(),
             Fault => "error".into(),
             List(x) => format!("Vec<{}>", self.text(&x)?),
@@ -1133,9 +1134,10 @@ impl Walk<'_> {
                 let same = Num(match *n { "i8" => "u8", "i16" => "u16", "i32" => "u32", "i64" => "u64", "isize" => "usize", n => n });
                 match name {
                     "pow" | "wrapping_pow" => simple(self, on, &[u32_], t),
-                    "abs" | "signum" | "wrapping_neg" | "wrapping_abs" | "swap_bytes" | "reverse_bits" | "isqrt" | "next_power_of_two" | "to_ascii_lowercase" | "to_ascii_uppercase" => simple(self, on, &[], t),
+                    "abs" | "signum" | "wrapping_neg" | "wrapping_abs" | "swap_bytes" | "reverse_bits" | "isqrt" | "isolate_lowest_one" | "next_power_of_two" | "to_ascii_lowercase" | "to_ascii_uppercase" => simple(self, on, &[], t),
                     "unsigned_abs" => simple(self, on, &[], same),
                     "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add" | "saturating_sub" | "saturating_mul" | "rem_euclid" | "div_euclid" | "div_ceil" | "wrapping_div" | "wrapping_rem" => simple(self, on, &[t.clone()], t),
+                    "is_multiple_of" => simple(self, on, &[t], Bool),
                     "abs_diff" => simple(self, on, &[t], same),
                     "checked_add" | "checked_sub" | "checked_mul" | "checked_div" | "checked_rem" => simple(self, on, &[t.clone()], Maybe(Box::new(t))),
                     "checked_pow" => simple(self, on, &[u32_], Maybe(Box::new(t))),
@@ -1448,6 +1450,7 @@ fn body(m: &Module, s: &Scope, f: &ItemFn) -> Out<Value> {
     first.splice(0..0, constants);
     first.append(&mut b.a);
     b.a = first;
+    b.t = returns;
     w.json(&b)
 }
 

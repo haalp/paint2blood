@@ -46,7 +46,7 @@ pub fn module_namespace(module: str) -> str {
         else { out.push("_") }
     }
     let name = safe(out)
-    if name == "app" || name == "std" || name == "paint" || name == "py" || name == "golang" || name == "ecma" { return "${name}_" }
+    if name == "app" || name == "std" || name == "paint" || name == "py" || name == "golang" || name == "ecma" || name == "rust" { return "${name}_" }
     // Blood keeps files with these endings out of a build.
     if name.ends_with("_test") || name.ends_with("_tests") { return "${name}_" }
     name
