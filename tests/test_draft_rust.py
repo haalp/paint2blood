@@ -126,6 +126,13 @@ class DraftRust(unittest.TestCase):
         (port / "src/rust.blood").write_text("namespace rust\n")
         self.assertIn("rename yours", run("draft", port).stderr)
 
+    def test_example(self):
+        with tempfile.TemporaryDirectory() as d:
+            port = pathlib.Path(d, "port")
+            run("prime", ROOT / "examples/rust", port)
+            self.assertIn("6 of 7 unwritten functions drafted", run("draft", port).stdout)
+            self.assertIn("6 painted, 0 differ", run("check", port).stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
