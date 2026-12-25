@@ -742,7 +742,7 @@ fn prepare(src: &str, work: &str) {
                 u["what"] == "function" && !wanted.contains(&format!("{}.{}", f["module"].as_str().unwrap(), u["name"].as_str().unwrap()))
             })).map(key).collect();
             if gone.is_empty() { break }
-            gone.iter().for_each(|g| drop(wanted.remove(g)));
+            for g in &gone { wanted.remove(g); }
         }
     }
     // Built on demand by `time`.

@@ -17,6 +17,7 @@ pub fn must<T: Clone>(x: Option<T>) -> T {
     let none: Vec<T> = []
     none[0].clone()
 }
+pub fn none<T>() -> Option<T> { .None }
 pub fn either<T: Clone>(x: Option<T>, y: Option<T>) -> Option<T> { if x.is_some() { x.clone() } else { y.clone() } }
 
 // Order.
@@ -31,6 +32,7 @@ pub fn order_lists<T: std.Ord>(a: Vec<T>, b: Vec<T>) -> Ordering {
     order(a.len(), b.len())
 }
 pub fn reversed(o: Ordering) -> Ordering { match o { .Less => .Greater, .Greater => .Less, .Equal => .Equal } }
+pub fn then(a: Ordering, b: Ordering) -> Ordering { if a is .Equal { b } else { a } }
 /// partial_cmp on floats
 pub fn compare(a: f64, b: f64) -> Option<Ordering> { if a < b { .Some(.Less) } else if a > b { .Some(.Greater) } else if a == b { .Some(.Equal) } else { .None } }
 pub fn total_order(a: f64, b: f64) -> Ordering {
@@ -73,6 +75,15 @@ pub fn checked_power(x: i64, n: u32, low: i64, high: i64) -> Option<i64> {
     let most = if minus { distance(low, 0) } else { high.to_u64() }
     let .Some(p) = checked_power_unsigned(distance(x, 0), n, most) else { return .None }
     .Some(if minus { 0i64.wrapping_sub(p.to_i64()) } else { p.to_i64() })
+}
+/// A number that doesn't fit becomes the nearest one that does.
+pub fn saturating_sub(a: i64, b: i64, low: i64, high: i64) -> i64 {
+    let d = try { a.checked_sub(b)? } catch { _ => if b < 0 { high } else { low } }
+    std.num.min(std.num.max(d, low), high)
+}
+pub fn saturating_mul(a: i64, b: i64, low: i64, high: i64) -> i64 {
+    let d = try { a.checked_mul(b)? } catch { _ => if (a < 0) == (b < 0) { high } else { low } }
+    std.num.min(std.num.max(d, low), high)
 }
 pub fn power_unsigned(x: u64, n: u32, high: u64) -> u64 { must(checked_power_unsigned(x, n, high)) }
 pub fn power(x: i64, n: u32, low: i64, high: i64) -> i64 { must(checked_power(x, n, low, high)) }
@@ -150,6 +161,11 @@ pub fn larger(a: f64, b: f64) -> f64 { if a != a { b } else if b != b { a } else
 pub fn clamp_float(x: f64, low: f64, high: f64) -> f64 {
     assert low <= high
     if x < low { low } else if x > high { high } else { x }
+}
+pub fn midpoint(a: f64, b: f64) -> f64 {
+    let (x, y) = (std.f64.abs(a), std.f64.abs(b))
+    let (little, large) = (4.450147717014403e-308f64, 8.988465674311579e307f64)
+    if x <= large && y <= large { (a + b) / 2.0 } else if x < little { a + b / 2.0 } else if y < little { a / 2.0 + b } else { a / 2.0 + b / 2.0 }
 }
 pub fn fract(x: f64) -> f64 { x - std.f64.trunc(x) }
 pub fn signum(x: f64) -> f64 { if x != x { x } else { std.f64.copysign(1.0, x) } }
@@ -285,6 +301,28 @@ pub fn dedup<T: Clone + std.Eq>(mut xs: Vec<T>) {
     for i in 0..xs.len() { if i == 0 || xs[i] != xs[i - 1] { out.push(xs[i].clone()) } }
     xs = out
 }
+/// An iterator kept in a variable: all it had to give, and how much of that is gone at both ends.
+pub struct Iter<T> { items: Vec<T>, at: u64, to: u64 }
+pub fn iter<T: Clone>(items: Vec<T>) -> Iter<T> { Iter { items: items.clone(), at: 0, to: items.len() } }
+pub fn left<T>(it: Iter<T>) -> u64 { it.to - it.at }
+pub fn rest<T: Clone>(it: Iter<T>) -> Vec<T> { part(it.items, it.at, it.to) }
+pub fn peek<T: Clone>(it: Iter<T>) -> Option<T> { if it.at < it.to { .Some(it.items[it.at].clone()) } else { .None } }
+pub fn next<T: Clone>(mut it: Iter<T>) -> Option<T> {
+    if it.at >= it.to { return .None }
+    it.at += 1
+    .Some(it.items[it.at - 1].clone())
+}
+pub fn next_back<T: Clone>(mut it: Iter<T>) -> Option<T> {
+    if it.at >= it.to { return .None }
+    it.to -= 1
+    .Some(it.items[it.to].clone())
+}
+pub fn next_if<T: Clone>(mut it: Iter<T>, f: |T| -> bool) -> Option<T> {
+    if it.at >= it.to || !f(it.items[it.at]) { return .None }
+    it.at += 1
+    .Some(it.items[it.at - 1].clone())
+}
+
 /// Sets and maps that keep their keys in order are put in order when they are gone over.
 pub fn sorted<T: Clone + std.Ord + std.Eq + std.Hash>(s: Set<T>) -> Vec<T> {
     let out = s.items()
@@ -296,6 +334,8 @@ pub fn pairs<K: Clone + std.Ord + std.Eq + std.Hash, V: Clone>(m: Map<K, V>) -> 
     out.sort_by { a, b => order(a.0, b.0) }
     out
 }
+pub fn keys_in_order<K: Clone + std.Ord + std.Eq + std.Hash, V: Clone>(m: Map<K, V>) -> Vec<K> { [p.0.clone() for p in pairs(m)] }
+pub fn values_in_order<K: Clone + std.Ord + std.Eq + std.Hash, V: Clone>(m: Map<K, V>) -> Vec<V> { [p.1.clone() for p in pairs(m)] }
 
 // Characters, kept as their number.
 
@@ -372,6 +412,12 @@ pub fn is_ascii_text(s: str) -> bool {
 }
 pub fn shorten(mut s: str, n: u64) { if n < s.len() { s = cut(s, 0, n) } }
 pub fn insert_char(mut s: str, i: u64, c: u32) { s = joined([cut(s, 0, i), text(c), cut_from(s, i)]) }
+pub fn insert_text(mut s: str, i: u64, x: str) { s = joined([cut(s, 0, i), x.clone(), cut_from(s, i)]) }
+pub fn remove_char(mut s: str, i: u64) -> u32 {
+    let c = must(first(chars(cut_from(s, i))))
+    s = joined([cut(s, 0, i), cut_from(s, i + text(c).len())])
+    c
+}
 pub fn pop_char(mut s: str) -> Option<u32> {
     let all = chars(s)
     let .Some(c) = last(all) else { return .None }
@@ -565,6 +611,38 @@ pub fn parse(s: str, base: u32, low_: i64, high: i64) -> Option<i64> {
     let from: u64 = if minus || s.starts_with("+") { 1 } else { 0 }
     let .Some(n) = magnitude(s, from, base, if minus { distance(low_, 0) } else { high.to_u64() }) else { return .None }
     .Some(if minus { 0i64.wrapping_sub(n.to_i64()) } else { n.to_i64() })
+}
+
+fn digits_from(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && is_ascii_digit(s.byte(i).to_u32()) { i += 1 }
+    i
+}
+/// parse::<f64>()
+pub fn parse_float(s: str) -> Option<f64> {
+    let minus = s.starts_with("-")
+    let from: u64 = if minus || s.starts_with("+") { 1 } else { 0 }
+    let word = low_text(s[from..s.len()])
+    if word == "inf" || word == "infinity" { return .Some(if minus { std.f64.NEG_INFINITY } else { std.f64.INFINITY }) }
+    if word == "nan" { return .Some(std.f64.NAN) }
+    let a = digits_from(s, from)
+    let b = if a < s.len() && s.byte(a) == '.' { digits_from(s, a + 1) } else { a }
+    let fraction = if b > a { b - a - 1 } else { 0 }
+    if a - from + fraction == 0 { return .None }
+    let power = ""
+    if b < s.len() {
+        if s.byte(b) != 'e' && s.byte(b) != 'E' { return .None }
+        let sign: u64 = if b + 1 < s.len() && (s.byte(b + 1) == '-' || s.byte(b + 1) == '+') { b + 2 } else { b + 1 }
+        if sign == s.len() || digits_from(s, sign) != s.len() { return .None }
+        power = "e${if s.byte(b + 1) == '-' { "-" } else { "" }}${s[sign..s.len()]}"
+    }
+    // Written so that std reads it: digits on both sides of the point.
+    let x = "${if a > from { s[from..a].clone() } else { "0" }}.${if fraction > 0 { s[a + 1..b].clone() } else { "0" }}$power"
+    let .Some(v) = (try { Option.Some(std.num.parse_f64(x)?) } catch { _ => none<f64>() }) else {
+        assert false
+        return .None
+    }
+    .Some(if minus { -v } else { v })
 }
 
 pub fn digits(n: u64, base: u64, upper_: bool) -> str {
