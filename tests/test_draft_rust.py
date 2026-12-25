@@ -1,0 +1,131 @@
+"""End-to-end tests of `draft` on Rust: python3 -m unittest discover tests. They need blood and cargo on PATH."""
+import json, pathlib, re, shutil, subprocess, tempfile, unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+# Every function here must be drafted and match, whatever Blood would do by itself.
+FINE = r'''
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+const STEPS: [i64; 4] = [3, 1, 4, 1];
+const VOWELS: &str = "aeiou";
+
+pub fn divided(a: i64, b: i64) -> i64 { if b == 0 { 0 } else { a / b + a % b } }
+pub fn euclid(a: i32, b: i32) -> i32 { if b == 0 || b == -1 { 0 } else { a.rem_euclid(b) + a.div_euclid(b) } }
+pub fn overflowing(a: i32, b: i32) -> i32 { a * b }
+pub fn narrow(a: u8, b: u8) -> u8 { a - b }
+pub fn wrapped(a: i32, b: i32) -> i32 { a.wrapping_mul(b).wrapping_add(0x7fff_ffff) }
+pub fn checked(a: i64, b: i64) -> Option<i64> { a.checked_mul(b)?.checked_add(1) }
+pub fn saturated(a: i8, b: i8) -> i8 { a.saturating_add(b).saturating_sub(3) }
+pub fn clipped(a: i64, b: i64) -> i64 { a.saturating_mul(b).saturating_sub(a) }
+pub fn casts(a: i64) -> i64 { (a as u8) as i64 + (a as i8) as i64 + (a as u32) as i64 + (a as i16) as i64 }
+pub fn truncated(x: f64) -> i64 { (x as i32) as i64 + (x as u8) as i64 }
+pub fn bits(a: u32, b: u32) -> u32 { ((a & b) ^ (a | 5)) + (!b >> 4) + (a << 3 >> 5) + a.count_ones() + b.leading_zeros() + a.rotate_left(7) / 9 }
+pub fn powers(a: i64) -> i64 { (a % 50).pow(3) + 2i64.pow(10) }
+pub fn floats(x: f64, y: f64) -> f64 { if x > y { x.floor() + y.abs().sqrt() } else { x.round() - y.trunc() } }
+
+pub fn units(s: &str) -> u64 { let mut sum = s.len() as u64; for b in s.bytes() { sum = (sum * 31 + b as u64) % 65521; } sum }
+pub fn backwards(s: &str) -> String { s.chars().rev().collect() }
+pub fn vowels(s: &str) -> usize { s.chars().filter(|c| VOWELS.contains(*c)).count() }
+pub fn digits(s: &str) -> u32 { s.chars().filter_map(|c| c.to_digit(10)).sum() }
+pub fn shouted(s: &str) -> String { let mut out = String::new(); for c in s.chars() { if c.is_ascii_alphabetic() { out.push(c.to_ascii_uppercase()) } else { out.push('-') } } out }
+pub fn words(s: &str) -> Vec<String> { s.split_whitespace().map(|w| w.to_string()).collect() }
+pub fn shown(a: i64, s: &str) -> String { format!("{}|{:>5}|{:03}|{s}|{:x}", a, s, a % 100, a & 0xff) }
+pub fn mirrored(s: &str) -> bool { let c: Vec<char> = s.chars().collect(); let n = c.len(); (0..n / 2).all(|i| c[i] == c[n - 1 - i]) }
+pub fn shifted(s: &str, by: u8) -> String { s.chars().map(|c| if c.is_ascii_lowercase() { ((c as u8 - b'a' + by % 26) % 26 + b'a') as char } else { c }).collect() }
+
+pub fn total(xs: &[i64]) -> i64 { xs.iter().map(|x| x % 1000).sum::<i64>() + STEPS.iter().sum::<i64>() }
+pub fn largest(xs: &[i64]) -> Option<i64> { xs.iter().copied().max() }
+pub fn furthest(xs: &[i32]) -> Option<usize> { xs.iter().enumerate().max_by_key(|(_, x)| **x).map(|(i, _)| i) }
+pub fn nearest(xs: &[i32]) -> Option<usize> { xs.iter().enumerate().min_by_key(|(_, x)| **x).map(|(i, _)| i) }
+pub fn sorted(xs: &[i32]) -> Vec<i32> { let mut out = xs.to_vec(); out.sort_by(|a, b| b.cmp(a)); out.dedup(); out }
+pub fn after(xs: &[i64]) -> i64 { let mut out = 0i64; for (i, x) in xs.iter().rev().enumerate() { out = out.wrapping_mul(7).wrapping_add(x.wrapping_mul(i as i64 + 1)); } out }
+pub fn before(xs: &[i64]) -> i64 { let mut out = 0i64; for (i, x) in xs.iter().enumerate().rev() { out = out.wrapping_mul(7).wrapping_add(x.wrapping_mul(i as i64 + 1)); } out }
+pub fn letters(s: &str) -> usize { s.chars().rev().enumerate().map(|(i, c)| i * (c as usize)).sum() }
+pub fn stepped(a: i32, b: i32) -> Vec<i32> { (a % 40..b % 40).step_by(3).collect() }
+pub fn counted(n: u32) -> Vec<u32> { let mut out = Vec::new(); for i in (0..=n % 20).rev() { if i == 13 { continue } out.push(i * i) } out }
+pub fn pairs(xs: &[i32]) -> usize { xs.windows(2).filter(|w| w[0] < w[1]).count() + xs.chunks(3).count() }
+pub fn halves(xs: &[i32]) -> (Vec<i32>, Vec<i32>) { let (a, b) = xs.split_at(xs.len() / 2); (a.to_vec(), b.to_vec()) }
+pub fn grid(n: usize) -> Vec<Vec<usize>> { let n = n % 6; let mut g = vec![vec![0; n]; n]; for i in 0..n { for j in 0..n { g[i][j] = i * j } } g }
+pub fn swapped(xs: &[i32]) -> Vec<i32> { let mut v = xs.to_vec(); let n = v.len(); if n > 1 { v.swap(0, n - 1); v[0] = v[0] / 2; } v }
+pub fn beyond(xs: &[i32], i: usize) -> i32 { xs[i % 8] }
+
+pub fn unique(xs: &[i32]) -> usize { let s: HashSet<i32> = xs.iter().cloned().collect(); s.len() }
+pub fn commonest(s: &str) -> usize { let mut m: HashMap<char, usize> = HashMap::new(); for c in s.chars() { *m.entry(c).or_insert(0) += 1; } m.values().copied().max().unwrap_or(0) }
+pub fn uneven(s: &str) -> bool { let mut m: HashMap<char, usize> = HashMap::new(); for c in s.chars() { *m.entry(c).or_insert(0) += 1; } m.values().filter(|&&n| n % 2 == 1).count() <= 1 && m.iter().all(|(k, v)| *k != 'x' || *v < 3) }
+pub fn both(a: &[i32], b: &[i32]) -> i64 { let s: HashSet<i32> = a.iter().map(|x| x % 10).collect(); let t: HashSet<i32> = b.iter().map(|x| x % 10).collect(); s.iter().filter(|x| t.contains(x)).map(|x| *x as i64).sum() }
+pub fn ordered(xs: &[i32]) -> Vec<(i32, u32)> { let mut m = BTreeMap::new(); for x in xs { *m.entry(*x).or_insert(0u32) += 1; } m.into_iter().collect() }
+
+pub fn named(n: i32) -> &'static str { match n { i32::MIN..=-1 => "less", 0 => "none", 1 | 2 | 3 => "few", x if x % 2 == 0 => "even", _ => "many" } }
+pub fn compared(a: i32, b: i32) -> i32 { match a.cmp(&b) { Ordering::Less => -1, Ordering::Equal => 0, Ordering::Greater => 1 } }
+pub fn parsed(s: &str) -> Result<i32, String> { let n: i32 = s.trim().parse().map_err(|_| "no".to_string())?; if n < 0 { return Err("less".into()) } Ok(n) }
+pub fn opened(a: Option<i64>, b: Option<i64>) -> i64 { match (a, b) { (Some(x), Some(y)) if x > y => 1, (Some(_), None) => 2, (None, _) => 3, _ => 4 } }
+pub fn told(a: Option<i64>) -> i64 { if let Some(x) = a { x / 2 } else { -1 } }
+pub fn must(a: Option<i64>) -> i64 { a.unwrap() / 2 + a.map(|x| x % 3).unwrap_or(7) }
+pub fn labelled(n: u32) -> u32 { let mut seen = 0; 'out: for i in 0..n % 30 { for j in 0..i { if i * j == 20 { break 'out } if j > 6 { continue 'out } seen += 1; } } seen }
+pub fn looped(n: u32) -> u32 { let mut n = n % 1000 + 1; let mut steps = 0; let last = loop { if n == 1 { break steps } n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 }; steps += 1; }; last + 1 }
+pub fn outer(n: u32) -> Option<u32> { let mut i = 0; let r = 'a: loop { i += 1; loop { if i * i > n % 5000 { break 'a Some(i) } if i > 60 { break 'a None } break } }; r }
+pub fn factorial(n: u64) -> u64 { if n < 2 { 1 } else { n * factorial(n - 1) } }
+pub fn shadowed(a: i32) -> i32 { let a = a / 3; let b = { let a = a / 5; a - 1 }; let a = a - b; a }
+pub fn given(a: &[i32]) -> i32 { assert!(!a.is_empty(), "empty"); a[0] / 2 }
+'''
+
+REFUSED = r'''
+pub fn mixed(xs: &[i32]) -> i32 { let s: std::collections::HashSet<i32> = xs.iter().copied().collect(); let mut n = 0; for x in &s { n = n / 2 + x / 9 } n / 9 * 0 } // going over a hash table, whose order varies
+pub fn waves(x: f64) -> f64 { x.sin() } // sin(), whose last digit may differ, without a tolerance
+pub fn wide(a: u64, b: u64) -> u64 { (a as u128 * b as u128 % 97) as u64 } // the type u128
+pub fn inner(a: i32) -> i32 { fn twice(x: i32) -> i32 { x / 2 } twice(a) } // a function inside it
+'''
+
+
+def run(*args):
+    return subprocess.run([str(ROOT / "paint2blood"), *map(str, args)], capture_output=True, text=True)
+
+
+@unittest.skipUnless(shutil.which("cargo"), "needs cargo")
+class DraftRust(unittest.TestCase):
+    def draft(self, name, source, *options, tolerance=0):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = pathlib.Path(folder.name)
+        (root / f"{name}.rs").write_text(source)
+        port = root / "port"
+        done = run("prime", root / f"{name}.rs", port)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        if tolerance:
+            config = json.loads((port / "paint.json").read_text())
+            (port / "paint.json").write_text(json.dumps({**config, "tolerance": tolerance}))
+        done = run("draft", port, *options)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return port, done.stdout
+
+    def test_what_rust_does_is_kept(self):
+        port, out = self.draft("fine", FINE, "--seed", 5)
+        names = re.findall(r"^pub fn (\w+)", FINE, re.M)
+        for name in names:
+            with self.subTest(name):
+                self.assertRegex(out, rf"█ fine\.{name} +drafted, \d+ inputs")
+        self.assertIn(f"{len(names)} of {len(names)} unwritten functions drafted", out)
+        done = run("check", port, "--all", "--seed", 6)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_what_is_not_sure_is_refused(self):
+        port, out = self.draft("refused", REFUSED)
+        for name, why in re.findall(r"^pub fn (\w+)\(.*// (.+)$", REFUSED, re.M):
+            with self.subTest(name):
+                self.assertRegex(out, rf"░ refused\.{name} +can't translate {re.escape(why)}")
+        self.assertEqual((port / "src/refused.blood").read_text().count('kind: "Unpainted"'), 4)
+
+    def test_sines_need_a_tolerance(self):
+        _, out = self.draft("wave", "pub fn wave(x: f64) -> f64 { x.sin() + (x * x + 1.0).ln() + x.abs().powf(0.3) }\n", tolerance=1e-9)
+        self.assertIn("1 of 1 unwritten functions drafted and matching", out)
+
+    def test_a_port_with_its_own_rust_is_left_alone(self):
+        port, _ = self.draft("own", "pub fn next(n: i64) -> i64 { n / 2 }\n")
+        (port / "src/rust.blood").write_text("namespace rust\n")
+        self.assertIn("rename yours", run("draft", port).stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
