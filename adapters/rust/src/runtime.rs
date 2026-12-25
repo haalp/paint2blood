@@ -84,7 +84,7 @@ mod p2b {
 
     impl<K: Arg + std::hash::Hash + Eq, V: Arg> Arg for std::collections::HashMap<K, V> { fn arg(v: &Json) -> Self { pairs(v) } }
     impl<K: Arg + Ord, V: Arg> Arg for std::collections::BTreeMap<K, V> { fn arg(v: &Json) -> Self { pairs(v) } }
-    fn pairs<K: Arg, V: Arg, M: FromIterator<(K, V)>>(v: &Json) -> M {
+    fn pairs<K: Arg, V: Arg, M: std::iter::FromIterator<(K, V)>>(v: &Json) -> M {
         match v { Json::List(l) => l.iter().map(|p| (K::arg(p.at(0)), V::arg(p.at(1)))).collect(), _ => panic!() }
     }
     macro_rules! tuples { ($($($t:ident $i:tt),+;)*) => { $(
