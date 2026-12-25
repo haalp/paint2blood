@@ -467,6 +467,7 @@ pub fn targets(n: Node) -> Vec<Node> {
     match n.k {
         "set" | "change" | "try" | "do" => if n.a.is_empty() { [] } else { [n.a[0].clone()] },
         "lookup" => [n.a[0].clone(), n.a[1].clone()],
+        "split" => [n.a[i].clone() for i in 1..n.a.len()],
         "sets" => [n.a[i].clone() for i in 0..n.a.len() / 2],
         _ => [],
     }
@@ -769,6 +770,20 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
     match n.k {
         // Every variable has its own name already, so a block needs no braces.
         "block" | "seq" => block(n, depth, mut m)?,
+        "return" if n.v == "several" => {
+            let parts: Vec<str> = []
+            for x in n.a { parts.push(owned(expr(x, mut m)?, x.t)) }
+            "${gap}return (${std.text.join(parts, ", ")})\n"
+        },
+        "split" => {
+            let got = fresh("results", mut m)
+            let out = "${gap}let $got = ${owned(expr(n.a[0], mut m)?, n.t)}\n"
+            for i in 1..n.a.len() {
+                if n.a[i].k == "skip" { continue }
+                out.push(put(n.a[i], "$got.${i - 1}${if copies(n.a[i].t) { "" } else { ".clone()" }}", n.a[i].t, false, depth, mut m)?)
+            }
+            out
+        },
         "return" => {
             let c = expr(n.a[0], mut m)?
             "${gap}return ${if n.a[0].k == "name" && m.locals.contains(n.a[0].v) { c.t.clone() } else { owned(c, n.a[0].t) }}\n"

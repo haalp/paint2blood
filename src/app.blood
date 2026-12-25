@@ -449,12 +449,12 @@ fn copy_sources(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError
     }
 }
 
-/// Whether `draft` knows a kind: scalars, lists and options everywhere, tuples from Rust and Python, dicts from Python.
+/// Whether `draft` knows a kind: scalars, lists and options everywhere, tuples but not from TypeScript, dicts from Python and Go.
 fn familiar(k: kinds.Kind, language: str) -> bool {
     let known = match k.shape {
         .Scalar | .List | .Maybe => true,
-        .Tuple => language == "rust" || language == "python",
-        .Table => language == "python",
+        .Tuple => language != "typescript",
+        .Table => language == "python" || language == "go",
         _ => false,
     }
     if !known { return false }

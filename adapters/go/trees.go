@@ -447,10 +447,7 @@ func (m *maker) call(e *ast.CallExpr) Node {
 	if e.Ellipsis.IsValid() {
 		no("a call with ...")
 	}
-	t := ""
-	if signature.Results().Len() > 0 {
-		t = blood(signature.Results().At(0).Type())
-	}
+	t := together(signature.Results())
 	if t == "" {
 		no("a call to %s", f.Name())
 	}
@@ -467,6 +464,38 @@ func (m *maker) call(e *ast.CallExpr) Node {
 		return node(kind, module+"."+f.Name(), t, m.all(e.Args)...)
 	}
 	return node("call", path+"."+f.Name(), t, m.all(e.Args)...)
+}
+
+// together is the type of what a call gives besides an error: a tuple when there are several values.
+func together(results *types.Tuple) string {
+	all := []string{}
+	for i := range results.Len() {
+		if i > 0 && i == results.Len()-1 && isErrorType(results.At(i).Type()) {
+			break
+		}
+		t := blood(results.At(i).Type())
+		if t == "" || t == "error" || t == "builder" {
+			return ""
+		}
+		all = append(all, t)
+	}
+	if len(all) == 1 {
+		return all[0]
+	}
+	if len(all) == 0 {
+		return ""
+	}
+	return "(" + strings.Join(all, ", ") + ")"
+}
+
+// fresh is a name that nothing else in the function has.
+func (m *maker) fresh(name string) string {
+	out := name
+	for i := 2; m.taken[squeeze(out)]; i++ {
+		out = name + "_" + strconv.Itoa(i)
+	}
+	m.taken[squeeze(out)] = true
+	return out
 }
 
 // one is a call for a single value; the second result of others needs handling.
@@ -544,10 +573,11 @@ func (m *maker) block(list []ast.Stmt) Node {
 // attempt reads `v, err := f(); if err != nil { .. }`.
 func (m *maker) attempt(first ast.Stmt, check *ast.IfStmt) (Node, bool) {
 	set, ok := first.(*ast.AssignStmt)
-	if !ok || len(set.Lhs) != 2 || len(set.Rhs) != 1 || !isErrorType(m.lhsType(set.Lhs[1])) {
+	if !ok || len(set.Lhs) < 2 || len(set.Rhs) != 1 || !isErrorType(m.lhsType(set.Lhs[len(set.Lhs)-1])) {
 		return Node{}, false
 	}
-	id, _ := set.Lhs[1].(*ast.Ident)
+	values := set.Lhs[:len(set.Lhs)-1]
+	id, _ := set.Lhs[len(values)].(*ast.Ident)
 	test, _ := ast.Unparen(check.Cond).(*ast.BinaryExpr)
 	call, _ := set.Rhs[0].(*ast.CallExpr)
 	if id == nil || id.Name == "_" || test == nil || test.Op != token.NEQ || call == nil || !m.c.info.Types[test.Y].IsNil() {
@@ -560,22 +590,40 @@ func (m *maker) attempt(first ast.Stmt, check *ast.IfStmt) (Node, bool) {
 	if !m.leaves(check.Body.List) {
 		no("an error that is handled and then forgotten")
 	}
-	if to, ok := set.Lhs[0].(*ast.Ident); !ok {
-		no("a result with an error put into an element")
-	} else if o := m.c.info.ObjectOf(to); o != nil && to.Name != "_" {
-		ast.Inspect(check.Body, func(n ast.Node) bool {
-			if x, ok := n.(*ast.Ident); ok && m.c.info.ObjectOf(x) == o && !m.onlyReturned(check.Body, x) {
-				no("a result used although there was an error")
-			}
-			return true
-		})
+	for _, x := range values {
+		if to, ok := x.(*ast.Ident); !ok {
+			no("a result with an error put into an element")
+		} else if o := m.c.info.ObjectOf(to); o != nil && to.Name != "_" {
+			ast.Inspect(check.Body, func(n ast.Node) bool {
+				if x, ok := n.(*ast.Ident); ok && m.c.info.ObjectOf(x) == o && !m.onlyReturned(check.Body, x) {
+					no("a result used although there was an error")
+				}
+				return true
+			})
+		}
 	}
 	value := m.expr(call)
-	to := m.target(set.Lhs[0], set.Tok)
+	var to Node
+	targets := []Node{}
+	if len(values) == 1 {
+		to = m.target(values[0], set.Tok)
+	} else {
+		to = node("new", m.fresh("got"), value.T)
+		targets = append(targets, node("name", to.V, value.T))
+		for _, x := range values {
+			targets = append(targets, m.target(x, set.Tok))
+		}
+	}
 	m.nonnil[failed] = true
 	handler := m.block(check.Body.List)
 	delete(m.nonnil, failed)
 	made := node("try", "", value.T, to, value, handler)
+	if len(values) > 1 {
+		if check.Else != nil {
+			no("several results with an else")
+		}
+		return node("seq", "", "", made, node("split", "", value.T, targets...)), true
+	}
 	if check.Else != nil {
 		return node("seq", "", "", made, m.statement(check.Else)), true
 	}
@@ -586,8 +634,12 @@ func (m *maker) attempt(first ast.Stmt, check *ast.IfStmt) (Node, bool) {
 func (m *maker) onlyReturned(body *ast.BlockStmt, x *ast.Ident) bool {
 	found := false
 	ast.Inspect(body, func(n ast.Node) bool {
-		if r, ok := n.(*ast.ReturnStmt); ok && len(r.Results) == 2 && r.Results[0] == x && !m.c.info.Types[r.Results[1]].IsNil() {
-			found = true
+		if r, ok := n.(*ast.ReturnStmt); ok && len(r.Results) >= 2 && !m.c.info.Types[r.Results[len(r.Results)-1]].IsNil() {
+			for _, y := range r.Results[:len(r.Results)-1] {
+				if y == x {
+					found = true
+				}
+			}
 		}
 		return true
 	})
@@ -644,28 +696,49 @@ func (m *maker) target(e ast.Expr, tok token.Token) Node {
 }
 
 func (m *maker) returned(s *ast.ReturnStmt) Node {
+	count := len(m.results)
+	if m.fails {
+		count--
+	}
+	give := func(values []Node) Node {
+		if len(values) == 1 {
+			return node("return", "", "", values[0])
+		}
+		return node("return", "several", "", values...)
+	}
 	if len(s.Results) == 0 {
-		if m.fails || len(m.results) != 1 || m.results[0].Name() == "" || m.results[0].Name() == "_" {
+		values := []Node{}
+		for _, v := range m.results {
+			if m.fails || v.Name() == "" || v.Name() == "_" {
+				no("a bare return")
+			}
+			values = append(values, node("name", m.name(v), blood(v.Type())))
+		}
+		if len(values) == 0 {
 			no("a bare return")
 		}
-		return node("return", "", "", node("name", m.name(m.results[0]), blood(m.results[0].Type())))
+		return give(values)
 	}
-	if t := blood(m.results[0].Type()); m.c.info.Types[s.Results[0]].IsNil() && strings.HasPrefix(t, "Vec<") && (!m.fails || !m.failure(s.Results[1])) {
-		return node("return", "", "", node("zero", "", t)) // JSON has no nil slices, only empty ones
+	if len(s.Results) == 1 && len(m.results) > 1 { // return f(), which has the same results
+		return node("return", map[bool]string{true: "error"}[m.fails], "", m.expr(s.Results[0]))
 	}
-	if !m.fails {
-		return node("return", "", "", m.one(s.Results[0]))
-	}
-	if len(s.Results) == 1 { // return f(), which has the same two results
-		return node("return", "error", "", m.expr(s.Results[0]))
-	}
-	if m.failure(s.Results[1]) {
-		if !m.harmless(s.Results[0]) {
-			no("a value that may panic beside an error")
+	if m.fails && m.failure(s.Results[count]) {
+		for _, x := range s.Results[:count] {
+			if !m.harmless(x) {
+				no("a value that may panic beside an error")
+			}
 		}
 		return node("fail", "error", "")
 	}
-	return node("return", "", "", m.one(s.Results[0]))
+	values := []Node{}
+	for i, x := range s.Results[:count] {
+		if t := blood(m.results[i].Type()); m.c.info.Types[x].IsNil() && strings.HasPrefix(t, "Vec<") {
+			values = append(values, node("zero", "", t)) // JSON has no nil slices, only empty ones
+		} else {
+			values = append(values, m.one(x))
+		}
+	}
+	return give(values)
 }
 
 func (m *maker) statement(s ast.Stmt) Node {
@@ -764,6 +837,15 @@ func (m *maker) assigned(s *ast.AssignStmt) Node {
 	if s.Tok != token.ASSIGN && s.Tok != token.DEFINE {
 		op := strings.TrimSuffix(s.Tok.String(), "=")
 		return node("change", op, "", m.target(s.Lhs[0], s.Tok), m.one(s.Rhs[0]))
+	}
+	if call, ok := ast.Unparen(s.Rhs[0]).(*ast.CallExpr); ok && len(s.Rhs) == 1 && len(s.Lhs) > 1 {
+		if results, ok := m.typeOf(call).(*types.Tuple); ok && !isErrorType(results.At(results.Len()-1).Type()) {
+			parts := []Node{m.expr(call)}
+			for _, x := range s.Lhs {
+				parts = append(parts, m.target(x, s.Tok))
+			}
+			return node("split", "", parts[0].T, parts...)
+		}
 	}
 	if len(s.Lhs) == 2 && len(s.Rhs) == 1 {
 		return m.pair(s)
@@ -927,7 +1009,7 @@ func (m *maker) body(d *ast.FuncDecl) (made Node, problem string) {
 	for i := range signature.Results().Len() {
 		v := signature.Results().At(i)
 		m.results = append(m.results, v)
-		if i == 1 {
+		if i > 0 && i == signature.Results().Len()-1 {
 			m.fails = isErrorType(v.Type())
 		}
 		if k := blood(v.Type()); v.Name() != "" && v.Name() != "_" && k != "error" {

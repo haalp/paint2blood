@@ -49,7 +49,8 @@ fn sources(n: draft_go.Node) -> Vec<str> {
 }
 
 fn partial(n: draft_go.Node) -> bool {
-    if n.k == "slice" { return true }
+    // A function may give back a part of what it was given.
+    if n.k == "slice" || (n.k.starts_with("own") && !sources(n).is_empty()) { return true }
     adds(n) && partial(n.a[0])
 }
 
@@ -180,7 +181,17 @@ fn walk(n: draft_go.Node, mut s: Seen) fails { draft.Cannot } {
             if n.v == "copy" && refers(draft_go.element(n.a[0].t)) { for r in sources(n.a[1]) { s.pairs.push((root(n.a[0]), r.clone())) } }
             for x in n.a { appends(x, false, .None, mut s)? }
         },
+        "split" => {
+            for i in 1..n.a.len() {
+                let part = draft_go.Node { t: n.a[i].t.clone(), ..n.a[0].clone() }
+                store(n.a[i], part, n.a[0], mut s)?
+                // Two results of one call may be parts of the same memory.
+                for j in 1..i { if refers(n.a[i].t) && refers(n.a[j].t) { s.pairs.push((root(n.a[i]), root(n.a[j]))) } }
+            }
+            appends(n.a[0], false, .None, mut s)?
+        },
         "return" => for x in n.a {
+            if n.a.len() > 1 && adds(x) && partial(x) { fail draft.Cannot { why: "an append that may write into another result" } }
             if adds(x) && partial(x) {
                 for r in sources(x.a[0]) { if s.params.contains(r) { fail draft.Cannot { why: "an append that writes into $r" } } }
             }
