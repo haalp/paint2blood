@@ -36,6 +36,8 @@ struct Maker {
     here: Node,
     at: u64,
     looping: bool,
+    /// The name whose type is being worked out from what is added to it.
+    asking: str,
 }
 
 fn code(t: str, kind: str) -> Code { Code { t: t.clone(), kind: kind.clone(), place: false, loose: false } }
@@ -44,6 +46,34 @@ fn loose(t: str, kind: str) -> Code { Code { t: t.clone(), kind: kind.clone(), p
 fn inside(kind: str, wrapper: str) -> str {
     let open = "$wrapper<"
     if kind.starts_with(open) { kind[open.len()..kind.len() - 1].clone() } else { "" }
+}
+
+/// What a dict's type says of its keys and values, or a tuple's of its parts. A list has one part.
+fn parts_of(kind: str, open: str) -> Vec<str> { if kind.starts_with(open) { draft_rust.inside(kind) } else { [] } }
+fn is_table(kind: str) -> bool { kind.starts_with("Map<") }
+fn is_set(kind: str) -> bool { kind.starts_with("Set<") }
+fn is_tuple(kind: str) -> bool { kind.starts_with("(") }
+
+/// Values that Python shares and Blood copies.
+fn holds(kind: str) -> bool { kind.contains("Vec<") || kind.contains("Map<") || kind.contains("Set<") }
+
+/// Types that a dict can have as keys and a set as items. Floats and yes or no would be the same key as an int.
+fn hashes(kind: str) -> bool {
+    if kind == "i64" || kind == "str" { return true }
+    if !is_tuple(kind) { return false }
+    for p in parts_of(kind, "(") { if !hashes(p) { return false } }
+    true
+}
+
+/// A tuple where Python treats it as any other row of values.
+fn row(n: Node) -> Node { if n.k == "list" { Node { v: "", ..n.clone() } } else { n.clone() } }
+
+/// The number of a constant position, counted from the start.
+fn constant(n: Node, size: u64) -> Option<u64> {
+    if n.k != "int" { return .None }
+    let i = std.num.parse_i64(n.v) ?? return .None
+    let at = if i < 0 { i + size.to_i64() } else { i }
+    if at < 0 || at >= size.to_i64() { .None } else { .Some(at.to_u64()) }
 }
 
 fn number(kind: str) -> bool { kind == "i64" || kind == "f64" }
@@ -77,7 +107,7 @@ fn fit(c: Code, want: str) -> Code fails { Cannot } {
         return code(".Some(${owned(fit(c, inside(want, "Option"))?)})", want)
     }
     if c.kind.starts_with("Option<") { return fit(code("py.some(${c.t})?", inside(c.kind, "Option")), want)? }
-    if want.starts_with("Vec<") && c.kind == "Vec<?>" { return Code { kind: want.clone(), ..c.clone() } }
+    if (want.starts_with("Vec<") && c.kind == "Vec<?>") || (is_table(want) && c.kind == "Map<?>") || (is_set(want) && c.kind == "Set<?>") { return Code { kind: want.clone(), ..c.clone() } }
     fail Cannot { why: "a value of type ${c.kind} where $want is needed" }
 }
 
@@ -94,7 +124,7 @@ fn truth(c: Code) -> Code fails { Cannot } {
     if c.kind == "bool" { return c.clone() }
     if c.kind == "i64" { return loose("${tight(c)} != 0", "bool") }
     if c.kind == "f64" { return loose("${tight(c)} != 0.0", "bool") }
-    if c.kind == "str" || c.kind.starts_with("Vec<") { return code("!${tight(c)}.is_empty()", "bool") }
+    if c.kind == "str" || c.kind.starts_with("Vec<") || is_table(c.kind) || is_set(c.kind) { return code("!${tight(c)}.is_empty()", "bool") }
     let of = inside(c.kind, "Option")
     if !of.is_empty() && of != "?" {
         let held = code("py.some(${c.t})?", of)
@@ -119,12 +149,12 @@ fn roots(n: Node) -> Vec<str> {
     if n.k == "name" { return [n.v.clone()] }
     if n.k == "index" { return roots(n.a[0]) }
     let out: Vec<str> = []
-    if n.k == "or" || n.k == "and" || n.k == "if" || n.k == "list" { for x in n.a { for r in roots(x) { out.push(r.clone()) } } }
+    if n.k == "or" || n.k == "and" || n.k == "if" || n.k == "list" || n.k == "table" { for x in n.a { for r in roots(x) { out.push(r.clone()) } } }
     if n.k == "comp" { for r in roots(n.a[0]) { if !std.text.split_whitespace(n.v).contains(r) { out.push(r.clone()) } } }
     out
 }
 
-const CHANGERS: [str; 7] = ["append", "extend", "insert", "pop", "sort", "reverse", "remove"]
+const CHANGERS: [str; 13] = ["append", "extend", "insert", "pop", "sort", "reverse", "remove", "update", "setdefault", "clear", "add", "discard", "popitem"]
 
 /// Whether the list called `name` is changed in place. `inner`: only changes to the lists inside it count.
 fn mutated(n: Node, name: str, inner: bool) -> bool {
@@ -146,7 +176,9 @@ fn mutated(n: Node, name: str, inner: bool) -> bool {
 /// A list kept in a second place is the same list to Python and a copy here. That is only the same
 /// when it isn't changed afterwards, before its name gets another list.
 fn alone(value: Node, kind: str, m: Maker) fails { Cannot } {
-    if !kind.starts_with("Vec<") && !kind.starts_with("Option<Vec<") { return }
+    if !holds(kind) { return }
+    // Nothing changes after a return.
+    if m.at < m.here.a.len() && m.here.a[m.at].k == "return" { return }
     for r in roots(value) {
         if !mutated(m.tree, r, false) { continue }
         let count = m.here.a.len()
@@ -177,14 +209,18 @@ fn changes(n: Node, name: str) -> u64 {
     if !below && mutated(n, name, false) { 1 } else { total }
 }
 
+/// Methods that keep their last argument.
+fn keeps(name: str) -> bool { name == "append" || name == "extend" || name == "insert" || name == "add" || name == "update" || name == "setdefault" }
+
 /// Changing a list inside another is safe only when nothing else can hold that inner list.
 fn deep(name: str, tree: Node) fails { Cannot } {
     let shared = false
     if tree.k == "set" && tree.a[0].v == name { shared = !fresh(tree.a[1]) }
     if (tree.k == "swap" || tree.k == "unpack") && sets(tree, name) { shared = true }
     if tree.k == "for" { for i in 2..tree.a.len() { if tree.a[i].v == name { shared = true } } }
-    if tree.k == "method" && tree.a[0].k == "name" && tree.a[0].v == name && tree.v != "pop" {
-        for i in 1..tree.a.len() { if !fresh(tree.a[i]) { shared = true } }
+    if tree.k == "method" && tree.a[0].k == "name" && tree.a[0].v == name && keeps(tree.v) {
+        // The last argument is what is kept; a key or a position before it can't change.
+        if tree.a.len() > 1 && !fresh(tree.a[tree.a.len() - 1]) { shared = true }
     }
     if tree.k == "put" && tree.a[0].k == "name" && tree.a[0].v == name && !fresh(tree.a[2]) { shared = true }
     if shared { fail Cannot { why: "a list inside $name that other names may share" } }
@@ -195,7 +231,7 @@ fn deep(name: str, tree: Node) fails { Cannot } {
 fn fresh(n: Node) -> bool {
     if n.k == "name" || n.k == "index" || n.k == "slice" || n.k == "reversed" || n.k == "own" || n.k == "or" || n.k == "and" || n.k == "if" { return false }
     if n.k == "comp" { return fresh(n.a[0]) || plain_value(n.a[0]) }
-    if n.k == "call" { return n.v == "range" }
+    if n.k == "call" { return n.v == "range" || n.v == "Counter" || n.a.is_empty() }
     if n.k == "bin" && (n.v == "+" || n.v == "*") { return bottom(n.a[0]) && bottom(n.a[1]) }
     if n.k == "list" { for x in n.a { if !fresh(x) && !plain_value(x) { return false } } }
     true
@@ -225,8 +261,12 @@ fn compare(n: Node, mut m: Maker) -> Code fails { Cannot } {
         // `x in table` looks at its keys.
         if right.k == "table" { right = right.a[0].clone() }
         if right.k == "set of" { right = Node { k: "list", ..right } }
+        right = row(right)
     }
     let b = expr(right, if right.k == "list" && (number(a.kind) || a.kind == "str") { "Vec<${a.kind}>" } else { "" }, mut m)?
+    if (op == "is" || op == "is not") && right.k == "bool" && a.kind == "bool" {
+        return code("${if (op == "is") == (right.v == "true") { "" } else { "!" }}${tight(a)}", "bool")
+    }
     if op == "is" || op == "is not" || ((op == "==" || op == "!=") && b.kind == "none") {
         if b.kind != "none" { fail Cannot { why: "is, on something other than None" } }
         let none = op == "is" || op == "=="
@@ -235,14 +275,25 @@ fn compare(n: Node, mut m: Maker) -> Code fails { Cannot } {
     }
     if op == "in" || op == "not in" {
         let found = b.kind == "str" && a.kind == "str"
+        if !found && (is_table(b.kind) || is_set(b.kind)) {
+            if b.kind.contains("?") {
+                if is_set(b.kind) { learn(mut m, right, "Set<${a.kind}>") }
+                b = expr(right, "", mut m)?
+            }
+            let of = draft_rust.inside(b.kind)[0].clone()
+            if of == "?" { fail wrong("in", b) }
+            return code("${if op == "in" { "" } else { "!" }}${tight(b)}.contains(${fit(a, of)?.t})", "bool")
+        }
         if !found {
             let of = inside(b.kind, "Vec")
+            if is_tuple(of) && hashes(of) { return code("${if op == "in" { "" } else { "!" }}py.has(${b.t}, ${fit(a, of)?.t})", "bool") }
             if of != "i64" && of != "f64" && of != "str" && of != "bool" { fail wrong("in", b) }
             a = fit(a, of)?
             return code("${if op == "in" { "" } else { "!" }}${if of == "i64" { "py.has_int" } else if of == "f64" { "py.has_float" } else { "py.has" }}(${b.t}, ${a.t})", "bool")
         }
         return code("${if op == "in" { "" } else { "!" }}${tight(b)}.contains(${a.t})", "bool")
     }
+    if (op == "==" || op == "!=") && (is_table(a.kind) || is_set(a.kind)) { fail wrong(op, a) }
     if op == "==" || op == "!=" {
         if a.kind.starts_with("Option<") && !b.kind.starts_with("Option<") {
             if a.kind == "Option<?>" {
@@ -274,6 +325,12 @@ fn compare(n: Node, mut m: Maker) -> Code fails { Cannot } {
 fn arithmetic(op: str, left: Code, right: Code, power: str, tolerant: bool) -> Code fails { Cannot } {
     let a = sure(left)?
     let b = sure(right)?
+    if is_set(a.kind) && a.kind == b.kind && !a.kind.contains("?") {
+        if op == "-" { return code("Set.difference(${tight(a)}.clone(), ${b.t})", a.kind) }
+        for (sign, does) in [("|", "union"), ("&", "intersection"), ("^", "symmetric_difference")] {
+            if sign == op { return code("Set.$does(${tight(a)}.clone(), ${tight(b)}.clone())", a.kind) }
+        }
+    }
     if op == "+" && a.kind == "str" && b.kind == "str" { return code("\"${piece(a)}${piece(b)}\"", "str") }
     if op == "*" && a.kind == "str" && b.kind == "i64" { return code("py.repeat(${a.t}, ${b.t})", "str") }
     if op == "*" && a.kind == "i64" && (b.kind == "str" || b.kind.starts_with("Vec<")) { return arithmetic(op, b, a, "", tolerant)? }
@@ -336,15 +393,39 @@ fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
         if of.kind == "str" { return code("py.distinct(py.chars(${of.t})).len().to_i64()", "i64") }
         if of.kind == "Vec<i64>" || of.kind == "Vec<str>" || of.kind == "Vec<bool>" { return code("py.distinct(${of.t}).len().to_i64()", "i64") }
     }
-    let a = many(n.a, "", mut m)?
+    let a = many([row(x) for x in n.a], "", mut m)?
     if count >= 1 { a[0] = sure(a[0])? }
+    if count == 0 && name == "set" { return code("Set.new()", "Set<?>") }
+    if count == 0 && name == "dict" { return code("Map.new()", "Map<?>") }
+    if count == 0 && name == "list" { return code("[]", "Vec<?>") }
+    if name == "len" && count == 1 && n.a[0].k != "list" && is_tuple(a[0].kind) { return code("${parts_of(a[0].kind, "(").len()}", "i64") }
     if name.starts_with("math.") { return maths(name[5..name.len()], a, m.tolerant)? }
     if count == 1 {
         let x = a[0].clone()
         let of = inside(x.kind, "Vec")
         if name == "len" {
             if x.kind == "str" { return code("py.length(${x.t})", "i64") }
-            if !of.is_empty() { return code("${tight(x)}.len().to_i64()", "i64") }
+            if !of.is_empty() || is_table(x.kind) || is_set(x.kind) { return code("${tight(x)}.len().to_i64()", "i64") }
+        }
+        if name == "set" {
+            if x.kind == "str" { return code("py.set_of(py.chars(${x.t}))", "Set<str>") }
+            if is_set(x.kind) { return code(owned(x), x.kind) }
+            if hashes(of) { return code("py.set_of(${x.t})", "Set<$of>") }
+        }
+        if name == "dict" {
+            if is_table(x.kind) { return code(owned(x), x.kind) }
+            let pair = parts_of(of, "(")
+            if pair.len() == 2 && hashes(pair[0]) { return code("py.table(${x.t})", "Map<${pair[0]}, ${pair[1]}>") }
+        }
+        if is_table(x.kind) && !x.kind.contains("?") && (name == "list" || name == "sorted" || name == "max" || name == "min" || name == "sum") {
+            // Going over a dict gives its keys.
+            let key = draft_rust.inside(x.kind)[0].clone()
+            x = code("${tight(x)}.keys()", "Vec<$key>")
+            of = key
+        }
+        if is_set(x.kind) && !x.kind.contains("?") && (name == "sorted" || name == "max" || name == "min" || name == "sum") {
+            of = inside(x.kind, "Set")
+            x = code("${tight(x)}.items()", "Vec<$of>")
         }
         if name == "abs" {
             if x.kind == "f64" { return code("std.f64.abs(${x.t})", "f64") }
@@ -373,11 +454,22 @@ fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
         if name == "sum" && x.kind == "Vec<bool>" { return code("py.sum([${fit(code("b", "bool"), "i64")?.t} for b in ${x.t}])", "i64") }
         if name == "sum" && x.kind == "Vec<i64>" { return code("py.sum(${x.t})", "i64") }
         if (name == "any" || name == "all") && x.kind == "Vec<bool>" { return code("py.$name(${x.t})", "bool") }
+        if (name == "any" || name == "all") && !of.is_empty() && of != "?" { return code("py.$name([${truth(code("each", of))?.t} for each in ${x.t}])", "bool") }
         if name == "max" && x.kind == "Vec<i64>" { return code("py.largest(${x.t})?", "i64") }
         if name == "min" && x.kind == "Vec<i64>" { return code("py.smallest(${x.t})?", "i64") }
         if name == "max" && x.kind == "Vec<f64>" { return code("py.largest_float(${x.t})?", "f64") }
         if name == "min" && x.kind == "Vec<f64>" { return code("py.smallest_float(${x.t})?", "f64") }
-        if name == "sorted" && (of == "i64" || of == "str") { return code("py.sorted(${x.t})", x.kind) }
+        if (name == "sorted by" || name == "reversed by" || name == "max by" || name == "min by") && is_tuple(of) {
+            let pair = parts_of(of, "(")
+            if !hashes(pair[0]) && pair[0] != "bool" { fail Cannot { why: "a key of type ${pair[0]}" } }
+            if name.ends_with("ed by") { return code("py.sorted_by(${x.t}, ${name == "reversed by"})", "Vec<${pair[1]}>") }
+            return code("py.${name[0..3]}_by(${x.t})?", pair[1])
+        }
+        if name == "Counter" {
+            if x.kind == "str" { return code("py.counted(py.chars(${x.t}))", "Map<str, i64>") }
+            if hashes(of) { return code("py.counted(${x.t})", "Map<$of, i64>") }
+        }
+        if name == "sorted" && hashes(of) { return code("py.sorted(${x.t})", x.kind) }
         if name == "sorted" && x.kind == "str" { return code("py.sorted(py.chars(${x.t}))", "Vec<str>") }
         if name == "reversed" && !of.is_empty() { return code("py.reversed(${x.t})", x.kind) }
         if name == "list" && !of.is_empty() { return code(owned(x), x.kind) }
@@ -450,6 +542,7 @@ fn place(n: Node, depth: u64, mut out: str, mut m: Maker) -> Code fails { Cannot
     if n.k != "index" { fail Cannot { why: "changing ${n.k}" } }
     let on = place(n.a[0], depth, mut out, mut m)?
     let of = inside(on.kind, "Vec")
+    if is_table(on.kind) { fail Cannot { why: "a change deep inside a dict" } }
     if of.is_empty() || of == "?" { fail wrong("indexing", on) }
     for r in roots(n) { deep(r, m.tree)? }
     m.temporaries += 1
@@ -457,11 +550,25 @@ fn place(n: Node, depth: u64, mut out: str, mut m: Maker) -> Code fails { Cannot
     code("${on.t}[at_${m.temporaries}]", of)
 }
 
+/// A value to be given away. A bare number has to say its type where nothing else does.
+fn kept(c: Code) -> str { owned(c) }
+
 /// `name = value` or `list[i] = value`.
 fn store(target: Node, value: Code, depth: u64, mut m: Maker) -> str fails { Cannot } {
     if target.k == "name" { return assign(target.v, value, "", depth, mut m)? }
     let out = ""
     let on = place(target.a[0], depth, mut out, mut m)?
+    if is_table(on.kind) {
+        let pair = draft_rust.inside(on.kind)
+        if pair.len() == 1 || pair[0] == "?" || pair[1] == "?" {
+            let key = expr(target.a[1], "", mut m)?
+            if !hashes(key.kind) { fail wrong("a key of a dict", key) }
+            if value.kind.contains("?") || value.kind == "none" { fail Cannot { why: "the type of a dict's values" } }
+            learn(mut m, target.a[0], "Map<${key.kind}, ${value.kind}>")
+            pair = [key.kind.clone(), value.kind.clone()]
+        }
+        return "$out${pad(depth)}${on.t}.insert(${kept(expr(target.a[1], pair[0], mut m)?)}, ${kept(fit(value, pair[1])?)})\n"
+    }
     let of = inside(on.kind, "Vec")
     if of.is_empty() || of == "?" { fail wrong("setting an element", on) }
     "$out${pad(depth)}py.put(mut ${on.t}, ${expr(target.a[1], "i64", mut m)?.t}, ${owned(fit(value, of)?)})?\n"
@@ -469,8 +576,16 @@ fn store(target: Node, value: Code, depth: u64, mut m: Maker) -> str fails { Can
 
 /// `xs.pop()`, which both changes the list and gives a value.
 fn popped(n: Node, depth: u64, mut out: str, mut m: Maker) -> Option<Code> fails { Cannot } {
-    if n.k != "method" || n.v != "pop" || n.a.len() > 2 { return .None }
+    if n.k != "method" || n.v != "pop" || n.a.len() > 3 { return .None }
     let on = place(n.a[0], depth, mut out, mut m)?
+    if is_table(on.kind) && !on.kind.contains("?") && n.a.len() > 1 {
+        let pair = draft_rust.inside(on.kind)
+        let key = expr(n.a[1], pair[0], mut m)?
+        if n.a.len() == 2 { return .Some(code("py.pull(mut ${on.t}, ${key.t})?", pair[1])) }
+        if n.a[2].k == "none" { return .Some(code("${on.t}.shift_remove(${key.t})", "Option<${pair[1]}>")) }
+        return .Some(loose("${on.t}.shift_remove(${key.t}) ?? ${owned(expr(n.a[2], pair[1], mut m)?)}", pair[1]))
+    }
+    if n.a.len() > 2 { return .None }
     let of = inside(on.kind, "Vec")
     if of.is_empty() || of == "?" { fail wrong(".pop()", on) }
     let at = if n.a.len() == 2 { expr(n.a[1], "i64", mut m)?.t.clone() } else { "-1" }
@@ -478,7 +593,13 @@ fn popped(n: Node, depth: u64, mut out: str, mut m: Maker) -> Option<Code> fails
 }
 
 fn method(n: Node, mut m: Maker) -> Code fails { Cannot } {
-    let on = sure(expr(n.a[0], "", mut m)?)?
+    let on = sure(expr(row(n.a[0]), "", mut m)?)?
+    if on.kind == "Map<?>" && n.v == "get" && n.a.len() == 3 {
+        // What it gives without the key says what it holds.
+        let (key, value) = (expr(n.a[1], "", mut m)?.kind.clone(), expr(n.a[2], "", mut m)?.kind.clone())
+        if hashes(key) && value != "none" && !value.contains("?") { learn(mut m, n.a[0], "Map<$key, $value>") }
+        on = expr(n.a[0], "", mut m)?
+    }
     let a: Vec<Code> = []
     for i in 1..n.a.len() { a.push(sure(expr(n.a[i], "", mut m)?)?) }
     let count = a.len()
@@ -510,6 +631,30 @@ fn method(n: Node, mut m: Maker) -> Code fails { Cannot } {
         if n.v == "ljust" { return code("py.wide(${on.t}, ${a[0].t}, \"<\")", "str") }
         if n.v == "rjust" { return code("py.wide(${on.t}, ${a[0].t}, \">\")", "str") }
     }
+    if is_table(on.kind) && !on.kind.contains("?") {
+        let pair = draft_rust.inside(on.kind)
+        if n.v == "get" && count == 1 { return code("${tight(on)}.lookup(${fit(a[0], pair[0])?.t})", "Option<${pair[1]}>") }
+        if n.v == "get" && count == 2 {
+            let other = expr(n.a[2], if n.a[2].k == "none" { "" } else { pair[1] }, mut m)?
+            if other.kind == "none" { return code("${tight(on)}.lookup(${fit(a[0], pair[0])?.t})", "Option<${pair[1]}>") }
+            return loose("${tight(on)}.lookup(${fit(a[0], pair[0])?.t}) ?? ${owned(other)}", pair[1])
+        }
+        if n.v == "keys" && count == 0 { return code("${tight(on)}.keys()", "Vec<${pair[0]}>") }
+        if n.v == "values" && count == 0 { return code("${tight(on)}.values()", "Vec<${pair[1]}>") }
+        if n.v == "items" && count == 0 { return code("${tight(on)}.entries()", "Vec<(${pair[0]}, ${pair[1]})>") }
+        if n.v == "copy" && count == 0 { return code(owned(on), on.kind) }
+    }
+    if is_set(on.kind) && !on.kind.contains("?") {
+        if n.v == "copy" && count == 0 { return code(owned(on), on.kind) }
+        if count == 1 && a[0].kind == on.kind {
+            for (name, does) in [("union", "union"), ("intersection", "intersection"), ("difference", "difference"), ("symmetric_difference", "symmetric_difference")] {
+                if name == n.v { return code("Set.$does(${tight(on)}.clone(), ${if name == "difference" { a[0].t.clone() } else { "${tight(a[0])}.clone()" }})", on.kind) }
+            }
+            if n.v == "issubset" { return code("Set.is_subset(${on.t}, ${a[0].t})", "bool") }
+            if n.v == "issuperset" { return code("Set.is_superset(${on.t}, ${a[0].t})", "bool") }
+            if n.v == "isdisjoint" { return code("Set.is_disjoint(${on.t}, ${a[0].t})", "bool") }
+        }
+    }
     let of = inside(on.kind, "Vec")
     if (of == "i64" || of == "str" || of == "bool" || of == "f64") {
         if count == 1 && n.v == "count" { return code("py.count_of(${on.t}, ${fit(a[0], of)?.t})", "i64") }
@@ -536,10 +681,37 @@ fn plain(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
         "none" => code(".None", "none"),
         "name" => {
             let .Some(kind) = m.kinds.lookup(n.v) else { fail Cannot { why: "${n.v} before it has a value" } }
+            if (kind == "Vec<?>" || kind == "Map<?>" || kind == "Set<?>") && m.asking != n.v {
+                // More names have a type by now than when it was made.
+                let before = m.asking.clone()
+                m.asking = n.v.clone()
+                let of = appended(m.tree.clone(), n.v, mut m)
+                m.asking = before
+                if !of.is_empty() && of[0..4] == kind[0..4] {
+                    kind = of
+                    m.kinds.insert(n.v.clone(), kind.clone())
+                }
+            }
             Code { t: m.names.lookup(n.v) ?? n.v.clone(), kind, place: true, loose: false }
         },
         "list" => {
-            let of = inside(if want.starts_with("Option<") { inside(want, "Option") } else { want.clone() }, "Vec")
+            let core = if want.starts_with("Option<") { inside(want, "Option") } else { want.clone() }
+            let of = inside(core, "Vec")
+            if n.v == "tuple" && of.is_empty() {
+                let wanted = parts_of(core, "(")
+                if n.a.len() < 2 { fail Cannot { why: "a tuple of ${n.a.len()}" } }
+                if !wanted.is_empty() && wanted.len() != n.a.len() { fail Cannot { why: "a tuple of ${n.a.len()} where $core is needed" } }
+                let shown: Vec<str> = []
+                let types: Vec<str> = []
+                for i in 0..n.a.len() {
+                    let c = expr(n.a[i], if wanted.is_empty() { "" } else { wanted[i] }, mut m)?
+                    if c.kind.contains("?") || c.kind == "none" { fail Cannot { why: "the type of a value in a tuple" } }
+                    alone(n.a[i], c.kind, m)?
+                    shown.push(if c.kind == "i64" && whole(c.t) { "${c.t}i64" } else { owned(c) })
+                    types.push(c.kind.clone())
+                }
+                return code("(${std.text.join(shown, ", ")})", "(${std.text.join(types, ", ")})")
+            }
             if n.a.is_empty() { return code("[]", if of.is_empty() { "Vec<?>" } else { "Vec<$of>" }) }
             let parts = many(n.a, of, mut m)?
             if of.is_empty() { of = parts[0].kind.clone() }
@@ -626,7 +798,7 @@ fn plain(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
             if whole(a.t) && whole(b.t) { a = code("${a.t}i64", "i64") }
             loose("if $c { ${owned(a)} } else { ${owned(b)} }", a.kind)
         },
-        "index" if n.a[0].k == "table" => {
+        "index" if n.a[0].k == "table" && literals(n.a[0]) => {
             let key = sure(expr(n.a[1], "", mut m)?)?
             let of = key.kind.clone()
             if of != "str" && of != "i64" { fail wrong("looking up a dict", key) }
@@ -636,9 +808,40 @@ fn plain(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
             let values = expr(n.a[0].a[1], "Vec<$kind>", mut m)?
             code("py.lookup(${if of == "str" { "py.texts" } else { "py.ints" }}(${keys.t}), ${if kind == "str" { "py.texts" } else if kind == "f64" { "py.floats" } else { "py.ints" }}(${values.t}), ${key.t})?", kind)
         },
-        "table" => fail Cannot { why: "a dict" },
+        "table" => {
+            let core = if want.starts_with("Option<") { inside(want, "Option") } else { want.clone() }
+            let pair = parts_of(core, "Map<")
+            if pair.len() < 2 {
+                pair = ["", ""]
+                // Whole numbers among floats are floats here.
+                for x in n.a[1].a { if x.k == "float" { pair[1] = "f64" } }
+            }
+            if n.a[0].a.is_empty() { return code("Map.new()", if pair[0].is_empty() { "Map<?>" } else { core }) }
+            let entries: Vec<str> = []
+            for i in 0..n.a[0].a.len() {
+                let key = expr(n.a[0].a[i], pair[0], mut m)?
+                let value = expr(n.a[1].a[i], pair[1], mut m)?
+                if !hashes(key.kind) { fail wrong("a key of a dict", key) }
+                if value.kind.contains("?") || value.kind == "none" { fail Cannot { why: "the type of a dict's values" } }
+                alone(n.a[1].a[i], value.kind, m)?
+                pair = [key.kind.clone(), value.kind.clone()]
+                entries.push("(${if whole(key.t) { "${key.t}i64" } else { owned(key) }}, ${if value.kind == "i64" && whole(value.t) { "${value.t}i64" } else { owned(value) }})")
+            }
+            code("py.table<${pair[0]}, ${pair[1]}>([${std.text.join(entries, ", ")}])", "Map<${pair[0]}, ${pair[1]}>")
+        },
         "index" => {
-            let on = sure(expr(n.a[0], "", mut m)?)?
+            let dynamic = n.a[0].k == "list" && n.a[1].k != "int"
+            let on = sure(expr(if dynamic { row(n.a[0]) } else { n.a[0].clone() }, "", mut m)?)?
+            if is_table(on.kind) {
+                if on.kind.contains("?") { fail wrong("looking up", on) }
+                let pair = draft_rust.inside(on.kind)
+                return code("py.key(${on.t}, ${expr(n.a[1], pair[0], mut m)?.t})?", pair[1])
+            }
+            if is_tuple(on.kind) {
+                let all = parts_of(on.kind, "(")
+                let .Some(i) = constant(n.a[1], all.len()) else { fail Cannot { why: "a tuple at a position that varies" } }
+                return Code { t: "${tight(on)}.$i", kind: all[i].clone(), place: true, loose: false }
+            }
             let at = expr(n.a[1], "i64", mut m)?
             if on.kind == "str" { return code("py.char_at(${on.t}, ${at.t})?", "str") }
             let of = inside(on.kind, "Vec")
@@ -729,11 +932,24 @@ fn plain(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
             let how = if !n.v.is_empty() { n.v.clone() } else if text { "<" } else { ">" }
             code("py.wide(${c.t}, ${expr(n.a[1], "i64", mut m)?.t}, \"$how\")", "str")
         },
-        "set of" => fail Cannot { why: "a set" },
+        "set of" => {
+            let c = expr(Node { k: "list", v: "", ..n.clone() }, "", mut m)?
+            let of = inside(c.kind, "Vec")
+            if !hashes(of) { fail wrong("a set", c) }
+            code("py.set_of(${c.t})", "Set<$of>")
+        },
         "call" => call(n, mut m)?,
         "method" => method(n, mut m)?,
         _ => fail Cannot { why: n.k.clone() },
     }
+}
+
+/// A dict of plain keys and values, which can be looked into without being made.
+fn literals(n: Node) -> bool {
+    if n.a[0].a.is_empty() { return false }
+    for x in n.a[0].a { if x.k != "int" && x.k != "str" { return false } }
+    for x in n.a[1].a { if (x.k != "int" && x.k != "str" && x.k != "float") || (x.k == "str") != (n.a[1].a[0].k == "str") { return false } }
+    true
 }
 
 fn fit_number(c: Code) -> Code fails { Cannot } {
@@ -753,7 +969,16 @@ fn condition(n: Node, mut m: Maker) -> str fails { Cannot } { yes(n, mut m)?.t }
 /// Several names over zip() or enumerate() in a comprehension: each name becomes a look into its list.
 fn together(n: Node, names: Vec<str>, step: str, mut m: Maker) -> str fails { Cannot } {
     let counted = n.k == "call" && n.v == "enumerate" && names.len() == 2 && n.a.len() >= 1
-    if !counted && !(n.k == "call" && n.v == "zip" && n.a.len() == names.len()) { fail Cannot { why: "a comprehension over several names" } }
+    if !counted && !(n.k == "call" && n.v == "zip" && n.a.len() == names.len()) {
+        let (range, of) = walk(n, mut m)?
+        let all = parts_of(of, "(")
+        if all.len() != names.len() { fail Cannot { why: "a comprehension over several names" } }
+        for i in 0..names.len() {
+            m.kinds.insert(names[i].clone(), all[i].clone())
+            m.names.insert(names[i].clone(), "$step.$i")
+        }
+        return range
+    }
     let sizes = ""
     let lists: Vec<Code> = []
     for i in 0..n.a.len() {
@@ -782,8 +1007,10 @@ fn walk(n: Node, mut m: Maker) -> (str, str) fails { Cannot } {
         if n.a.len() == 1 { return (if whole(first.t) { "0i64..${tight(first)}" } else { "0..${tight(first)}" }, "i64") }
         return ("${if whole(first.t) { "(${first.t}i64)" } else { tight(first) }}..${tight(expr(n.a[1], "i64", mut m)?)}", "i64")
     }
-    let on = sure(expr(n, "", mut m)?)?
+    let on = sure(expr(row(n), "", mut m)?)?
     if on.kind == "str" { return ("py.chars(${on.t})", "str") }
+    if is_table(on.kind) && !on.kind.contains("?") { return ("${tight(on)}.keys()", draft_rust.inside(on.kind)[0].clone()) }
+    if is_set(on.kind) { fail Cannot { why: "going over a set, whose order varies" } }
     let of = inside(on.kind, "Vec")
     if of.is_empty() || of == "?" { fail wrong("a loop", on) }
     // A Python loop sees a list grow; the originals that do that are refused by their types or by check.
@@ -797,6 +1024,13 @@ fn empty(kind: str) -> str fails { Cannot } {
     if kind == "str" { return "\"\"" }
     if kind.starts_with("Vec<") { return "[]" }
     if kind.starts_with("Option<") { return ".None" }
+    if is_table(kind) { return "Map.new()" }
+    if is_set(kind) { return "Set.new()" }
+    if is_tuple(kind) {
+        let all: Vec<str> = []
+        for p in parts_of(kind, "(") { all.push(empty(p)?) }
+        return "(${std.text.join(all, ", ")})"
+    }
     fail Cannot { why: "a variable of type $kind" }
 }
 
@@ -822,9 +1056,15 @@ fn assign(name: str, value: Code, annotated: str, depth: u64, mut m: Maker) -> s
         made = fit(made, "f64")?
     }
     let kind = if made.kind == "none" { "Option<?>" } else { made.kind.clone() }
-    if kind == "Vec<?>" {
+    if kind == "Vec<?>" || kind == "Map<?>" || kind == "Set<?>" {
+        let core = m.item.f.returns.clone()
+        if core.starts_with("Option<") { core = inside(core, "Option") }
+        let known = returned(m.tree, name, core)
+        if !known.is_empty() && known[0..4] == kind[0..4] { kind = known }
+    }
+    if kind == "Vec<?>" || kind == "Map<?>" || kind == "Set<?>" {
         let of = appended(m.tree.clone(), name, mut m)
-        if !of.is_empty() { kind = "Vec<$of>" }
+        if !of.is_empty() && of[0..4] == kind[0..4] { kind = of }
     }
     let shown = prime.function_name(name)
     m.kinds.insert(name.clone(), kind.clone())
@@ -834,15 +1074,32 @@ fn assign(name: str, value: Code, annotated: str, depth: u64, mut m: Maker) -> s
     "${pad(depth)}$shown = ${owned(made)}\n"
 }
 
-/// The type of what is later added to a list, when that is clear already.
-fn appended(n: Node, name: str, mut m: Maker) -> str {
-    if n.k == "method" && n.v == "append" && n.a.len() == 2 && n.a[0].v == name {
-        let kind = try { expr(n.a[1], "", mut m)?.kind.clone() } catch { Cannot { .. } => "" }
-        if !kind.contains("?") && kind != "none" { return kind }
+/// What a name has to be, going by the `return`s that give it back alone or in a tuple.
+fn returned(n: Node, name: str, core: str) -> str {
+    if n.k == "return" {
+        if n.a[0].k == "name" && n.a[0].v == name { return core.clone() }
+        let all = parts_of(core, "(")
+        if n.a[0].k == "list" && n.a[0].a.len() == all.len() { for i in 0..all.len() { if n.a[0].a[i].k == "name" && n.a[0].a[i].v == name { return all[i].clone() } } }
+        return ""
     }
     for x in n.a {
-        let kind = appended(x, name, mut m)
+        let kind = returned(x, name, core)
         if !kind.is_empty() { return kind }
+    }
+    ""
+}
+
+/// The type of a list, dict or set by what is added to it later, when that is clear already.
+fn appended(n: Node, name: str, mut m: Maker) -> str {
+    let on = !n.a.is_empty() && n.a[0].k == "name" && n.a[0].v == name
+    let kind = try {
+        if on && n.k == "method" && (n.v == "append" || n.v == "add") && n.a.len() == 2 { "${if n.v == "add" { "Set" } else { "Vec" }}<${expr(n.a[1], "", mut m)?.kind}>" }
+        else if on && n.k == "put" { "Map<${expr(n.a[1], "", mut m)?.kind}, ${expr(n.a[2], "", mut m)?.kind}>" } else { "" }
+    } catch { Cannot { .. } => "" }
+    if !kind.is_empty() && !kind.contains("?") && !kind.contains("none") { return kind }
+    for x in n.a {
+        let below = appended(x, name, mut m)
+        if !below.is_empty() { return below }
     }
     ""
 }
@@ -859,6 +1116,17 @@ fn block(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
     m.here = before
     m.at = was
     out
+}
+
+/// Whether every value in a tuple has the same plain type.
+fn steady_row(n: Node, mut m: Maker) -> bool {
+    let of = ""
+    for x in n.a {
+        let kind = try { expr(x, "", mut m)?.kind.clone() } catch { Cannot { .. } => return false }
+        if !of.is_empty() && kind != of { return false }
+        of = kind
+    }
+    !holds(of) && !is_tuple(of) && of != "none"
 }
 
 /// A block inside a loop, or inside something else.
@@ -924,10 +1192,14 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
             let before = ""
             if popped(n.a[1], depth, mut before, mut m)? is .Some(last) { return "$before${assign(n.a[0].v, last, n.v, depth, mut m)?}" }
             let want = if n.v.is_empty() { m.kinds.lookup(n.a[0].v) ?? "" } else { n.v.clone() }
-            let c = expr(n.a[1], if want.contains("?") || !want.starts_with("Vec<") { "" } else { want }, mut m)?
-            if n.a[1].k == "list" && !c.kind.contains("?") { c = expr(n.a[1], c.kind, mut m)? }
-            let made = n.a[1].k == "list" || n.a[1].k == "comp"
-            if c.kind.starts_with("Vec<") && !made && !roots(n.a[1]).is_empty() && mutated(m.tree, n.a[0].v, false) {
+            let hint = if want.contains("?") || !(want.starts_with("Vec<") || is_table(want) || is_tuple(want)) { "" } else { want }
+            let value = n.a[1].clone()
+            // A tuple of one type is a row that can be gone over; any other keeps its parts apart.
+            if value.k == "list" && value.v == "tuple" && !is_tuple(hint) && steady_row(value, mut m) { value = row(value) }
+            let c = expr(value, hint, mut m)?
+            if value.k == "list" && value.v.is_empty() && !c.kind.contains("?") { c = expr(value, c.kind, mut m)? }
+            let made = value.k == "list" || value.k == "comp" || value.k == "table" || value.k == "set of"
+            if holds(c.kind) && !made && !roots(n.a[1]).is_empty() && mutated(m.tree, n.a[0].v, false) {
                 fail Cannot { why: "two names for one list, ${n.a[0].v}, which changes" }
             }
             alone(n.a[1], c.kind, m)?
@@ -935,6 +1207,16 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
         },
         "unpack" => {
             let c = sure(expr(n.a[0], "", mut m)?)?
+            if is_tuple(c.kind) {
+                let all = parts_of(c.kind, "(")
+                if all.len() != n.a.len() - 1 { fail Cannot { why: "unpacking a tuple of ${all.len()} into ${n.a.len() - 1} names" } }
+                alone(n.a[0], c.kind, m)?
+                m.temporaries += 1
+                let held = "next_${m.temporaries}"
+                let out = "${gap}let $held = ${owned(c)}\n"
+                for i in 0..all.len() { out.push(store(n.a[i + 1], Code { t: "$held.$i", kind: all[i].clone(), place: true, loose: false }, depth, mut m)?) }
+                return out
+            }
             let of = if c.kind == "str" { "str" } else { inside(c.kind, "Vec") }
             if of.is_empty() || of == "?" { fail wrong("unpacking", c) }
             if of.starts_with("Vec<") { fail Cannot { why: "unpacking lists" } }
@@ -955,7 +1237,7 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
                 // Lists that only change places stay separate lists.
                 if !moved { alone(n.a[half + i], c.kind, m)? }
                 // The right sides are all worked out before any name changes.
-                if n.a[half + i].k == "int" || c.kind == "none" { held.push(c) } else {
+                if n.a[half + i].k == "int" || c.kind == "none" || empty_literal(n.a[half + i]) { held.push(c) } else {
                     m.temporaries += 1
                     if c.kind.contains("?") { fail Cannot { why: "the type of a value in a multiple assignment" } }
                     out.push("${gap}let next_${m.temporaries}: ${c.kind} = ${owned(c)}\n")
@@ -982,7 +1264,18 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
             assign(n.a[0].v, whole, "", depth, mut m)?
         },
         "put" => {
+            if inside_table(n.a[0], mut m) { return through(n.a[0], Node { a: [Node { k: "name", v: HELD, a: [] }, n.a[1].clone(), n.a[2].clone()], ..n.clone() }, depth, mut m)? }
             let target = expr(n.a[0], "", mut m)?
+            if is_table(target.kind) {
+                let pair = draft_rust.inside(target.kind)
+                let c = expr(n.a[2], if pair.len() == 2 && !pair[1].contains("?") { pair[1] } else { "" }, mut m)?
+                alone(n.a[2], c.kind, m)?
+                if plain_value(n.a[2]) && n.a[2].k != "cmp" && n.a[2].k != "neg" { return store(Node { k: "index", v: "", a: [n.a[0].clone(), n.a[1].clone()] }, c, depth, mut m)? }
+                m.temporaries += 1
+                let held = "next_${m.temporaries}"
+                if c.kind.contains("?") || c.kind == "none" { fail Cannot { why: "the type of a dict's values" } }
+                return "${gap}let $held: ${c.kind} = ${owned(c)}\n${store(Node { k: "index", v: "", a: [n.a[0].clone(), n.a[1].clone()] }, code(held, c.kind), depth, mut m)?}"
+            }
             let of = inside(target.kind, "Vec")
             if of.is_empty() || of == "?" { fail wrong("setting an element", target) }
             // Python works out the value before the position.
@@ -998,6 +1291,16 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
         "do" => {
             let c = n.a[0].clone()
             let out = ""
+            if c.k == "method" && !c.a.is_empty() && c.a[0].k == "method" && c.a[0].v == "setdefault" && c.a[0].a.len() == 3 && c.a[0].a[0].k == "name" {
+                // d.setdefault(k, []).append(x): first the one, then the other.
+                let first = c.a[0].clone()
+                let target = Node { k: "index", v: "", a: [first.a[0].clone(), first.a[1].clone()] }
+                let next = Node { a: [Node { a: [if i == 0 { target.clone() } else { c.a[i].clone() } for i in 0..c.a.len()], ..c.clone() }], ..n.clone() }
+                return "${statement(Node { a: [first], ..n.clone() }, depth, mut m)?}${statement(next, depth, mut m)?}"
+            }
+            if c.k == "method" && !c.a.is_empty() && inside_table(c.a[0], mut m) {
+                return through(c.a[0], Node { a: [Node { a: [if i == 0 { Node { k: "name", v: HELD, a: [] } } else { c.a[i].clone() } for i in 0..c.a.len()], ..c.clone() }], ..n.clone() }, depth, mut m)?
+            }
             if popped(c, depth, mut out, mut m)? is .Some(last) { return "$out${gap}let _gone = ${last.t}\n" }
             if c.k == "method" && c.v == "append" && c.a.len() == 2 {
                 let target = place(c.a[0], depth, mut out, mut m)?
@@ -1011,6 +1314,30 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
             }
             if c.k == "method" {
                 let target = place(c.a[0], depth, mut out, mut m)?
+                if is_set(target.kind) && c.a.len() == 2 {
+                    let of = inside(target.kind, "Set")
+                    let x = expr(c.a[1], if of == "?" { "" } else { of }, mut m)?
+                    if !hashes(x.kind) { fail wrong("adding to a set", x) }
+                    if c.v == "add" {
+                        learn(mut m, c.a[0], "Set<${x.kind}>")
+                        return "$out${gap}let _gone = ${target.t}.insert(${owned(x)})\n"
+                    }
+                    if c.v == "discard" { return "$out${gap}let _gone = ${target.t}.remove(${x.t})\n" }
+                    if c.v == "remove" { return "$out${gap}if !${target.t}.remove(${x.t}) { fail paint.Raise { kind: \"KeyError\" } }\n" }
+                }
+                if (is_table(target.kind) || is_set(target.kind) || target.kind.starts_with("Vec<")) && c.v == "clear" && c.a.len() == 1 { return "$out$gap${target.t}.clear()\n" }
+                if is_table(target.kind) && !target.kind.contains("?") {
+                    let pair = draft_rust.inside(target.kind)
+                    if c.v == "update" && c.a.len() == 2 {
+                        alone(c.a[1], target.kind, m)?
+                        return "$out${gap}for added in ${tight(expr(c.a[1], target.kind, mut m)?)}.entries() { ${target.t}.insert(added.0, added.1) }\n"
+                    }
+                    if c.v == "setdefault" && c.a.len() == 3 {
+                        alone(c.a[2], pair[1], m)?
+                        let key = expr(c.a[1], pair[0], mut m)?
+                        return "$out${gap}if !${target.t}.contains(${key.t}) { ${target.t}.insert(${owned(key)}, ${owned(expr(c.a[2], pair[1], mut m)?)}) }\n"
+                    }
+                }
                 let of = inside(target.kind, "Vec")
                 if of.is_empty() || of == "?" { fail wrong(".${c.v}()", target) }
                 if c.v == "extend" && c.a.len() == 2 && !of.starts_with("Vec<") {
@@ -1033,6 +1360,29 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
     }
 }
 
+/// The name of a value taken out of a dict while a statement changes it.
+const HELD: str = " held"
+
+/// Whether a place is the value of a key in a dict that has a name.
+fn inside_table(n: Node, mut m: Maker) -> bool { n.k == "index" && n.a[0].k == "name" && is_table(m.kinds.lookup(n.a[0].v) ?? "") }
+
+/// A statement that changes `d[k]`: the value is taken out, changed as a variable, and put back.
+fn through(target: Node, inner: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
+    let on = expr(target.a[0], "", mut m)?
+    if on.kind.contains("?") { fail wrong("looking up", on) }
+    deep(target.a[0].v, m.tree)?
+    let pair = draft_rust.inside(on.kind)
+    m.temporaries += 1
+    let id = m.temporaries
+    let gap = pad(depth)
+    let out = "${gap}let key_$id: ${pair[0]} = ${owned(expr(target.a[1], pair[0], mut m)?)}\n${gap}let next_$id = py.key(${on.t}, key_$id)?\n"
+    m.kinds.insert(HELD.clone(), pair[1].clone())
+    m.names.insert(HELD.clone(), "next_$id")
+    let done = statement(inner, depth, mut m)?
+    m.kinds.remove(HELD)
+    "$out$done$gap${on.t}.insert(key_$id, next_$id)\n"
+}
+
 fn names_from(n: Node, from: u64) -> Vec<str> { [n.a[i].v.clone() for i in from..n.a.len() if n.a[i].k == "name"] }
 
 fn for_loop(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
@@ -1041,9 +1391,9 @@ fn for_loop(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
     let names = [n.a[i].v.clone() for i in 2..n.a.len()]
     let ranged = over.k == "call" && over.v == "range"
     let rebound = false
-    if !ranged {
+    if !ranged && !made_new(over) {
         for r in held_by(over) {
-            if (m.kinds.lookup(r) ?? "").starts_with("Vec<") && mutated(n.a[1], r, false) { fail Cannot { why: "a loop over $r, which changes in it" } }
+            if holds(m.kinds.lookup(r) ?? "") && mutated(n.a[1], r, false) { fail Cannot { why: "a loop over $r, which changes in it" } }
             if sets(n.a[1], r) { rebound = true }
         }
     }
@@ -1057,6 +1407,12 @@ fn for_loop(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
         let zipped = over.k == "call" && over.v == "zip" && over.a.len() == names.len()
         if !counted && !zipped {
             let (range, of) = walk(over, mut m)?
+            let all = parts_of(of, "(")
+            if !all.is_empty() {
+                if all.len() != names.len() { fail Cannot { why: "a loop over several names" } }
+                for i in 0..names.len() { inner.push(assign(names[i], Code { t: "step_$id.$i", kind: all[i].clone(), place: true, loose: false }, "", depth + 1, mut m)?) }
+                return "$out${gap}for step_$id in $range${if rebound { ".clone()" } else { "" }} {\n$inner${part(n.a[1], depth + 1, true, mut m)?}$gap}\n"
+            }
             let item = inside(of, "Vec")
             if item.is_empty() || item.starts_with("Vec<") { fail Cannot { why: "a loop over several names" } }
             inner.push("$gap    py.expect(step_$id, ${names.len()})?\n")
@@ -1090,6 +1446,15 @@ fn for_loop(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
     text
 }
 
+/// [], {}, set(), dict() or list()
+fn empty_literal(n: Node) -> bool {
+    if n.k == "list" || n.k == "call" { return n.a.is_empty() }
+    n.k == "table" && n.a[0].a.is_empty()
+}
+
+/// Whether going over it goes over something made just for that.
+fn made_new(n: Node) -> bool { (n.k == "call" && (n.v == "sorted" || n.v == "list" || n.v.ends_with("ed by"))) || (n.k == "slice" && made_new(n.a[0])) }
+
 /// Every name in an expression.
 fn held_by(n: Node) -> Vec<str> {
     let out: Vec<str> = []
@@ -1103,7 +1468,7 @@ fn lists_in(over: Node, mut m: Maker) -> bool {
     let sources: Vec<Node> = if over.k == "call" && (over.v == "zip" || over.v == "enumerate") { over.a.clone() } else { [over.clone()] }
     for x in sources {
         let kind = try { expr(x, "", mut m)?.kind.clone() } catch { Cannot { .. } => "Vec<Vec<" }
-        if kind.starts_with("Vec<Vec<") { return true }
+        if kind.starts_with("Vec<") && holds(inside(kind, "Vec")) || is_table(kind) && holds(kind[4..kind.len()]) { return true }
     }
     false
 }
@@ -1149,7 +1514,7 @@ const TURNS_FLOAT: str = " changes from int to float"
 
 fn attempt(item: rules.Item, tree: Node, known: Map<str, rules.Function>, tolerant: bool, floats: Vec<str>) -> str fails { Cannot } {
     let m = Maker { item: item.clone(), tree: tree.clone(), known: known.clone(), kinds: Map.new(), names: Map.new(), lifted: [], temporaries: 0,
-        tolerant, floats: floats.clone(), flag: "", pending: "", here: tree.clone(), at: 0, looping: false }
+        tolerant, floats: floats.clone(), flag: "", pending: "", here: tree.clone(), at: 0, looping: false, asking: "" }
     let out = ""
     for p in item.f.params {
         let shown = prime.function_name(p.name)

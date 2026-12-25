@@ -282,6 +282,57 @@ pub fn distinct<T: Clone + std.Eq>(xs: [T]) -> Vec<T> {
     out
 }
 
+// Dicts keep their keys in the order they came in, in Python and in Blood.
+
+pub fn table<K: Clone + std.Eq + std.Hash, V: Clone>(entries: Vec<(K, V)>) -> Map<K, V> {
+    let out: Map<K, V> = Map.new()
+    for e in entries { out.insert(e.0.clone(), e.1.clone()) }
+    out
+}
+
+pub fn key<K: std.Eq + std.Hash, V: Clone>(m: Map<K, V>, k: K) -> V fails { paint.Raise } {
+    m.lookup(k) ?? fail bad("KeyError")
+}
+
+pub fn pull<K: std.Eq + std.Hash, V>(mut m: Map<K, V>, k: K) -> V fails { paint.Raise } {
+    let .Some(v) = m.shift_remove(k) else { fail bad("KeyError") }
+    v
+}
+
+pub fn set_of<T: Clone + std.Eq + std.Hash>(xs: Vec<T>) -> Set<T> {
+    let out: Set<T> = Set.new()
+    for x in xs { let known = out.insert(x.clone()) }
+    out
+}
+
+pub fn counted<T: Clone + std.Eq + std.Hash>(xs: Vec<T>) -> Map<T, i64> {
+    let out: Map<T, i64> = Map.new()
+    for x in xs { out.insert(x.clone(), (out.lookup(x) ?? 0) + 1) }
+    out
+}
+
+/// Values with their keys, in the order of the keys. Values with the same key stay as they were, also backwards.
+pub fn sorted_by<K: Clone + std.Ord, T: Clone>(pairs: Vec<(K, T)>, backwards: bool) -> Vec<T> {
+    let all = pairs.clone()
+    if backwards { all.sort_by { a, b => b.0.cmp(a.0) } } else { all.sort_by { a, b => a.0.cmp(b.0) } }
+    [p.1.clone() for p in all]
+}
+
+/// The first of those with the largest key.
+pub fn max_by<K: Clone + std.Ord, T: Clone>(pairs: Vec<(K, T)>) -> T fails { paint.Raise } {
+    if pairs.is_empty() { fail bad("ValueError") }
+    let best: u64 = 0
+    for i in 1..pairs.len() { if pairs[i].0 > pairs[best].0 { best = i } }
+    pairs[best].1.clone()
+}
+
+pub fn min_by<K: Clone + std.Ord, T: Clone>(pairs: Vec<(K, T)>) -> T fails { paint.Raise } {
+    if pairs.is_empty() { fail bad("ValueError") }
+    let best: u64 = 0
+    for i in 1..pairs.len() { if pairs[i].0 < pairs[best].0 { best = i } }
+    pairs[best].1.clone()
+}
+
 /// `a, b = xs` needs exactly that many values.
 pub fn expect<T>(xs: Vec<T>, n: u64) fails { paint.Raise } { if xs.len() != n { fail bad("ValueError") } }
 

@@ -449,10 +449,16 @@ fn copy_sources(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError
     }
 }
 
-/// Whether `draft` knows a kind. Only from Rust does it read tuples.
-fn familiar(k: kinds.Kind, tuples: bool) -> bool {
-    if k.shape != .Tuple || !tuples { return if k.shape == .List || k.shape == .Maybe { familiar(k.parts[0], tuples) } else { kinds.plain(k) } }
-    for p in k.parts { if !familiar(p, tuples) { return false } }
+/// Whether `draft` knows a kind: scalars, lists and options everywhere, tuples from Rust and Python, dicts from Python.
+fn familiar(k: kinds.Kind, language: str) -> bool {
+    let known = match k.shape {
+        .Scalar | .List | .Maybe => true,
+        .Tuple => language == "rust" || language == "python",
+        .Table => language == "python",
+        _ => false,
+    }
+    if !known { return false }
+    for p in k.parts { if !familiar(p, language) { return false } }
     true
 }
 
@@ -462,7 +468,7 @@ fn draftable(f: rules.Function, language: str) -> str {
     all.push(f.returns.clone())
     for kind in all {
         let k = kinds.read(kind)
-        if !familiar(k, language == "rust") { return "the type ${kinds.blood(k)} yet" }
+        if !familiar(k, language) { return "the type ${kinds.blood(k)} yet" }
     }
     ""
 }

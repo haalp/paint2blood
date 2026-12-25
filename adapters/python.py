@@ -296,6 +296,40 @@ class Trees:
         messages = {id(x) for n in ast.walk(node) if isinstance(n, ast.Raise) for x in ast.walk(n)}
         reads = [n for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)]
         self.messages = {n.id for n in reads if id(n) in messages} - {n.id for n in reads if id(n) not in messages}
+        self.defaults = self.with_defaults(node)
+        self.counters = {t.id for n in ast.walk(node) if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call) and self.member(n.value.func, "collections") == "Counter"
+                         for t in n.targets if isinstance(t, ast.Name)}
+
+    def with_defaults(self, node):
+        """Variables that are always a Counter or a defaultdict, and what a missing key gives in them."""
+        found, other = {}, {x.arg for x in ast.walk(node.args) if isinstance(x, ast.arg)}
+        for n in ast.walk(node):
+            targets = n.targets if isinstance(n, ast.Assign) else [n.target] if isinstance(n, (ast.AnnAssign, ast.AugAssign, ast.For, ast.comprehension, ast.NamedExpr)) else []
+            for t in targets:
+                for x in ast.walk(t):
+                    if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store):
+                        made = self.missing(getattr(n, "value", None)) if x is t and isinstance(n, (ast.Assign, ast.AnnAssign)) else None
+                        found.setdefault(x.id, made)
+                        if made is None or ast.dump(found[x.id] or made) != ast.dump(made):
+                            other.add(x.id)
+        return {name: value for name, value in found.items() if name not in other}
+
+    def missing(self, value):
+        """What a missing key gives in a new Counter or defaultdict, or None for anything else."""
+        if not isinstance(value, ast.Call) or value.keywords:
+            return None
+        made = self.member(value.func, "collections")
+        if made == "Counter" and len(value.args) < 2:
+            return ast.Constant(0)
+        kinds = {"int": ast.Constant(0), "float": ast.Constant(0.0), "str": ast.Constant(""), "list": ast.List([], ast.Load()), "dict": ast.Dict([], []),
+                 "set": ast.Call(ast.Name("set", ast.Load()), [], [])}
+        if made == "defaultdict" and len(value.args) == 1 and isinstance(value.args[0], ast.Name) and value.args[0].id not in {*self.local, *self.functions, *self.names}:
+            return kinds.get(value.args[0].id)
+
+    def lookup(self, n):
+        """`d[k]` in a dict that gives something for a missing key. Reading one from a defaultdict would also add it."""
+        value = self.defaults.get(n.value.id) if isinstance(n.value, ast.Name) else None
+        return value and tree("method", "get", self.expr(n.value), self.expr(n.slice), self.expr(value))
 
     def member(self, n, module):
         """The name in a standard module that this refers to, or None."""
@@ -331,6 +365,30 @@ class Trees:
         if len(out) != len(names):
             self.no(n, "the arguments of a call to " + n.func.id)
         return [out[name] for name in names]
+
+    def by_key(self, n, known, named):
+        """sorted(), max() or min() with a key that is a lambda or the dict's own get."""
+        if known not in ("sorted", "max", "min") or "key" not in named or len(n.args) != 1 or not set(named) <= ({"key", "reverse"} if known == "sorted" else {"key"}):
+            return None
+        back, key, over = named.get("reverse", ast.Constant(False)), named["key"], n.args[0]
+        if not isinstance(back, ast.Constant):
+            return None
+        if isinstance(key, ast.Lambda) and len(key.args.args) == 1 and not (key.args.posonlyargs or key.args.kwonlyargs or key.args.vararg or key.args.kwarg or key.args.defaults):
+            name, value = key.args.args[0].arg, key.body
+        elif isinstance(key, ast.Attribute) and key.attr == "get" and isinstance(key.value, ast.Name) and ast.unparse(over) == key.value.id:
+            name, value = "key", ast.Subscript(key.value, ast.Name("key", ast.Load()), ast.Load())
+        elif known == "sorted" and isinstance(key, ast.Name) and key.id in ("len", "abs") and key.id not in {*self.local, *self.functions, *self.names}:
+            name, value = "each", ast.Call(key, [ast.Name("each", ast.Load())], [])
+        else:
+            return None
+        if name in self.local:
+            self.no(n, "a lambda whose argument has the name of a variable")
+        self.local.add(name)
+        pairs = ast.ListComp(ast.Tuple([value, ast.Name(name, ast.Load())], ast.Load()), [ast.comprehension(ast.Name(name, ast.Store()), over, [], 0)])
+        try:
+            return tree("call", ("reversed" if back.value else known) + " by", self.expr(pairs))
+        finally:
+            self.local.discard(name)
 
     def format(self, n, value, spec):
         """A number or string with a simple format specification."""
@@ -373,8 +431,13 @@ class Trees:
             return tree("name", n.id)
         if isinstance(n, (ast.List, ast.Tuple)):
             if any(isinstance(x, ast.Starred) for x in n.elts):
-                self.no(n, "unpacking with *")
-            return tree("list", "", *map(self.expr, n.elts))
+                # [a, *b, c] is [a] + list(b) + [c].
+                parts = [tree("call", "list", self.expr(x.value)) if isinstance(x, ast.Starred) else tree("list", "", self.expr(x)) for x in n.elts]
+                out = parts[0]
+                for x in parts[1:]:
+                    out = tree("bin", "+", out, x)
+                return out
+            return tree("list", "tuple" if isinstance(n, ast.Tuple) else "", *map(self.expr, n.elts))
         if isinstance(n, ast.BinOp) and type(n.op) in BINARY:
             return tree("bin", BINARY[type(n.op)], self.expr(n.left), self.expr(n.right))
         if isinstance(n, ast.UnaryOp):
@@ -403,6 +466,10 @@ class Trees:
             return tree("concat", "", *parts)
         if isinstance(n, ast.Subscript):
             if not isinstance(n.slice, ast.Slice):
+                if isinstance(n.value, ast.Name) and n.value.id in self.defaults:
+                    if n.value.id not in self.counters:
+                        self.no(n, "reading a defaultdict, which adds the key")
+                    return self.lookup(n)
                 return tree("index", "", self.expr(n.value), self.expr(n.slice))
             s, whole = n.slice, tree("none")
             step = 1 if s.step is None else s.step
@@ -411,6 +478,10 @@ class Trees:
                 return tree("reversed", "", self.expr(n.value))
             by = [] if step == 1 or isinstance(step, ast.Constant) and step.value in (1, None) else [self.expr(step)]
             return tree("slice", "", self.expr(n.value), *(self.expr(x) if x else whole for x in (s.lower, s.upper)), *by)
+        if isinstance(n, ast.SetComp):
+            return tree("call", "set", self.expr(ast.ListComp(n.elt, n.generators)))
+        if isinstance(n, ast.DictComp):
+            return tree("call", "dict", self.expr(ast.ListComp(ast.Tuple([n.key, n.value], ast.Load()), n.generators)))
         if isinstance(n, (ast.ListComp, ast.GeneratorExp)):
             if len(n.generators) != 1:
                 self.no(n, "a comprehension with several loops")
@@ -432,6 +503,12 @@ class Trees:
                 if known == "sorted" and set(named) == {"reverse"} and len(n.args) == 1 and isinstance(named["reverse"], ast.Constant):
                     made = tree("call", "sorted", self.expr(n.args[0]))
                     return tree("reversed", "", made) if named["reverse"].value else made
+                if known in ("max", "min") and set(named) == {"default"} and len(n.args) == 1:
+                    over = self.expr(n.args[0])
+                    return tree("if", "", tree("cmp", "!=", tree("call", "len", over), tree("int", "0")), tree("call", known, over), self.expr(named["default"]))
+                by = self.by_key(n, known, named)
+                if by:
+                    return by
                 if known in ("max", "min") and set(named) == {"key"} and len(n.args) == 1 and ast.unparse(named["key"]) == "len" \
                         and not {"len"} & (self.local | set(self.functions) | set(self.names)):
                     return tree("call", known + "_length", self.expr(n.args[0]))
@@ -450,12 +527,19 @@ class Trees:
             args = [self.expr(x) for x in n.args]
             if self.maths(n.func):
                 return tree("call", "math." + self.maths(n.func), *args)
+            made = self.member(n.func, "collections")
+            if made == "Counter" and len(args) == 1:
+                return tree("call", "Counter", *args)
+            if made in ("Counter", "defaultdict") and self.missing(n):
+                return tree("call", "dict")
+            if isinstance(n.func, ast.Name) and n.func.id not in self.local and known == "divmod" and len(args) == 2:
+                return tree("list", "tuple", tree("bin", "//", *args), tree("bin", "%", *args))
             if isinstance(n.func, ast.Name) and n.func.id not in self.local and known:
                 return tree("call", known, *args)
-            if isinstance(n.func, ast.Attribute) and not (isinstance(n.func.value, ast.Name) and n.func.value.id not in self.local):
+            if isinstance(n.func, ast.Attribute) and not (isinstance(n.func.value, ast.Name) and n.func.value.id not in self.local | set(self.constants)):
                 return tree("method", n.func.attr, self.expr(n.func.value), *args)
             self.no(n, "a call to " + ast.unparse(n.func))
-        if isinstance(n, ast.Dict) and n.keys and all(isinstance(k, ast.Constant) for k in n.keys):
+        if isinstance(n, ast.Dict) and all(n.keys):
             return tree("table", "", tree("list", "", *map(self.expr, n.keys)), tree("list", "", *map(self.expr, n.values)))
         if isinstance(n, ast.Set):
             return tree("set of", "", *map(self.expr, n.elts))
@@ -463,7 +547,9 @@ class Trees:
 
     def target(self, n):
         """A name, or a place in a list that has one."""
-        return self.expr(n) if isinstance(n, ast.Subscript) and not isinstance(n.slice, ast.Slice) and root_name(n) else self.name(n)
+        if isinstance(n, ast.Subscript) and not isinstance(n.slice, ast.Slice) and root_name(n):
+            return tree("index", "", self.expr(n.value), self.expr(n.slice))
+        return self.name(n)
 
     def name(self, n):
         return tree("name", n.id) if isinstance(n, ast.Name) else self.no(n, "assignment to something other than a name")
@@ -477,7 +563,16 @@ class Trees:
         if isinstance(n, ast.Return):
             return tree("return", "", self.expr(n.value) if n.value else tree("none"))
         if isinstance(n, ast.Expr):
-            return tree("do", "", self.expr(n.value))
+            c = n.value
+            if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute):
+                on = c.func.value
+                # d[k].append(x) on a defaultdict makes the list first.
+                if isinstance(on, ast.Subscript) and isinstance(on.value, ast.Name) and on.value.id in self.defaults and not c.keywords:
+                    made = tree("method", "setdefault", self.expr(on.value), self.expr(on.slice), self.expr(self.defaults[on.value.id]))
+                    return tree("do", "", tree("method", c.func.attr, made, *map(self.expr, c.args)))
+                if c.func.attr == "sort" and c.keywords and not c.args and isinstance(on, ast.Name):
+                    return tree("set", "", self.expr(on), self.expr(ast.Call(ast.Name("sorted", ast.Load()), [on], c.keywords)))
+            return tree("do", "", self.expr(c))
         if isinstance(n, ast.If):
             return tree("if", "", self.expr(n.test), self.block(n.body), self.block(n.orelse))
         if isinstance(n, (ast.While, ast.For)) and n.orelse:
@@ -495,7 +590,8 @@ class Trees:
         if isinstance(n, ast.AugAssign) and type(n.op) in BINARY:
             to = self.target(n.target)
             if to["k"] == "index":
-                return tree("put", "", *to["a"], tree("bin", BINARY[type(n.op)], to, self.expr(n.value)))
+                was = self.lookup(n.target) or to
+                return tree("put", "", *to["a"], tree("bin", BINARY[type(n.op)], was, self.expr(n.value)))
             return tree("change", BINARY[type(n.op)], to, self.expr(n.value))
         if isinstance(n, ast.Assign):
             calls = ["str" if getattr(x.func, "attr", "") == "join" else ast.unparse(x.func) for x in ast.walk(n.value) if isinstance(x, ast.Call)]
@@ -514,9 +610,33 @@ class Trees:
                 return tree("raise", made.id)
         if isinstance(n, ast.Assert):
             return tree("if", "", tree("not", "", self.expr(n.test)), tree("block", "", tree("raise", "AssertionError")), tree("block"))
+        if isinstance(n, ast.Delete) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Subscript) and not isinstance(n.targets[0].slice, ast.Slice) \
+                and root_name(n.targets[0]):
+            return tree("do", "", tree("method", "pop", self.expr(n.targets[0].value), self.expr(n.targets[0].slice)))
+        if isinstance(n, ast.Match) and isinstance(n.subject, ast.Name):
+            out = tree("block")
+            for c in reversed(n.cases):
+                test = self.pattern(c.pattern, n.subject)
+                if c.guard:
+                    test = tree("and", "", test, self.expr(c.guard)) if test else self.expr(c.guard)
+                out = tree("block", "", tree("if", "", test, self.block(c.body), out)) if test else self.block(c.body)
+            return out["a"][0] if len(out["a"]) == 1 else out
         if isinstance(n, (ast.Break, ast.Continue)):
             return tree(type(n).__name__.lower())
         self.no(n)
+
+    def pattern(self, p, subject):
+        """A pattern of plain values as a condition, or None when it takes anything."""
+        if isinstance(p, ast.MatchAs) and p.pattern is None and p.name is None:
+            return None
+        if isinstance(p, ast.MatchValue):
+            return tree("cmp", "==", self.expr(subject), self.expr(p.value))
+        if isinstance(p, ast.MatchSingleton):
+            return tree("cmp", "is", self.expr(subject), self.expr(ast.Constant(p.value)))
+        if isinstance(p, ast.MatchOr):
+            tests = [self.pattern(x, subject) for x in p.patterns]
+            return tree("or", "", *tests) if all(tests) else None
+        self.no(p, "match with this pattern")
 
     def assign(self, to, value):
         if isinstance(to, (ast.Tuple, ast.List)):
