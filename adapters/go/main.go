@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"os"
@@ -239,6 +240,10 @@ func load(src string) *project {
 			return nil
 		}
 		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			return nil
+		}
+		// A file for another system, or behind a build tag, isn't in the program that gets built.
+		if fits, err := build.Default.MatchFile(filepath.Dir(path), name); err == nil && !fits {
 			return nil
 		}
 		f, err := parser.ParseFile(p.fset, path, nil, parser.SkipObjectResolution)
