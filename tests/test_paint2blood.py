@@ -281,6 +281,17 @@ class Scan(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertIn("Wrote 1 stubs for 1 functions", done.stdout)
 
+    @unittest.skipUnless(shutil.which("go"), "needs go")
+    def test_a_module_for_an_older_go(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d, "src")
+            root.mkdir()
+            (root / "go.mod").write_text("module m\n\ngo 1.16\n")
+            (root / "a.go").write_text("package m\n\nfunc Twice(n int) int { return n * 2 }\n")
+            port = pathlib.Path(d, "port")
+            self.assertIn("Wrote 1 stubs", run("prime", root, port).stdout)
+            self.assertIn("1 of 1 unwritten functions drafted", run("draft", port).stdout)
+
     def test_a_package_with_folders_named_like_pythons_own_modules(self):
         """`math` and `string` are taken before the project is looked at, so its modules go by their full names."""
         with tempfile.TemporaryDirectory() as d:
