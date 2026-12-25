@@ -14,7 +14,7 @@ Blood version gave the same answers as the original.
 
 ## Try it
 
-You need [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22) and the tools of the language you port from.
+You need [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) and the tools of the language you port from.
 The script builds the tool the first time you run it.
 
 ```sh
@@ -207,7 +207,7 @@ functions needs that language, so each one has a small [adapter](adapters/). Sup
 - Matching on sampled inputs isn't a proof.
 - Rust functions are copied out with their module's constants and `std` imports. One that needs more of its crate is set aside, with the compiler's reason.
 - `draft` writes only simple functions. A Go string that isn't UTF-8, or half of a surrogate pair in TypeScript, can't be a Blood `str`, so a port traps there.
-- Blood is pre-alpha and changes often. This was tested with 0.0.22 on Linux x86-64.
+- Blood is pre-alpha and changes often. This was tested with 0.0.23 on Linux x86-64.
 
 ## Tests
 

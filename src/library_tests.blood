@@ -18,8 +18,8 @@ test "simple values cross as C values, the rest as JSON" {
 }
 
 test "a library's package may export its functions" {
-    let text = library_package("Package { name: \"painted\", entry: \"app.main\", toolchain: \"0.0.22\" }\n") ?? ""
-    assert text == "Package { ffi: Ffi { symbols: [\"p2b_*\"] }, name: \"painted\", entry: \"p2b_library.p2b_0\", toolchain: \"0.0.22\" }\n"
+    let text = library_package("Package { name: \"painted\", entry: \"app.main\", toolchain: \"0.0.23\" }\n") ?? ""
+    assert text == "Package { ffi: Ffi { symbols: [\"p2b_*\"] }, name: \"painted\", entry: \"p2b_library.p2b_0\", toolchain: \"0.0.23\" }\n"
     assert (library_package("Package { ffi: Ffi {} }") ?? "refused") == "refused"
 }
 

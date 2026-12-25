@@ -4,7 +4,7 @@ description: Port the pure functions of a Python, Go, TypeScript or Rust project
 ---
 
 `paint2blood` is the script in the root of this repository; it builds itself on first use and needs
-`blood` 0.0.22 and the source language's own tools on PATH. It builds and runs the project it checks, so use it only on code the user trusts.
+`blood` 0.0.23 and the source language's own tools on PATH. It builds and runs the project it checks, so use it only on code the user trusts.
 
 1. Run `paint2blood scan SRC`. Show the user what can be painted and what
    can't. If a function is only missing type annotations, offer to add them.
