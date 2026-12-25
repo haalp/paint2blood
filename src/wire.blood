@@ -255,16 +255,26 @@ fn try_crossing(p: Project, item: rules.Item, o: Options, seed: u64, staged: str
     for a in ["run", p.root.clone(), "${p.scratch}/original", staged.clone()] { argv.push(a.clone()) }
     let ran = child.run(argv, requests(item, inputs), p.scratch, o.timeout * 2)?
     let gots: Vec<str> = [line.clone() for line in ran.out.lines()]
+    if ran.timed_out {
+        failed.problem = "took over ${o.timeout * 2}s when called from ${p.language}"
+        return failed
+    }
     if !ran.ok || gots.len() != inputs.len() || wants.len() != inputs.len() {
         failed.problem = "calling it from ${p.language} ended the process: ${ran.err.trim().replace("\n", " ")}"
         return failed
     }
+    // Calls that return: raising costs very different amounts in different languages.
     let calm: Vec<Vec<str>> = []
     let elsewhere: u64 = 0
     for k in 0..gots.len() {
         let reply = std.json.Value.parse(gots[k])?
         if (reply.get("shares") ?? .Null).as_str() is .Some(what) {
             failed.problem = "returns $what, and changing that would no longer change the other one"
+            return failed
+        }
+        // `check` doesn't ask the port where the original's answer doesn't fit the type. The project would.
+        if !verdict.usable(item.f.returns, wants[k])? && (reply.get("by") ?? .Null).as_str() == .Some("blood") {
+            failed.problem = "answers ${item.f.name}(${std.text.join(inputs[k], ", ")}), where the original's answer doesn't fit ${kinds.blood(kinds.read(item.f.returns))}; the port has to trap or fail there"
             return failed
         }
         if !wants[k].starts_with("{\"ok\"") { continue }
@@ -277,7 +287,7 @@ fn try_crossing(p: Project, item: rules.Item, o: Options, seed: u64, staged: str
         return failed
     }
     if elsewhere * 2 > calm.len() {
-        failed.problem = "Blood gives no answer for $elsewhere of ${calm.len()} calls"
+        failed.problem = "the original has to answer $elsewhere of ${calm.len()} calls, as Blood can't"
         return failed
     }
     let sent = requests(item, calm)

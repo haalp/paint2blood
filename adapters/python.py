@@ -699,9 +699,13 @@ def cross(root, work, wired):
         def reply(call, sent):
             try:
                 value = call(*sent)
-                return value, {"ok": flat(returns, value)}
             except Exception as error:
                 return None, {"error": type(error).__name__}
+            try:
+                json.dumps(flat(returns, value), allow_nan=False)
+                return value, {"ok": flat(returns, value)}
+            except (TypeError, ValueError):
+                return value, {"skip": "not of its kind"}
         sent = args()
         value, _ = reply(found, sent)
         made = {id(x) for x in lists(value)}

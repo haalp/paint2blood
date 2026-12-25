@@ -300,7 +300,8 @@ def maker(f, number):
         extra["p2b_read"] = read or f"reader({returns!r})"
         types_ += ["_place", "_size"]
         out += [f"    return p2b_fetch(p2b_call, p2b_read, p2b_original, ({again},), {args})"]
-    if returns[0] in ("i64", "bool", "f64"):
+    # A float that isn't finite can be a failure or a result; the original knows, and nothing is reported.
+    if returns[0] in ("i64", "bool"):
         out += [f"    return p2b_unanswered(p2b_original, {again})"]
     out += [f"return p2b_original({again})"]
     body = "\n".join("        " + line for line in out)
