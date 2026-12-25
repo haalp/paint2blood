@@ -126,6 +126,16 @@ class DraftRust(unittest.TestCase):
         (port / "src/rust.blood").write_text("namespace rust\n")
         self.assertIn("rename yours", run("draft", port).stderr)
 
+    def test_an_older_edition(self):
+        """Rust 2018 has fewer names in scope."""
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d, "crate")
+            (root / "src").mkdir(parents=True)
+            (root / "Cargo.toml").write_text('[package]\nname = "old"\nversion = "0.1.0"\nedition = "2018"\n')
+            (root / "src/lib.rs").write_text("pub fn half(n: i64) -> i64 { n / 2 }\n")
+            self.assertIn("Wrote 1 stubs", run("prime", root, root / "port").stdout)
+            self.assertIn("1 of 1 unwritten functions drafted", run("draft", root / "port").stdout)
+
     def test_example(self):
         with tempfile.TemporaryDirectory() as d:
             port = pathlib.Path(d, "port")

@@ -268,6 +268,33 @@ class Scan(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertIn("gets the same Blood name as", run("scan", root).stdout)
 
+    @unittest.skipUnless(shutil.which("go"), "needs go")
+    def test_files_behind_build_tags_are_left_out(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d, "src")
+            root.mkdir()
+            (root / "go.mod").write_text("module m\n\ngo 1.21\n")
+            (root / "a.go").write_text("package m\n\nfunc Twice(n int) int { return n * 2 }\n")
+            (root / "gen.go").write_text("//go:build generate\n\npackage main\n\nfunc Thrice(n int) int { return n * 3 }\n")
+            (root / "b_plan9.go").write_text("package m\n\nfunc Plan(n int) int { return n * 9 }\n")
+            done = run("prime", root, pathlib.Path(d, "port"))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn("Wrote 1 stubs for 1 functions", done.stdout)
+
+    def test_a_package_with_folders_named_like_pythons_own_modules(self):
+        """`math` and `string` are taken before the project is looked at, so its modules go by their full names."""
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d, "lib")
+            for folder in ("", "math", "string"):
+                (root / folder).mkdir()
+                (root / folder / "__init__.py").write_text("")
+            (root / "math/half.py").write_text("import math\n\ndef half(n: int) -> int:\n    return math.floor(n / 2)\n")
+            (root / "string/twice.py").write_text("import string\n\ndef twice(s: str) -> str:\n    return s + string.digits\n")
+            port = pathlib.Path(d, "port")
+            self.assertIn("Wrote 2 stubs for 2 functions", run("prime", root, port).stdout)
+            self.assertIn("math.half", run("draft", port).stdout)
+            self.assertIn("2 painted, 0 differ", run("check", port).stdout)
+
 
 class Languages(unittest.TestCase):
     """Each example port is right, and a change to it is caught."""
