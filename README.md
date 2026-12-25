@@ -93,11 +93,12 @@ On folders of [TheAlgorithms/Go](https://github.com/TheAlgorithms/Go) at commit
 
 | Folder | Stubs | Drafted and matching | Drafted, not checked |
 |---|---:|---:|---:|
-| `math` | 51 | 37 | 3 |
-| `strings` | 32 | 13 | 1 |
-| `conversion` | 6 | 5 | 0 |
+| `math` | 51 | 43 | 4 |
+| `strings` | 32 | 14 | 1 |
+| `dynamic` | 24 | 21 | 1 |
+| `conversion` | 6 | 6 | 0 |
 
-`math.Pow` and logarithms, regular expressions, function values and slices shared under two names are left out.
+`math.Pow` and logarithms, regular expressions, function values, loops over maps and slices shared under two names are left out.
 
 In TypeScript, with `draft PORT --seed 11`:
 
@@ -112,7 +113,7 @@ In Rust, on all of [TheAlgorithms/Rust](https://github.com/TheAlgorithms/Rust) a
 201 of 298 bodies that match, and 15 more that weren't checked. Types are worked out from the source, so a function that leaves
 one unclear is left out. So are generics, 128-bit integers and `unsafe`.
 
-Tuples in a signature are read from Python and Rust, dicts from Python only, and records from no language yet. Those functions get stubs, and `check` compares them like the rest.
+Records in a signature aren't read yet from any language, nor tuples and maps from TypeScript, nor maps from Rust. Those functions get stubs, and `check` compares them like the rest.
 
 ## Use it in your project
 
