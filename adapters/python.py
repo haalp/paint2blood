@@ -171,9 +171,12 @@ def shape(text):
     return one()
 
 
+PACKAGE = ""
+
+
 def class_of(name):
     module, _, own = name.rpartition(".")
-    return getattr(importlib.import_module(module), own)
+    return getattr(bring(module), own)
 
 
 def is_typed_dict(made):
@@ -742,12 +745,27 @@ def facts(src):
 
 def find_modules(root):
     """Make the project importable, also when ROOT is itself inside packages that import each other by full name."""
-    sys.path.insert(0, root)
+    global PACKAGE
     above = pathlib.Path(root)
     while (above / "__init__.py").exists():
         above = above.parent
-    if above != pathlib.Path(root):
-        sys.path.append(str(above))
+    PACKAGE = "".join(part + "." for part in pathlib.Path(root).relative_to(above).parts)
+    # A folder called `math` in a package must not hide Python's own, so ROOT comes last then.
+    sys.path.insert(0, str(above))
+    if PACKAGE:
+        sys.path.append(root)
+
+
+def bring(module):
+    """A module of the project, by its full name when it is in a package."""
+    if PACKAGE:
+        try:
+            return importlib.import_module(PACKAGE + module)
+        except ImportError:
+            # Perhaps the package can't be loaded as a whole, while this file can.
+            if module.partition(".")[0] in sys.stdlib_module_names:
+                raise
+    return importlib.import_module(module)
 
 
 def prepare(root, work):
@@ -759,7 +777,7 @@ def prepare(root, work):
     find_modules(root)
     for module in dict.fromkeys(f["module"] for f in functions):
         try:
-            importlib.import_module(module)
+            bring(module)
         except (Exception, SystemExit) as error:
             problems[module] = f"its module can't be imported ({type(error).__name__}: {error})".replace("\n", " ")
     for f in functions:
@@ -776,7 +794,7 @@ def signature(work, request):
 
 def original(request):
     """The function as the project wrote it. A wired one would be compared with itself."""
-    found = getattr(importlib.import_module(request["module"]), request["name"])
+    found = getattr(bring(request["module"]), request["name"])
     if hasattr(found, "__paint2blood__"):
         sys.exit(f"{request['module']}.{request['name']} calls Blood here; the original is needed")
     return found
@@ -851,7 +869,7 @@ def proof(root):
     find_modules(root)
     for request in keys:
         try:
-            found = getattr(importlib.import_module(request["module"]), request["name"])
+            found = getattr(bring(request["module"]), request["name"])
             problem = "" if hasattr(found, "__paint2blood__") else "something after its definition replaces it"
         except (Exception, SystemExit) as error:
             problem = f"{type(error).__name__}: {error}".replace("\n", " ")
