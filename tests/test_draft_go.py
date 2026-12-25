@@ -343,6 +343,119 @@ func Fib(n int) int {
 '''
 
 # None of these has a sure translation. Each comes with the reason that must be given.
+# The same for functions with several results, and for maps in signatures.
+SEVERAL = r'''package several
+
+import (
+	"errors"
+	"fmt"
+)
+
+func MinMax(xs []int) (int, int) {
+	if len(xs) == 0 {
+		return 0, 0
+	}
+	low, high := xs[0], xs[0]
+	for _, x := range xs {
+		if x < low {
+			low = x
+		}
+		if x > high {
+			high = x
+		}
+	}
+	return low, high
+}
+
+func Spread(xs []int) int {
+	low, high := MinMax(xs)
+	return high - low
+}
+
+func High(xs []int) int {
+	_, high := MinMax(xs)
+	return high
+}
+
+func Split(s string, at int) (string, string, error) {
+	if at < 0 || at > len(s) {
+		return "", "", fmt.Errorf("no position %d", at)
+	}
+	return s[:at], s[at:], nil
+}
+
+func Swap(s string, at int) (string, error) {
+	a, b, err := Split(s, at%5)
+	if err != nil {
+		return "", err
+	}
+	return b + a, nil
+}
+
+func Either(s string) string {
+	a, b, err := Split(s, 2)
+	if err != nil {
+		return "short"
+	}
+	return b + "|" + a
+}
+
+func Named(n int) (half int, odd bool) {
+	half = n / 2
+	if n%2 != 0 {
+		odd = true
+		return
+	}
+	return half, false
+}
+
+func Parts(xs []int) ([]int, []int) {
+	var low, high []int
+	for _, x := range xs {
+		if x < 0 {
+			low = append(low, x)
+		} else {
+			high = append(high, x)
+		}
+	}
+	return low, high
+}
+
+func Forward(xs []int) ([]int, []int) { return Parts(xs) }
+
+func Gcd(a, b int) (int, int, int) {
+	if b == 0 {
+		return a, 1, 0
+	}
+	g, x, y := Gcd(b, a%b)
+	return g, y, x - (a/b)*y
+}
+
+func Tally(words []string) map[string]int {
+	out := make(map[string]int)
+	for _, w := range words {
+		out[w]++
+	}
+	return out
+}
+
+func Find(m map[string]int, k string) (int, bool) {
+	v, ok := m[k]
+	return v, ok
+}
+
+func Count(m map[string]int) (int, error) {
+	if len(m) == 0 {
+		return 0, errors.New("empty")
+	}
+	return len(m), nil
+}
+
+func Halves(xs []int) ([]int, []int) {
+	return xs[:len(xs)/2], xs[len(xs)/2:]
+}
+'''
+
 REFUSED = '''package refused
 
 import (
@@ -452,6 +565,16 @@ func Ignored(n string) int { // an error that is handled and then forgotten
 	}
 	return x
 }
+
+func Tear(xs []int) ([]int, []int) { return append(xs[:1], 5), xs } // an append that may write into another result
+
+func tearHalves(xs []int) ([]int, []int) { return xs[:len(xs)/2], xs[len(xs)/2:] }
+
+func TearLater(xs []int) []int { // slices that share memory and grow
+	a, b := tearHalves(xs)
+	a = append(a, 7)
+	return b
+}
 '''
 
 
@@ -487,6 +610,12 @@ class DraftGo(unittest.TestCase):
         self.assertIn("@overflow(wrap)\npub fn wrap8(", text)
         self.assertNotIn("@overflow(wrap)\npub fn choose(", text)
 
+    def test_several_results_and_maps(self):
+        port, out = self.draft("several", SEVERAL, "--seed", 5)
+        names = re.findall(r"^func (\w+)", SEVERAL, re.M)
+        self.assertIn(f"{len(names)} of {len(names)} unwritten functions drafted", out)
+        self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+
     def test_what_is_not_sure_is_refused(self):
         port, out = self.draft("refused", REFUSED)
         for name, why in re.findall(r"^func ([A-Z]\w*)\(.*// (.+)$", REFUSED, re.M):
@@ -520,7 +649,7 @@ class DraftGo(unittest.TestCase):
             config = json.loads((port / "paint.json").read_text())
             config["source"] = "../go"
             (port / "paint.json").write_text(json.dumps(config))
-            self.assertIn("6 of 7 unwritten functions drafted", run("draft", port).stdout)
+            self.assertIn("7 of 7 unwritten functions drafted", run("draft", port).stdout)
             self.assertIn("6 painted, 0 differ", run("check", port, "--all").stdout)
 
 
