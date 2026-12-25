@@ -348,7 +348,10 @@ fn replace(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     lines.push("for $one in ecma.found(${args(n.a[1].a, mut m)?}, $on) {\necma.add(mut $out, ecma.between($on, $from, $one[0]))\n")
     let i: u64 = 3
     while i < n.a.len() {
-        lines.push("let ${prime.function_name(n.a[i].v)}: Vec<u16> = ecma.group($on, $one, ${n.a[i + 1].a[0].v})\n")
+        let shown = prime.function_name(n.a[i].v)
+        let part = n.a[i + 1].clone()
+        if part.k == "group" { lines.push("let $shown: Vec<u16> = ecma.group($on, $one, ${part.a[0].v})\n") }
+        else { lines.push("let $shown = ${owned(part, mut m)?.replace(GROUP, "$on, $one")}\n") }
         i += 2
     }
     let value = owned(n.a[2], mut m)?.replace(GROUP, "$on, $one")

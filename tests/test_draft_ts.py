@@ -247,6 +247,22 @@ class DraftTypeScript(unittest.TestCase):
         done = run("check", port, "--all", "--seed", 6)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
+    def test_shorter_ways_to_write_it(self):
+        source = r'''
+export function repeated(s: string, times: number = s.length % 3 + 1): string { return s + times }
+export function shout(word: string): string { return `<${word.toUpperCase()}>` }
+export function loud(s: string): string { return s.replace(/[a-z]+/g, shout) }
+export function halved(n: number): number { if (n % 2 !== 0) throw Error("odd"); return n / 2 }
+export function lastEven(xs: number[]): number { let i; let found = -1; for (i = 0; i < xs.length; i++) if (Math.trunc(xs[i]) % 2 === 0) found = i; return found }
+export function numeric(s: string): string { return s.match(/^[0-9]+$/) ? "digits" : "other" }
+'''
+        port, out = self.draft("short", source, "--seed", 5)
+        for name in re.findall(r"function (\w+)", source):
+            with self.subTest(name):
+                self.assertRegex(out, rf"█ short\.{name} +drafted, \d+ inputs")
+        done = run("check", port, "--all", "--seed", 6)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
     def test_what_is_not_sure_is_refused(self):
         port, out = self.draft("refused", REFUSED)
         reasons = re.findall(r"^export function (\w+)\(.*// (.+)$", REFUSED, re.M)
