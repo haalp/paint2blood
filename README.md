@@ -74,19 +74,19 @@ On folders of [TheAlgorithms/Python](https://github.com/TheAlgorithms/Python) at
 
 | Folder | Stubs | Drafted and matching | Drafted, not checked |
 |---|---:|---:|---:|
-| `maths` | 233 | 114 | 11 |
-| `conversions` | 69 | 42 | 4 |
-| `strings` | 69 | 34 | 6 |
-| `bit_manipulation` | 50 | 39 | 1 |
-| `dynamic_programming` | 36 | 14 | 3 |
-| `boolean_algebra` | 15 | 8 | 5 |
+| `maths` | 233 | 133 | 13 |
+| `conversions` | 69 | 46 | 5 |
+| `strings` | 69 | 47 | 7 |
+| `bit_manipulation` | 50 | 40 | 1 |
+| `dynamic_programming` | 36 | 18 | 3 |
+| `boolean_algebra` | 15 | 9 | 6 |
 | `searches` | 14 | 7 | 0 |
 
 "Not checked" means too few usable inputs to tell; give those a domain in `paint.json` and run `check`. Checking all of it again
 with 300 inputs and two other seeds found three functions, all in `maths`, that overflow 64 bits on an input the first run missed.
 
 Powers, sines and sums of floats can differ from Python in the last digit, so `draft` leaves them out unless `paint.json` sets a
-`tolerance`. With `1e-9`, `maths` goes from 114 to 160. Dicts, sets, classes, `try` and nested functions aren't translated.
+`tolerance`. With `1e-9`, `maths` goes from 133 to 180. Classes, `try`, regular expressions and nested functions aren't translated.
 
 On folders of [TheAlgorithms/Go](https://github.com/TheAlgorithms/Go) at commit
 [`5ba447e`](https://github.com/TheAlgorithms/Go/tree/5ba447ec5ff3d1213de65b92e726ee74c5d5cc19), with `draft PORT --seed 11`:
@@ -112,7 +112,7 @@ In Rust, on all of [TheAlgorithms/Rust](https://github.com/TheAlgorithms/Rust) a
 201 of 298 bodies that match, and 15 more that weren't checked. Types are worked out from the source, so a function that leaves
 one unclear is left out. So are generics, 128-bit integers and `unsafe`.
 
-`draft` doesn't read maps and records in signatures yet, nor tuples outside Rust. Those functions get stubs, and `check` compares them like the rest.
+Tuples in a signature are read from Python and Rust, dicts from Python only, and records from no language yet. Those functions get stubs, and `check` compares them like the rest.
 
 ## Use it in your project
 
@@ -129,7 +129,7 @@ It checks every function again first. An argument that Blood can't take, or a ca
 errors keep their messages and large numbers stay exact. If a source file changes afterwards, its originals are used, with a warning.
 
 Calling into Blood costs up to a few microseconds, so short functions lose and are left alone. Of the drafted functions in the Python
-table above, `wire` found 23 worth it in `maths` (1.1x to 19.9x), 6 in `dynamic_programming` (1.4x to 18.7x) and none in `strings`.
+table above, `wire` found 23 worth it in `maths` (1.1x to 25.1x), 7 in `dynamic_programming` (1.4x to 22.4x) and 2 in `strings` (1.2x).
 The doctests of the wired files gave the same result as before. Recursive ports, tuples,
 maps and records aren't wired yet, and neither are Go, TypeScript and Rust.
 
