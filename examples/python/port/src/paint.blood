@@ -5,6 +5,7 @@ namespace paint
 pub struct Raise { kind: str }
 
 // textkit.Span of the original
+@derive(Eq)
 pub struct textkit.Span {
     pub start: i64,
     pub end: i64,

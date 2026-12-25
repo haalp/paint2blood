@@ -11,7 +11,7 @@ homes ROOT          the file of each module named on stdin
 wire                what to write to make the project call Blood, from a plan on stdin
 proof ROOT          which of the functions named on stdin don't call Blood when the project is used
 """
-import ast, builtins, importlib, importlib.util, json, math, os, pathlib, re, string, sys, time
+import ast, builtins, copy, importlib, importlib.util, json, math, os, pathlib, re, string, sys, time
 
 SCALARS = {"int": "i64", "float": "f64", "str": "str", "bool": "bool"}
 MUTATORS = {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse", "update", "setdefault", "popitem"}
@@ -44,21 +44,39 @@ def kind(node):
 
 
 class Types:
-    """The kinds of annotations, with the dicts, tuples, literals and record classes of a whole project."""
+    """The kinds of annotations, with the dicts, tuples, literals and record classes of a whole project,
+    and where the names of its modules come from."""
 
     def __init__(self, project):
         self.homes = {module: homes for module, *_, homes in project}
         self.classes = {module: classes for module, *_, classes, _ in project}
+        self.functions = {module: functions for module, _, functions, *_ in project}
+        self.constants = {module: constants for module, _, _, _, constants, *_ in project}
         self.open = []  # the classes being described: one that contains itself has no kind
 
-    def home(self, module, name):
-        """Where a class is defined, following imports: (module, name), or None."""
+    def home(self, module, name, among=None):
+        """Where a class, or one of another table's things, is defined, following imports: (module, name), or None."""
+        among = self.classes if among is None else among
         for _ in range(9):
-            if name in self.classes.get(module, {}):
+            if name in among.get(module, {}):
                 return module, name
             if name not in self.homes.get(module, {}):
                 return None
             module, name = self.homes[module][name]
+
+    def module(self, module, node):
+        """The module of the project that `node` names inside `module`, as in `shapes` or `kit.shapes`, or None."""
+        text = ast.unparse(node) if isinstance(node, (ast.Name, ast.Attribute)) else ""
+        origin, name = self.homes[module].get(text, ("", ""))
+        found = ".".join(filter(None, [origin, name]))
+        return found if found in self.homes else None
+
+    def find(self, module, node, among):
+        """Where the thing that `node` names inside `module` is defined: `Point`, or `shapes.Point`."""
+        if isinstance(node, ast.Name):
+            return self.home(module, node.id, among)
+        inside = isinstance(node, ast.Attribute) and self.module(module, node.value)
+        return self.home(inside, node.attr, among) if inside else None
 
     def comes_from(self, module, node, origins, name):
         """Whether a node is `name` imported from one of the standard modules."""
@@ -73,8 +91,8 @@ class Types:
                 node = ast.parse(node.value, mode="eval").body
             except SyntaxError:
                 return ""
-        if isinstance(node, ast.Name) and self.home(module, node.id):
-            return self.record(*self.home(module, node.id))
+        if self.find(module, node, self.classes):
+            return self.record(*self.find(module, node, self.classes))
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
             for one, other in ((node.left, node.right), (node.right, node.left)):
                 if isinstance(other, ast.Constant) and other.value is None:
@@ -235,13 +253,27 @@ def owner(n):
     return n.id if isinstance(n, ast.Name) else None
 
 
-def uses(node, params, imports, variables, functions, records=()):
+def uses(node, params, imports, variables, functions, module, types):
     """What the body touches outside itself, in reading order."""
     stored = {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
-    local, out = set(params) | stored, []
+    local, out, seen = set(params) | stored, [], set()
     def note(what, name="", origin=""):
         out.append({"what": what, "name": name, "origin": origin})
+    def project(n):
+        """Whether `n` names a function, a record or a constant of the project that is defined in another module."""
+        found = types.find(module, n, types.functions)
+        if found:
+            note("function", found[1], found[0])
+            return True
+        record = types.find(module, n, types.classes)
+        if record and types.record(*record):
+            return True  # making a plain record touches nothing
+        if types.find(module, n, types.constants):
+            note("constant", ast.unparse(n))
+            return True
     for n in ast.walk(node):
+        if id(n) in seen:
+            continue
         if isinstance(n, (ast.Global, ast.Nonlocal)):
             note("outer")
         elif isinstance(n, (ast.Yield, ast.YieldFrom, ast.Await)):
@@ -256,13 +288,14 @@ def uses(node, params, imports, variables, functions, records=()):
         elif isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name) \
                 and re.match(r"(Option<)?(Vec<|Map<|[^<(]*{)", params.get(n.target.id, "")):
             note("mutates", n.target.id)
+        elif isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Load) and owner(n) not in local and project(n):
+            seen |= {id(x) for x in ast.walk(n)}
         elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id not in local:
             if n.id in functions:
                 note("function", n.id)
-            elif n.id in records:
-                pass  # making a plain record touches nothing
             elif n.id in imports:
-                note("module", n.id, imports[n.id])
+                if not project(n):
+                    note("module", n.id, imports[n.id])
             elif n.id in variables:
                 note("constant" if n.id.isupper() else "variable", n.id)
             elif hasattr(builtins, n.id):
@@ -291,8 +324,8 @@ def tree(kind_, value="", *parts):
 class Trees:
     """Turns one function's body into the trees described in adapters/README.md."""
 
-    def __init__(self, module, names, functions, constants, classes, node):
-        self.module, self.names, self.functions, self.constants, self.classes = module, names, functions, constants, classes
+    def __init__(self, module, names, functions, constants, classes, node, types):
+        self.module, self.names, self.functions, self.constants, self.classes, self.types = module, names, functions, constants, classes, types
         self.local = {x.arg for x in ast.walk(node.args) if isinstance(x, ast.arg)} \
             | {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
         # Names that only go into an exception's message, which isn't compared.
@@ -346,16 +379,20 @@ class Trees:
     def maths(self, n):
         return self.member(n, "math")
 
-    def own_args(self, n):
-        """The arguments of a call to a function of this module, in order, with its defaults filled in."""
-        a = self.functions[n.func.id].args
+    def project(self, n, among):
+        """Where the thing of the project that `n` names is defined: (module, name), or None."""
+        return None if owner(n) in self.local else self.types.find(self.module, n, among)
+
+    def own_args(self, n, function):
+        """The arguments of a call to a function of the project, in order, with its defaults filled in."""
+        a = function.args
         names = [x.arg for x in a.posonlyargs + a.args]
         given = dict(zip(names, n.args))
         if a.vararg or a.kwarg or a.kwonlyargs or len(n.args) > len(names) or any(isinstance(x, ast.Starred) for x in n.args):
-            self.no(n, "the arguments of a call to " + n.func.id)
+            self.no(n, "the arguments of a call to " + ast.unparse(n.func))
         for k in n.keywords:
             if k.arg not in names or k.arg in given:
-                self.no(n, "the arguments of a call to " + n.func.id)
+                self.no(n, "the arguments of a call to " + ast.unparse(n.func))
             given[k.arg] = k.value
         out = {name: self.expr(value) for name, value in given.items()}
         for name, value in zip(reversed(names), reversed(a.defaults)):
@@ -363,11 +400,43 @@ class Trees:
                 try:
                     ast.literal_eval(value)
                 except ValueError:
-                    self.no(n, "a default argument of " + n.func.id)
+                    self.no(n, "a default argument of " + ast.unparse(n.func))
                 out[name] = self.expr(value)
         if len(out) != len(names):
-            self.no(n, "the arguments of a call to " + n.func.id)
+            self.no(n, "the arguments of a call to " + ast.unparse(n.func))
         return [out[name] for name in names]
+
+    def constant(self, n):
+        """The value of a constant of another module, or None. One that depends on that module's names isn't read."""
+        found = self.project(n, self.types.constants)
+        if not found or found[0] == self.module:
+            return None
+        value = self.types.constants[found[0]][found[1]]
+        if any(isinstance(x, ast.Name) for x in ast.walk(value)):
+            self.no(n, "the constant " + ast.unparse(n))
+        return self.expr(value)
+
+    def record(self, n, named):
+        """A new record of the project with its fields in order, or None when the call makes something else."""
+        found = self.project(n.func, self.types.classes)
+        if not found or not self.types.record(*found):
+            return None
+        node = self.types.classes[found[0]][found[1]]
+        fields = [x for x in node.body if isinstance(x, ast.AnnAssign) and not (isinstance(x.annotation, ast.Subscript) and "ClassVar" in ast.unparse(x.annotation.value))]
+        names = [x.target.id for x in fields]
+        given = dict(zip(names, n.args))
+        if len(n.args) > len(names) or any(isinstance(x, ast.Starred) for x in n.args) or any(k not in names or k in given for k in named):
+            self.no(n, "the arguments of a call to " + ast.unparse(n.func))
+        given.update(named)
+        values = []
+        for x in fields:
+            value = given.get(x.target.id)
+            if value is None and (isinstance(x.value, ast.Constant) or isinstance(x.value, ast.UnaryOp) and isinstance(x.value.operand, ast.Constant)):
+                value = x.value
+            if value is None:
+                self.no(n, "the arguments of a call to " + ast.unparse(n.func))
+            values.append(self.expr(value))
+        return tree("record", ".".join(found), *values)
 
     def by_key(self, n, known, named):
         """sorted(), max() or min() with a key that is a lambda or the dict's own get."""
@@ -385,7 +454,13 @@ class Trees:
         else:
             return None
         if name in self.local:
-            self.no(n, "a lambda whose argument has the name of a variable")
+            # The argument hides a variable of that name, which Blood would refuse.
+            given, value = name, copy.deepcopy(value)
+            while name in self.local:
+                name += "_"
+            for x in ast.walk(value):
+                if isinstance(x, ast.Name) and x.id == given:
+                    x.id = name
         self.local.add(name)
         pairs = ast.ListComp(ast.Tuple([value, ast.Name(name, ast.Load())], ast.Load()), [ast.comprehension(ast.Name(name, ast.Store()), over, [], 0)])
         try:
@@ -431,7 +506,7 @@ class Trees:
                     return self.expr(self.constants[n.id])
                 except Untranslatable:
                     self.no(n, "the constant " + n.id)
-            return tree("name", n.id)
+            return self.constant(n) or tree("name", n.id)
         if isinstance(n, (ast.List, ast.Tuple)):
             if any(isinstance(x, ast.Starred) for x in n.elts):
                 # [a, *b, c] is [a] + list(b) + [c].
@@ -497,9 +572,10 @@ class Trees:
             return out
         if isinstance(n, ast.Call):
             named = {k.arg: k.value for k in n.keywords}
+            own = self.project(n.func, self.types.functions)
+            if own:
+                return tree("own", ".".join(own), *self.own_args(n, self.types.functions[own[0]][own[1]]))
             if isinstance(n.func, ast.Name) and n.func.id not in self.local:
-                if n.func.id in self.functions:
-                    return tree("own", f"{self.module}.{n.func.id}", *self.own_args(n))
                 known = n.func.id if hasattr(builtins, n.func.id) and n.func.id not in self.names else ""
                 if known == "zip" and [getattr(v, "value", None) for v in named.values()] == [False]:
                     named = {}  # strict=False is the default
@@ -512,6 +588,9 @@ class Trees:
                 by = self.by_key(n, known, named)
                 if by:
                     return by
+                made = self.record(n, named)
+                if made:
+                    return made
                 if known in ("max", "min") and set(named) == {"key"} and len(n.args) == 1 and ast.unparse(named["key"]) == "len" \
                         and not {"len"} & (self.local | set(self.functions) | set(self.names)):
                     return tree("call", known + "_length", self.expr(n.args[0]))
@@ -523,6 +602,9 @@ class Trees:
                 self.no(n, "keyword arguments of " + ast.unparse(n.func))
             if any(isinstance(x, ast.Starred) for x in n.args):
                 self.no(n, "unpacking with *")
+            made = self.record(n, {})
+            if made:
+                return made
             if isinstance(n.func, ast.Name) and n.func.id == "isinstance" and len(n.args) == 2:
                 kinds = n.args[1].elts if isinstance(n.args[1], ast.Tuple) else [n.args[1]]
                 if all(isinstance(x, ast.Name) and isinstance(getattr(builtins, x.id, None), type) for x in kinds):
@@ -542,6 +624,10 @@ class Trees:
             if isinstance(n.func, ast.Attribute) and not (isinstance(n.func.value, ast.Name) and n.func.value.id not in self.local | set(self.constants)):
                 return tree("method", n.func.attr, self.expr(n.func.value), *args)
             self.no(n, "a call to " + ast.unparse(n.func))
+        if isinstance(n, ast.Attribute) and self.constant(n):
+            return self.constant(n)
+        if isinstance(n, ast.Attribute) and not (isinstance(n.value, ast.Name) and n.value.id not in self.local):
+            return tree("field", n.attr, self.expr(n.value))
         if isinstance(n, ast.Dict) and all(n.keys):
             return tree("table", "", tree("list", "", *map(self.expr, n.keys)), tree("list", "", *map(self.expr, n.values)))
         if isinstance(n, ast.Set):
@@ -549,9 +635,11 @@ class Trees:
         self.no(n)
 
     def target(self, n):
-        """A name, or a place in a list that has one."""
+        """A name, or a place in a list or a record that has one."""
         if isinstance(n, ast.Subscript) and not isinstance(n.slice, ast.Slice) and root_name(n):
             return tree("index", "", self.expr(n.value), self.expr(n.slice))
+        if isinstance(n, ast.Attribute) and owner(n) in self.local:
+            return tree("index", "", self.expr(n.value), tree("attr", n.attr))
         return self.name(n)
 
     def name(self, n):
@@ -656,9 +744,11 @@ class Trees:
 
 
 def trees(src):
-    for module, _, functions, _, constants, names, classes, _ in modules(src, []):
+    project = list(modules(src, []))
+    types = Types(project)
+    for module, _, functions, _, constants, names, classes, _ in project:
         for name, node in functions.items():
-            maker = Trees(module, names, functions, constants, classes, node)
+            maker = Trees(module, names, functions, constants, classes, node, types)
             try:
                 reply = {"key": f"{module}.{name}", "problem": "", "body": maker.block(node.body)}
             except Untranslatable as error:
@@ -726,7 +816,6 @@ def facts(src):
     project = list(modules(src, skipped))
     types = Types(project)
     for module, imports, functions, variables, *_ in project:
-        records = {n for n in imports if types.home(module, n) and types.record(*types.home(module, n))}
         for name, node in functions.items():
             a = node.args
             trouble = ""
@@ -740,7 +829,7 @@ def facts(src):
             found.append({"module": module, "name": name, "line": node.lineno, "trouble": trouble,
                           "lines": node.end_lineno - node.lineno + 1, "params": params,
                           "returns": types.kind(module, node.returns) if node.returns else "",
-                          "uses": uses(node, {p["name"]: p["kind"] for p in params}, imports, variables, functions, records)})
+                          "uses": uses(node, {p["name"]: p["kind"] for p in params}, imports, variables, functions, module, types)})
     json.dump({"root": str(root_of(src)), "functions": found, "skipped": skipped}, sys.stdout)
 
 def find_modules(root):

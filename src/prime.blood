@@ -268,7 +268,7 @@ fn shared(items: Vec<rules.Item>) -> str {
     for r in found {
         let name = kinds.record_name(r.name)
         if !seen.insert(name.clone()) { continue }
-        out.push("\n// ${r.name} of the original\npub struct $name {\n")
+        out.push("\n// ${r.name} of the original\n@derive(Eq)\npub struct $name {\n")
         for i in 0..r.names.len() { out.push("    pub ${function_name(r.names[i])}: ${kinds.blood(r.parts[i])},\n") }
         out.push("}\n")
     }

@@ -5,6 +5,7 @@ namespace paint
 pub struct Raise { kind: str }
 
 // lib.Version of the original
+@derive(Eq)
 pub struct lib.Version {
     pub major: u32,
     pub minor: u32,

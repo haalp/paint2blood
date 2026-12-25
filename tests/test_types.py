@@ -344,12 +344,11 @@ class Types(unittest.TestCase):
             config.write_text(json.dumps({**settings, "domains": {"m.f": bad}}))
             self.assertIn(why, run("check", self.port).stderr)
 
-    def test_draft_leaves_them_alone(self):
+    def test_draft_reads_and_makes_records(self):
         self.prime({"m.py": "from dataclasses import dataclass\n\n@dataclass\nclass P:\n    x: int\n\ndef f(t: P) -> int:\n    return t.x\n\ndef g(x: int) -> int:\n    return f(P(x))\n\ndef h(x: int) -> int:\n    return x * 2\n"})
         out = run("draft", self.port).stdout
-        self.assertRegex(out, r"░ m\.f .*can't translate the type m\.P yet")
-        self.assertRegex(out, r"░ m\.g ")
-        self.assertRegex(out, r"█ m\.h ")
+        for name in "fgh":
+            self.assertRegex(out, rf"█ m\.{name} ")
 
     @unittest.skipUnless(shutil.which("go"), "needs go")
     def test_go(self):

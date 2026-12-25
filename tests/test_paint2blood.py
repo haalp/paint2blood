@@ -174,10 +174,10 @@ class Draft(unittest.TestCase):
         out = self.draft()
         # Python's integers can grow past 64 bits on the way; the port written by hand avoids the last step.
         self.assertRegex(out, r"░ textkit\.fibonacci .*fibonacci\(92\).*integer_overflow")
-        self.assertIn("10 of 12 unwritten functions drafted and matching the original, 0 drafted but not checked", out)
+        self.assertIn("11 of 12 unwritten functions drafted and matching the original, 0 drafted but not checked", out)
         # Another seed, and the ordinary check.
-        self.assertIn("10 painted, 0 differ, 0 too few inputs, 2 not written", run("check", self.port, "--seed", 9).stdout)
-        self.assertIn("0 of 2 unwritten", self.draft())
+        self.assertIn("11 painted, 0 differ, 0 too few inputs, 1 not written", run("check", self.port, "--seed", 9).stdout)
+        self.assertIn("0 of 1 unwritten", self.draft())
 
     def test_python_corners(self):
         self.prime((ROOT / "tests/tricks.py").read_text(), "tricks.py")

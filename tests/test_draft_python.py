@@ -255,7 +255,7 @@ def dropped(d: dict[str, int], k: str) -> dict[str, int]:
     out["z"] = out.pop("z", 5) + 1
     return out
 """,
-    'two names for the list row, which changes': r"""
+    'two names for the value row, which changes': r"""
 def shared(xs: list[int]) -> dict[str, list[int]]:
     row = [0]
     out = {"a": row}

@@ -113,7 +113,9 @@ In Rust, on all of [TheAlgorithms/Rust](https://github.com/TheAlgorithms/Rust) a
 201 of 298 bodies that match, and 15 more that weren't checked. Types are worked out from the source, so a function that leaves
 one unclear is left out. So are generics, 128-bit integers and `unsafe`.
 
-Records in a signature aren't read yet from any language, nor tuples and maps from TypeScript, nor maps from Rust. Those functions get stubs, and `check` compares them like the rest.
+In Python, `draft` also reads dataclasses, `NamedTuple` and `TypedDict`, and a function may use the functions, records and simple
+constants of another module of the project. Records from the other languages aren't read yet, nor tuples and maps from TypeScript,
+nor maps from Rust. Those functions get stubs, and `check` compares them like the rest.
 
 ## Use it in your project
 

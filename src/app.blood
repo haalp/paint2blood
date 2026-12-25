@@ -449,17 +449,38 @@ fn copy_sources(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError
     }
 }
 
-/// Whether `draft` knows a kind: scalars, lists and options everywhere, tuples but not from TypeScript, dicts from Python and Go.
+/// Whether `draft` knows a kind: scalars, lists and options everywhere, tuples but not from TypeScript, dicts from Python and Go,
+/// records and choices from Python.
 fn familiar(k: kinds.Kind, language: str) -> bool {
     let known = match k.shape {
         .Scalar | .List | .Maybe => true,
         .Tuple => language != "typescript",
         .Table => language == "python" || language == "go",
-        _ => false,
+        .Record | .Choice => language == "python",
     }
     if !known { return false }
     for p in k.parts { if !familiar(p, language) { return false } }
     true
+}
+
+/// A function with its types as Blood writes them: a record is only its name, a choice a str.
+fn plainer(i: rules.Item) -> rules.Item {
+    let out = i.clone()
+    for k in 0..out.f.params.len() { out.f.params[k].kind = kinds.blood(kinds.read(i.f.params[k].kind)) }
+    out.f.returns = kinds.blood(kinds.read(i.f.returns))
+    out
+}
+
+/// The fields of every record in the signatures, by its Blood name.
+fn record_fields(items: Vec<rules.Item>) -> Map<str, Vec<(str, str)>> {
+    let found: Vec<kinds.Kind> = []
+    for i in items {
+        for p in i.f.params { kinds.records(kinds.read(p.kind), mut found) }
+        kinds.records(kinds.read(i.f.returns), mut found)
+    }
+    let out: Map<str, Vec<(str, str)>> = Map.new()
+    for r in found { out.insert(kinds.record_name(r.name), [(r.names[n].clone(), kinds.blood(r.parts[n])) for n in 0..r.names.len()]) }
+    out
 }
 
 /// The first type in a signature that `draft` doesn't know yet, or "".
@@ -528,6 +549,9 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
         say("Every function already has a body.")?
         return
     }
+    let records = record_fields(p.items)
+    let plain: Map<str, rules.Function> = Map.new()
+    for i in p.items { if known.contains(i.key) { plain.insert(i.key.clone(), plainer(i).f.clone()) } }
     for i in p.items {
         if !d.waiting.contains(i.key) { continue }
         let .Some(b) = trees.lookup(i.key) else { continue }
@@ -538,7 +562,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
                 d.bodies.insert(i.key.clone(), if go_trees.get_view(i.key) is .Some(g) { draft_go.body(i, g.body, known)? }
                     else if ts_trees.get_view(i.key) is .Some(x) { draft_ts.body(i, x.body, known, p.tolerance > 0.0)? }
                     else if rust_trees.get_view(i.key) is .Some(r) { draft_rust.body(i, r.body, known, p.tolerance > 0.0)? }
-                    else { draft.body(i, b.body, known, p.tolerance > 0.0)? })
+                    else { draft.body(plainer(i), b.body, plain, records, p.tolerance > 0.0)? })
             } catch { draft.Cannot { why: reason } => { why = reason } }
         }
         if !why.is_empty() { d.notes.insert(i.key.clone(), "can't translate $why") }

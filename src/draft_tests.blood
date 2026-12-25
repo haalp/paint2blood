@@ -11,7 +11,7 @@ fn function(params: Vec<rules.Param>, returns: str) -> rules.Item {
 
 /// The translation, or why there is none.
 fn drafted(params: Vec<rules.Param>, returns: str, body_: Vec<Node>, tolerant: bool) -> str {
-    try { body(function(params, returns), n("block", "", body_), Map.new(), tolerant)? } catch { Cannot { why } => "no: $why" }
+    try { body(function(params, returns), n("block", "", body_), Map.new(), Map.new(), tolerant)? } catch { Cannot { why } => "no: $why" }
 }
 
 fn param(name: str, kind: str) -> rules.Param { rules.Param { name: name.clone(), kind: kind.clone() } }
@@ -59,7 +59,7 @@ test "a list with two names can't change" {
         n("do", "", [n("method", "append", [name("b"), int("1")])]),
         n("return", "", [name("a")]),
     ]
-    assert drafted([param("x", "i64")], "Vec<i64>", tree, false) == "no: two names for one list, b, which changes"
+    assert drafted([param("x", "i64")], "Vec<i64>", tree, false) == "no: two names for one value, b, which changes"
     let row = n("bin", "*", [n("list", "", [int("0")]), int("3")])
     let rows: Vec<Node> = [n("return", "", [n("bin", "*", [n("list", "", [row]), int("3")])])]
     assert drafted([param("x", "i64")], "Vec<Vec<i64>>", rows, false) == "no: a list repeated inside a list, which Python shares"

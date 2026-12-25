@@ -126,6 +126,8 @@ A node is `{"k": kind, "v": text, "a": [nodes]}`. Values:
 | `name` | the variable | |
 | `list`, `set of` | | the items; a tuple is a `list` |
 | `table` | | a dict written out: a `list` of keys and a `list` of values |
+| `record` | its module and class, such as `geo.shapes.Point` | a value for each field, in order, defaults filled in |
+| `field` | the field | the record; where one is set it is an `index` whose position is an `attr` with that name |
 | `bin` | `+ - * / // % ** & \| ^ << >>` | left, right |
 | `neg` `pos` `flip` `not` | | one value |
 | `and` `or` | | two or more values |
