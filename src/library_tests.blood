@@ -1,0 +1,45 @@
+namespace prime
+
+test "simple values cross as C values, the rest as JSON" {
+    let f = rules.Function {
+        module: "kit", name: "pickOne", line: 1, trouble: "", lines: 1, uses: [],
+        params: [
+            rules.Param { name: "n", kind: "i64" }, rules.Param { name: "xs", kind: "Vec<f64>" },
+            rules.Param { name: "least", kind: "Option<str>" }, rules.Param { name: "rows", kind: "Vec<Vec<i64>>" },
+        ],
+        returns: "Option<i64>",
+    }
+    let text = library([rules.Item { f, key: "kit.pickOne", reason: "", calls: [] }])
+    assert text.contains("pub fn p2b_0(a0: i64, a1: [f64], a2_given: i64, a2: [u8], a3: [u8], mut p2b_into: [u8]) -> i64 {")
+    assert text.contains("let b2: Option<str> = (if a2_given != 0 { .Some(std.text.from_utf8_slice(a2)?) } else { .None })")
+    assert text.contains("std.json.decode<Vec<Vec<i64>>>")
+    assert text.contains("let p2b_x = kit.pick_one(b0, b1, b2, b3)?")
+    assert text.contains("if p2b_x is .Some(p2b_y) { p2b_i64s([p2b_y], mut p2b_into) } else { -1 }")
+}
+
+test "a library's package may export its functions" {
+    let text = library_package("Package { name: \"painted\", entry: \"app.main\", toolchain: \"0.0.22\" }\n") ?? ""
+    assert text == "Package { ffi: Ffi { symbols: [\"p2b_*\"] }, name: \"painted\", entry: \"p2b_library.p2b_0\", toolchain: \"0.0.22\" }\n"
+    assert (library_package("Package { ffi: Ffi {} }") ?? "refused") == "refused"
+}
+
+test "functions that can reach themselves are found, also through others" {
+    let sources: Map<str, str> = Map.new()
+    sources.insert("a", r#"namespace a
+// even(n) in a comment is no call
+pub fn plain(n: i64) -> i64 { std.num.max(n, 0) }
+pub fn reverse(xs: Vec<i64>) -> Vec<i64> {
+    let out = xs.clone()
+    out.reverse()
+    out
+}
+pub fn even(n: i64) -> bool {
+    if n == 0 { true } else { b.odd(n - 1) }
+}
+pub fn caller(n: i64) -> str { "${even(n)}" }
+"#)
+    sources.insert("b", "namespace b\npub fn odd(n: i64) -> bool { if n == 0 { false } else { a.even(n - 1) } }\n")
+    let found = recursive(sources)
+    assert found.len() == 3
+    assert found.contains("a.even") && found.contains("b.odd") && found.contains("a.caller")
+}

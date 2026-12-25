@@ -4,7 +4,7 @@ paint2blood is written in Blood. The one part that has to be in another language
 a small program in the source language that describes the code and calls the original functions.
 There is one each for Python, Go, TypeScript and Rust. A new language needs `facts`, `prepare`, `run` and `time`, a line in
 `language_of` and `adapter` in `src/app.blood`, and the pure part of its library in `src/rules.blood`. `trees` is only for
-`draft`, and the Rust adapter doesn't have it.
+`draft`, and the Rust adapter doesn't have it. `wire` needs a few more commands, which only the Python adapter has.
 
 ## `facts SRC`
 
@@ -71,6 +71,41 @@ in that order count as one result.
 
 The same requests, all for one function and all known to return. Decode them, call the function on each, repeat for at least
 200 ms, and print the best pass as `{"ns": 12.5}`: nanoseconds per call.
+
+## For `wire`
+
+`wire` builds the port as a shared library with one C function for each Blood function, and the adapter makes the project call it.
+**Every other command is about the originals.** A wired project calls Blood, so the adapter has to switch that off before it loads any of the
+project (`PAINT2BLOOD=off`), leave the marks out of what `facts` and `trees` say, and stop when a function it should call is a wired one.
+Otherwise `check` would compare Blood with itself.
+
+- `root SRC` prints the directory that the names of modules start from.
+- `homes ROOT` prints the file of each module on stdin, one per line.
+- `wire` reads a plan and writes nothing itself. It prints `{"module": text, "files": [{"path", "text", "lines"}]}`: the module that calls the
+  library, and each file with its marks. `lines` are the added lines as they are in the file, with their endings. Each has to be there only
+  once, because `unwire` removes exactly those. The plan has `library` (its file name), `target` (where the module will be),
+  `functions` (`f` as `facts` described it, `number`, and `domain`, its part of `paint.json` as JSON text) and `files` (`module`, `path`, `text` without marks, and `fresh`,
+  which is false when the file was edited after its functions were checked).
+- `run ROOT WORK WIRED` and `time ROOT WORK WIRED` go through the module and library in the directory `WIRED`. Replies of `run` also have
+  `"by": "blood"` or `"original"`, and `{"shares": "what"}` stands for a result that the original shares with its caller, such as a list it was given.
+- `proof ROOT` reads `{"module", "name"}` lines, imports the project as it is on disk, and prints `{"key", "problem"}` for each function that doesn't
+  lead to Blood.
+
+What crosses, as `src/library.blood` writes it and `python_wire.py` calls it. The function at `N` in the library is `p2b_N`:
+
+| Kind | As an argument | As the result |
+|---|---|---|
+| `i64` | `int64` | `int64`, XOR 1540483477 |
+| `f64` | `double` | `double`; NaN is no answer |
+| `bool` | `int64` | 1 for false, 2 for true |
+| `str` | UTF-8 bytes, length | in the caller's memory |
+| `Vec<i64>`, `Vec<f64>` | 8 bytes each, count | in the caller's memory |
+| `Option` of a scalar | an `int64` that is 0 for none, then the value | -1 for none; otherwise in the caller's memory |
+| other `Vec` and `Option` | JSON bytes, length | JSON, in the caller's memory |
+
+"In the caller's memory" means two more arguments, a place and its size. The function returns the length in bytes plus one, and writes only when it
+fits; otherwise the caller comes back with more. 0 is never a result: it means the port failed or trapped, as Blood's C functions return 0 after
+a trap, and `blood_last_trap_code()` is then above 0. A 0.0 from a `double` function needs that same look. The caller then asks the original.
 
 ## `trees SRC`
 

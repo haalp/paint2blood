@@ -1,0 +1,186 @@
+/// The shared library that `wire` builds from a port: one C function for each Blood function, and no JSON where C has a type.
+/// adapters/python_wire.py writes the other side of every call, so the two change together.
+namespace prime
+
+/// Mixed into whole numbers, so that 0 always means "no answer": a trap makes Blood's C functions return 0.
+const MASK: str = "1540483477"
+
+/// Whether a kind is passed as itself, and not as JSON.
+fn direct(k: kinds.Kind) -> bool {
+    if k.shape == .Scalar { return true }
+    k.shape == .List && (k.parts[0].name == "i64" || k.parts[0].name == "f64") && k.parts[0].shape == .Scalar
+}
+
+/// A parameter in C, and the expression that gives the port's argument.
+fn incoming(k: kinds.Kind, name: str) -> (str, str) {
+    if k.shape == .Maybe && k.parts[0].shape == .Scalar {
+        let (param, value) = incoming(k.parts[0], name)
+        return ("${name}_given: i64, $param", "(if ${name}_given != 0 { .Some($value) } else { .None })")
+    }
+    if !direct(k) { return ("$name: [u8]", "std.json.decode<${kinds.blood(k)}>(std.text.from_utf8_slice($name)?)?") }
+    if k.shape == .List { return ("$name: [${k.parts[0].name}]", "$name.to_vec()") }
+    if k.name == "bool" { return ("$name: i64", "$name != 0") }
+    if k.name == "str" { return ("$name: [u8]", "std.text.from_utf8_slice($name)?") }
+    ("$name: ${k.name}", name.clone())
+}
+
+/// The statements that hand over the result `p2b_x`.
+fn outgoing(mut c: Codec, k: kinds.Kind) -> str {
+    if k.shape == .Scalar && k.name == "i64" { return "p2b_x ^ $MASK" }
+    if k.shape == .Scalar && k.name == "bool" { return "if p2b_x { 2 } else { 1 }" }
+    if k.shape == .Scalar && k.name == "f64" { return "p2b_x" }
+    if k.shape == .Maybe && (direct(k.parts[0]) && k.parts[0].name != "bool") {
+        return "if p2b_x is .Some(p2b_y) { ${memory(k.parts[0], "p2b_y")} } else { -1 }"
+    }
+    if direct(k) { return memory(k, "p2b_x") }
+    "let p2b_out = \"\"\n        ${writing(mut c, k, "p2b_x")}\n        p2b_text(p2b_out, mut p2b_into)"
+}
+
+fn memory(k: kinds.Kind, value: str) -> str {
+    if k.shape == .List { return "p2b_${k.parts[0].name}s($value, mut p2b_into)" }
+    if k.name == "str" { return "p2b_text($value, mut p2b_into)" }
+    "p2b_${k.name}s([$value], mut p2b_into)"
+}
+
+const MEMORY: str = r#"
+// Each writes a result when it fits, and always returns its length in bytes plus one.
+fn p2b_text(x: str, mut into: [u8]) -> i64 {
+    let n = x.len()
+    if n <= into.len() { for i in 0..n { into[i] = x.byte(i) } }
+    n.to_i64() + 1
+}
+
+fn p2b_word(x: u64, mut into: [u8], at: u64) { for i in 0..8 { into[at + i] = (x >> (i * 8)).to_u8() } }
+
+fn p2b_i64s(xs: Vec<i64>, mut into: [u8]) -> i64 {
+    let n = xs.len() * 8
+    if n <= into.len() { for i in 0..xs.len() { p2b_word(xs[i].to_u64(), mut into, i * 8) } }
+    n.to_i64() + 1
+}
+
+fn p2b_f64s(xs: Vec<f64>, mut into: [u8]) -> i64 {
+    let n = xs.len() * 8
+    if n <= into.len() { for i in 0..xs.len() { p2b_word(xs[i].to_bits(), mut into, i * 8) } }
+    n.to_i64() + 1
+}
+"#
+
+/// p2b_library.blood: `p2b_N` calls the function at `N` and returns 0 when it failed.
+pub fn library(items: Vec<rules.Item>) -> str {
+    let out = GENERATED.clone()
+    let c = Codec { made: Map.new(), text: "" }
+    out.push("namespace p2b_library\n")
+    out.push(MEMORY)
+    for i in 0..items.len() {
+        let f = items[i].f.clone()
+        let params: Vec<str> = []
+        let lets = ""
+        let args: Vec<str> = []
+        for n in 0..f.params.len() {
+            let k = kinds.read(f.params[n].kind)
+            let (param, value) = incoming(k, "a$n")
+            params.push(param)
+            args.push("b$n")
+            lets.push("        let b$n: ${kinds.blood(k)} = $value\n")
+        }
+        let k = kinds.read(f.returns)
+        let float = k.shape == .Scalar && k.name == "f64"
+        if k.shape != .Scalar || k.name == "str" { params.push("mut p2b_into: [u8]") }
+        let result = outgoing(mut c, k)
+        out.push("\n// ${items[i].key}\n@export(\"p2b_$i\")\npub fn p2b_$i(${std.text.join(params, ", ")}) -> ${if float { "f64" } else { "i64" }} {\n    try {\n$lets")
+        out.push("        let p2b_x = ${module_namespace(f.module)}.${function_name(f.name)}(${std.text.join(args, ", ")})?\n        $result\n")
+        out.push("    } catch { _ => ${if float { "std.f64.NAN" } else { "0" }} }\n}\n")
+    }
+    out.push(c.text)
+    out
+}
+
+/// The port's package file, for a library.
+pub fn library_package(text: str) -> str fails { app.Stop } {
+    if text.contains("ffi") { fail app.Stop { message: "the port's package.blood already has ffi settings; wire can't add its own" } }
+    text.replace("Package {", "Package { ffi: Ffi { symbols: [\"p2b_*\"] },").replace("\"app.main\"", "\"p2b_library.p2b_0\"")
+}
+
+fn letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' }
+
+/// The names called in a line, each with what stands before its last dot.
+fn called(line: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for i in 0..line.len() {
+        if line.byte(i) != '(' { continue }
+        let from = i
+        while from > 0 && letter(line.byte(from - 1)) { from -= 1 }
+        if from == i { continue }
+        let dot = from
+        while dot > 0 && (letter(line.byte(dot - 1)) || line.byte(dot - 1) == '.') { dot -= 1 }
+        // A dot with nothing before it follows a bracket: a method.
+        let before = if dot == from { "" } else if dot + 1 == from { "?" } else { line[dot..from - 1].clone() }
+        out.push((line[from..i].clone(), before))
+    }
+    out
+}
+
+/// The functions that can reach themselves, as `namespace.name`. Too deep a recursion would end the whole Python process,
+/// where Python raises an error. It reads only the text, and rather names one too many.
+pub fn recursive(sources: Map<str, str>) -> Set<str> {
+    let bodies: Map<str, str> = Map.new()
+    let methods: Map<str, str> = Map.new()
+    for space in sources.keys_view() {
+        let current = ""
+        for line in (sources.lookup(space) ?? "").lines() {
+            let t = line.trim()
+            if t.starts_with("//") { continue }
+            let head = t
+            for word in ["pub ", "priv "] { if head.starts_with(word) { head = head[word.len()..head.len()].clone() } }
+            if head.starts_with("fn ") {
+                let end: u64 = 3
+                while end < head.len() && (letter(head.byte(end)) || head.byte(end) == '.') { end += 1 }
+                let name = head[3..end].clone()
+                current = "$space.$name"
+                if std.bytes.rfind_byte(name, '.') is .Some(at) { methods.insert(name[at + 1..name.len()].clone(), current.clone()) }
+                // The rest of the line is the start of its body.
+                let rest = head[end + 1..std.num.max(head.len(), end + 1)].clone()
+                bodies.insert(current.clone(), "${bodies.lookup(current) ?? ""}$rest\n")
+                continue
+            }
+            if !current.is_empty() { bodies.insert(current.clone(), "${bodies.lookup(current) ?? ""}$line\n") }
+        }
+    }
+    let calls: Map<str, Vec<str>> = Map.new()
+    for key in bodies.keys_view() {
+        let space = key[0..key.find(".") ?? 0].clone()
+        let found: Vec<str> = []
+        for line in (bodies.lookup(key) ?? "").lines() {
+            for (name, before) in called(line) {
+                if before.is_empty() && bodies.contains("$space.$name") { found.push("$space.$name") }
+                else if bodies.contains("$before.$name") { found.push("$before.$name") }
+                else if !before.is_empty() && methods.lookup(name) is .Some(to) { found.push(to) }
+            }
+        }
+        calls.insert(key.clone(), found)
+    }
+    let out: Set<str> = Set.new()
+    for key in calls.keys_view() {
+        let seen: Set<str> = Set.new()
+        let next = calls.lookup(key) ?? []
+        while next.len() > 0 {
+            let one = next.pop() ?? ""
+            if one == key { out.insert(key.clone()) }
+            if seen.insert(one.clone()) { for more in calls.lookup(one) ?? [] { next.push(more.clone()) } }
+        }
+    }
+    // Whoever calls one is as deep as it is.
+    let changed = true
+    while changed {
+        changed = false
+        for key in calls.keys_view() {
+            if out.contains(key) { continue }
+            for to in calls.lookup(key) ?? [] { if out.contains(to) { changed = true } }
+            if changed {
+                out.insert(key.clone())
+                break
+            }
+        }
+    }
+    out
+}

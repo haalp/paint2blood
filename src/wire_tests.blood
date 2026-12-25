@@ -1,0 +1,44 @@
+namespace app
+
+test "marks come out exactly, whatever ends the lines" {
+    let text = "a\r\nmark\r\nb\rmark two\rc"
+    assert whole_lines(text).len() == 5
+    assert (unmarked(text, ["mark\r\n", "mark two\r"], "f.py") ?? "") == "a\r\nb\rc"
+    assert (unmarked("a\nb", [], "f.py") ?? "") == "a\nb"
+}
+
+test "a mark that was changed, copied or written by hand is refused" {
+    assert (unmarked("a\nmark!\n", ["mark\n"], "f.py") ?? "refused") == "refused"
+    assert (unmarked("mark\nmark\n", ["mark\n"], "f.py") ?? "refused") == "refused"
+    assert (unmarked("@_p2b.wired(\"x\")\n", [], "f.py") ?? "refused") == "refused"
+}
+
+/// Three changes, the last of which can't be made: "" when nothing of them is left.
+fn undone(root: str) -> str needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    std.sys.write_text("$root/one", "old")?
+    std.sys.Fs.make_dir_all("$root/full/inner")?
+    let changes: Vec<Change> = [
+        Change { path: "$root/one", text: .Some("new") }, Change { path: "$root/two", text: .Some("new") },
+        // A directory can't be removed as a file.
+        Change { path: "$root/full", text: .None },
+    ]
+    let refused = try {
+        apply(changes)?
+        false
+    } catch { _ => true }
+    if !refused { return "not refused" }
+    if std.sys.Fs.read_text("$root/one")? != "old" { return "one was changed" }
+    if std.sys.Fs.exists("$root/two")? { return "two is there" }
+    if std.sys.Fs.list(root)?.len() != 2 { return "something else is there" }
+    ""
+}
+
+test "when one file can't be changed, all stay as they were" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("wire")?
+        let root = std.r#test.TempDir.path(dir).clone()
+        let problem = try { undone(root)? } catch { _ => "an error" }
+        std.r#test.TempDir.close(move dir)?
+        assert problem == ""
+    }
+}
