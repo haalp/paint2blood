@@ -818,7 +818,8 @@ func prepare(root, work string) {
 		for path, name := range imports {
 			fmt.Fprintf(&extra, "\t%s %q\n", name, path)
 		}
-		code := "package " + k.files[0].Name.Name + `
+		// The build tag lets this file use generics in a module that names an older Go.
+		code := "//go:build go1.21\n\npackage " + k.files[0].Name.Name + `
 
 import (
 	__bufio "bufio"
