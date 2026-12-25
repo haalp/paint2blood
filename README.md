@@ -45,7 +45,7 @@ Paste this into your coding agent:
 Set up paint2blood from https://github.com/haalp/paint2blood, read its skill, and paint src/mylib.
 ```
 
-By hand, it's five commands. `draft` reads Python, Go and TypeScript; for Rust, skip it:
+By hand:
 
 ```sh
 paint2blood scan  src/mylib          # what can be painted, and why the rest can't
@@ -53,6 +53,7 @@ paint2blood prime src/mylib blood/   # typed stubs and all the JSON glue
 paint2blood draft blood/             # write the simple bodies, keep what matches
 paint2blood check blood/             # build, compare, redraw blood/map.svg
 paint2blood bench blood/             # check, then time both versions
+paint2blood wire  blood/             # make a Python project call the painted functions
 ```
 
 `prime` turns `func ParsePort(s string) (int, error)` into this, and you fill it in:
@@ -107,7 +108,30 @@ In TypeScript, with `draft PORT --seed 11`:
 
 Functions inside functions, objects, `try`, `normalize`, lookaheads and arrays shared under two names are left out.
 
-`draft` doesn't read tuples, maps and records yet, in any language. Those functions get stubs, and `check` compares them like the rest.
+In Rust, on all of [TheAlgorithms/Rust](https://github.com/TheAlgorithms/Rust) at commit `976f1cd`, `draft PORT --seed 5` wrote
+201 of 298 bodies that match, and 15 more that weren't checked. Types are worked out from the source, so a function that leaves
+one unclear is left out. So are generics, 128-bit integers and `unsafe`.
+
+`draft` doesn't read maps and records in signatures yet, nor tuples outside Rust. Those functions get stubs, and `check` compares them like the rest.
+
+## Use it in your project
+
+`wire` builds the port as a shared library and makes a Python project call it. Nothing else in the project changes: callers,
+names, docstrings and tests stay as they are.
+
+```sh
+paint2blood wire blood/              # only what gets faster, the cost of the call included
+PAINT2BLOOD=off python app.py        # the originals, for one run
+paint2blood unwire blood/            # the project's files exactly as they were
+```
+
+It checks every function again first. An argument that Blood can't take, or a call that fails there, goes to the original, so
+errors keep their messages and large numbers stay exact. If a source file changes afterwards, its originals are used, with a warning.
+
+Calling into Blood costs up to a few microseconds, so short functions lose and are left alone. Of the drafted functions in the Python
+table above, `wire` found 23 worth it in `maths` (1.1x to 19.9x), 6 in `dynamic_programming` (1.4x to 18.7x) and none in `strings`.
+The doctests of the wired files gave the same result as before. Recursive ports, tuples,
+maps and records aren't wired yet, and neither are Go, TypeScript and Rust.
 
 ## A real library
 
@@ -180,7 +204,7 @@ functions needs that language, so each one has a small [adapter](adapters/). Sup
 - "Pure" is a guess from the source. `scan` misses side effects hidden behind other objects.
 - Matching on sampled inputs isn't a proof.
 - Rust functions are copied out with their module's constants and `std` imports. One that needs more of its crate is set aside, with the compiler's reason.
-- `draft` writes only simple functions, and not from Rust. A Go string that isn't UTF-8, or half of a surrogate pair in TypeScript, can't be a Blood `str`, so a port traps there. Nothing switches your project over to the port.
+- `draft` writes only simple functions. A Go string that isn't UTF-8, or half of a surrogate pair in TypeScript, can't be a Blood `str`, so a port traps there.
 - Blood is pre-alpha and changes often. This was tested with 0.0.22 on Linux x86-64.
 
 ## Tests

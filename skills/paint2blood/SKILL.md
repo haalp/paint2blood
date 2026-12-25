@@ -12,10 +12,10 @@ description: Port the pure functions of a Python, Go, TypeScript or Rust project
 2. Run `paint2blood prime SRC PORT`. This writes a Blood package with one
    typed stub per function. `src/app.blood` and `src/paint.blood` in it are
    generated: don't edit them.
-3. Unless the project is Rust, run `paint2blood draft PORT` before writing anything. It writes
+3. Run `paint2blood draft PORT` before writing anything. It writes
    the bodies it can translate and keeps those that match. For each stub left (`░`) it says why:
    what it can't translate, or an input where its translation differs. A `▒` draft had too few usable
-   inputs: read it, give it a domain (step 6), and don't count it as painted. `src/py.blood` (`src/golang.blood` for Go, `src/ecma.blood` for TypeScript) holds
+   inputs: read it, give it a domain (step 6), and don't count it as painted. `src/py.blood` (`src/golang.blood` for Go, `src/ecma.blood` for TypeScript, `src/rust.blood` for Rust) holds
    the helpers drafts call; `draft` overwrites it. Powers, sines and sums of floats are left out unless
    `paint.json` sets a `tolerance`; run `draft` again after setting one, or after writing a body that others call.
 4. Read `blood guide` and `blood guide std` once. Then write the remaining bodies in
@@ -47,3 +47,6 @@ description: Port the pure functions of a Python, Go, TypeScript or Rust project
    for floats, and explain why.
 7. Finish with `paint2blood bench PORT --all`, and report the timings with their losses. Report the painted, differing and
    unpaintable counts as printed. Never call a function painted unless `check` did.
+8. For a Python project, offer `paint2blood wire PORT`; run it only when the user agrees, since it edits their source files.
+   Show `--dry-run` first. It wires the functions that get faster with the call included. Then run the project's own tests, also with
+   `PAINT2BLOOD=off`. `paint2blood unwire PORT` takes everything out. Don't edit the marked lines by hand.

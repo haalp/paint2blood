@@ -4,7 +4,7 @@ paint2blood is written in Blood. The one part that has to be in another language
 a small program in the source language that describes the code and calls the original functions.
 There is one each for Python, Go, TypeScript and Rust. A new language needs `facts`, `prepare`, `run` and `time`, a line in
 `language_of` and `adapter` in `src/app.blood`, and the pure part of its library in `src/rules.blood`. `trees` is only for
-`draft`, and the Rust adapter doesn't have it. `wire` needs a few more commands, which only the Python adapter has.
+`draft`. `wire` needs a few more commands, which only the Python adapter has.
 
 ## `facts SRC`
 
