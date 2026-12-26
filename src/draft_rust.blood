@@ -9,7 +9,8 @@ namespace draft_rust
 pub struct Node { pub k: str, pub v: str, pub t: str, pub a: Vec<Node> }
 
 @derive(std.Json)
-pub struct Body { pub key: str, pub problem: str, pub body: Node }
+/// `changes`: the parameters that the original changes, which the port gives back.
+pub struct Body { pub key: str, pub problem: str, pub changes: Vec<str>, pub body: Node }
 
 /// A piece of Blood. `place`: it names something that must be cloned to be kept.
 /// `loose`: it needs parentheses inside a larger expression. `bare`: a number without its type.
@@ -22,7 +23,7 @@ struct Round { label: str, flag: str }
 
 struct Maker {
     known: Map<str, rules.Function>,
-    tolerant: bool,
+    digits: draft.Digits,
     /// Whether the function gives a Result, which is a failure here.
     fallible: bool,
     temporaries: u64,
@@ -150,6 +151,7 @@ fn is_change(n: Node) -> bool {
 /// The variables that a tree changes.
 fn note_changes(n: Node, mut out: Set<str>) {
     if n.k == "set" || n.k == "change" || n.k == "take" || is_change(n) { out.insert(root(n.a[0])) }
+    if n.k == "mut" { out.insert(root(n.a[0])) }
     if n.k == "swap" { for x in n.a { out.insert(root(x)) } }
     if n.k == "sets" { for i in 1..n.a.len() { out.insert(root(n.a[i])) } }
     for x in n.a { note_changes(x, mut out) }
@@ -423,7 +425,12 @@ fn branch(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } { kep
 fn own(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
     let .Some(f) = m.known.lookup(n.v) else { fail cannot("a call to ${n.v}, which can't be painted") }
     let args: Vec<str> = []
-    for x in n.a { args.push(typed(x, depth, mut m)?) }
+    let in_place = false
+    for x in n.a {
+        if x.k == "mut" { in_place = true }
+        if x.k == "mut" { args.push("mut ${place(x.a[0], depth, mut m)?}") } else { args.push(typed(x, depth, mut m)?) }
+    }
+    if in_place { return "${named(f.name)}_in_place(${std.text.join(args, ", ")})?" }
     "${prime.module_namespace(f.module)}.${named(f.name)}(${std.text.join(args, ", ")})?"
 }
 
@@ -946,7 +953,12 @@ fn on_float(n: Node, depth: u64, mut m: Maker) -> Code fails { draft.Cannot } {
         "is_sign_negative" => code("(std.f64.to_bits($x) >> 63 == 1)"),
         "is_sign_positive" => code("(std.f64.to_bits($x) >> 63 == 0)"),
         "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "exp" | "ln" | "log2" | "log10" | "cbrt" | "powf" | "atan2" | "hypot" => {
-            if !m.tolerant { fail cannot("$name(), whose last digit may differ, without a tolerance") }
+            // Compilers make a square of a power of 2.0.
+            if name == "powf" && n.a[1].k == "float" && (n.a[1].v == "2.0" || n.a[1].v == "2.") { return code("rust.square($x)") }
+            if m.digits.powers && (name == "powf" || name == "exp" || name == "ln") {
+                return code("libm.${if name == "powf" { "pow" } else if name == "ln" { "log" } else { "exp" }}($x${if n.a.len() > 1 { ", ${typed(n.a[1], depth, mut m)?}" } else { "" }})")
+            }
+            if !m.digits.tolerant { fail cannot("$name(), whose last digit may differ, without a tolerance") }
             let own = if name == "powf" { "pow" } else { name.clone() }
             code("std.f64.$own($x${if n.a.len() > 1 { ", ${typed(n.a[1], depth, mut m)?}" } else { "" }})")
         },
@@ -1318,6 +1330,7 @@ fn give(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
     let gap = pad(depth)
     if n.k == "if" || n.k == "match" || n.k == "block" { return finish(n, depth, "return", mut m)? }
     if m.fallible {
+        if n.k == "some" && n.a[0].k == "unit" { return "${gap}return\n" }
         if n.k == "some" { return "${gap}return ${kept(n.a[0], depth, mut m)?}\n" }
         if n.k == "fault" { return "${gap}fail paint.Raise { kind: \"error\" }\n" }
         if n.k == "own" { return "${gap}return ${own(n, depth, mut m)?}\n" }
@@ -1472,7 +1485,7 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
             let held_ = fresh("held", mut m)
             "${gap}let $held_ = $a${if copies(n.a[0].t) { "" } else { ".clone()" }}\n$gap$a = $b${if copies(n.a[0].t) { "" } else { ".clone()" }}\n$gap$b = $held_\n"
         },
-        "return" => give(n.a[0], depth, mut m)?,
+        "return" => if n.a[0].k == "unit" { "${gap}return\n" } else { give(n.a[0], depth, mut m)? },
         "panic" => "${gap}fail paint.Raise { kind: \"panic\" }\n",
         "assert" => "${gap}if !(${condition(n.a[0], depth, mut m)?}) { fail paint.Raise { kind: \"panic\" } }\n",
         "break" | "continue" => {
@@ -1529,7 +1542,8 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
             }
             "${gap}let ${fresh("unused", mut m)}: ${shown(n.t)} = ${expr(n, depth, mut m)?.t}\n"
         },
-        "own" | "try" => if n.t == "()" { fail cannot("a call for its effect") } else { "${gap}let ${fresh("unused", mut m)}: ${shown(n.t)} = ${expr(n, depth, mut m)?.t}\n" },
+        "own" => if n.t == "()" { "$gap${own(n, depth, mut m)?}\n" } else { "${gap}let ${fresh("unused", mut m)}: ${shown(n.t)} = ${expr(n, depth, mut m)?.t}\n" },
+        "try" => if n.t == "()" { fail cannot("a call for its effect") } else { "${gap}let ${fresh("unused", mut m)}: ${shown(n.t)} = ${expr(n, depth, mut m)?.t}\n" },
         "unit" => "",
         _ => "${gap}let ${fresh("unused", mut m)}: ${shown(n.t)} = ${kept(n, depth, mut m)?}\n",
     }
@@ -2031,15 +2045,38 @@ fn bind_kept(p: Node, it: Item, mut lets: str, depth: u64, mut m: Maker) fails {
 }
 
 /// The body of a Blood function, indented, without its braces.
-pub fn body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, tolerant: bool) -> str fails { draft.Cannot } {
-    let m = Maker { known: known.clone(), tolerant, fallible: tree.t.starts_with("Result<"), temporaries: 0, changed: Set.new(), locals: Set.new(), stands: Map.new(), rounds: [] }
+/// `changes`: what it is handed to change. Its body then works on those in place, in a function that calls can use
+/// without a copy, and the function itself gives them back.
+pub fn body(item: rules.Item, tree: Node, changes: Vec<str>, known: Map<str, rules.Function>, digits: draft.Digits) -> str fails { draft.Cannot } {
+    let m = Maker { known: known.clone(), digits: digits.clone(), fallible: tree.t.starts_with("Result<"), temporaries: 0, changed: Set.new(), locals: Set.new(), stands: Map.new(), rounds: [] }
     note_changes(tree, mut m.changed)
     let out = ""
+    if !changes.is_empty() {
+        let takes: Vec<str> = []
+        let gives: Vec<str> = []
+        let t = if tree.t.starts_with("Result<") { first_of(tree.t) } else { tree.t.clone() }
+        let back: Vec<str> = if t == "()" { [] } else { ["given"] }
+        for p in item.f.params {
+            let name = named(p.name)
+            if !changes.contains(p.name) { takes.push("$name: ${p.kind}")
+                gives.push(name)
+                continue }
+            out.push("    let $name = $name${if copies(p.kind) { "" } else { ".clone()" }}\n")
+            takes.push("mut $name: ${p.kind}")
+            gives.push("mut $name")
+            back.push(name)
+        }
+        let own_name = named(item.f.name)
+        let call = "${own_name}_in_place(${std.text.join(gives, ", ")})?"
+        out.push("    ${if t == "()" { "" } else { "let given = " }}$call\n")
+        out.push("    ${if back.len() == 1 { back[0].clone() } else { "(${std.text.join(back, ", ")})" }}\n}\n\n/// Part of $own_name.\nfn ${own_name}_in_place(${std.text.join(takes, ", ")})${if t == "()" { "" } else { " -> ${shown(t)}" }} fails { paint.Raise } {\n")
+    }
     for p in item.f.params {
+        if changes.contains(p.name) { continue }
         let name = named(p.name)
         if m.changed.contains(p.name) { out.push("    let $name = $name${if copies(p.kind) { "" } else { ".clone()" }}\n") }
     }
-    out.push(finish(tree, 1, "return", mut m)?)
+    out.push(finish(tree, 1, if tree.t == "()" { "" } else { "return" }, mut m)?)
     if !stops(tree) && never(tree) { out.push("    fail paint.Raise { kind: \"panic\" }\n") }
     out
 }

@@ -8,6 +8,6 @@ publish = false
 proc-macro2 = { version = "1", features = ["span-locations"] }
 quote = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
-syn = { version = "2", features = ["full", "visit", "extra-traits"] }
+syn = { version = "2", features = ["full", "visit", "visit-mut", "extra-traits"] }
 
 [workspace]

@@ -180,3 +180,25 @@ fn main() {
         writeln!(out, "{}", reply.unwrap_or_else(|_| "{\"error\":\"panic\"}".into())).unwrap();
     }
 }
+
+/// Random inputs can ask for any amount of memory. A check stops at 2 GB; timing uses the usual allocator.
+#[cfg(p2b_checked)]
+mod p2b_memory {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    pub struct Limited;
+    static HELD: AtomicUsize = AtomicUsize::new(0);
+    fn fits(more: usize) -> bool { HELD.fetch_add(more, Relaxed) + more < 1 << 31 }
+    unsafe impl GlobalAlloc for Limited {
+        unsafe fn alloc(&self, l: Layout) -> *mut u8 { if fits(l.size()) { System.alloc(l) } else { std::ptr::null_mut() } }
+        unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { if fits(l.size()) { System.alloc_zeroed(l) } else { std::ptr::null_mut() } }
+        unsafe fn dealloc(&self, p: *mut u8, l: Layout) { HELD.fetch_sub(l.size(), Relaxed); System.dealloc(p, l) }
+        unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
+            if n > l.size() && !fits(n - l.size()) { return std::ptr::null_mut() }
+            if n < l.size() { HELD.fetch_sub(l.size() - n, Relaxed); }
+            System.realloc(p, l, n)
+        }
+    }
+    #[global_allocator]
+    static LIMITED: Limited = Limited;
+}

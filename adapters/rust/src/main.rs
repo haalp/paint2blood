@@ -14,6 +14,7 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::*;
 
+mod plain;
 mod trees;
 
 fn fail(message: impl std::fmt::Display) -> ! {
@@ -203,6 +204,8 @@ struct Module {
     name: String,
     text: String,
     file: File,
+    /// The functions that change their arguments, which are read as giving them back.
+    changes: HashMap<String, plain::Changes>,
 }
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -242,7 +245,10 @@ fn load(src: &str) -> (Vec<Module>, Vec<String>) {
             parse_file(&text).map(|file| (text, file)).map_err(|e| format!("line {}: {e}", e.span().start().line))
         });
         match parsed {
-            Ok((text, file)) => out.push(Module { name: parts.join("/"), text, file }),
+            Ok((text, mut file)) => {
+                let changes = plain::plain(&mut file);
+                out.push(Module { name: parts.join("/"), text, file, changes })
+            }
             Err(e) => skipped.push(format!("{}: {e}", rel.display())),
         }
     }
@@ -637,6 +643,7 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>) -> (String, Vec<(Strin
             let from = f.sig.span().byte_range().start;
             out += &format!("pub {}\n", &m.text[from..f.block.span().byte_range().end]);
             let (mut decode, mut types, mut pass, mut send) = (vec![], vec![], vec![], vec![]);
+            let sliced: Vec<usize> = m.changes.get(&name).map(|c| c.slices.clone()).unwrap_or_default();
             for (i, a) in f.sig.inputs.iter().enumerate() {
                 let FnArg::Typed(a) = a else { continue };
                 let t = owned(&a.ty, &s, &ns);
@@ -644,12 +651,30 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>) -> (String, Vec<(Strin
                 let q = passing(&a.ty, &format!("(&x.{i})"), true).unwrap();
                 decode.push(format!("<{t} as p2b::Arg>::arg(r.at({i}))"));
                 types.push(t);
+                let slice = sliced.contains(&i);
+                if m.changes.get(&name).is_some_and(|c| c.at.contains(&i)) {
+                    pass.push(if slice { format!("&mut a{i}[..]") } else { format!("&mut a{i}") });
+                    send.push(if slice { format!("&mut x.{i}.clone()[..]") } else { format!("&mut x.{i}.clone()") });
+                    continue;
+                }
                 pass.push(p);
                 send.push(q);
             }
-            let lets: String = decode.iter().enumerate().map(|(i, d)| format!("let a{i} = {d}; ")).collect();
-            let failing = matches!(&f.sig.output, ReturnType::Type(_, t) if ok_type(t).is_some());
+            let lets: String = decode.iter().enumerate().map(|(i, d)| format!("let mut a{i} = {d}; ")).collect();
+            let failing = match m.changes.get(&name) {
+                Some(c) => c.output.as_ref().is_some_and(|t| ok_type(t).is_some()),
+                None => matches!(&f.sig.output, ReturnType::Type(_, t) if ok_type(t).is_some()),
+            };
             let reply = if failing { "match v { Ok(v) => p2b::ok(&v), Err(_) => p2b::error() }" } else { "p2b::ok(&v)" };
+            let reply = match m.changes.get(&name).filter(|c| !c.at.is_empty()) {
+                Some(c) => {
+                    let mut all: Vec<String> = c.at.iter().map(|i| format!("a{i}")).collect();
+                    if c.gives { all.insert(0, "v".into()) }
+                    let ok = if all.len() == 1 { format!("p2b::ok(&{})", all[0]) } else { format!("p2b::ok(&({}))", all.join(", ")) };
+                    if failing { format!("match v {{ Ok(v) => {ok}, Err(_) => p2b::error() }}") } else { ok }
+                }
+                None => reply.to_string(),
+            };
             calls += &format!("({:?}, {name:?}) => {{ {lets}let v = {ns}::{name}({}); {reply} }}\n", m.name, pass.join(", "));
             times += &format!("({:?}, {name:?}) => {{ let inputs: Vec<({},)> = all.iter().map(|r| ({},)).collect();\np2b::best(inputs.len(), || {{ for x in std::hint::black_box(&inputs) {{ std::hint::black_box({ns}::{name}({})); }} }}) }}\n",
                 m.name, types.join(", "), decode.join(", "), send.join(", "));
@@ -679,7 +704,7 @@ fn rustc(file: &Path, out: &Path, edition: &str, release: bool) -> std::result::
     cmd.args(["--edition", edition, "--error-format=json", "-A", "warnings", "-o"]).arg(out).arg(file);
     // Blood builds for x86-64-v3 by default, so Rust gets the same instructions.
     let cpu = if cfg!(target_arch = "x86_64") { "target-cpu=x86-64-v3" } else { "target-cpu=native" };
-    if release { cmd.args(["-C", "opt-level=3", "-C", "codegen-units=1", "-C", cpu]); } else { cmd.args(["-C", "opt-level=1", "-C", "overflow-checks=on"]); }
+    if release { cmd.args(["-C", "opt-level=3", "-C", "codegen-units=1", "-C", cpu]); } else { cmd.args(["-C", "opt-level=1", "-C", "overflow-checks=on", "--cfg", "p2b_checked"]); }
     let done = cmd.output().unwrap_or_else(|e| fail(format!("rustc: {e}")));
     if done.status.success() {
         return Ok(());
@@ -696,6 +721,25 @@ fn rustc(file: &Path, out: &Path, edition: &str, release: bool) -> std::result::
     }
     Err(errors)
 }
+
+/// Whether this machine's C library gives the powers, exponentials and logarithms of helpers/src/libm.blood, told by
+/// many of them at once.
+fn digits() {
+    use std::hint::black_box as given;
+    let (mut seen, mut state) = (0xcbf29ce484222325u64, 1u64);
+    for _ in 0..20000 {
+        state = state.wrapping_mul(6364136223846793005);
+        state = state.wrapping_add(1442695040888963407);
+        let (x, y) = given(((state >> 32) as f64 / 4194304.0, ((state >> 20) % 4096) as f64 / 1024.0 - 2.0));
+        for v in [x.powf(y), (x / 512.0).powf(given(0.5)), (y * 5.0).exp(), x.ln()] {
+            seen = (seen ^ v.to_bits()).wrapping_mul(0x100000001b3);
+        }
+    }
+    println!("{}", json!({"tolerant": false, "powers": seen == POWERS, "carries": false}));
+}
+
+/// What `digits` gets with glibc's functions, on a processor with fused multiplications.
+const POWERS: u64 = 0x97cf99ee5cec6b72;
 
 fn edition(src: &str) -> String {
     let mut dir = Some(Path::new(src));
@@ -765,6 +809,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["facts", src] => facts(src),
+        ["digits"] => digits(),
         ["prepare", src, work] => prepare(src, work),
         ["trees", src] => trees::trees(src),
         ["run", src, work] => run(src, work, false),

@@ -59,6 +59,7 @@ struct Local { name: String, t: Ty, fixed: bool, alias: Option<Node>, closure: O
 struct Kept { code: ExprClosure, takes: Vec<Ty>, locals: Vec<HashMap<String, Local>> }
 
 struct Walk<'a> {
+    changes: &'a HashMap<String, crate::plain::Changes>,
     scope: &'a Scope,
     file: &'a File,
     module: &'a str,
@@ -566,7 +567,7 @@ impl Walk<'_> {
             }
             Expr::Return(r) => {
                 if self.closures > 0 { return no("return in a closure") }
-                let v = match &r.expr { Some(e) => { let t = self.returns.clone(); self.typed(e, &t)? } None => return no("a return without a value") };
+                let v = match &r.expr { Some(e) => { let t = self.returns.clone(); self.typed(e, &t)? } None => { self.same(&self.returns.clone(), &Unit)?; node("unit", "", Unit, vec![]) } };
                 Ok(node("return", "", Never, vec![v]))
             }
             Expr::Break(b) => {
@@ -1049,9 +1050,17 @@ impl Walk<'_> {
             for (e, p) in args.iter().zip(&f.sig.inputs) {
                 let FnArg::Typed(p) = p else { return no("a method") };
                 let t = self.ty(&p.ty)?;
+                if self.changes.get(&name).is_some_and(|c| c.at.contains(&a.len())) {
+                    let Expr::Reference(r) = e else { return no("a call that changes part of a value") };
+                    let to = self.target(&r.expr)?;
+                    self.same(&to.t, &t)?;
+                    a.push(node("mut", "", t, vec![to]));
+                    continue;
+                }
                 a.push(self.typed(e, &t)?);
             }
-            let t = match &f.sig.output { ReturnType::Default => Unit, ReturnType::Type(_, t) => self.ty(t)? };
+            let output = match self.changes.get(&name) { Some(c) => c.output.clone(), None => match &f.sig.output { ReturnType::Type(_, t) => Some((**t).clone()), _ => None } };
+            let t = match &output { None => Unit, Some(t) => self.ty(t)? };
             return Ok(node("own", format!("{}.{name}", self.module), t, a));
         }
         let full = self.full(&parts);
@@ -1555,9 +1564,12 @@ impl Walk<'_> {
 }
 
 fn body(m: &Module, s: &Scope, f: &ItemFn) -> Out<Value> {
-    let mut w = Walk { scope: s, file: &m.file, module: &m.name, vars: vec![], locals: vec![HashMap::new()], used: HashSet::new(), returns: Unit, closures: 0, loops: vec![], results: vec![], constants: vec![] };
+    let mut w = Walk { changes: &m.changes, scope: s, file: &m.file, module: &m.name, vars: vec![], locals: vec![HashMap::new()], used: HashSet::new(), returns: Unit, closures: 0, loops: vec![], results: vec![], constants: vec![] };
     if !f.sig.generics.params.iter().all(|g| matches!(g, GenericParam::Lifetime(_))) { return no("a generic function") }
-    if let ReturnType::Type(_, t) = &f.sig.output { w.returns = w.ty(t)? }
+    let changes = m.changes.get(&f.sig.ident.to_string());
+    if let Some(c) = changes { if !c.problem.is_empty() { return no(c.problem.clone()) } }
+    let output = match (changes, &f.sig.output) { (Some(c), _) => c.output.clone(), (None, ReturnType::Type(_, t)) => Some((**t).clone()), _ => None };
+    if let Some(t) = &output { w.returns = w.ty(t)? }
     let mut first = vec![];
     for (i, a) in f.sig.inputs.iter().enumerate() {
         let FnArg::Typed(a) = a else { return no("a method") };
@@ -1594,7 +1606,7 @@ pub fn trees(src: &str) {
         let s = scope(&m.name, &m.file);
         for f in functions(&m.file) {
             let (problem, tree) = match body(m, &s, f) { Ok(v) => (String::new(), v), Err(e) => (e, json!({"k": "block", "v": "", "t": "", "a": []})) };
-            println!("{}", json!({"key": format!("{}.{}", m.name, f.sig.ident), "problem": problem, "body": tree}));
+            println!("{}", json!({"key": format!("{}.{}", m.name, f.sig.ident), "problem": problem, "changes": m.changes.get(&f.sig.ident.to_string()).map(|c| c.names.clone()).unwrap_or_default(), "body": tree}));
         }
     }
 }

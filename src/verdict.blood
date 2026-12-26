@@ -16,6 +16,17 @@ pub fn label(s: Status) -> str {
     }
 }
 
+/// The start of a long text, for a message.
+fn short(text: str) -> str {
+    if text.len() <= 300 { return text.clone() }
+    let out = ""
+    for c in text.chars() {
+        if out.len() >= 300 { break }
+        out.push_char(c)
+    }
+    "$out... (${text.len()} bytes)"
+}
+
 /// An integer's exact text, or `.None` for anything else.
 fn digits(kind: str, v: std.json.Value) -> Option<str> {
     let text = v.encode()
@@ -214,7 +225,7 @@ pub fn judge(item: rules.Item, inputs: Vec<Vec<str>>, wants: Vec<str>, gots: Vec
         }
         if !agree {
             row.status = .Wrong
-            row.detail = "${item.f.name}(${std.text.join(inputs[i], ", ")}): original ${want.encode()}, Blood ${got.encode()}"
+            row.detail = "${item.f.name}(${std.text.join(inputs[i], ", ")}): original ${short(want.encode())}, Blood ${short(got.encode())}"
             return row
         }
         compared += 1

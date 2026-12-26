@@ -75,7 +75,162 @@ REFUSED = r'''
 pub fn mixed(xs: &[i32]) -> i32 { let s: std::collections::HashSet<i32> = xs.iter().copied().collect(); let mut n = 0; for x in &s { n = n / 2 + x / 9 } n / 9 * 0 } // going over a hash table, whose order varies
 pub fn waves(x: f64) -> f64 { x.sin() } // sin(), whose last digit may differ, without a tolerance
 pub fn wide(a: u64, b: u64) -> u64 { (a as u128 * b as u128 % 97) as u64 } // the type u128
-pub fn inner(a: i32) -> i32 { fn twice(x: i32) -> i32 { x / 2 } twice(a) } // a function inside it
+'''
+
+
+# Functions that change what they are handed, and generic ones, which are taken for whole numbers.
+CHANGING = r'''
+pub fn bubble_sort<T: Ord>(arr: &mut [T]) {
+    if arr.is_empty() {
+        return;
+    }
+    let mut sorted = false;
+    let mut n = arr.len();
+    while !sorted {
+        sorted = true;
+        for i in 0..n - 1 {
+            if arr[i] > arr[i + 1] {
+                arr.swap(i, i + 1);
+                sorted = false;
+            }
+        }
+        n -= 1;
+    }
+}
+
+pub fn biggest<T>(xs: &[T]) -> Option<T> where T: PartialOrd + Copy {
+    let mut best = *xs.first()?;
+    for &x in xs {
+        if x > best {
+            best = x;
+        }
+    }
+    Some(best)
+}
+
+pub fn take_all(xs: &mut Vec<i32>, n: i32) -> usize {
+    let before = xs.len();
+    xs.push(n);
+    xs.retain(|x| *x != 3);
+    before
+}
+
+pub fn bump(x: &mut i32, by: i32) {
+    *x = x.wrapping_add(by);
+}
+
+pub fn insertion_sort<T: PartialOrd + Copy>(arr: &mut [T]) {
+    for i in 1..arr.len() {
+        let cur = arr[i];
+        let mut j = i;
+        while j > 0 && arr[j - 1] > cur {
+            arr[j] = arr[j - 1];
+            j -= 1;
+        }
+        arr[j] = cur;
+    }
+}
+
+fn rec<T: Ord>(arr: &mut [T], n: usize) {
+    if n <= 1 { return; }
+    for i in 0..n - 1 { if arr[i] > arr[i + 1] { arr.swap(i, i + 1); } }
+    rec(arr, n - 1);
+}
+
+pub fn rec_sort<T: Ord>(arr: &mut [T]) {
+    let n = arr.len();
+    rec(arr, n);
+}
+
+pub fn quick_sort<T: PartialOrd>(arr: &mut [T]) {
+    fn cut<T: PartialOrd>(arr: &mut [T]) -> usize {
+        let hi = arr.len() - 1;
+        let mut i = 0;
+        for j in 0..hi {
+            if arr[j] <= arr[hi] { arr.swap(i, j); i += 1; }
+        }
+        arr.swap(i, hi);
+        i
+    }
+    if arr.len() > 1 {
+        let p = cut(arr);
+        quick_sort(&mut arr[..p]);
+        quick_sort(&mut arr[p + 1..]);
+    }
+}
+
+fn step(a: &mut i64, b: &mut i64, q: i64) {
+    let t = *b;
+    *b = a.wrapping_sub(q.wrapping_mul(*b));
+    *a = t;
+}
+
+pub fn steps(q: i64) -> (i64, i64) {
+    let (mut a, mut b) = (1, 0);
+    for i in 0..5 { step(&mut a, &mut b, q.wrapping_add(i)); }
+    (a, b)
+}
+
+fn walk(n: usize, start: usize, k: usize, cur: &mut Vec<usize>, all: &mut Vec<Vec<usize>>) {
+    if cur.len() >= k || all.len() > 50 { all.push(cur.clone()); return; }
+    for i in start..n.min(6) { cur.push(i); walk(n, i + 1, k, cur, all); cur.pop(); }
+}
+
+pub fn combinations(n: u8, k: u8) -> Vec<Vec<usize>> {
+    let mut all = vec![];
+    let mut cur = Vec::new();
+    walk((n % 6) as usize, 0, (k % 4) as usize, &mut cur, &mut all);
+    all
+}
+
+pub fn merge<T: Ord + Copy>(arr: &mut [T], mid: usize) {
+    let left = arr[..mid].to_vec();
+    let right = arr[mid..].to_vec();
+    let (mut l, mut r) = (0, 0);
+    for v in arr {
+        if r == right.len() || (l < left.len() && left[l] < right[r]) { *v = left[l]; l += 1; } else { *v = right[r]; r += 1; }
+    }
+}
+
+pub fn merge_sort<T: Ord + Copy>(arr: &mut [T]) {
+    if arr.len() > 1 {
+        let mid = arr.len() / 2;
+        merge_sort(&mut arr[..mid]);
+        merge_sort(&mut arr[mid..]);
+        merge(arr, mid);
+    }
+}
+
+pub fn grid(g: &mut Vec<Vec<i64>>, by: i64) {
+    for (i, row) in g.iter_mut().enumerate() {
+        for c in row.iter_mut().skip(1) { *c = c.wrapping_mul(by).wrapping_add(i as i64); }
+        row.reverse();
+    }
+    g.iter_mut().for_each(|r| r.push(by));
+}
+
+pub fn checked(xs: &mut Vec<i64>, n: i64) -> Result<i64, String> {
+    if n < 0 { return Err("negative".to_string()); }
+    xs.push(n);
+    Ok(n / 2)
+}
+
+pub fn pop_while(xs: &mut Vec<i64>) -> usize {
+    let mut n = 0;
+    while !xs.is_empty() && take(xs) > 0 { n += 1; }
+    n
+}
+
+fn take(xs: &mut Vec<i64>) -> i64 { xs.pop().unwrap() }
+
+pub fn zipped(a: &[i32], b: &[i32]) -> Vec<i32> {
+    let mut out = a.to_vec();
+    for (x, y) in out.iter_mut().zip(b.iter()) { *x ^= *y; }
+    out
+}
+
+pub fn compound(p: f64, r: f64, n: u32) -> f64 { p * (1.0 + r / 100.0).powf(n as f64) + r.abs().powf(2.0) }
+pub fn entropy(xs: &[f64]) -> f64 { let mut s = 0.0; for x in xs { let a = x.abs() + 1.0; s += a.ln() * (-a).exp(); } s }
 '''
 
 
@@ -110,12 +265,25 @@ class DraftRust(unittest.TestCase):
         done = run("check", port, "--all", "--seed", 6)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
+    def test_changed_arguments_are_given_back(self):
+        port, out = self.draft("changing", CHANGING, "--seed", 5)
+        names = re.findall(r"^ *(?:pub )?fn (\w+)", CHANGING, re.M)
+        self.assertIn(f"{len(names)} of {len(names)} unwritten functions drafted", out)
+        done = run("check", port, "--all", "--seed", 6)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        # What it is handed is changed in place, so a call that changes one more item doesn't copy the rest.
+        self.assertRegex((port / "src/changing.blood").read_text(), r"walk_in_place\(n, [^,]+, k, mut cur, mut all\)\?")
+
+    def test_memory_is_limited(self):
+        _, out = self.draft("hungry", "pub fn hungry(n: u32) -> usize { let mut v = vec![0u64]; loop { v.push(n as u64); if v.len() == n as usize { return v.len() } } }\n", "--timeout", 20)
+        self.assertRegex(out, "not checked|memory allocation")
+
     def test_what_is_not_sure_is_refused(self):
         port, out = self.draft("refused", REFUSED)
         for name, why in re.findall(r"^pub fn (\w+)\(.*// (.+)$", REFUSED, re.M):
             with self.subTest(name):
                 self.assertRegex(out, rf"░ refused\.{name} +can't translate {re.escape(why)}")
-        self.assertEqual((port / "src/refused.blood").read_text().count('kind: "Unpainted"'), 4)
+        self.assertEqual((port / "src/refused.blood").read_text().count('kind: "Unpainted"'), 3)
 
     def test_sines_need_a_tolerance(self):
         _, out = self.draft("wave", "pub fn wave(x: f64) -> f64 { x.sin() + (x * x + 1.0).ln() + x.abs().powf(0.3) }\n", tolerance=1e-9)
@@ -140,8 +308,8 @@ class DraftRust(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             port = pathlib.Path(d, "port")
             run("prime", ROOT / "examples/rust", port)
-            self.assertIn("6 of 7 unwritten functions drafted", run("draft", port).stdout)
-            self.assertIn("6 painted, 0 differ", run("check", port).stdout)
+            self.assertIn("7 of 8 unwritten functions drafted", run("draft", port).stdout)
+            self.assertIn("7 painted, 0 differ", run("check", port).stdout)
 
 
 if __name__ == "__main__":

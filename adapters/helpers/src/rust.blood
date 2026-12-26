@@ -171,6 +171,7 @@ pub fn fract(x: f64) -> f64 { x - std.f64.trunc(x) }
 pub fn signum(x: f64) -> f64 { if x != x { x } else { std.f64.copysign(1.0, x) } }
 pub fn to_radians(x: f64) -> f64 { x * (PI / 180.0) }
 pub fn to_degrees(x: f64) -> f64 { x * (180.0 / PI) }
+pub fn square(x: f64) -> f64 { x * x }
 /// The products are made in the order the compiler's own library makes them.
 pub fn powi(x: f64, n: i32) -> f64 {
     let left = distance(n.to_i64(), 0)
@@ -365,8 +366,11 @@ pub fn is_ascii_punctuation(c: u32) -> bool { is_ascii_graphic(c) && !is_ascii_a
 pub fn is_ascii_control(c: u32) -> bool { c < 32 || c == 127 }
 pub fn is_ascii(c: u32) -> bool { c < 128 }
 pub fn is_whitespace(c: u32) -> bool { std.text.is_whitespace(std.text.Char(c)) }
-/// Letters whose class differs between Unicode versions aren't told apart: outside of Latin, Greek and Cyrillic these trap.
-fn settled(c: u32) -> bool { c < 0x530 }
+/// Letters whose class differs between Unicode versions aren't told apart: outside of Latin, Greek, Cyrillic, Chinese,
+/// Japanese, Korean and the older pictures these trap.
+fn settled(c: u32) -> bool {
+    c < 0x530 || (c >= 0x3041 && c <= 0x3096) || (c >= 0x30A1 && c <= 0x30FA) || (c >= 0x4E00 && c <= 0x9FA5) || (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0x1F300 && c <= 0x1F320)
+}
 pub fn is_alphabetic(c: u32) -> bool {
     assert settled(c)
     std.text.is_alphabetic(std.text.Char(c))

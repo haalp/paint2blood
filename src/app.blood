@@ -504,10 +504,11 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     let typescript = p.language == "typescript"
     let helper = if go { "golang" } else if typescript { "ecma" } else if p.language == "rust" { "rust" } else { "py" }
     let helpers = std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/helpers/src/$helper.blood")?
-    // Python's helpers have the C library's powers and logarithms in a file of their own.
-    let libm = if helper == "py" { std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/helpers/src/libm.blood")? } else { "" }
+    // The C library's powers and logarithms, which Python and Rust use, are in a file of their own.
+    let with_libm = helper == "py" || helper == "rust"
+    let libm = if with_libm { std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/helpers/src/libm.blood")? } else { "" }
     let names: Vec<str> = [helper.clone()]
-    if helper == "py" { names.push("libm") }
+    if with_libm { names.push("libm") }
     for name in names {
         if std.sys.Fs.exists("$port/src/$name.blood")? && !std.sys.Fs.read_text("$port/src/$name.blood")?.starts_with(helpers.lines()[0]) {
             fail Stop { message: "draft needs the name $port/src/$name.blood for its helpers; rename yours" }
@@ -556,7 +557,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
         return
     }
     let digits = draft.Digits { tolerant: p.tolerance > 0.0, powers: false, carries: false }
-    if helper == "py" {
+    if with_libm {
         let asked = adapter(p.language)?
         asked.push("digits")
         let told = child.run(asked, "", p.scratch, 60)?
@@ -576,7 +577,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
             try {
                 d.bodies.insert(i.key.clone(), if go_trees.get_view(i.key) is .Some(g) { draft_go.body(i, g.body, known)? }
                     else if ts_trees.get_view(i.key) is .Some(x) { draft_ts.body(i, x.body, known, p.tolerance > 0.0)? }
-                    else if rust_trees.get_view(i.key) is .Some(r) { draft_rust.body(i, r.body, known, p.tolerance > 0.0)? }
+                    else if rust_trees.get_view(i.key) is .Some(r) { draft_rust.body(i, r.body, r.changes, known, digits)? }
                     else { draft.body(plainer(i), b.body, plain, records, digits)? })
             } catch { draft.Cannot { why: reason } => { why = reason } }
         }
@@ -590,7 +591,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
         if std.sys.Fs.exists("$port/$name")? { std.sys.write_text("$trial/$name", std.sys.Fs.read_text("$port/$name")?)? }
     }
     std.sys.write_text("$trial/src/$helper.blood", helpers)?
-    if helper == "py" { std.sys.write_text("$trial/src/libm.blood", libm)? }
+    if with_libm { std.sys.write_text("$trial/src/libm.blood", libm)? }
     write_drafts(trial, p.items, d, true)?
     // The compiler names the functions it refuses; drop those and go on.
     let problem = build(trial)?
@@ -641,7 +642,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     }
     if d.bodies.len() > 0 {
         std.sys.write_text("$port/src/$helper.blood", helpers)?
-        if helper == "py" { std.sys.write_text("$port/src/libm.blood", libm)? }
+        if with_libm { std.sys.write_text("$port/src/libm.blood", libm)? }
         write_drafts(port, p.items, d, false)?
     }
     for i in p.items {

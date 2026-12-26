@@ -124,8 +124,10 @@ In TypeScript, with `draft PORT --seed 11`:
 Functions inside functions, objects, `try`, `normalize`, lookaheads and arrays shared under two names are left out.
 
 In Rust, on all of [TheAlgorithms/Rust](https://github.com/TheAlgorithms/Rust) at commit `976f1cd`, `draft PORT --seed 5` wrote
-201 of 298 bodies that match, and 15 more that weren't checked. Types are worked out from the source, so a function that leaves
-one unclear is left out. So are generics, 128-bit integers and `unsafe`.
+284 of 405 bodies that match, and 35 more that weren't checked. Types are worked out from the source, so a function that leaves
+one unclear is left out. So are 128-bit integers and `unsafe`. A generic function is taken for `i64` when that type has all it asks
+for, and one with `&mut` arguments gives what it changed back: `fn sort<T: Ord>(xs: &mut [T])` is `sort(xs: Vec<i64>) -> Vec<i64>`,
+around a function that sorts in place.
 
 In Python, `draft` also reads dataclasses, `NamedTuple` and `TypedDict`, and a function may use the functions, records and simple
 constants of another module of the project. Records from the other languages aren't read yet, nor tuples and maps from TypeScript,
