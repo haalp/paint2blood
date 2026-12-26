@@ -250,7 +250,7 @@ fn try_crossing(p: Project, item: rules.Item, o: Options, seed: u64, staged: str
     fails { std.sys.IoError, std.json.Bad, Stop } {
     let failed = Trial { problem: "", theirs: 0.0, ours: 0.0, note: "" }
     let inputs = fuzz.cases(item, p.domains.get(item.key) ?? .Null, o.cases, seed)
-    let wants = ask_original(item, inputs, p.language, p.root, p.scratch, o.timeout)?.replies
+    let wants = ask_original(item, inputs, p.language, p.root, p.scratch, o.timeout, 0)?.replies
     let argv = adapter(p.language)?
     for a in ["run", p.root.clone(), "${p.scratch}/original", staged.clone()] { argv.push(a.clone()) }
     let ran = child.run(argv, requests(item, inputs), p.scratch, o.timeout * 2)?

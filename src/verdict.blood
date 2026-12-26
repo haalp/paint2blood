@@ -246,7 +246,7 @@ pub fn judge(item: rules.Item, inputs: Vec<Vec<str>>, wants: Vec<str>, gots: Vec
         row.detail = "every input gives ${outcomes.items_view()[0]}; choose a better domain"
         return row
     }
-    let note = if skipped > 0 { ", $skipped skipped (result doesn't fit the type)" } else { "" }
+    let note = if skipped > 0 { ", $skipped skipped (no result that fits the type)" } else { "" }
     row.status = .Painted
     row.detail = "$compared inputs, ${outcomes.len()} distinct results$note"
     row

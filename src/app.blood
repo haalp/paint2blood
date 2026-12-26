@@ -222,18 +222,29 @@ fn duration(ns: f64) -> str {
 /// What the original replied, one line per input, and why it stopped early, if it did.
 struct Asked { replies: Vec<str>, problem: str }
 
-fn ask_original(item: rules.Item, inputs: Vec<Vec<str>>, language: str, root: str, scratch: str, seconds: u64) -> Asked
+/// An input that hangs or stops the original is marked and left out, up to `spare` times.
+fn ask_original(item: rules.Item, inputs: Vec<Vec<str>>, language: str, root: str, scratch: str, seconds: u64, spare: u64) -> Asked
     needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Stop } {
     let argv = adapter(language)?
     for a in ["run", root.clone(), "$scratch/original"] { argv.push(a.clone()) }
-    let ran = child.run(argv, requests(item, inputs), scratch, seconds)?
-    // Only whole lines count.
-    let end = match std.bytes.rfind_byte(ran.out, '\n') { .Some(at) => at + 1, .None => 0 }
-    let replies: Vec<str> = [line.clone() for line in ran.out[0..end].lines()]
-    let problem = if ran.timed_out { "the original took over ${seconds}s; give it a smaller domain in paint.json" }
-        else if replies.len() != inputs.len() { "the original stopped its process: ${ran.err.trim().replace("\n", " ")}" }
-        else { "" }
-    Asked { replies, problem }
+    let out = Asked { replies: [], problem: "" }
+    let stops: u64 = 0
+    while true {
+        let left = [inputs[k].clone() for k in out.replies.len()..inputs.len()]
+        let ran = child.run(argv, requests(item, left), scratch, seconds)?
+        // Only whole lines count.
+        let end = match std.bytes.rfind_byte(ran.out, '\n') { .Some(at) => at + 1, .None => 0 }
+        for line in ran.out[0..end].lines() { out.replies.push(line.clone()) }
+        if out.replies.len() >= inputs.len() { break }
+        stops += 1
+        if stops > spare {
+            out.problem = if ran.timed_out { "the original took over ${seconds}s; give it a smaller domain in paint.json" }
+                else { "the original stopped its process: ${ran.err.trim().replace("\n", " ")}" }
+            break
+        }
+        out.replies.push("{\"skip\":\"\"}")
+    }
+    out
 }
 
 /// The port's replies to the inputs that can be compared; the others are only marked.
@@ -264,7 +275,8 @@ fn ask_port(binary: str, item: rules.Item, inputs: Vec<Vec<str>>, wants: Vec<str
     let replies: Vec<str> = []
     let crashes: u64 = 0
     while replies.len() < inputs.len() && crashes < 3 {
-        let ran = child.run([binary.clone()], port_requests(item, inputs, replies.len()), scratch, seconds)?
+        // Random inputs can ask for any amount of memory; past 3 GB the port stops, where the system can hold it to that.
+        let ran = child.run(["sh", "-c", "ulimit -v 3000000 2>/dev/null; exec \"$0\"", binary.clone()], port_requests(item, inputs, replies.len()), scratch, seconds)?
         // Only whole lines count.
         let end = match std.bytes.rfind_byte(ran.out, '\n') { .Some(at) => at + 1, .None => 0 }
         for line in ran.out[0..end].lines() { replies.push(line.clone()) }
@@ -342,7 +354,7 @@ fn compare(p: Project, o: Options, seed: u64, mut timings: str) -> Vec<verdict.R
             continue
         }
         let inputs = fuzz.cases(item, p.domains.get(item.key) ?? .Null, o.cases, seed)
-        let asked = ask_original(item, inputs, p.language, p.root, p.scratch, o.timeout)?
+        let asked = ask_original(item, inputs, p.language, p.root, p.scratch, o.timeout, 2)?
         let wants = asked.replies.clone()
         if wants.is_empty() {
             rows.push(verdict.Row { key: item.key.clone(), lines: item.f.lines, status: .Weak, detail: asked.problem.clone() })

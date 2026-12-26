@@ -183,14 +183,14 @@ fn main() {
     }
 }
 
-/// Random inputs can ask for any amount of memory. A check stops at 2 GB; timing uses the usual allocator.
+/// Random inputs can ask for any amount of memory. A check stops at 1 GB; timing uses the usual allocator.
 #[cfg(p2b_checked)]
 mod p2b_memory {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
     pub struct Limited;
     static HELD: AtomicUsize = AtomicUsize::new(0);
-    fn fits(more: usize) -> bool { HELD.fetch_add(more, Relaxed) + more < 1 << 31 }
+    fn fits(more: usize) -> bool { HELD.fetch_add(more, Relaxed) + more < 1 << 30 }
     unsafe impl GlobalAlloc for Limited {
         unsafe fn alloc(&self, l: Layout) -> *mut u8 { if fits(l.size()) { System.alloc(l) } else { std::ptr::null_mut() } }
         unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { if fits(l.size()) { System.alloc_zeroed(l) } else { std::ptr::null_mut() } }
