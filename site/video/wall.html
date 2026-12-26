@@ -1,0 +1,38 @@
+<!doctype html><meta charset=utf-8><link rel=stylesheet href=/style.css><body style="margin:0;background:#0e0b0b"><canvas id=c width=1920 height=1080></canvas><span style="font-family:Anton">.</span><b>.</b>
+<script>
+const c=document.getElementById('c'),x=c.getContext('2d'),RED='#d93645',BONE='#f6efe7',ASH='#a89a94',LINE='#3a2b2b',NIGHT='#0e0b0b',CLOT='#1a1212'
+let F,P,B=[],logo,OLD,NEW,PICK
+const rnd=s=>{s=Math.imul(s^s>>>15,1|s);s^=s+Math.imul(s^s>>>7,61|s);return((s^s>>>14)>>>0)/4294967296}
+const ease=t=>t<0?0:t>1?1:t<.5?4*t**3:1-(2-2*t)**3/2, out=t=>1-(1-Math.min(1,Math.max(0,t)))**3, cl=t=>Math.min(1,Math.max(0,t))
+function rough(X,Y,W,H,s,k=1){x.beginPath();const n=Math.max(2,Math.round(W/(16*k)));const j=2.2*k;for(let i=0;i<=n;i++)x.lineTo(X+W*i/n,Y+(rnd(s+i*7)-.5)*j);for(let i=0;i<=2;i++)x.lineTo(X+W+(rnd(s+99+i)-.5)*j,Y+H*i/2);for(let i=n;i>=0;i--)x.lineTo(X+W*i/n,Y+H+(rnd(s+200+i*5)-.5)*j);x.closePath();x.fill()}
+async function init(){const d=await(await fetch('/data/wall.json')).json();F=d.functions;P=d.projects
+ PICK=F.findIndex(f=>f[0]=='prime_factors'&&f[1]==1);const k=await(await fetch(`/data/code-${F[PICK][3]}.json`)).json();[OLD,NEW]=k[PICK].map(s=>s.replace(/\t/g,'    ').split('\n'))
+ logo=new Image;logo.src='/logo.webp';await logo.decode();await document.fonts.load('400 90px Anton');await document.fonts.load('400 20px JB');await document.fonts.load('700 20px JB')
+ let X=96,Y=300;for(const[i,f]of F.entries()){const w=Math.min(150,11+f[2]*2.45);if(X+w>1824){X=96;Y+=22.6}B.push([X,Y,w,17]);X+=w+4}
+ B.order=B.map((b,i)=>[i==PICK?-1:b[0]/1728+(b[1]-300)/2600+rnd(i+5)*.2,i]).sort((a,b)=>a[0]-b[0]).map(a=>a[1]);B.when=[];B.order.forEach((i,n)=>B.when[i]=n/B.length);window.bottom=Y;return[OLD.length,NEW.length,Y]}
+const KW=/\b(def|return|if|elif|else|for|while|in|not|and|or|pub|fn|let|fails|push|loop|int|list|i64|Vec|bool)\b|(".*?"|'.*?')|(#.*|\/\/(?!=).*)/g
+function code(L,X,Y,lh,size,chars){x.font=`400 ${size}px JB`;const cw=x.measureText('M').width;let left=chars;for(const[n,l]of L.entries()){if(left<=0)break;const s=l.slice(0,left);left-=l.length+1;let at=0;const put=(t,col)=>{x.fillStyle=col;x.fillText(t,X+at*cw,Y+n*lh);at+=t.length};let p=0;for(const m of s.matchAll(KW)){put(s.slice(p,m.index),BONE);put(m[0],m[1]?'#ff6a73':m[2]?'#e9b9a6':'#85766f');p=m.index+m[0].length}put(s.slice(p),BONE)}}
+const sum=L=>L.reduce((a,l)=>a+l.length+1,0)
+function draw(t){x.globalAlpha=1;x.setTransform(1,0,0,1,0,0);x.fillStyle=NIGHT;x.fillRect(0,0,1920,1080);x.textBaseline='alphabetic';x.textAlign='left'
+ const zoom=ease((t-3.7)/1.1)
+ // the wall, seen from the one block and then whole
+ const b=B[PICK],s0=1728/b[2]*.999,S=Math.exp(Math.log(s0)*(1-zoom)),cx=b[0]+b[2]/2,cy=b[1]+b[3]/2,tx=960+(cx-960)*zoom,ty=540+(cy-540)*zoom
+ if(t>3.55&&t<11.2){const a=cl((t-3.55)/.15)*(1-cl((t-10.9)/.3));x.globalAlpha=a;const f=cl((t-4.75)/4.6),front=f<.5?2*f*f:1-(2-2*f)**2/2;let n=0
+  x.save();x.translate(tx,ty);x.scale(S,S);x.translate(-cx,-cy)
+  for(const[i,q]of B.entries()){const st=F[i][1],age=i==PICK?9:(front-B.when[i])*4.6;if(age>0&&st==1)n++
+   if(!(age>0&&st==1)){x.strokeStyle=LINE;x.lineWidth=1/Math.min(S,3);x.strokeRect(q[0]+.5,q[1]+.5,q[2]-1,q[3]-1)}
+   if(age>0&&st==1){x.fillStyle=age<.14&&i!=PICK?'#ff8a90':RED;rough(q[0]-.5,q[1]-.5,(q[2]+1)*out(age/.22),q[3]+1,i*31,S>4?.35:1)}
+   if(age>0&&st==2){x.save();x.beginPath();x.rect(q[0],q[1],q[2],q[3]);x.clip();x.strokeStyle='#7d2b33';x.lineWidth=2;for(let h=-20;h<q[2]+20;h+=6){x.beginPath();x.moveTo(q[0]+h,q[1]+18);x.lineTo(q[0]+h+9,q[1]);x.stroke()}x.restore()}}
+  x.restore()
+  const h=cl((t-4.5)/.4)*a;x.globalAlpha=h;x.fillStyle=NIGHT;if(h>0)x.fillRect(0,0,1920,280);x.font='400 190px Anton';x.fillStyle=RED;const N=f>=1?763:Math.max(1,n);x.fillText(N,90,232);const w=x.measureText('763').width;x.font='400 92px Anton';x.fillStyle=BONE;x.fillText('OF 1,044 FUNCTIONS PORTED',90+w+38,232);x.font='400 27px JB';x.fillStyle=ASH;x.fillText('Python, Go, TypeScript and Rust. Same answers, or it stays empty.',90+w+42,112)
+  x.globalAlpha=1}
+ // one function
+ if(t<3.9){const a=1-cl((t-3.6)/.2),red=ease((t-3.05)/.4);x.globalAlpha=a
+  x.font='400 74px Anton';x.fillStyle=BONE;x.fillText('ONE FUNCTION, BOTH LANGUAGES',96,150)
+  x.fillStyle=CLOT;x.fillRect(96,210,852,700);x.fillRect(972,210,852,700);x.font='400 24px JB';x.fillStyle=ASH;x.fillText('Python',128,258);x.fillStyle='#ff6a73';x.fillText('Blood',1004,258)
+  x.save();x.beginPath();x.rect(96,270,852,640);x.clip();code(OLD,128,316,34,20.4,1e9);x.restore();x.save();x.beginPath();x.rect(972,270,852,640);x.clip();code(NEW,1004,316,34,20.4,sum(NEW)*cl((t-.45)/1.55));x.restore()
+  const n=Math.round(100*cl((t-2.05)/.85));if(t>2){x.font='700 34px JB';x.fillStyle=BONE;x.fillText(`${n} of 100 inputs`,96,990);x.fillStyle=ASH;x.font='400 34px JB';x.fillText('same answers',96+x.measureText('100 of 100 inputs ').width,990)}
+  if(red>0){x.fillStyle=RED;const W=1728*red;rough(96,540-1728*b[3]/b[2]/2,W,1728*b[3]/b[2],7,6)}}
+ if(t>11){const a=out((t-11)/.45);x.globalAlpha=a;const w=1180,h=w*365/1084;x.drawImage(logo,960-w/2+20,250,w,h);x.textAlign='center';x.font='700 46px JB';x.fillStyle=BONE;x.fillText('paint2blood.dev',960,790);x.font='400 28px JB';x.fillStyle=ASH;x.fillText('Port your functions to Blood. Check every one.',960,850)}
+}
+</script>
