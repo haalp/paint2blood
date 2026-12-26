@@ -19,3 +19,5 @@ jobs:
       - run: blood test && blood check
       - run: python3 -m unittest discover tests -v
       - run: ports/es-toolkit/run.sh
+      - name: Install the latest release
+        run: sh install.sh && ~/.local/bin/paint2blood scan examples/python/textkit.py

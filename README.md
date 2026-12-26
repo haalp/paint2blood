@@ -12,10 +12,19 @@ times them. The tool itself is written in Blood.
 Each block is one function, and longer functions get wider blocks. Red means the
 Blood version gave the same answers as the original.
 
+## Install
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/haalp/paint2blood/main/install.sh && sh install.sh
+```
+
+It puts the latest release in `~/.local/share/paint2blood` and a link in `~/.local/bin`. Run it again to update. You also need
+[Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) and the tools of the language you port from. paint2blood
+builds itself the first time you run it.
+
 ## Try it
 
-You need [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) and the tools of the language you port from.
-The script builds the tool the first time you run it.
+From a clone, with an example that is already ported:
 
 ```sh
 git clone https://github.com/haalp/paint2blood && cd paint2blood

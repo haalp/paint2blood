@@ -3,7 +3,7 @@ name: paint2blood
 description: Port the pure functions of a Python, Go, TypeScript or Rust project to the Blood language, check each against the original and benchmark it. Use when the user wants to paint, port or rewrite code in Blood.
 ---
 
-`paint2blood` is the script in the root of this repository; it builds itself on first use and needs
+`paint2blood` is on PATH after `install.sh`, or is the script in the root of the repository; it builds itself on first use and needs
 `blood` 0.0.23 and the source language's own tools on PATH. It builds and runs the project it checks, so use it only on code the user trusts.
 
 1. Run `paint2blood scan SRC`. Show the user what can be painted and what
