@@ -186,6 +186,46 @@ def run(*args):
     return subprocess.run([str(ROOT / "paint2blood"), *map(str, args)], capture_output=True, text=True)
 
 
+# Constant tables, which are read where they are written.
+TABLES = """DAYS = [31, -28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+NAMES = ["zero", "one", "two", "three"]
+RATES = (0.5, 1.5, 2.5)
+
+
+def days(m: int) -> int:
+    return DAYS[m]
+
+
+def name(i: int) -> str:
+    return NAMES[i] + "!"
+
+
+def pair(i: int) -> int:
+    a, b = DAYS[i : i + 2]
+    return a * 100 + b
+
+
+def texts(i: int) -> str:
+    a, b = NAMES[i : i + 2]
+    return b + a
+
+
+def middle(xs: list[int], i: int) -> int:
+    a, b, c = xs[i : i + 3]
+    return a - b + c
+
+
+def moved(xs: list[int]) -> list[int]:
+    a, b = xs[-2:]
+    xs2 = [b, a]
+    return xs2
+
+
+def total(ms: list[int]) -> int:
+    return sum(DAYS[m % 12] for m in ms)
+"""
+
+
 class DraftInside(unittest.TestCase):
     def test_functions_inside_and_try(self):
         folder = tempfile.TemporaryDirectory()
@@ -207,6 +247,16 @@ class DraftInside(unittest.TestCase):
         before = (root / "port/src/m.blood").read_text()
         run("draft", root / "port", "--seed", 7)
         self.assertEqual((root / "port/src/m.blood").read_text(), before)
+
+    def test_tables_are_not_made_again(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            (root / "t.py").write_text(TABLES)
+            run("prime", root / "t.py", root / "port")
+            self.assertIn("7 of 7 unwritten functions drafted", run("draft", root / "port", "--seed", 5).stdout)
+            port = (root / "port/src/t.blood").read_text()
+            self.assertIn("table_1[from_1 + 1]", port)
+            self.assertNotIn("py.ints", port)
 
 
 if __name__ == "__main__":

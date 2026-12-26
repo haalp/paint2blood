@@ -1,0 +1,46 @@
+namespace app
+
+/// Tables that opensimplex makes from its seed.
+@derive(std.Json)
+struct Tables { perm: Vec<i64>, grad: Vec<i64> }
+
+const W: u64 = 320
+const H: u64 = 180
+
+/// Four layers of noise, each twice as fine and half as strong.
+fn frame(n: u64, t: Tables, mut out: Vec<f64>) fails { paint.Raise } {
+    let time = n.to_f64() * 0.012
+    for i in 0..W * H { out[i] = 0.0 }
+    let f = 0.011
+    let a = 1.0
+    for o in 0..4 {
+        let z = time * (1 + o).to_f64()
+        for y in 0..H {
+            for x in 0..W {
+                out[y * W + x] = out[y * W + x] + a * simplex._noise3(x.to_f64() * f, y.to_f64() * f, z, t.perm, t.grad)?
+            }
+        }
+        f *= 2.0
+        a *= 0.5
+    }
+}
+
+fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, paint.Raise } {
+    let t = std.json.decode<Tables>(std.sys.Fs.read_text("perm.json")?)?
+    let frames = std.json.decode<u64>(std.os.args()[0])?
+    let folder = std.os.args()[1].clone()
+    let out: Vec<f64> = [0.0 for _ in 0..W * H]
+    let took: Vec<str> = []
+    for n in 0..frames {
+        let began = std.sys.Clock.now()
+        frame(n, t, mut out)?
+        took.push("${(std.sys.Clock.now() - began) / 1000}")
+        let bytes: Vec<u8> = []
+        for v in out {
+            let b = std.f64.to_bits(v)
+            for i in 0..8 { bytes.push(((b >> (8 * i)) & 255).to_u8()) }
+        }
+        std.sys.Fs.write("$folder/b$n.f64", bytes)?
+    }
+    std.sys.Stdio.write_out("${std.text.join(took, " ")}\n")?
+}

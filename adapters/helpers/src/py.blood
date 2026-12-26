@@ -226,6 +226,17 @@ pub fn texts(xs: [str]) -> Vec<str> { [x.clone() for x in xs] }
 
 pub fn at<T: Clone>(xs: Vec<T>, i: i64) -> T fails { paint.Raise } { xs[position(i, xs.len())?].clone() }
 
+/// An item of a table that is written out where it is used.
+pub fn entry<T: Clone>(xs: [T], i: i64) -> T fails { paint.Raise } { xs[position(i, xs.len())?].clone() }
+
+/// Where xs[start:stop] begins in a list of `n` items, when it has to have `size`.
+pub fn window(n: u64, start: Option<i64>, stop: Option<i64>, size: u64) -> u64 fails { paint.Raise } {
+    let from = edge(start, n, 0)
+    let to = edge(stop, n, n)
+    if to < from || to - from != size { fail bad("ValueError") }
+    from
+}
+
 pub fn put<T>(mut xs: Vec<T>, i: i64, move x: T) fails { paint.Raise } {
     let k = position(i, xs.len())?
     xs[k] = x

@@ -153,6 +153,23 @@ fn constant(n: Node, size: u64) -> Option<u64> {
 fn number(kind: str) -> bool { kind == "i64" || kind == "f64" }
 fn copies(kind: str) -> bool { number(kind) || kind == "bool" || (kind.starts_with("Option<") && copies(inside(kind, "Option"))) }
 fn tight(c: Code) -> str { if c.loose { "(${c.t})" } else { c.t.clone() } }
+/// Whether `n` is a list of plain values that are written out, such as a constant table.
+fn table(n: Node) -> bool {
+    if n.k != "list" || n.a.len() < 2 { return false }
+    for x in n.a {
+        let k = if x.k == "neg" { x.a[0].k.clone() } else { x.k.clone() }
+        if k != "int" && k != "float" && k != "str" && k != "bool" { return false }
+    }
+    true
+}
+
+/// `[1, 2]` of `py.ints([1, 2])`.
+fn literal(t: str) -> str {
+    if !t.starts_with("py.") { return t.clone() }
+    let at = t.find("[") ?? 0
+    t[at..t.len() - 1].clone()
+}
+
 fn owned(c: Code) -> str { if c.place && !copies(c.kind) { "${tight(c)}.clone()" } else { c.t.clone() } }
 
 fn quoted(text: str) -> str {
@@ -969,6 +986,7 @@ fn plain(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
             if of.is_empty() || of == "?" { fail wrong("indexing", on) }
             // A row is looked into where it is, not copied first.
             if on.place && of.starts_with("Vec<") { return Code { t: "${on.t}[py.position(${at.t}, ${on.t}.len())?]", kind: of, place: true, loose: false } }
+            if table(n.a[0]) && on.t.starts_with("py.") { return code("py.entry(${literal(on.t)}, ${at.t})?", of) }
             code("py.at(${on.t}, ${at.t})?", of)
         },
         "slice" => {
@@ -1383,6 +1401,21 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
             if of.is_empty() || of == "?" { fail wrong("unpacking", c) }
             if of.starts_with("Vec<") { fail Cannot { why: "unpacking lists" } }
             m.temporaries += 1
+            // Items next to each other are read where they are. A table is written once, not made into a list each time.
+            let cut = n.a[0].clone()
+            if cut.k == "slice" && cut.a.len() == 3 && c.kind != "str" && (table(cut.a[0]) || (cut.a[0].k == "name" && !sets(n, cut.a[0].v))) {
+                let on = expr(cut.a[0], "", mut m)?
+                let fixed = table(cut.a[0])
+                let from = expr(cut.a[1], "Option<i64>", mut m)?
+                let to = expr(cut.a[2], "Option<i64>", mut m)?
+                let held = if fixed { "table_${m.temporaries}" } else { on.t.clone() }
+                let size = if fixed { "${cut.a[0].a.len()}" } else { "$held.len()" }
+                let out = if fixed { "${gap}let $held: [$of; $size] = ${literal(on.t)}\n" } else { "" }
+                out.push("${gap}let from_${m.temporaries} = py.window($size, ${from.t}, ${to.t}, ${n.a.len() - 1})?\n")
+                let first = "from_${m.temporaries}"
+                for i in 1..n.a.len() { out.push(store(n.a[i], Code { t: "$held[$first${if i == 1 { "" } else { " + ${i - 1}" }}]", kind: of.clone(), place: true, loose: false }, depth, mut m)?) }
+                return out
+            }
             let held = "next_${m.temporaries}"
             let out = "${gap}let $held = ${if c.kind == "str" { "py.chars(${c.t})" } else { owned(c) }}\n${gap}py.expect($held, ${n.a.len() - 1})?\n"
             for i in 1..n.a.len() { out.push(store(n.a[i], Code { t: "$held[${i - 1}]", kind: of.clone(), place: true, loose: false }, depth, mut m)?) }

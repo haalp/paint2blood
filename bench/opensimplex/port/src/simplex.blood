@@ -1,0 +1,2004 @@
+namespace simplex
+
+// simplex._extrapolate2, line 16 of the original
+pub fn _extrapolate2(perm: Vec<i64>, xsb: i64, ysb: i64, dx: f64, dy: f64) -> f64 fails { paint.Raise } {
+    let index: i64 = py.at(perm, (py.at(perm, xsb & 255)? + ysb) & 255)? & 14
+    let table_1: [i64; 16] = [5, 2, 2, 5, -5, 2, -2, 5, 5, -2, 2, -5, -5, -2, -2, -5]
+    let from_1 = py.window(16, .Some(index), .Some(index + 2), 2)?
+    let g1: i64 = table_1[from_1]
+    let g2: i64 = table_1[from_1 + 1]
+    return (g1.to_f64() * dx) + (g2.to_f64() * dy)
+}
+
+// simplex._extrapolate3, line 22 of the original
+pub fn _extrapolate3(perm: Vec<i64>, perm_grad_index3: Vec<i64>, xsb: i64, ysb: i64, zsb: i64, dx: f64, dy: f64, dz: f64) -> f64 fails { paint.Raise } {
+    let index: i64 = py.at(perm_grad_index3, (py.at(perm, (py.at(perm, xsb & 255)? + ysb) & 255)? + zsb) & 255)?
+    let table_1: [i64; 72] = [-11, 4, 4, -4, 11, 4, -4, 4, 11, 11, 4, 4, 4, 11, 4, 4, 4, 11, -11, -4, 4, -4, -11, 4, -4, -4, 11, 11, -4, 4, 4, -11, 4, 4, -4, 11, -11, 4, -4, -4, 11, -4, -4, 4, -11, 11, 4, -4, 4, 11, -4, 4, 4, -11, -11, -4, -4, -4, -11, -4, -4, -4, -11, 11, -4, -4, 4, -11, -4, 4, -4, -11]
+    let from_1 = py.window(72, .Some(index), .Some(index + 3), 3)?
+    let g1: i64 = table_1[from_1]
+    let g2: i64 = table_1[from_1 + 1]
+    let g3: i64 = table_1[from_1 + 2]
+    return ((g1.to_f64() * dx) + (g2.to_f64() * dy)) + (g3.to_f64() * dz)
+}
+
+// simplex._extrapolate4, line 28 of the original
+pub fn _extrapolate4(perm: Vec<i64>, xsb: i64, ysb: i64, zsb: i64, wsb: i64, dx: f64, dy: f64, dz: f64, dw: f64) -> f64 fails { paint.Raise } {
+    let index: i64 = py.at(perm, (py.at(perm, (py.at(perm, (py.at(perm, xsb & 255)? + ysb) & 255)? + zsb) & 255)? + wsb) & 255)? & 252
+    let table_1: [i64; 256] = [3, 1, 1, 1, 1, 3, 1, 1, 1, 1, 3, 1, 1, 1, 1, 3, -3, 1, 1, 1, -1, 3, 1, 1, -1, 1, 3, 1, -1, 1, 1, 3, 3, -1, 1, 1, 1, -3, 1, 1, 1, -1, 3, 1, 1, -1, 1, 3, -3, -1, 1, 1, -1, -3, 1, 1, -1, -1, 3, 1, -1, -1, 1, 3, 3, 1, -1, 1, 1, 3, -1, 1, 1, 1, -3, 1, 1, 1, -1, 3, -3, 1, -1, 1, -1, 3, -1, 1, -1, 1, -3, 1, -1, 1, -1, 3, 3, -1, -1, 1, 1, -3, -1, 1, 1, -1, -3, 1, 1, -1, -1, 3, -3, -1, -1, 1, -1, -3, -1, 1, -1, -1, -3, 1, -1, -1, -1, 3, 3, 1, 1, -1, 1, 3, 1, -1, 1, 1, 3, -1, 1, 1, 1, -3, -3, 1, 1, -1, -1, 3, 1, -1, -1, 1, 3, -1, -1, 1, 1, -3, 3, -1, 1, -1, 1, -3, 1, -1, 1, -1, 3, -1, 1, -1, 1, -3, -3, -1, 1, -1, -1, -3, 1, -1, -1, -1, 3, -1, -1, -1, 1, -3, 3, 1, -1, -1, 1, 3, -1, -1, 1, 1, -3, -1, 1, 1, -1, -3, -3, 1, -1, -1, -1, 3, -1, -1, -1, 1, -3, -1, -1, 1, -1, -3, 3, -1, -1, -1, 1, -3, -1, -1, 1, -1, -3, -1, 1, -1, -1, -3, -3, -1, -1, -1, -1, -3, -1, -1, -1, -1, -3, -1, -1, -1, -1, -3]
+    let from_1 = py.window(256, .Some(index), .Some(index + 4), 4)?
+    let g1: i64 = table_1[from_1]
+    let g2: i64 = table_1[from_1 + 1]
+    let g3: i64 = table_1[from_1 + 2]
+    let g4: i64 = table_1[from_1 + 3]
+    return (((g1.to_f64() * dx) + (g2.to_f64() * dy)) + (g3.to_f64() * dz)) + (g4.to_f64() * dw)
+}
+
+// simplex._noise2, line 34 of the original
+pub fn _noise2(x: f64, y: f64, perm: Vec<i64>) -> f64 fails { paint.Raise } {
+    let zins: f64 = 0.0
+    let xsv_ext: i64 = 0
+    let ysv_ext: i64 = 0
+    let dx_ext: f64 = 0.0
+    let dy_ext: f64 = 0.0
+    let stretch_offset: f64 = (x + y) * (-0.211324865405187)
+    let xs: f64 = x + stretch_offset
+    let ys: f64 = y + stretch_offset
+    let xsb: i64 = py.floor(xs)?
+    let ysb: i64 = py.floor(ys)?
+    let squish_offset: f64 = (xsb + ysb).to_f64() * 0.366025403784439
+    let xb: f64 = xsb.to_f64() + squish_offset
+    let yb: f64 = ysb.to_f64() + squish_offset
+    let xins: f64 = xs - xsb.to_f64()
+    let yins: f64 = ys - ysb.to_f64()
+    let in_sum: f64 = xins + yins
+    let dx0: f64 = x - xb
+    let dy0: f64 = y - yb
+    let value: f64 = 0.0
+    let dx1: f64 = (dx0 - 1.0) - 0.366025403784439
+    let dy1: f64 = (dy0 - 0.0) - 0.366025403784439
+    let attn1: f64 = (2.0 - (dx1 * dx1)) - (dy1 * dy1)
+    if attn1 > 0.0 {
+        attn1 *= attn1
+        value += (attn1 * attn1) * simplex._extrapolate2(perm, xsb + 1, ysb + 0, dx1, dy1)?
+    }
+    let dx2: f64 = (dx0 - 0.0) - 0.366025403784439
+    let dy2: f64 = (dy0 - 1.0) - 0.366025403784439
+    let attn2: f64 = (2.0 - (dx2 * dx2)) - (dy2 * dy2)
+    if attn2 > 0.0 {
+        attn2 *= attn2
+        value += (attn2 * attn2) * simplex._extrapolate2(perm, xsb + 0, ysb + 1, dx2, dy2)?
+    }
+    if in_sum <= 1.0 {
+        zins = 1.0 - in_sum
+        if (zins > xins) || (zins > yins) {
+            if xins > yins {
+                xsv_ext = xsb + 1
+                ysv_ext = ysb - 1
+                dx_ext = dx0 - 1.0
+                dy_ext = dy0 + 1.0
+            } else {
+                xsv_ext = xsb - 1
+                ysv_ext = ysb + 1
+                dx_ext = dx0 + 1.0
+                dy_ext = dy0 - 1.0
+            }
+        } else {
+            xsv_ext = xsb + 1
+            ysv_ext = ysb + 1
+            dx_ext = (dx0 - 1.0) - (2.0 * 0.366025403784439)
+            dy_ext = (dy0 - 1.0) - (2.0 * 0.366025403784439)
+        }
+    } else {
+        zins = 2.0 - in_sum
+        if (zins < xins) || (zins < yins) {
+            if xins > yins {
+                xsv_ext = xsb + 2
+                ysv_ext = ysb + 0
+                dx_ext = (dx0 - 2.0) - (2.0 * 0.366025403784439)
+                dy_ext = (dy0 + 0.0) - (2.0 * 0.366025403784439)
+            } else {
+                xsv_ext = xsb + 0
+                ysv_ext = ysb + 2
+                dx_ext = (dx0 + 0.0) - (2.0 * 0.366025403784439)
+                dy_ext = (dy0 - 2.0) - (2.0 * 0.366025403784439)
+            }
+        } else {
+            dx_ext = dx0
+            dy_ext = dy0
+            xsv_ext = xsb
+            ysv_ext = ysb
+        }
+        xsb += 1
+        ysb += 1
+        dx0 = (dx0 - 1.0) - (2.0 * 0.366025403784439)
+        dy0 = (dy0 - 1.0) - (2.0 * 0.366025403784439)
+    }
+    let attn0: f64 = (2.0 - (dx0 * dx0)) - (dy0 * dy0)
+    if attn0 > 0.0 {
+        attn0 *= attn0
+        value += (attn0 * attn0) * simplex._extrapolate2(perm, xsb, ysb, dx0, dy0)?
+    }
+    let attn_ext: f64 = (2.0 - (dx_ext * dx_ext)) - (dy_ext * dy_ext)
+    if attn_ext > 0.0 {
+        attn_ext *= attn_ext
+        value += (attn_ext * attn_ext) * simplex._extrapolate2(perm, xsv_ext, ysv_ext, dx_ext, dy_ext)?
+    }
+    return py.divide(value, 47.0)?
+}
+
+// simplex._noise3, line 134 of the original
+pub fn _noise3(x: f64, y: f64, z: f64, perm: Vec<i64>, perm_grad_index3: Vec<i64>) -> f64 fails { paint.Raise } {
+    let a_point: i64 = 0
+    let a_score: f64 = 0.0
+    let b_point: i64 = 0
+    let b_score: f64 = 0.0
+    let wins: f64 = 0.0
+    let c: i64 = 0
+    let xsv_ext0: i64 = 0
+    let xsv_ext1: i64 = 0
+    let dx_ext0: f64 = 0.0
+    let dx_ext1: f64 = 0.0
+    let ysv_ext0: i64 = 0
+    let ysv_ext1: i64 = 0
+    let dy_ext0: f64 = 0.0
+    let dy_ext1: f64 = 0.0
+    let zsv_ext0: i64 = 0
+    let zsv_ext1: i64 = 0
+    let dz_ext0: f64 = 0.0
+    let dz_ext1: f64 = 0.0
+    let attn0: f64 = 0.0
+    let dx1: f64 = 0.0
+    let dy1: f64 = 0.0
+    let dz1: f64 = 0.0
+    let attn1: f64 = 0.0
+    let dx2: f64 = 0.0
+    let dy2: f64 = 0.0
+    let dz2: f64 = 0.0
+    let attn2: f64 = 0.0
+    let dx3: f64 = 0.0
+    let dy3: f64 = 0.0
+    let dz3: f64 = 0.0
+    let attn3: f64 = 0.0
+    let p1: f64 = 0.0
+    let a_is_further_side: bool = false
+    let p2: f64 = 0.0
+    let b_is_further_side: bool = false
+    let p3: f64 = 0.0
+    let score: f64 = 0.0
+    let c1: i64 = 0
+    let c2: i64 = 0
+    let dx4: f64 = 0.0
+    let dy4: f64 = 0.0
+    let dz4: f64 = 0.0
+    let attn4: f64 = 0.0
+    let dx5: f64 = 0.0
+    let dy5: f64 = 0.0
+    let dz5: f64 = 0.0
+    let attn5: f64 = 0.0
+    let dx6: f64 = 0.0
+    let dy6: f64 = 0.0
+    let dz6: f64 = 0.0
+    let attn6: f64 = 0.0
+    let stretch_offset: f64 = ((x + y) + z) * (-0.16666666666666666)
+    let xs: f64 = x + stretch_offset
+    let ys: f64 = y + stretch_offset
+    let zs: f64 = z + stretch_offset
+    let xsb: i64 = py.floor(xs)?
+    let ysb: i64 = py.floor(ys)?
+    let zsb: i64 = py.floor(zs)?
+    let squish_offset: f64 = ((xsb + ysb) + zsb).to_f64() * 0.3333333333333333
+    let xb: f64 = xsb.to_f64() + squish_offset
+    let yb: f64 = ysb.to_f64() + squish_offset
+    let zb: f64 = zsb.to_f64() + squish_offset
+    let xins: f64 = xs - xsb.to_f64()
+    let yins: f64 = ys - ysb.to_f64()
+    let zins: f64 = zs - zsb.to_f64()
+    let in_sum: f64 = (xins + yins) + zins
+    let dx0: f64 = x - xb
+    let dy0: f64 = y - yb
+    let dz0: f64 = z - zb
+    let value: f64 = 0.0
+    if in_sum <= 1.0 {
+        a_point = 1
+        a_score = xins
+        b_point = 2
+        b_score = yins
+        if (a_score >= b_score) && (zins > b_score) {
+            b_score = zins
+            b_point = 4
+        } else if (a_score < b_score) && (zins > a_score) {
+            a_score = zins
+            a_point = 4
+        }
+        wins = 1.0 - in_sum
+        if (wins > a_score) || (wins > b_score) {
+            c = if b_score > a_score { b_point } else { a_point }
+            if (c & 1) == 0 {
+                xsv_ext0 = xsb - 1
+                xsv_ext1 = xsb
+                dx_ext0 = dx0 + 1.0
+                dx_ext1 = dx0
+            } else {
+                xsv_ext0 = xsb + 1
+                xsv_ext1 = xsv_ext0
+                dx_ext0 = dx0 - 1.0
+                dx_ext1 = dx_ext0
+            }
+            if (c & 2) == 0 {
+                ysv_ext0 = ysb
+                ysv_ext1 = ysv_ext0
+                dy_ext0 = dy0
+                dy_ext1 = dy_ext0
+                if (c & 1) == 0 {
+                    ysv_ext1 -= 1
+                    dy_ext1 += 1.0
+                } else {
+                    ysv_ext0 -= 1
+                    dy_ext0 += 1.0
+                }
+            } else {
+                ysv_ext0 = ysb + 1
+                ysv_ext1 = ysv_ext0
+                dy_ext0 = dy0 - 1.0
+                dy_ext1 = dy_ext0
+            }
+            if (c & 4) == 0 {
+                zsv_ext0 = zsb
+                zsv_ext1 = zsb - 1
+                dz_ext0 = dz0
+                dz_ext1 = dz0 + 1.0
+            } else {
+                zsv_ext0 = zsb + 1
+                zsv_ext1 = zsv_ext0
+                dz_ext0 = dz0 - 1.0
+                dz_ext1 = dz_ext0
+            }
+        } else {
+            c = a_point | b_point
+            if (c & 1) == 0 {
+                xsv_ext0 = xsb
+                xsv_ext1 = xsb - 1
+                dx_ext0 = dx0 - (2.0 * 0.3333333333333333)
+                dx_ext1 = (dx0 + 1.0) - 0.3333333333333333
+            } else {
+                xsv_ext0 = xsb + 1
+                xsv_ext1 = xsv_ext0
+                dx_ext0 = (dx0 - 1.0) - (2.0 * 0.3333333333333333)
+                dx_ext1 = (dx0 - 1.0) - 0.3333333333333333
+            }
+            if (c & 2) == 0 {
+                ysv_ext0 = ysb
+                ysv_ext1 = ysb - 1
+                dy_ext0 = dy0 - (2.0 * 0.3333333333333333)
+                dy_ext1 = (dy0 + 1.0) - 0.3333333333333333
+            } else {
+                ysv_ext0 = ysb + 1
+                ysv_ext1 = ysv_ext0
+                dy_ext0 = (dy0 - 1.0) - (2.0 * 0.3333333333333333)
+                dy_ext1 = (dy0 - 1.0) - 0.3333333333333333
+            }
+            if (c & 4) == 0 {
+                zsv_ext0 = zsb
+                zsv_ext1 = zsb - 1
+                dz_ext0 = dz0 - (2.0 * 0.3333333333333333)
+                dz_ext1 = (dz0 + 1.0) - 0.3333333333333333
+            } else {
+                zsv_ext0 = zsb + 1
+                zsv_ext1 = zsv_ext0
+                dz_ext0 = (dz0 - 1.0) - (2.0 * 0.3333333333333333)
+                dz_ext1 = (dz0 - 1.0) - 0.3333333333333333
+            }
+        }
+        attn0 = ((2.0 - (dx0 * dx0)) - (dy0 * dy0)) - (dz0 * dz0)
+        if attn0 > 0.0 {
+            attn0 *= attn0
+            value += (attn0 * attn0) * simplex._extrapolate3(perm, perm_grad_index3, xsb + 0, ysb + 0, zsb + 0, dx0, dy0, dz0)?
+        }
+        dx1 = (dx0 - 1.0) - 0.3333333333333333
+        dy1 = (dy0 - 0.0) - 0.3333333333333333
+        dz1 = (dz0 - 0.0) - 0.3333333333333333
+        attn1 = ((2.0 - (dx1 * dx1)) - (dy1 * dy1)) - (dz1 * dz1)
+        if attn1 > 0.0 {
+            attn1 *= attn1
+            value += (attn1 * attn1) * simplex._extrapolate3(perm, perm_grad_index3, xsb + 1, ysb + 0, zsb + 0, dx1, dy1, dz1)?
+        }
+        dx2 = (dx0 - 0.0) - 0.3333333333333333
+        dy2 = (dy0 - 1.0) - 0.3333333333333333
+        dz2 = dz1
+        attn2 = ((2.0 - (dx2 * dx2)) - (dy2 * dy2)) - (dz2 * dz2)
+        if attn2 > 0.0 {
+            attn2 *= attn2
+            value += (attn2 * attn2) * simplex._extrapolate3(perm, perm_grad_index3, xsb + 0, ysb + 1, zsb + 0, dx2, dy2, dz2)?
+        }
+        dx3 = dx2
+        dy3 = dy1
+        dz3 = (dz0 - 1.0) - 0.3333333333333333
+        attn3 = ((2.0 - (dx3 * dx3)) - (dy3 * dy3)) - (dz3 * dz3)
+        if attn3 > 0.0 {
+            attn3 *= attn3
+            value += (attn3 * attn3) * simplex._extrapolate3(perm, perm_grad_index3, xsb + 0, ysb + 0, zsb + 1, dx3, dy3, dz3)?
+        }
+    } else if in_sum >= 2.0 {
+        a_point = 6
+        a_score = xins
+        b_point = 5
+        b_score = yins
+        if (a_score <= b_score) && (zins < b_score) {
+            b_score = zins
+            b_point = 3
+        } else if (a_score > b_score) && (zins < a_score) {
+            a_score = zins
+            a_point = 3
+        }
+        wins = 3.0 - in_sum
+        if (wins < a_score) || (wins < b_score) {
+            c = if b_score < a_score { b_point } else { a_point }
+            if (c & 1) != 0 {
+                xsv_ext0 = xsb + 2
+                xsv_ext1 = xsb + 1
+                dx_ext0 = (dx0 - 2.0) - (3.0 * 0.3333333333333333)
+                dx_ext1 = (dx0 - 1.0) - (3.0 * 0.3333333333333333)
+            } else {
+                xsv_ext0 = xsb
+                xsv_ext1 = xsv_ext0
+                dx_ext0 = dx0 - (3.0 * 0.3333333333333333)
+                dx_ext1 = dx_ext0
+            }
+            if (c & 2) != 0 {
+                ysv_ext0 = ysb + 1
+                ysv_ext1 = ysv_ext0
+                dy_ext0 = (dy0 - 1.0) - (3.0 * 0.3333333333333333)
+                dy_ext1 = dy_ext0
+                if (c & 1) != 0 {
+                    ysv_ext1 += 1
+                    dy_ext1 -= 1.0
+                } else {
+                    ysv_ext0 += 1
+                    dy_ext0 -= 1.0
+                }
+            } else {
+                ysv_ext0 = ysb
+                ysv_ext1 = ysv_ext0
+                dy_ext0 = dy0 - (3.0 * 0.3333333333333333)
+                dy_ext1 = dy_ext0
+            }
+            if (c & 4) != 0 {
+                zsv_ext0 = zsb + 1
+                zsv_ext1 = zsb + 2
+                dz_ext0 = (dz0 - 1.0) - (3.0 * 0.3333333333333333)
+                dz_ext1 = (dz0 - 2.0) - (3.0 * 0.3333333333333333)
+            } else {
+                zsv_ext0 = zsb
+                zsv_ext1 = zsv_ext0
+                dz_ext0 = dz0 - (3.0 * 0.3333333333333333)
+                dz_ext1 = dz_ext0
+            }
+        } else {
+            c = a_point & b_point
+            if (c & 1) != 0 {
+                xsv_ext0 = xsb + 1
+                xsv_ext1 = xsb + 2
+                dx_ext0 = (dx0 - 1.0) - 0.3333333333333333
+                dx_ext1 = (dx0 - 2.0) - (2.0 * 0.3333333333333333)
+            } else {
+                xsv_ext0 = xsb
+                xsv_ext1 = xsv_ext0
+                dx_ext0 = dx0 - 0.3333333333333333
+                dx_ext1 = dx0 - (2.0 * 0.3333333333333333)
+            }
+            if (c & 2) != 0 {
+                ysv_ext0 = ysb + 1
+                ysv_ext1 = ysb + 2
+                dy_ext0 = (dy0 - 1.0) - 0.3333333333333333
+                dy_ext1 = (dy0 - 2.0) - (2.0 * 0.3333333333333333)
+            } else {
+                ysv_ext0 = ysb
+                ysv_ext1 = ysv_ext0
+                dy_ext0 = dy0 - 0.3333333333333333
+                dy_ext1 = dy0 - (2.0 * 0.3333333333333333)
+            }
+            if (c & 4) != 0 {
+                zsv_ext0 = zsb + 1
+                zsv_ext1 = zsb + 2
+                dz_ext0 = (dz0 - 1.0) - 0.3333333333333333
+                dz_ext1 = (dz0 - 2.0) - (2.0 * 0.3333333333333333)
+            } else {
+                zsv_ext0 = zsb
+                zsv_ext1 = zsv_ext0
+                dz_ext0 = dz0 - 0.3333333333333333
+                dz_ext1 = dz0 - (2.0 * 0.3333333333333333)
+            }
+        }
+        dx3 = (dx0 - 1.0) - (2.0 * 0.3333333333333333)
+        dy3 = (dy0 - 1.0) - (2.0 * 0.3333333333333333)
+        dz3 = (dz0 - 0.0) - (2.0 * 0.3333333333333333)
+        attn3 = ((2.0 - (dx3 * dx3)) - (dy3 * dy3)) - (dz3 * dz3)
+        if attn3 > 0.0 {
+            attn3 *= attn3
+            value += (attn3 * attn3) * simplex._extrapolate3(perm, perm_grad_index3, xsb + 1, ysb + 1, zsb + 0, dx3, dy3, dz3)?
+        }
+        dx2 = dx3
+        dy2 = (dy0 - 0.0) - (2.0 * 0.3333333333333333)
+        dz2 = (dz0 - 1.0) - (2.0 * 0.3333333333333333)
+        attn2 = ((2.0 - (dx2 * dx2)) - (dy2 * dy2)) - (dz2 * dz2)
+        if attn2 > 0.0 {
+            attn2 *= attn2
+            value += (attn2 * attn2) * simplex._extrapolate3(perm, perm_grad_index3, xsb + 1, ysb + 0, zsb + 1, dx2, dy2, dz2)?
+        }
+        dx1 = (dx0 - 0.0) - (2.0 * 0.3333333333333333)
+        dy1 = dy3
+        dz1 = dz2
+        attn1 = ((2.0 - (dx1 * dx1)) - (dy1 * dy1)) - (dz1 * dz1)
+        if attn1 > 0.0 {
+            attn1 *= attn1
+            value += (attn1 * attn1) * simplex._extrapolate3(perm, perm_grad_index3, xsb + 0, ysb + 1, zsb + 1, dx1, dy1, dz1)?
+        }
+        dx0 = (dx0 - 1.0) - (3.0 * 0.3333333333333333)
+        dy0 = (dy0 - 1.0) - (3.0 * 0.3333333333333333)
+        dz0 = (dz0 - 1.0) - (3.0 * 0.3333333333333333)
+        attn0 = ((2.0 - (dx0 * dx0)) - (dy0 * dy0)) - (dz0 * dz0)
+        if attn0 > 0.0 {
+            attn0 *= attn0
+            value += (attn0 * attn0) * simplex._extrapolate3(perm, perm_grad_index3, xsb + 1, ysb + 1, zsb + 1, dx0, dy0, dz0)?
+        }
+    } else {
+        p1 = xins + yins
+        if p1 > 1.0 {
+            a_score = p1 - 1.0
+            a_point = 3
+            a_is_further_side = true
+        } else {
+            a_score = 1.0 - p1
+            a_point = 4
+            a_is_further_side = false
+        }
+        p2 = xins + zins
+        if p2 > 1.0 {
+            b_score = p2 - 1.0
+            b_point = 5
+            b_is_further_side = true
+        } else {
+            b_score = 1.0 - p2
+            b_point = 2
+            b_is_further_side = false
+        }
+        p3 = yins + zins
+        if p3 > 1.0 {
+            score = p3 - 1.0
+            if (a_score <= b_score) && (a_score < score) {
+                a_point = 6
+                a_is_further_side = true
+            } else if (a_score > b_score) && (b_score < score) {
+                b_point = 6
+                b_is_further_side = true
+            }
+        } else {
+            score = 1.0 - p3
+            if (a_score <= b_score) && (a_score < score) {
+                a_point = 1
+                a_is_further_side = false
+            } else if (a_score > b_score) && (b_score < score) {
+                b_point = 1
+                b_is_further_side = false
+            }
+        }
+        if a_is_further_side == b_is_further_side {
+            if a_is_further_side {
+                dx_ext0 = (dx0 - 1.0) - (3.0 * 0.3333333333333333)
+                dy_ext0 = (dy0 - 1.0) - (3.0 * 0.3333333333333333)
+                dz_ext0 = (dz0 - 1.0) - (3.0 * 0.3333333333333333)
+                xsv_ext0 = xsb + 1
+                ysv_ext0 = ysb + 1
+                zsv_ext0 = zsb + 1
+                c = a_point & b_point
+                if (c & 1) != 0 {
+                    dx_ext1 = (dx0 - 2.0) - (2.0 * 0.3333333333333333)
+                    dy_ext1 = dy0 - (2.0 * 0.3333333333333333)
+                    dz_ext1 = dz0 - (2.0 * 0.3333333333333333)
+                    xsv_ext1 = xsb + 2
+                    ysv_ext1 = ysb
+                    zsv_ext1 = zsb
+                } else if (c & 2) != 0 {
+                    dx_ext1 = dx0 - (2.0 * 0.3333333333333333)
+                    dy_ext1 = (dy0 - 2.0) - (2.0 * 0.3333333333333333)
+                    dz_ext1 = dz0 - (2.0 * 0.3333333333333333)
+                    xsv_ext1 = xsb
+                    ysv_ext1 = ysb + 2
+                    zsv_ext1 = zsb
+                } else {
+                    dx_ext1 = dx0 - (2.0 * 0.3333333333333333)
+                    dy_ext1 = dy0 - (2.0 * 0.3333333333333333)
+                    dz_ext1 = (dz0 - 2.0) - (2.0 * 0.3333333333333333)
+                    xsv_ext1 = xsb
+                    ysv_ext1 = ysb
+                    zsv_ext1 = zsb + 2
+                }
+            } else {
+                dx_ext0 = dx0
+                dy_ext0 = dy0
+                dz_ext0 = dz0
+                xsv_ext0 = xsb
+                ysv_ext0 = ysb
+                zsv_ext0 = zsb
+                c = a_point | b_point
+                if (c & 1) == 0 {
+                    dx_ext1 = (dx0 + 1.0) - 0.3333333333333333
+                    dy_ext1 = (dy0 - 1.0) - 0.3333333333333333
+                    dz_ext1 = (dz0 - 1.0) - 0.3333333333333333
+                    xsv_ext1 = xsb - 1
+                    ysv_ext1 = ysb + 1
+                    zsv_ext1 = zsb + 1
+                } else if (c & 2) == 0 {
+                    dx_ext1 = (dx0 - 1.0) - 0.3333333333333333
+                    dy_ext1 = (dy0 + 1.0) - 0.3333333333333333
+                    dz_ext1 = (dz0 - 1.0) - 0.3333333333333333
+                    xsv_ext1 = xsb + 1
+                    ysv_ext1 = ysb - 1
+                    zsv_ext1 = zsb + 1
+                } else {
+                    dx_ext1 = (dx0 - 1.0) - 0.3333333333333333
+                    dy_ext1 = (dy0 - 1.0) - 0.3333333333333333
+                    dz_ext1 = (dz0 + 1.0) - 0.3333333333333333
+                    xsv_ext1 = xsb + 1
+                    ysv_ext1 = ysb + 1
+                    zsv_ext1 = zsb - 1
+                }
+            }
+        } else {
+            if a_is_further_side {
+                c1 = a_point
+                c2 = b_point
+            } else {
+                c1 = b_point
+                c2 = a_point
+            }
+            if (c1 & 1) == 0 {
+                dx_ext0 = (dx0 + 1.0) - 0.3333333333333333
+                dy_ext0 = (dy0 - 1.0) - 0.3333333333333333
+                dz_ext0 = (dz0 - 1.0) - 0.3333333333333333
+                xsv_ext0 = xsb - 1
+                ysv_ext0 = ysb + 1
+                zsv_ext0 = zsb + 1
+            } else if (c1 & 2) == 0 {
+                dx_ext0 = (dx0 - 1.0) - 0.3333333333333333
+                dy_ext0 = (dy0 + 1.0) - 0.3333333333333333
+                dz_ext0 = (dz0 - 1.0) - 0.3333333333333333
+                xsv_ext0 = xsb + 1
+                ysv_ext0 = ysb - 1
+                zsv_ext0 = zsb + 1
+            } else {
+                dx_ext0 = (dx0 - 1.0) - 0.3333333333333333
+                dy_ext0 = (dy0 - 1.0) - 0.3333333333333333
+                dz_ext0 = (dz0 + 1.0) - 0.3333333333333333
+                xsv_ext0 = xsb + 1
+                ysv_ext0 = ysb + 1
+                zsv_ext0 = zsb - 1
+            }
+            dx_ext1 = dx0 - (2.0 * 0.3333333333333333)
+            dy_ext1 = dy0 - (2.0 * 0.3333333333333333)
+            dz_ext1 = dz0 - (2.0 * 0.3333333333333333)
+            xsv_ext1 = xsb
+            ysv_ext1 = ysb
+            zsv_ext1 = zsb
+            if (c2 & 1) != 0 {
+                dx_ext1 -= 2.0
+                xsv_ext1 += 2
+            } else if (c2 & 2) != 0 {
+                dy_ext1 -= 2.0
+                ysv_ext1 += 2
+            } else {
+                dz_ext1 -= 2.0
+                zsv_ext1 += 2
+            }
+        }
+        dx1 = (dx0 - 1.0) - 0.3333333333333333
+        dy1 = (dy0 - 0.0) - 0.3333333333333333
+        dz1 = (dz0 - 0.0) - 0.3333333333333333
+        attn1 = ((2.0 - (dx1 * dx1)) - (dy1 * dy1)) - (dz1 * dz1)
+        if attn1 > 0.0 {
+            attn1 *= attn1
+            value += (attn1 * attn1) * simplex._extrapolate3(perm, perm_grad_index3, xsb + 1, ysb + 0, zsb + 0, dx1, dy1, dz1)?
+        }
+        dx2 = (dx0 - 0.0) - 0.3333333333333333
+        dy2 = (dy0 - 1.0) - 0.3333333333333333
+        dz2 = dz1
+        attn2 = ((2.0 - (dx2 * dx2)) - (dy2 * dy2)) - (dz2 * dz2)
+        if attn2 > 0.0 {
+            attn2 *= attn2
+            value += (attn2 * attn2) * simplex._extrapolate3(perm, perm_grad_index3, xsb + 0, ysb + 1, zsb + 0, dx2, dy2, dz2)?
+        }
+        dx3 = dx2
+        dy3 = dy1
+        dz3 = (dz0 - 1.0) - 0.3333333333333333
+        attn3 = ((2.0 - (dx3 * dx3)) - (dy3 * dy3)) - (dz3 * dz3)
+        if attn3 > 0.0 {
+            attn3 *= attn3
+            value += (attn3 * attn3) * simplex._extrapolate3(perm, perm_grad_index3, xsb + 0, ysb + 0, zsb + 1, dx3, dy3, dz3)?
+        }
+        dx4 = (dx0 - 1.0) - (2.0 * 0.3333333333333333)
+        dy4 = (dy0 - 1.0) - (2.0 * 0.3333333333333333)
+        dz4 = (dz0 - 0.0) - (2.0 * 0.3333333333333333)
+        attn4 = ((2.0 - (dx4 * dx4)) - (dy4 * dy4)) - (dz4 * dz4)
+        if attn4 > 0.0 {
+            attn4 *= attn4
+            value += (attn4 * attn4) * simplex._extrapolate3(perm, perm_grad_index3, xsb + 1, ysb + 1, zsb + 0, dx4, dy4, dz4)?
+        }
+        dx5 = dx4
+        dy5 = (dy0 - 0.0) - (2.0 * 0.3333333333333333)
+        dz5 = (dz0 - 1.0) - (2.0 * 0.3333333333333333)
+        attn5 = ((2.0 - (dx5 * dx5)) - (dy5 * dy5)) - (dz5 * dz5)
+        if attn5 > 0.0 {
+            attn5 *= attn5
+            value += (attn5 * attn5) * simplex._extrapolate3(perm, perm_grad_index3, xsb + 1, ysb + 0, zsb + 1, dx5, dy5, dz5)?
+        }
+        dx6 = (dx0 - 0.0) - (2.0 * 0.3333333333333333)
+        dy6 = dy4
+        dz6 = dz5
+        attn6 = ((2.0 - (dx6 * dx6)) - (dy6 * dy6)) - (dz6 * dz6)
+        if attn6 > 0.0 {
+            attn6 *= attn6
+            value += (attn6 * attn6) * simplex._extrapolate3(perm, perm_grad_index3, xsb + 0, ysb + 1, zsb + 1, dx6, dy6, dz6)?
+        }
+    }
+    let attn_ext0: f64 = ((2.0 - (dx_ext0 * dx_ext0)) - (dy_ext0 * dy_ext0)) - (dz_ext0 * dz_ext0)
+    if attn_ext0 > 0.0 {
+        attn_ext0 *= attn_ext0
+        value += (attn_ext0 * attn_ext0) * simplex._extrapolate3(perm, perm_grad_index3, xsv_ext0, ysv_ext0, zsv_ext0, dx_ext0, dy_ext0, dz_ext0)?
+    }
+    let attn_ext1: f64 = ((2.0 - (dx_ext1 * dx_ext1)) - (dy_ext1 * dy_ext1)) - (dz_ext1 * dz_ext1)
+    if attn_ext1 > 0.0 {
+        attn_ext1 *= attn_ext1
+        value += (attn_ext1 * attn_ext1) * simplex._extrapolate3(perm, perm_grad_index3, xsv_ext1, ysv_ext1, zsv_ext1, dx_ext1, dy_ext1, dz_ext1)?
+    }
+    return py.divide(value, 103.0)?
+}
+
+// simplex._noise4, line 635 of the original
+pub fn _noise4(x: f64, y: f64, z: f64, w: f64, perm: Vec<i64>) -> f64 fails { paint.Raise } {
+    let a_po: i64 = 0
+    let a_score: f64 = 0.0
+    let b_po: i64 = 0
+    let b_score: f64 = 0.0
+    let uins: f64 = 0.0
+    let c: i64 = 0
+    let xsv_ext0: i64 = 0
+    let xsv_ext1: i64 = 0
+    let xsv_ext2: i64 = 0
+    let dx_ext0: f64 = 0.0
+    let dx_ext1: f64 = 0.0
+    let dx_ext2: f64 = 0.0
+    let ysv_ext0: i64 = 0
+    let ysv_ext1: i64 = 0
+    let ysv_ext2: i64 = 0
+    let dy_ext0: f64 = 0.0
+    let dy_ext1: f64 = 0.0
+    let dy_ext2: f64 = 0.0
+    let zsv_ext0: i64 = 0
+    let zsv_ext1: i64 = 0
+    let zsv_ext2: i64 = 0
+    let dz_ext0: f64 = 0.0
+    let dz_ext1: f64 = 0.0
+    let dz_ext2: f64 = 0.0
+    let wsv_ext0: i64 = 0
+    let wsv_ext1: i64 = 0
+    let wsv_ext2: i64 = 0
+    let dw_ext0: f64 = 0.0
+    let dw_ext1: f64 = 0.0
+    let dw_ext2: f64 = 0.0
+    let attn0: f64 = 0.0
+    let dx1: f64 = 0.0
+    let dy1: f64 = 0.0
+    let dz1: f64 = 0.0
+    let dw1: f64 = 0.0
+    let attn1: f64 = 0.0
+    let dx2: f64 = 0.0
+    let dy2: f64 = 0.0
+    let dz2: f64 = 0.0
+    let dw2: f64 = 0.0
+    let attn2: f64 = 0.0
+    let dx3: f64 = 0.0
+    let dy3: f64 = 0.0
+    let dz3: f64 = 0.0
+    let dw3: f64 = 0.0
+    let attn3: f64 = 0.0
+    let dx4: f64 = 0.0
+    let dy4: f64 = 0.0
+    let dz4: f64 = 0.0
+    let dw4: f64 = 0.0
+    let attn4: f64 = 0.0
+    let a_is_bigger_side: bool = false
+    let b_is_bigger_side: bool = false
+    let score: f64 = 0.0
+    let p1: f64 = 0.0
+    let p2: f64 = 0.0
+    let p3: f64 = 0.0
+    let p4: f64 = 0.0
+    let c1: i64 = 0
+    let c2: i64 = 0
+    let dx5: f64 = 0.0
+    let dy5: f64 = 0.0
+    let dz5: f64 = 0.0
+    let dw5: f64 = 0.0
+    let attn5: f64 = 0.0
+    let dx6: f64 = 0.0
+    let dy6: f64 = 0.0
+    let dz6: f64 = 0.0
+    let dw6: f64 = 0.0
+    let attn6: f64 = 0.0
+    let dx7: f64 = 0.0
+    let dy7: f64 = 0.0
+    let dz7: f64 = 0.0
+    let dw7: f64 = 0.0
+    let attn7: f64 = 0.0
+    let dx8: f64 = 0.0
+    let dy8: f64 = 0.0
+    let dz8: f64 = 0.0
+    let dw8: f64 = 0.0
+    let attn8: f64 = 0.0
+    let dx9: f64 = 0.0
+    let dy9: f64 = 0.0
+    let dz9: f64 = 0.0
+    let dw9: f64 = 0.0
+    let attn9: f64 = 0.0
+    let dx10: f64 = 0.0
+    let dy10: f64 = 0.0
+    let dz10: f64 = 0.0
+    let dw10: f64 = 0.0
+    let attn10: f64 = 0.0
+    let stretch_offset: f64 = (((x + y) + z) + w) * (-0.138196601125011)
+    let xs: f64 = x + stretch_offset
+    let ys: f64 = y + stretch_offset
+    let zs: f64 = z + stretch_offset
+    let ws: f64 = w + stretch_offset
+    let xsb: i64 = py.floor(xs)?
+    let ysb: i64 = py.floor(ys)?
+    let zsb: i64 = py.floor(zs)?
+    let wsb: i64 = py.floor(ws)?
+    let squish_offset: f64 = (((xsb + ysb) + zsb) + wsb).to_f64() * 0.309016994374947
+    let xb: f64 = xsb.to_f64() + squish_offset
+    let yb: f64 = ysb.to_f64() + squish_offset
+    let zb: f64 = zsb.to_f64() + squish_offset
+    let wb: f64 = wsb.to_f64() + squish_offset
+    let xins: f64 = xs - xsb.to_f64()
+    let yins: f64 = ys - ysb.to_f64()
+    let zins: f64 = zs - zsb.to_f64()
+    let wins: f64 = ws - wsb.to_f64()
+    let in_sum: f64 = ((xins + yins) + zins) + wins
+    let dx0: f64 = x - xb
+    let dy0: f64 = y - yb
+    let dz0: f64 = z - zb
+    let dw0: f64 = w - wb
+    let value: f64 = 0.0
+    if in_sum <= 1.0 {
+        a_po = 1
+        a_score = xins
+        b_po = 2
+        b_score = yins
+        if (a_score >= b_score) && (zins > b_score) {
+            b_score = zins
+            b_po = 4
+        } else if (a_score < b_score) && (zins > a_score) {
+            a_score = zins
+            a_po = 4
+        }
+        if (a_score >= b_score) && (wins > b_score) {
+            b_score = wins
+            b_po = 8
+        } else if (a_score < b_score) && (wins > a_score) {
+            a_score = wins
+            a_po = 8
+        }
+        uins = 1.0 - in_sum
+        if (uins > a_score) || (uins > b_score) {
+            c = if b_score > a_score { b_po } else { a_po }
+            if (c & 1) == 0 {
+                xsv_ext0 = xsb - 1
+                xsv_ext1 = xsb
+                xsv_ext2 = xsv_ext1
+                dx_ext0 = dx0 + 1.0
+                dx_ext1 = dx0
+                dx_ext2 = dx_ext1
+            } else {
+                xsv_ext0 = xsb + 1
+                xsv_ext1 = xsv_ext0
+                xsv_ext2 = xsv_ext0
+                dx_ext0 = dx0 - 1.0
+                dx_ext1 = dx_ext0
+                dx_ext2 = dx_ext0
+            }
+            if (c & 2) == 0 {
+                ysv_ext0 = ysb
+                ysv_ext1 = ysv_ext0
+                ysv_ext2 = ysv_ext0
+                dy_ext0 = dy0
+                dy_ext1 = dy_ext0
+                dy_ext2 = dy_ext0
+                if (c & 1) == 1 {
+                    ysv_ext0 -= 1
+                    dy_ext0 += 1.0
+                } else {
+                    ysv_ext1 -= 1
+                    dy_ext1 += 1.0
+                }
+            } else {
+                ysv_ext0 = ysb + 1
+                ysv_ext1 = ysv_ext0
+                ysv_ext2 = ysv_ext0
+                dy_ext0 = dy0 - 1.0
+                dy_ext1 = dy_ext0
+                dy_ext2 = dy_ext0
+            }
+            if (c & 4) == 0 {
+                zsv_ext0 = zsb
+                zsv_ext1 = zsv_ext0
+                zsv_ext2 = zsv_ext0
+                dz_ext0 = dz0
+                dz_ext1 = dz_ext0
+                dz_ext2 = dz_ext0
+                if (c & 3) != 0 {
+                    if (c & 3) == 3 {
+                        zsv_ext0 -= 1
+                        dz_ext0 += 1.0
+                    } else {
+                        zsv_ext1 -= 1
+                        dz_ext1 += 1.0
+                    }
+                } else {
+                    zsv_ext2 -= 1
+                    dz_ext2 += 1.0
+                }
+            } else {
+                zsv_ext0 = zsb + 1
+                zsv_ext1 = zsv_ext0
+                zsv_ext2 = zsv_ext0
+                dz_ext0 = dz0 - 1.0
+                dz_ext1 = dz_ext0
+                dz_ext2 = dz_ext0
+            }
+            if (c & 8) == 0 {
+                wsv_ext0 = wsb
+                wsv_ext1 = wsv_ext0
+                wsv_ext2 = wsb - 1
+                dw_ext0 = dw0
+                dw_ext1 = dw_ext0
+                dw_ext2 = dw0 + 1.0
+            } else {
+                wsv_ext0 = wsb + 1
+                wsv_ext1 = wsv_ext0
+                wsv_ext2 = wsv_ext0
+                dw_ext0 = dw0 - 1.0
+                dw_ext1 = dw_ext0
+                dw_ext2 = dw_ext0
+            }
+        } else {
+            c = a_po | b_po
+            if (c & 1) == 0 {
+                xsv_ext0 = xsb
+                xsv_ext2 = xsv_ext0
+                xsv_ext1 = xsb - 1
+                dx_ext0 = dx0 - (2.0 * 0.309016994374947)
+                dx_ext1 = (dx0 + 1.0) - 0.309016994374947
+                dx_ext2 = dx0 - 0.309016994374947
+            } else {
+                xsv_ext0 = xsb + 1
+                xsv_ext1 = xsv_ext0
+                xsv_ext2 = xsv_ext0
+                dx_ext0 = (dx0 - 1.0) - (2.0 * 0.309016994374947)
+                dx_ext1 = (dx0 - 1.0) - 0.309016994374947
+                dx_ext2 = dx_ext1
+            }
+            if (c & 2) == 0 {
+                ysv_ext0 = ysb
+                ysv_ext1 = ysv_ext0
+                ysv_ext2 = ysv_ext0
+                dy_ext0 = dy0 - (2.0 * 0.309016994374947)
+                dy_ext1 = dy0 - 0.309016994374947
+                dy_ext2 = dy_ext1
+                if (c & 1) == 1 {
+                    ysv_ext1 -= 1
+                    dy_ext1 += 1.0
+                } else {
+                    ysv_ext2 -= 1
+                    dy_ext2 += 1.0
+                }
+            } else {
+                ysv_ext0 = ysb + 1
+                ysv_ext1 = ysv_ext0
+                ysv_ext2 = ysv_ext0
+                dy_ext0 = (dy0 - 1.0) - (2.0 * 0.309016994374947)
+                dy_ext1 = (dy0 - 1.0) - 0.309016994374947
+                dy_ext2 = dy_ext1
+            }
+            if (c & 4) == 0 {
+                zsv_ext0 = zsb
+                zsv_ext1 = zsv_ext0
+                zsv_ext2 = zsv_ext0
+                dz_ext0 = dz0 - (2.0 * 0.309016994374947)
+                dz_ext1 = dz0 - 0.309016994374947
+                dz_ext2 = dz_ext1
+                if (c & 3) == 3 {
+                    zsv_ext1 -= 1
+                    dz_ext1 += 1.0
+                } else {
+                    zsv_ext2 -= 1
+                    dz_ext2 += 1.0
+                }
+            } else {
+                zsv_ext0 = zsb + 1
+                zsv_ext1 = zsv_ext0
+                zsv_ext2 = zsv_ext0
+                dz_ext0 = (dz0 - 1.0) - (2.0 * 0.309016994374947)
+                dz_ext1 = (dz0 - 1.0) - 0.309016994374947
+                dz_ext2 = dz_ext1
+            }
+            if (c & 8) == 0 {
+                wsv_ext0 = wsb
+                wsv_ext1 = wsv_ext0
+                wsv_ext2 = wsb - 1
+                dw_ext0 = dw0 - (2.0 * 0.309016994374947)
+                dw_ext1 = dw0 - 0.309016994374947
+                dw_ext2 = (dw0 + 1.0) - 0.309016994374947
+            } else {
+                wsv_ext0 = wsb + 1
+                wsv_ext1 = wsv_ext0
+                wsv_ext2 = wsv_ext0
+                dw_ext0 = (dw0 - 1.0) - (2.0 * 0.309016994374947)
+                dw_ext1 = (dw0 - 1.0) - 0.309016994374947
+                dw_ext2 = dw_ext1
+            }
+        }
+        attn0 = (((2.0 - (dx0 * dx0)) - (dy0 * dy0)) - (dz0 * dz0)) - (dw0 * dw0)
+        if attn0 > 0.0 {
+            attn0 *= attn0
+            value += (attn0 * attn0) * simplex._extrapolate4(perm, xsb + 0, ysb + 0, zsb + 0, wsb + 0, dx0, dy0, dz0, dw0)?
+        }
+        dx1 = (dx0 - 1.0) - 0.309016994374947
+        dy1 = (dy0 - 0.0) - 0.309016994374947
+        dz1 = (dz0 - 0.0) - 0.309016994374947
+        dw1 = (dw0 - 0.0) - 0.309016994374947
+        attn1 = (((2.0 - (dx1 * dx1)) - (dy1 * dy1)) - (dz1 * dz1)) - (dw1 * dw1)
+        if attn1 > 0.0 {
+            attn1 *= attn1
+            value += (attn1 * attn1) * simplex._extrapolate4(perm, xsb + 1, ysb + 0, zsb + 0, wsb + 0, dx1, dy1, dz1, dw1)?
+        }
+        dx2 = (dx0 - 0.0) - 0.309016994374947
+        dy2 = (dy0 - 1.0) - 0.309016994374947
+        dz2 = dz1
+        dw2 = dw1
+        attn2 = (((2.0 - (dx2 * dx2)) - (dy2 * dy2)) - (dz2 * dz2)) - (dw2 * dw2)
+        if attn2 > 0.0 {
+            attn2 *= attn2
+            value += (attn2 * attn2) * simplex._extrapolate4(perm, xsb + 0, ysb + 1, zsb + 0, wsb + 0, dx2, dy2, dz2, dw2)?
+        }
+        dx3 = dx2
+        dy3 = dy1
+        dz3 = (dz0 - 1.0) - 0.309016994374947
+        dw3 = dw1
+        attn3 = (((2.0 - (dx3 * dx3)) - (dy3 * dy3)) - (dz3 * dz3)) - (dw3 * dw3)
+        if attn3 > 0.0 {
+            attn3 *= attn3
+            value += (attn3 * attn3) * simplex._extrapolate4(perm, xsb + 0, ysb + 0, zsb + 1, wsb + 0, dx3, dy3, dz3, dw3)?
+        }
+        dx4 = dx2
+        dy4 = dy1
+        dz4 = dz1
+        dw4 = (dw0 - 1.0) - 0.309016994374947
+        attn4 = (((2.0 - (dx4 * dx4)) - (dy4 * dy4)) - (dz4 * dz4)) - (dw4 * dw4)
+        if attn4 > 0.0 {
+            attn4 *= attn4
+            value += (attn4 * attn4) * simplex._extrapolate4(perm, xsb + 0, ysb + 0, zsb + 0, wsb + 1, dx4, dy4, dz4, dw4)?
+        }
+    } else if in_sum >= 3.0 {
+        a_po = 14
+        a_score = xins
+        b_po = 13
+        b_score = yins
+        if (a_score <= b_score) && (zins < b_score) {
+            b_score = zins
+            b_po = 11
+        } else if (a_score > b_score) && (zins < a_score) {
+            a_score = zins
+            a_po = 11
+        }
+        if (a_score <= b_score) && (wins < b_score) {
+            b_score = wins
+            b_po = 7
+        } else if (a_score > b_score) && (wins < a_score) {
+            a_score = wins
+            a_po = 7
+        }
+        uins = 4.0 - in_sum
+        if (uins < a_score) || (uins < b_score) {
+            c = if b_score < a_score { b_po } else { a_po }
+            if (c & 1) != 0 {
+                xsv_ext0 = xsb + 2
+                xsv_ext1 = xsb + 1
+                xsv_ext2 = xsv_ext1
+                dx_ext0 = (dx0 - 2.0) - (4.0 * 0.309016994374947)
+                dx_ext1 = (dx0 - 1.0) - (4.0 * 0.309016994374947)
+                dx_ext2 = dx_ext1
+            } else {
+                xsv_ext0 = xsb
+                xsv_ext1 = xsv_ext0
+                xsv_ext2 = xsv_ext0
+                dx_ext0 = dx0 - (4.0 * 0.309016994374947)
+                dx_ext1 = dx_ext0
+                dx_ext2 = dx_ext0
+            }
+            if (c & 2) != 0 {
+                ysv_ext0 = ysb + 1
+                ysv_ext1 = ysv_ext0
+                ysv_ext2 = ysv_ext0
+                dy_ext0 = (dy0 - 1.0) - (4.0 * 0.309016994374947)
+                dy_ext1 = dy_ext0
+                dy_ext2 = dy_ext0
+                if (c & 1) != 0 {
+                    ysv_ext1 += 1
+                    dy_ext1 -= 1.0
+                } else {
+                    ysv_ext0 += 1
+                    dy_ext0 -= 1.0
+                }
+            } else {
+                ysv_ext0 = ysb
+                ysv_ext1 = ysv_ext0
+                ysv_ext2 = ysv_ext0
+                dy_ext0 = dy0 - (4.0 * 0.309016994374947)
+                dy_ext1 = dy_ext0
+                dy_ext2 = dy_ext0
+            }
+            if (c & 4) != 0 {
+                zsv_ext0 = zsb + 1
+                zsv_ext1 = zsv_ext0
+                zsv_ext2 = zsv_ext0
+                dz_ext0 = (dz0 - 1.0) - (4.0 * 0.309016994374947)
+                dz_ext1 = dz_ext0
+                dz_ext2 = dz_ext0
+                if (c & 3) != 3 {
+                    if (c & 3) == 0 {
+                        zsv_ext0 += 1
+                        dz_ext0 -= 1.0
+                    } else {
+                        zsv_ext1 += 1
+                        dz_ext1 -= 1.0
+                    }
+                } else {
+                    zsv_ext2 += 1
+                    dz_ext2 -= 1.0
+                }
+            } else {
+                zsv_ext0 = zsb
+                zsv_ext1 = zsv_ext0
+                zsv_ext2 = zsv_ext0
+                dz_ext0 = dz0 - (4.0 * 0.309016994374947)
+                dz_ext1 = dz_ext0
+                dz_ext2 = dz_ext0
+            }
+            if (c & 8) != 0 {
+                wsv_ext0 = wsb + 1
+                wsv_ext1 = wsv_ext0
+                wsv_ext2 = wsb + 2
+                dw_ext0 = (dw0 - 1.0) - (4.0 * 0.309016994374947)
+                dw_ext1 = dw_ext0
+                dw_ext2 = (dw0 - 2.0) - (4.0 * 0.309016994374947)
+            } else {
+                wsv_ext0 = wsb
+                wsv_ext1 = wsv_ext0
+                wsv_ext2 = wsv_ext0
+                dw_ext0 = dw0 - (4.0 * 0.309016994374947)
+                dw_ext1 = dw_ext0
+                dw_ext2 = dw_ext0
+            }
+        } else {
+            c = a_po & b_po
+            if (c & 1) != 0 {
+                xsv_ext0 = xsb + 1
+                xsv_ext2 = xsv_ext0
+                xsv_ext1 = xsb + 2
+                dx_ext0 = (dx0 - 1.0) - (2.0 * 0.309016994374947)
+                dx_ext1 = (dx0 - 2.0) - (3.0 * 0.309016994374947)
+                dx_ext2 = (dx0 - 1.0) - (3.0 * 0.309016994374947)
+            } else {
+                xsv_ext0 = xsb
+                xsv_ext1 = xsv_ext0
+                xsv_ext2 = xsv_ext0
+                dx_ext0 = dx0 - (2.0 * 0.309016994374947)
+                dx_ext1 = dx0 - (3.0 * 0.309016994374947)
+                dx_ext2 = dx_ext1
+            }
+            if (c & 2) != 0 {
+                ysv_ext0 = ysb + 1
+                ysv_ext1 = ysv_ext0
+                ysv_ext2 = ysv_ext0
+                dy_ext0 = (dy0 - 1.0) - (2.0 * 0.309016994374947)
+                dy_ext1 = (dy0 - 1.0) - (3.0 * 0.309016994374947)
+                dy_ext2 = dy_ext1
+                if (c & 1) != 0 {
+                    ysv_ext2 += 1
+                    dy_ext2 -= 1.0
+                } else {
+                    ysv_ext1 += 1
+                    dy_ext1 -= 1.0
+                }
+            } else {
+                ysv_ext0 = ysb
+                ysv_ext1 = ysv_ext0
+                ysv_ext2 = ysv_ext0
+                dy_ext0 = dy0 - (2.0 * 0.309016994374947)
+                dy_ext1 = dy0 - (3.0 * 0.309016994374947)
+                dy_ext2 = dy_ext1
+            }
+            if (c & 4) != 0 {
+                zsv_ext0 = zsb + 1
+                zsv_ext1 = zsv_ext0
+                zsv_ext2 = zsv_ext0
+                dz_ext0 = (dz0 - 1.0) - (2.0 * 0.309016994374947)
+                dz_ext1 = (dz0 - 1.0) - (3.0 * 0.309016994374947)
+                dz_ext2 = dz_ext1
+                if (c & 3) != 0 {
+                    zsv_ext2 += 1
+                    dz_ext2 -= 1.0
+                } else {
+                    zsv_ext1 += 1
+                    dz_ext1 -= 1.0
+                }
+            } else {
+                zsv_ext0 = zsb
+                zsv_ext1 = zsv_ext0
+                zsv_ext2 = zsv_ext0
+                dz_ext0 = dz0 - (2.0 * 0.309016994374947)
+                dz_ext1 = dz0 - (3.0 * 0.309016994374947)
+                dz_ext2 = dz_ext1
+            }
+            if (c & 8) != 0 {
+                wsv_ext0 = wsb + 1
+                wsv_ext1 = wsv_ext0
+                wsv_ext2 = wsb + 2
+                dw_ext0 = (dw0 - 1.0) - (2.0 * 0.309016994374947)
+                dw_ext1 = (dw0 - 1.0) - (3.0 * 0.309016994374947)
+                dw_ext2 = (dw0 - 2.0) - (3.0 * 0.309016994374947)
+            } else {
+                wsv_ext0 = wsb
+                wsv_ext1 = wsv_ext0
+                wsv_ext2 = wsv_ext0
+                dw_ext0 = dw0 - (2.0 * 0.309016994374947)
+                dw_ext1 = dw0 - (3.0 * 0.309016994374947)
+                dw_ext2 = dw_ext1
+            }
+        }
+        dx4 = (dx0 - 1.0) - (3.0 * 0.309016994374947)
+        dy4 = (dy0 - 1.0) - (3.0 * 0.309016994374947)
+        dz4 = (dz0 - 1.0) - (3.0 * 0.309016994374947)
+        dw4 = dw0 - (3.0 * 0.309016994374947)
+        attn4 = (((2.0 - (dx4 * dx4)) - (dy4 * dy4)) - (dz4 * dz4)) - (dw4 * dw4)
+        if attn4 > 0.0 {
+            attn4 *= attn4
+            value += (attn4 * attn4) * simplex._extrapolate4(perm, xsb + 1, ysb + 1, zsb + 1, wsb + 0, dx4, dy4, dz4, dw4)?
+        }
+        dx3 = dx4
+        dy3 = dy4
+        dz3 = dz0 - (3.0 * 0.309016994374947)
+        dw3 = (dw0 - 1.0) - (3.0 * 0.309016994374947)
+        attn3 = (((2.0 - (dx3 * dx3)) - (dy3 * dy3)) - (dz3 * dz3)) - (dw3 * dw3)
+        if attn3 > 0.0 {
+            attn3 *= attn3
+            value += (attn3 * attn3) * simplex._extrapolate4(perm, xsb + 1, ysb + 1, zsb + 0, wsb + 1, dx3, dy3, dz3, dw3)?
+        }
+        dx2 = dx4
+        dy2 = dy0 - (3.0 * 0.309016994374947)
+        dz2 = dz4
+        dw2 = dw3
+        attn2 = (((2.0 - (dx2 * dx2)) - (dy2 * dy2)) - (dz2 * dz2)) - (dw2 * dw2)
+        if attn2 > 0.0 {
+            attn2 *= attn2
+            value += (attn2 * attn2) * simplex._extrapolate4(perm, xsb + 1, ysb + 0, zsb + 1, wsb + 1, dx2, dy2, dz2, dw2)?
+        }
+        dx1 = dx0 - (3.0 * 0.309016994374947)
+        dz1 = dz4
+        dy1 = dy4
+        dw1 = dw3
+        attn1 = (((2.0 - (dx1 * dx1)) - (dy1 * dy1)) - (dz1 * dz1)) - (dw1 * dw1)
+        if attn1 > 0.0 {
+            attn1 *= attn1
+            value += (attn1 * attn1) * simplex._extrapolate4(perm, xsb + 0, ysb + 1, zsb + 1, wsb + 1, dx1, dy1, dz1, dw1)?
+        }
+        dx0 = (dx0 - 1.0) - (4.0 * 0.309016994374947)
+        dy0 = (dy0 - 1.0) - (4.0 * 0.309016994374947)
+        dz0 = (dz0 - 1.0) - (4.0 * 0.309016994374947)
+        dw0 = (dw0 - 1.0) - (4.0 * 0.309016994374947)
+        attn0 = (((2.0 - (dx0 * dx0)) - (dy0 * dy0)) - (dz0 * dz0)) - (dw0 * dw0)
+        if attn0 > 0.0 {
+            attn0 *= attn0
+            value += (attn0 * attn0) * simplex._extrapolate4(perm, xsb + 1, ysb + 1, zsb + 1, wsb + 1, dx0, dy0, dz0, dw0)?
+        }
+    } else if in_sum <= 2.0 {
+        a_is_bigger_side = true
+        b_is_bigger_side = true
+        if (xins + yins) > (zins + wins) {
+            a_score = xins + yins
+            a_po = 3
+        } else {
+            a_score = zins + wins
+            a_po = 12
+        }
+        if (xins + zins) > (yins + wins) {
+            b_score = xins + zins
+            b_po = 5
+        } else {
+            b_score = yins + wins
+            b_po = 10
+        }
+        if (xins + wins) > (yins + zins) {
+            score = xins + wins
+            if (a_score >= b_score) && (score > b_score) {
+                b_score = score
+                b_po = 9
+            } else if (a_score < b_score) && (score > a_score) {
+                a_score = score
+                a_po = 9
+            }
+        } else {
+            score = yins + zins
+            if (a_score >= b_score) && (score > b_score) {
+                b_score = score
+                b_po = 6
+            } else if (a_score < b_score) && (score > a_score) {
+                a_score = score
+                a_po = 6
+            }
+        }
+        p1 = (2.0 - in_sum) + xins
+        if (a_score >= b_score) && (p1 > b_score) {
+            b_score = p1
+            b_po = 1
+            b_is_bigger_side = false
+        } else if (a_score < b_score) && (p1 > a_score) {
+            a_score = p1
+            a_po = 1
+            a_is_bigger_side = false
+        }
+        p2 = (2.0 - in_sum) + yins
+        if (a_score >= b_score) && (p2 > b_score) {
+            b_score = p2
+            b_po = 2
+            b_is_bigger_side = false
+        } else if (a_score < b_score) && (p2 > a_score) {
+            a_score = p2
+            a_po = 2
+            a_is_bigger_side = false
+        }
+        p3 = (2.0 - in_sum) + zins
+        if (a_score >= b_score) && (p3 > b_score) {
+            b_score = p3
+            b_po = 4
+            b_is_bigger_side = false
+        } else if (a_score < b_score) && (p3 > a_score) {
+            a_score = p3
+            a_po = 4
+            a_is_bigger_side = false
+        }
+        p4 = (2.0 - in_sum) + wins
+        if (a_score >= b_score) && (p4 > b_score) {
+            b_po = 8
+            b_is_bigger_side = false
+        } else if (a_score < b_score) && (p4 > a_score) {
+            a_po = 8
+            a_is_bigger_side = false
+        }
+        if a_is_bigger_side == b_is_bigger_side {
+            if a_is_bigger_side {
+                c1 = a_po | b_po
+                c2 = a_po & b_po
+                if (c1 & 1) == 0 {
+                    xsv_ext0 = xsb
+                    xsv_ext1 = xsb - 1
+                    dx_ext0 = dx0 - (3.0 * 0.309016994374947)
+                    dx_ext1 = (dx0 + 1.0) - (2.0 * 0.309016994374947)
+                } else {
+                    xsv_ext0 = xsb + 1
+                    xsv_ext1 = xsv_ext0
+                    dx_ext0 = (dx0 - 1.0) - (3.0 * 0.309016994374947)
+                    dx_ext1 = (dx0 - 1.0) - (2.0 * 0.309016994374947)
+                }
+                if (c1 & 2) == 0 {
+                    ysv_ext0 = ysb
+                    ysv_ext1 = ysb - 1
+                    dy_ext0 = dy0 - (3.0 * 0.309016994374947)
+                    dy_ext1 = (dy0 + 1.0) - (2.0 * 0.309016994374947)
+                } else {
+                    ysv_ext0 = ysb + 1
+                    ysv_ext1 = ysv_ext0
+                    dy_ext0 = (dy0 - 1.0) - (3.0 * 0.309016994374947)
+                    dy_ext1 = (dy0 - 1.0) - (2.0 * 0.309016994374947)
+                }
+                if (c1 & 4) == 0 {
+                    zsv_ext0 = zsb
+                    zsv_ext1 = zsb - 1
+                    dz_ext0 = dz0 - (3.0 * 0.309016994374947)
+                    dz_ext1 = (dz0 + 1.0) - (2.0 * 0.309016994374947)
+                } else {
+                    zsv_ext0 = zsb + 1
+                    zsv_ext1 = zsv_ext0
+                    dz_ext0 = (dz0 - 1.0) - (3.0 * 0.309016994374947)
+                    dz_ext1 = (dz0 - 1.0) - (2.0 * 0.309016994374947)
+                }
+                if (c1 & 8) == 0 {
+                    wsv_ext0 = wsb
+                    wsv_ext1 = wsb - 1
+                    dw_ext0 = dw0 - (3.0 * 0.309016994374947)
+                    dw_ext1 = (dw0 + 1.0) - (2.0 * 0.309016994374947)
+                } else {
+                    wsv_ext0 = wsb + 1
+                    wsv_ext1 = wsv_ext0
+                    dw_ext0 = (dw0 - 1.0) - (3.0 * 0.309016994374947)
+                    dw_ext1 = (dw0 - 1.0) - (2.0 * 0.309016994374947)
+                }
+                xsv_ext2 = xsb
+                ysv_ext2 = ysb
+                zsv_ext2 = zsb
+                wsv_ext2 = wsb
+                dx_ext2 = dx0 - (2.0 * 0.309016994374947)
+                dy_ext2 = dy0 - (2.0 * 0.309016994374947)
+                dz_ext2 = dz0 - (2.0 * 0.309016994374947)
+                dw_ext2 = dw0 - (2.0 * 0.309016994374947)
+                if (c2 & 1) != 0 {
+                    xsv_ext2 += 2
+                    dx_ext2 -= 2.0
+                } else if (c2 & 2) != 0 {
+                    ysv_ext2 += 2
+                    dy_ext2 -= 2.0
+                } else if (c2 & 4) != 0 {
+                    zsv_ext2 += 2
+                    dz_ext2 -= 2.0
+                } else {
+                    wsv_ext2 += 2
+                    dw_ext2 -= 2.0
+                }
+            } else {
+                xsv_ext2 = xsb
+                ysv_ext2 = ysb
+                zsv_ext2 = zsb
+                wsv_ext2 = wsb
+                dx_ext2 = dx0
+                dy_ext2 = dy0
+                dz_ext2 = dz0
+                dw_ext2 = dw0
+                c = a_po | b_po
+                if (c & 1) == 0 {
+                    xsv_ext0 = xsb - 1
+                    xsv_ext1 = xsb
+                    dx_ext0 = (dx0 + 1.0) - 0.309016994374947
+                    dx_ext1 = dx0 - 0.309016994374947
+                } else {
+                    xsv_ext0 = xsb + 1
+                    xsv_ext1 = xsv_ext0
+                    dx_ext0 = (dx0 - 1.0) - 0.309016994374947
+                    dx_ext1 = dx_ext0
+                }
+                if (c & 2) == 0 {
+                    ysv_ext0 = ysb
+                    ysv_ext1 = ysv_ext0
+                    dy_ext0 = dy0 - 0.309016994374947
+                    dy_ext1 = dy_ext0
+                    if (c & 1) == 1 {
+                        ysv_ext0 -= 1
+                        dy_ext0 += 1.0
+                    } else {
+                        ysv_ext1 -= 1
+                        dy_ext1 += 1.0
+                    }
+                } else {
+                    ysv_ext0 = ysb + 1
+                    ysv_ext1 = ysv_ext0
+                    dy_ext0 = (dy0 - 1.0) - 0.309016994374947
+                    dy_ext1 = dy_ext0
+                }
+                if (c & 4) == 0 {
+                    zsv_ext0 = zsb
+                    zsv_ext1 = zsv_ext0
+                    dz_ext0 = dz0 - 0.309016994374947
+                    dz_ext1 = dz_ext0
+                    if (c & 3) == 3 {
+                        zsv_ext0 -= 1
+                        dz_ext0 += 1.0
+                    } else {
+                        zsv_ext1 -= 1
+                        dz_ext1 += 1.0
+                    }
+                } else {
+                    zsv_ext0 = zsb + 1
+                    zsv_ext1 = zsv_ext0
+                    dz_ext0 = (dz0 - 1.0) - 0.309016994374947
+                    dz_ext1 = dz_ext0
+                }
+                if (c & 8) == 0 {
+                    wsv_ext0 = wsb
+                    wsv_ext1 = wsb - 1
+                    dw_ext0 = dw0 - 0.309016994374947
+                    dw_ext1 = (dw0 + 1.0) - 0.309016994374947
+                } else {
+                    wsv_ext0 = wsb + 1
+                    wsv_ext1 = wsv_ext0
+                    dw_ext0 = (dw0 - 1.0) - 0.309016994374947
+                    dw_ext1 = dw_ext0
+                }
+            }
+        } else {
+            if a_is_bigger_side {
+                c1 = a_po
+                c2 = b_po
+            } else {
+                c1 = b_po
+                c2 = a_po
+            }
+            if (c1 & 1) == 0 {
+                xsv_ext0 = xsb - 1
+                xsv_ext1 = xsb
+                dx_ext0 = (dx0 + 1.0) - 0.309016994374947
+                dx_ext1 = dx0 - 0.309016994374947
+            } else {
+                xsv_ext0 = xsb + 1
+                xsv_ext1 = xsv_ext0
+                dx_ext0 = (dx0 - 1.0) - 0.309016994374947
+                dx_ext1 = dx_ext0
+            }
+            if (c1 & 2) == 0 {
+                ysv_ext0 = ysb
+                ysv_ext1 = ysv_ext0
+                dy_ext0 = dy0 - 0.309016994374947
+                dy_ext1 = dy_ext0
+                if (c1 & 1) == 1 {
+                    ysv_ext0 -= 1
+                    dy_ext0 += 1.0
+                } else {
+                    ysv_ext1 -= 1
+                    dy_ext1 += 1.0
+                }
+            } else {
+                ysv_ext0 = ysb + 1
+                ysv_ext1 = ysv_ext0
+                dy_ext0 = (dy0 - 1.0) - 0.309016994374947
+                dy_ext1 = dy_ext0
+            }
+            if (c1 & 4) == 0 {
+                zsv_ext0 = zsb
+                zsv_ext1 = zsv_ext0
+                dz_ext0 = dz0 - 0.309016994374947
+                dz_ext1 = dz_ext0
+                if (c1 & 3) == 3 {
+                    zsv_ext0 -= 1
+                    dz_ext0 += 1.0
+                } else {
+                    zsv_ext1 -= 1
+                    dz_ext1 += 1.0
+                }
+            } else {
+                zsv_ext0 = zsb + 1
+                zsv_ext1 = zsv_ext0
+                dz_ext0 = (dz0 - 1.0) - 0.309016994374947
+                dz_ext1 = dz_ext0
+            }
+            if (c1 & 8) == 0 {
+                wsv_ext0 = wsb
+                wsv_ext1 = wsb - 1
+                dw_ext0 = dw0 - 0.309016994374947
+                dw_ext1 = (dw0 + 1.0) - 0.309016994374947
+            } else {
+                wsv_ext0 = wsb + 1
+                wsv_ext1 = wsv_ext0
+                dw_ext0 = (dw0 - 1.0) - 0.309016994374947
+                dw_ext1 = dw_ext0
+            }
+            xsv_ext2 = xsb
+            ysv_ext2 = ysb
+            zsv_ext2 = zsb
+            wsv_ext2 = wsb
+            dx_ext2 = dx0 - (2.0 * 0.309016994374947)
+            dy_ext2 = dy0 - (2.0 * 0.309016994374947)
+            dz_ext2 = dz0 - (2.0 * 0.309016994374947)
+            dw_ext2 = dw0 - (2.0 * 0.309016994374947)
+            if (c2 & 1) != 0 {
+                xsv_ext2 += 2
+                dx_ext2 -= 2.0
+            } else if (c2 & 2) != 0 {
+                ysv_ext2 += 2
+                dy_ext2 -= 2.0
+            } else if (c2 & 4) != 0 {
+                zsv_ext2 += 2
+                dz_ext2 -= 2.0
+            } else {
+                wsv_ext2 += 2
+                dw_ext2 -= 2.0
+            }
+        }
+        dx1 = (dx0 - 1.0) - 0.309016994374947
+        dy1 = (dy0 - 0.0) - 0.309016994374947
+        dz1 = (dz0 - 0.0) - 0.309016994374947
+        dw1 = (dw0 - 0.0) - 0.309016994374947
+        attn1 = (((2.0 - (dx1 * dx1)) - (dy1 * dy1)) - (dz1 * dz1)) - (dw1 * dw1)
+        if attn1 > 0.0 {
+            attn1 *= attn1
+            value += (attn1 * attn1) * simplex._extrapolate4(perm, xsb + 1, ysb + 0, zsb + 0, wsb + 0, dx1, dy1, dz1, dw1)?
+        }
+        dx2 = (dx0 - 0.0) - 0.309016994374947
+        dy2 = (dy0 - 1.0) - 0.309016994374947
+        dz2 = dz1
+        dw2 = dw1
+        attn2 = (((2.0 - (dx2 * dx2)) - (dy2 * dy2)) - (dz2 * dz2)) - (dw2 * dw2)
+        if attn2 > 0.0 {
+            attn2 *= attn2
+            value += (attn2 * attn2) * simplex._extrapolate4(perm, xsb + 0, ysb + 1, zsb + 0, wsb + 0, dx2, dy2, dz2, dw2)?
+        }
+        dx3 = dx2
+        dy3 = dy1
+        dz3 = (dz0 - 1.0) - 0.309016994374947
+        dw3 = dw1
+        attn3 = (((2.0 - (dx3 * dx3)) - (dy3 * dy3)) - (dz3 * dz3)) - (dw3 * dw3)
+        if attn3 > 0.0 {
+            attn3 *= attn3
+            value += (attn3 * attn3) * simplex._extrapolate4(perm, xsb + 0, ysb + 0, zsb + 1, wsb + 0, dx3, dy3, dz3, dw3)?
+        }
+        dx4 = dx2
+        dy4 = dy1
+        dz4 = dz1
+        dw4 = (dw0 - 1.0) - 0.309016994374947
+        attn4 = (((2.0 - (dx4 * dx4)) - (dy4 * dy4)) - (dz4 * dz4)) - (dw4 * dw4)
+        if attn4 > 0.0 {
+            attn4 *= attn4
+            value += (attn4 * attn4) * simplex._extrapolate4(perm, xsb + 0, ysb + 0, zsb + 0, wsb + 1, dx4, dy4, dz4, dw4)?
+        }
+        dx5 = (dx0 - 1.0) - (2.0 * 0.309016994374947)
+        dy5 = (dy0 - 1.0) - (2.0 * 0.309016994374947)
+        dz5 = (dz0 - 0.0) - (2.0 * 0.309016994374947)
+        dw5 = (dw0 - 0.0) - (2.0 * 0.309016994374947)
+        attn5 = (((2.0 - (dx5 * dx5)) - (dy5 * dy5)) - (dz5 * dz5)) - (dw5 * dw5)
+        if attn5 > 0.0 {
+            attn5 *= attn5
+            value += (attn5 * attn5) * simplex._extrapolate4(perm, xsb + 1, ysb + 1, zsb + 0, wsb + 0, dx5, dy5, dz5, dw5)?
+        }
+        dx6 = (dx0 - 1.0) - (2.0 * 0.309016994374947)
+        dy6 = (dy0 - 0.0) - (2.0 * 0.309016994374947)
+        dz6 = (dz0 - 1.0) - (2.0 * 0.309016994374947)
+        dw6 = (dw0 - 0.0) - (2.0 * 0.309016994374947)
+        attn6 = (((2.0 - (dx6 * dx6)) - (dy6 * dy6)) - (dz6 * dz6)) - (dw6 * dw6)
+        if attn6 > 0.0 {
+            attn6 *= attn6
+            value += (attn6 * attn6) * simplex._extrapolate4(perm, xsb + 1, ysb + 0, zsb + 1, wsb + 0, dx6, dy6, dz6, dw6)?
+        }
+        dx7 = (dx0 - 1.0) - (2.0 * 0.309016994374947)
+        dy7 = (dy0 - 0.0) - (2.0 * 0.309016994374947)
+        dz7 = (dz0 - 0.0) - (2.0 * 0.309016994374947)
+        dw7 = (dw0 - 1.0) - (2.0 * 0.309016994374947)
+        attn7 = (((2.0 - (dx7 * dx7)) - (dy7 * dy7)) - (dz7 * dz7)) - (dw7 * dw7)
+        if attn7 > 0.0 {
+            attn7 *= attn7
+            value += (attn7 * attn7) * simplex._extrapolate4(perm, xsb + 1, ysb + 0, zsb + 0, wsb + 1, dx7, dy7, dz7, dw7)?
+        }
+        dx8 = (dx0 - 0.0) - (2.0 * 0.309016994374947)
+        dy8 = (dy0 - 1.0) - (2.0 * 0.309016994374947)
+        dz8 = (dz0 - 1.0) - (2.0 * 0.309016994374947)
+        dw8 = (dw0 - 0.0) - (2.0 * 0.309016994374947)
+        attn8 = (((2.0 - (dx8 * dx8)) - (dy8 * dy8)) - (dz8 * dz8)) - (dw8 * dw8)
+        if attn8 > 0.0 {
+            attn8 *= attn8
+            value += (attn8 * attn8) * simplex._extrapolate4(perm, xsb + 0, ysb + 1, zsb + 1, wsb + 0, dx8, dy8, dz8, dw8)?
+        }
+        dx9 = (dx0 - 0.0) - (2.0 * 0.309016994374947)
+        dy9 = (dy0 - 1.0) - (2.0 * 0.309016994374947)
+        dz9 = (dz0 - 0.0) - (2.0 * 0.309016994374947)
+        dw9 = (dw0 - 1.0) - (2.0 * 0.309016994374947)
+        attn9 = (((2.0 - (dx9 * dx9)) - (dy9 * dy9)) - (dz9 * dz9)) - (dw9 * dw9)
+        if attn9 > 0.0 {
+            attn9 *= attn9
+            value += (attn9 * attn9) * simplex._extrapolate4(perm, xsb + 0, ysb + 1, zsb + 0, wsb + 1, dx9, dy9, dz9, dw9)?
+        }
+        dx10 = (dx0 - 0.0) - (2.0 * 0.309016994374947)
+        dy10 = (dy0 - 0.0) - (2.0 * 0.309016994374947)
+        dz10 = (dz0 - 1.0) - (2.0 * 0.309016994374947)
+        dw10 = (dw0 - 1.0) - (2.0 * 0.309016994374947)
+        attn10 = (((2.0 - (dx10 * dx10)) - (dy10 * dy10)) - (dz10 * dz10)) - (dw10 * dw10)
+        if attn10 > 0.0 {
+            attn10 *= attn10
+            value += (attn10 * attn10) * simplex._extrapolate4(perm, xsb + 0, ysb + 0, zsb + 1, wsb + 1, dx10, dy10, dz10, dw10)?
+        }
+    } else {
+        a_is_bigger_side = true
+        b_is_bigger_side = true
+        if (xins + yins) < (zins + wins) {
+            a_score = xins + yins
+            a_po = 12
+        } else {
+            a_score = zins + wins
+            a_po = 3
+        }
+        if (xins + zins) < (yins + wins) {
+            b_score = xins + zins
+            b_po = 10
+        } else {
+            b_score = yins + wins
+            b_po = 5
+        }
+        if (xins + wins) < (yins + zins) {
+            score = xins + wins
+            if (a_score <= b_score) && (score < b_score) {
+                b_score = score
+                b_po = 6
+            } else if (a_score > b_score) && (score < a_score) {
+                a_score = score
+                a_po = 6
+            }
+        } else {
+            score = yins + zins
+            if (a_score <= b_score) && (score < b_score) {
+                b_score = score
+                b_po = 9
+            } else if (a_score > b_score) && (score < a_score) {
+                a_score = score
+                a_po = 9
+            }
+        }
+        p1 = (3.0 - in_sum) + xins
+        if (a_score <= b_score) && (p1 < b_score) {
+            b_score = p1
+            b_po = 14
+            b_is_bigger_side = false
+        } else if (a_score > b_score) && (p1 < a_score) {
+            a_score = p1
+            a_po = 14
+            a_is_bigger_side = false
+        }
+        p2 = (3.0 - in_sum) + yins
+        if (a_score <= b_score) && (p2 < b_score) {
+            b_score = p2
+            b_po = 13
+            b_is_bigger_side = false
+        } else if (a_score > b_score) && (p2 < a_score) {
+            a_score = p2
+            a_po = 13
+            a_is_bigger_side = false
+        }
+        p3 = (3.0 - in_sum) + zins
+        if (a_score <= b_score) && (p3 < b_score) {
+            b_score = p3
+            b_po = 11
+            b_is_bigger_side = false
+        } else if (a_score > b_score) && (p3 < a_score) {
+            a_score = p3
+            a_po = 11
+            a_is_bigger_side = false
+        }
+        p4 = (3.0 - in_sum) + wins
+        if (a_score <= b_score) && (p4 < b_score) {
+            b_po = 7
+            b_is_bigger_side = false
+        } else if (a_score > b_score) && (p4 < a_score) {
+            a_po = 7
+            a_is_bigger_side = false
+        }
+        if a_is_bigger_side == b_is_bigger_side {
+            if a_is_bigger_side {
+                c1 = a_po & b_po
+                c2 = a_po | b_po
+                xsv_ext0 = xsb
+                xsv_ext1 = xsv_ext0
+                ysv_ext0 = ysb
+                ysv_ext1 = ysv_ext0
+                zsv_ext0 = zsb
+                zsv_ext1 = zsv_ext0
+                wsv_ext0 = wsb
+                wsv_ext1 = wsv_ext0
+                dx_ext0 = dx0 - 0.309016994374947
+                dy_ext0 = dy0 - 0.309016994374947
+                dz_ext0 = dz0 - 0.309016994374947
+                dw_ext0 = dw0 - 0.309016994374947
+                dx_ext1 = dx0 - (2.0 * 0.309016994374947)
+                dy_ext1 = dy0 - (2.0 * 0.309016994374947)
+                dz_ext1 = dz0 - (2.0 * 0.309016994374947)
+                dw_ext1 = dw0 - (2.0 * 0.309016994374947)
+                if (c1 & 1) != 0 {
+                    xsv_ext0 += 1
+                    dx_ext0 -= 1.0
+                    xsv_ext1 += 2
+                    dx_ext1 -= 2.0
+                } else if (c1 & 2) != 0 {
+                    ysv_ext0 += 1
+                    dy_ext0 -= 1.0
+                    ysv_ext1 += 2
+                    dy_ext1 -= 2.0
+                } else if (c1 & 4) != 0 {
+                    zsv_ext0 += 1
+                    dz_ext0 -= 1.0
+                    zsv_ext1 += 2
+                    dz_ext1 -= 2.0
+                } else {
+                    wsv_ext0 += 1
+                    dw_ext0 -= 1.0
+                    wsv_ext1 += 2
+                    dw_ext1 -= 2.0
+                }
+                xsv_ext2 = xsb + 1
+                ysv_ext2 = ysb + 1
+                zsv_ext2 = zsb + 1
+                wsv_ext2 = wsb + 1
+                dx_ext2 = (dx0 - 1.0) - (2.0 * 0.309016994374947)
+                dy_ext2 = (dy0 - 1.0) - (2.0 * 0.309016994374947)
+                dz_ext2 = (dz0 - 1.0) - (2.0 * 0.309016994374947)
+                dw_ext2 = (dw0 - 1.0) - (2.0 * 0.309016994374947)
+                if (c2 & 1) == 0 {
+                    xsv_ext2 -= 2
+                    dx_ext2 += 2.0
+                } else if (c2 & 2) == 0 {
+                    ysv_ext2 -= 2
+                    dy_ext2 += 2.0
+                } else if (c2 & 4) == 0 {
+                    zsv_ext2 -= 2
+                    dz_ext2 += 2.0
+                } else {
+                    wsv_ext2 -= 2
+                    dw_ext2 += 2.0
+                }
+            } else {
+                xsv_ext2 = xsb + 1
+                ysv_ext2 = ysb + 1
+                zsv_ext2 = zsb + 1
+                wsv_ext2 = wsb + 1
+                dx_ext2 = (dx0 - 1.0) - (4.0 * 0.309016994374947)
+                dy_ext2 = (dy0 - 1.0) - (4.0 * 0.309016994374947)
+                dz_ext2 = (dz0 - 1.0) - (4.0 * 0.309016994374947)
+                dw_ext2 = (dw0 - 1.0) - (4.0 * 0.309016994374947)
+                c = a_po & b_po
+                if (c & 1) != 0 {
+                    xsv_ext0 = xsb + 2
+                    xsv_ext1 = xsb + 1
+                    dx_ext0 = (dx0 - 2.0) - (3.0 * 0.309016994374947)
+                    dx_ext1 = (dx0 - 1.0) - (3.0 * 0.309016994374947)
+                } else {
+                    xsv_ext0 = xsb
+                    xsv_ext1 = xsv_ext0
+                    dx_ext0 = dx0 - (3.0 * 0.309016994374947)
+                    dx_ext1 = dx_ext0
+                }
+                if (c & 2) != 0 {
+                    ysv_ext0 = ysb + 1
+                    ysv_ext1 = ysv_ext0
+                    dy_ext0 = (dy0 - 1.0) - (3.0 * 0.309016994374947)
+                    dy_ext1 = dy_ext0
+                    if (c & 1) == 0 {
+                        ysv_ext0 += 1
+                        dy_ext0 -= 1.0
+                    } else {
+                        ysv_ext1 += 1
+                        dy_ext1 -= 1.0
+                    }
+                } else {
+                    ysv_ext0 = ysb
+                    ysv_ext1 = ysv_ext0
+                    dy_ext0 = dy0 - (3.0 * 0.309016994374947)
+                    dy_ext1 = dy_ext0
+                }
+                if (c & 4) != 0 {
+                    zsv_ext0 = zsb + 1
+                    zsv_ext1 = zsv_ext0
+                    dz_ext0 = (dz0 - 1.0) - (3.0 * 0.309016994374947)
+                    dz_ext1 = dz_ext0
+                    if (c & 3) == 0 {
+                        zsv_ext0 += 1
+                        dz_ext0 -= 1.0
+                    } else {
+                        zsv_ext1 += 1
+                        dz_ext1 -= 1.0
+                    }
+                } else {
+                    zsv_ext0 = zsb
+                    zsv_ext1 = zsv_ext0
+                    dz_ext0 = dz0 - (3.0 * 0.309016994374947)
+                    dz_ext1 = dz_ext0
+                }
+                if (c & 8) != 0 {
+                    wsv_ext0 = wsb + 1
+                    wsv_ext1 = wsb + 2
+                    dw_ext0 = (dw0 - 1.0) - (3.0 * 0.309016994374947)
+                    dw_ext1 = (dw0 - 2.0) - (3.0 * 0.309016994374947)
+                } else {
+                    wsv_ext0 = wsb
+                    wsv_ext1 = wsv_ext0
+                    dw_ext0 = dw0 - (3.0 * 0.309016994374947)
+                    dw_ext1 = dw_ext0
+                }
+            }
+        } else {
+            if a_is_bigger_side {
+                c1 = a_po
+                c2 = b_po
+            } else {
+                c1 = b_po
+                c2 = a_po
+            }
+            if (c1 & 1) != 0 {
+                xsv_ext0 = xsb + 2
+                xsv_ext1 = xsb + 1
+                dx_ext0 = (dx0 - 2.0) - (3.0 * 0.309016994374947)
+                dx_ext1 = (dx0 - 1.0) - (3.0 * 0.309016994374947)
+            } else {
+                xsv_ext0 = xsb
+                xsv_ext1 = xsv_ext0
+                dx_ext0 = dx0 - (3.0 * 0.309016994374947)
+                dx_ext1 = dx_ext0
+            }
+            if (c1 & 2) != 0 {
+                ysv_ext0 = ysb + 1
+                ysv_ext1 = ysv_ext0
+                dy_ext0 = (dy0 - 1.0) - (3.0 * 0.309016994374947)
+                dy_ext1 = dy_ext0
+                if (c1 & 1) == 0 {
+                    ysv_ext0 += 1
+                    dy_ext0 -= 1.0
+                } else {
+                    ysv_ext1 += 1
+                    dy_ext1 -= 1.0
+                }
+            } else {
+                ysv_ext0 = ysb
+                ysv_ext1 = ysv_ext0
+                dy_ext0 = dy0 - (3.0 * 0.309016994374947)
+                dy_ext1 = dy_ext0
+            }
+            if (c1 & 4) != 0 {
+                zsv_ext0 = zsb + 1
+                zsv_ext1 = zsv_ext0
+                dz_ext0 = (dz0 - 1.0) - (3.0 * 0.309016994374947)
+                dz_ext1 = dz_ext0
+                if (c1 & 3) == 0 {
+                    zsv_ext0 += 1
+                    dz_ext0 -= 1.0
+                } else {
+                    zsv_ext1 += 1
+                    dz_ext1 -= 1.0
+                }
+            } else {
+                zsv_ext0 = zsb
+                zsv_ext1 = zsv_ext0
+                dz_ext0 = dz0 - (3.0 * 0.309016994374947)
+                dz_ext1 = dz_ext0
+            }
+            if (c1 & 8) != 0 {
+                wsv_ext0 = wsb + 1
+                wsv_ext1 = wsb + 2
+                dw_ext0 = (dw0 - 1.0) - (3.0 * 0.309016994374947)
+                dw_ext1 = (dw0 - 2.0) - (3.0 * 0.309016994374947)
+            } else {
+                wsv_ext0 = wsb
+                wsv_ext1 = wsv_ext0
+                dw_ext0 = dw0 - (3.0 * 0.309016994374947)
+                dw_ext1 = dw_ext0
+            }
+            xsv_ext2 = xsb + 1
+            ysv_ext2 = ysb + 1
+            zsv_ext2 = zsb + 1
+            wsv_ext2 = wsb + 1
+            dx_ext2 = (dx0 - 1.0) - (2.0 * 0.309016994374947)
+            dy_ext2 = (dy0 - 1.0) - (2.0 * 0.309016994374947)
+            dz_ext2 = (dz0 - 1.0) - (2.0 * 0.309016994374947)
+            dw_ext2 = (dw0 - 1.0) - (2.0 * 0.309016994374947)
+            if (c2 & 1) == 0 {
+                xsv_ext2 -= 2
+                dx_ext2 += 2.0
+            } else if (c2 & 2) == 0 {
+                ysv_ext2 -= 2
+                dy_ext2 += 2.0
+            } else if (c2 & 4) == 0 {
+                zsv_ext2 -= 2
+                dz_ext2 += 2.0
+            } else {
+                wsv_ext2 -= 2
+                dw_ext2 += 2.0
+            }
+        }
+        dx4 = (dx0 - 1.0) - (3.0 * 0.309016994374947)
+        dy4 = (dy0 - 1.0) - (3.0 * 0.309016994374947)
+        dz4 = (dz0 - 1.0) - (3.0 * 0.309016994374947)
+        dw4 = dw0 - (3.0 * 0.309016994374947)
+        attn4 = (((2.0 - (dx4 * dx4)) - (dy4 * dy4)) - (dz4 * dz4)) - (dw4 * dw4)
+        if attn4 > 0.0 {
+            attn4 *= attn4
+            value += (attn4 * attn4) * simplex._extrapolate4(perm, xsb + 1, ysb + 1, zsb + 1, wsb + 0, dx4, dy4, dz4, dw4)?
+        }
+        dx3 = dx4
+        dy3 = dy4
+        dz3 = dz0 - (3.0 * 0.309016994374947)
+        dw3 = (dw0 - 1.0) - (3.0 * 0.309016994374947)
+        attn3 = (((2.0 - (dx3 * dx3)) - (dy3 * dy3)) - (dz3 * dz3)) - (dw3 * dw3)
+        if attn3 > 0.0 {
+            attn3 *= attn3
+            value += (attn3 * attn3) * simplex._extrapolate4(perm, xsb + 1, ysb + 1, zsb + 0, wsb + 1, dx3, dy3, dz3, dw3)?
+        }
+        dx2 = dx4
+        dy2 = dy0 - (3.0 * 0.309016994374947)
+        dz2 = dz4
+        dw2 = dw3
+        attn2 = (((2.0 - (dx2 * dx2)) - (dy2 * dy2)) - (dz2 * dz2)) - (dw2 * dw2)
+        if attn2 > 0.0 {
+            attn2 *= attn2
+            value += (attn2 * attn2) * simplex._extrapolate4(perm, xsb + 1, ysb + 0, zsb + 1, wsb + 1, dx2, dy2, dz2, dw2)?
+        }
+        dx1 = dx0 - (3.0 * 0.309016994374947)
+        dz1 = dz4
+        dy1 = dy4
+        dw1 = dw3
+        attn1 = (((2.0 - (dx1 * dx1)) - (dy1 * dy1)) - (dz1 * dz1)) - (dw1 * dw1)
+        if attn1 > 0.0 {
+            attn1 *= attn1
+            value += (attn1 * attn1) * simplex._extrapolate4(perm, xsb + 0, ysb + 1, zsb + 1, wsb + 1, dx1, dy1, dz1, dw1)?
+        }
+        dx5 = (dx0 - 1.0) - (2.0 * 0.309016994374947)
+        dy5 = (dy0 - 1.0) - (2.0 * 0.309016994374947)
+        dz5 = (dz0 - 0.0) - (2.0 * 0.309016994374947)
+        dw5 = (dw0 - 0.0) - (2.0 * 0.309016994374947)
+        attn5 = (((2.0 - (dx5 * dx5)) - (dy5 * dy5)) - (dz5 * dz5)) - (dw5 * dw5)
+        if attn5 > 0.0 {
+            attn5 *= attn5
+            value += (attn5 * attn5) * simplex._extrapolate4(perm, xsb + 1, ysb + 1, zsb + 0, wsb + 0, dx5, dy5, dz5, dw5)?
+        }
+        dx6 = (dx0 - 1.0) - (2.0 * 0.309016994374947)
+        dy6 = (dy0 - 0.0) - (2.0 * 0.309016994374947)
+        dz6 = (dz0 - 1.0) - (2.0 * 0.309016994374947)
+        dw6 = (dw0 - 0.0) - (2.0 * 0.309016994374947)
+        attn6 = (((2.0 - (dx6 * dx6)) - (dy6 * dy6)) - (dz6 * dz6)) - (dw6 * dw6)
+        if attn6 > 0.0 {
+            attn6 *= attn6
+            value += (attn6 * attn6) * simplex._extrapolate4(perm, xsb + 1, ysb + 0, zsb + 1, wsb + 0, dx6, dy6, dz6, dw6)?
+        }
+        dx7 = (dx0 - 1.0) - (2.0 * 0.309016994374947)
+        dy7 = (dy0 - 0.0) - (2.0 * 0.309016994374947)
+        dz7 = (dz0 - 0.0) - (2.0 * 0.309016994374947)
+        dw7 = (dw0 - 1.0) - (2.0 * 0.309016994374947)
+        attn7 = (((2.0 - (dx7 * dx7)) - (dy7 * dy7)) - (dz7 * dz7)) - (dw7 * dw7)
+        if attn7 > 0.0 {
+            attn7 *= attn7
+            value += (attn7 * attn7) * simplex._extrapolate4(perm, xsb + 1, ysb + 0, zsb + 0, wsb + 1, dx7, dy7, dz7, dw7)?
+        }
+        dx8 = (dx0 - 0.0) - (2.0 * 0.309016994374947)
+        dy8 = (dy0 - 1.0) - (2.0 * 0.309016994374947)
+        dz8 = (dz0 - 1.0) - (2.0 * 0.309016994374947)
+        dw8 = (dw0 - 0.0) - (2.0 * 0.309016994374947)
+        attn8 = (((2.0 - (dx8 * dx8)) - (dy8 * dy8)) - (dz8 * dz8)) - (dw8 * dw8)
+        if attn8 > 0.0 {
+            attn8 *= attn8
+            value += (attn8 * attn8) * simplex._extrapolate4(perm, xsb + 0, ysb + 1, zsb + 1, wsb + 0, dx8, dy8, dz8, dw8)?
+        }
+        dx9 = (dx0 - 0.0) - (2.0 * 0.309016994374947)
+        dy9 = (dy0 - 1.0) - (2.0 * 0.309016994374947)
+        dz9 = (dz0 - 0.0) - (2.0 * 0.309016994374947)
+        dw9 = (dw0 - 1.0) - (2.0 * 0.309016994374947)
+        attn9 = (((2.0 - (dx9 * dx9)) - (dy9 * dy9)) - (dz9 * dz9)) - (dw9 * dw9)
+        if attn9 > 0.0 {
+            attn9 *= attn9
+            value += (attn9 * attn9) * simplex._extrapolate4(perm, xsb + 0, ysb + 1, zsb + 0, wsb + 1, dx9, dy9, dz9, dw9)?
+        }
+        dx10 = (dx0 - 0.0) - (2.0 * 0.309016994374947)
+        dy10 = (dy0 - 0.0) - (2.0 * 0.309016994374947)
+        dz10 = (dz0 - 1.0) - (2.0 * 0.309016994374947)
+        dw10 = (dw0 - 1.0) - (2.0 * 0.309016994374947)
+        attn10 = (((2.0 - (dx10 * dx10)) - (dy10 * dy10)) - (dz10 * dz10)) - (dw10 * dw10)
+        if attn10 > 0.0 {
+            attn10 *= attn10
+            value += (attn10 * attn10) * simplex._extrapolate4(perm, xsb + 0, ysb + 0, zsb + 1, wsb + 1, dx10, dy10, dz10, dw10)?
+        }
+    }
+    let attn_ext0: f64 = (((2.0 - (dx_ext0 * dx_ext0)) - (dy_ext0 * dy_ext0)) - (dz_ext0 * dz_ext0)) - (dw_ext0 * dw_ext0)
+    if attn_ext0 > 0.0 {
+        attn_ext0 *= attn_ext0
+        value += (attn_ext0 * attn_ext0) * simplex._extrapolate4(perm, xsv_ext0, ysv_ext0, zsv_ext0, wsv_ext0, dx_ext0, dy_ext0, dz_ext0, dw_ext0)?
+    }
+    let attn_ext1: f64 = (((2.0 - (dx_ext1 * dx_ext1)) - (dy_ext1 * dy_ext1)) - (dz_ext1 * dz_ext1)) - (dw_ext1 * dw_ext1)
+    if attn_ext1 > 0.0 {
+        attn_ext1 *= attn_ext1
+        value += (attn_ext1 * attn_ext1) * simplex._extrapolate4(perm, xsv_ext1, ysv_ext1, zsv_ext1, wsv_ext1, dx_ext1, dy_ext1, dz_ext1, dw_ext1)?
+    }
+    let attn_ext2: f64 = (((2.0 - (dx_ext2 * dx_ext2)) - (dy_ext2 * dy_ext2)) - (dz_ext2 * dz_ext2)) - (dw_ext2 * dw_ext2)
+    if attn_ext2 > 0.0 {
+        attn_ext2 *= attn_ext2
+        value += (attn_ext2 * attn_ext2) * simplex._extrapolate4(perm, xsv_ext2, ysv_ext2, zsv_ext2, wsv_ext2, dx_ext2, dy_ext2, dz_ext2, dw_ext2)?
+    }
+    return py.divide(value, 30.0)?
+}

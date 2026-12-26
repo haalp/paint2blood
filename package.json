@@ -1,6 +1,6 @@
 {
   "name": "paint2blood",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Port Python, Go, TypeScript and Rust functions to Blood by itself, and check each against the original.",
   "keywords": ["blood", "blood-lang", "porting", "transpiler", "differential-testing", "rewrite", "python", "go", "typescript", "rust"],
   "homepage": "https://paint2blood.dev",

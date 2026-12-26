@@ -18,6 +18,11 @@ The second number is the functions it can take: ones that only work on their inp
 translate stays a typed stub for you or your coding agent, and gets the same check. Then it times both versions. The tool itself is
 written in Blood.
 
+[![opensimplex drawing the same animation: Python finishes 2 frames while Blood draws over 300](assets/race.gif)](bench/opensimplex/)
+
+[opensimplex](bench/opensimplex/), a noise library in Python, after paint2blood translated its 1,800 lines of maths: 2,753 ms per frame in Python, 17.5 ms in Blood,
+and not one of 32 million pixels differs. With numba on two cores, Python takes 12 ms.
+
 ## Install
 
 ```sh
