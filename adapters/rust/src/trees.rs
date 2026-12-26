@@ -29,6 +29,9 @@ enum Ty {
     Set(bool, Box<Ty>),
     Map(bool, Box<Ty>, Box<Ty>),
     Tuple(Vec<Ty>),
+    /// A struct of the module, and an enum without values.
+    Record(String),
+    Choice(String),
 }
 use Ty::*;
 
@@ -145,6 +148,8 @@ impl Walk<'_> {
             Range(x) => format!("Range<{}>", self.text(&x)?),
             Set(sorted, x) => format!("{}<{}>", if sorted { "SortedSet" } else { "Set" }, self.text(&x)?),
             Map(sorted, k, v) => format!("{}<{}, {}>", if sorted { "Sorted" } else { "Map" }, self.text(&k)?, self.text(&v)?),
+            Record(n) => format!("{}.{n}", self.module),
+            Choice(_) => "str".into(),
             Tuple(all) => format!("({})", all.iter().map(|x| self.text(x)).collect::<Out<Vec<_>>>()?.join(", ")),
         })
     }
@@ -172,6 +177,8 @@ impl Walk<'_> {
                 if p.path.segments.len() == 1 && self.scope.types.contains(&name) {
                     return match self.scope.data.get(&name) {
                         Some(Item::Type(a)) => { let inner = a.ty.clone(); self.ty(&inner) }
+                        Some(Item::Struct(_)) => Ok(Record(name)),
+                        Some(Item::Enum(_)) => Ok(Choice(name)),
                         _ => no(format!("the type {name}")),
                     };
                 }
@@ -277,6 +284,17 @@ impl Walk<'_> {
                 self.same(&e.t, t)?;
                 Ok(node("plit", "", Unit, vec![e]))
             }
+            Pat::Struct(s) => {
+                let of = self.data(&s.path)?;
+                self.same(t, &Record(of.clone()))?;
+                let mut a = vec![];
+                for f in &s.fields {
+                    let Member::Named(name) = &f.member else { return no("a pattern of this form") };
+                    let t = self.field(&of, name)?;
+                    a.push(node("with", name.to_string(), t.clone(), vec![self.pattern(&f.pat, &t)?]));
+                }
+                Ok(node("precord", "", Unit, a))
+            }
             Pat::Path(c) => {
                 let e = self.path(&c.path)?;
                 self.same(&e.t, t)?;
@@ -344,6 +362,10 @@ impl Walk<'_> {
     }
 
     fn typed(&mut self, e: &Expr, t: &Ty) -> Out<Node> {
+        if let Expr::Call(c) = e {
+            let known = !matches!(self.see(t), Var(_));
+            if known && c.args.is_empty() && c.func.to_token_stream().to_string() == "Default :: default" { return self.default(t) }
+        }
         let n = self.expr(e)?;
         self.same(&n.t, t)?;
         Ok(n)
@@ -488,6 +510,18 @@ impl Walk<'_> {
                 let to = self.ty(&c.ty)?;
                 let to = if let Var(_) = self.see(&to) { return no("a cast to a type that isn't written out") } else { to };
                 let x = self.expr(&c.expr)?;
+                if let Choice(of) = self.see(&x.t) {
+                    // The number of a variant.
+                    let Item::Enum(e) = &self.scope.data[&of] else { unreachable!() };
+                    let (mut n, mut a) = (0i64, vec![x.clone()]);
+                    for v in &e.variants {
+                        if let Some((_, e)) = &v.discriminant { n = e.to_token_stream().to_string().replace([' ', '_'], "").parse().map_err(|_| "a variant with this number")? }
+                        let one = node("plit", "", Unit, vec![node("str", v.ident.to_string(), x.t.clone(), vec![])]);
+                        a.push(node("arm", "", Unit, vec![one, node("none", "", Unit, vec![]), node("int", n.to_string(), to.clone(), vec![])]));
+                        n += 1;
+                    }
+                    return Ok(node("match", "", to, a));
+                }
                 let literal = x.k == "int" || (x.k == "neg" && x.a[0].k == "int");
                 // A number without a type of its own takes the one it is cast to.
                 if literal && is_whole(&to) && matches!(self.see(&x.t), Var(_)) { self.same(&x.t, &to)?; return Ok(x) }
@@ -547,6 +581,7 @@ impl Walk<'_> {
                 let on = self.expr(&f.base)?;
                 match (&f.member, self.see(&on.t)) {
                     (Member::Unnamed(i), Tuple(all)) => Ok(node("field", i.index.to_string(), all[i.index as usize].clone(), vec![on])),
+                    (Member::Named(f), Record(of)) => { let t = self.field(&of, f)?; Ok(node("field", f.to_string(), t, vec![on])) }
                     (m, _) => no(format!("the field {}", m.to_token_stream())),
                 }
             }
@@ -620,11 +655,67 @@ impl Walk<'_> {
             Expr::MethodCall(m) => self.method(m),
             Expr::Macro(m) => self.mac(&m.mac),
             Expr::Closure(_) => no("a closure as a value"),
-            Expr::Struct(_) => no("a struct"),
+            Expr::Struct(s) => self.structure(s),
             Expr::Let(_) => no("let inside an expression"),
             Expr::Unsafe(_) => no("unsafe"),
             _ => no("an expression of this form"),
         }
+    }
+
+    fn fields(&self, of: &str) -> Vec<Field> {
+        match self.scope.data.get(of) { Some(Item::Struct(s)) => s.fields.iter().cloned().collect(), _ => vec![] }
+    }
+
+    fn field(&mut self, of: &str, name: &Ident) -> Out<Ty> {
+        match self.fields(of).into_iter().find(|f| f.ident.as_ref() == Some(name)) { Some(f) => self.ty(&f.ty), None => no(format!("the field {name}")) }
+    }
+
+    /// The name behind a path to one of the module's types.
+    fn data(&self, p: &Path0) -> Out<String> {
+        let mut name = p.get_ident().ok_or("a struct of another module")?.to_string();
+        while let Some(Item::Type(t)) = self.scope.data.get(&name) { name = type_name(&t.ty) }
+        if self.scope.data.contains_key(&name) { Ok(name) } else { no(format!("the type {name}")) }
+    }
+
+    fn structure(&mut self, s: &ExprStruct) -> Out<Node> {
+        let of = self.data(&s.path)?;
+        let mut a = vec![];
+        for f in &s.fields {
+            let Member::Named(name) = &f.member else { return no("a struct of this form") };
+            let t = self.field(&of, name)?;
+            a.push(node("with", name.to_string(), Unit, vec![self.typed(&f.expr, &t)?]));
+        }
+        if let Some(rest) = &s.rest {
+            let whole = self.typed(rest, &Record(of.clone()))?;
+            if !matches!(whole.k, "name" | "field" | "record") { return no("a struct with the rest of a value that is worked out") }
+            for f in self.fields(&of) {
+                let name = f.ident.unwrap();
+                if a.iter().any(|x| x.v == name.to_string()) { continue }
+                let t = self.ty(&f.ty)?;
+                let x = if whole.k == "record" { whole.a.iter().find(|x| x.v == name.to_string()).unwrap().a[0].clone() } else { node("field", name.to_string(), t, vec![whole.clone()]) };
+                a.push(node("with", name.to_string(), Unit, vec![x]));
+            }
+        }
+        Ok(node("record", "", Record(of), a))
+    }
+
+    /// What a derived `default()` gives.
+    fn default(&mut self, t: &Ty) -> Out<Node> {
+        Ok(match self.see(t) {
+            Record(of) => {
+                if !derives(&self.scope.data[&of], "Default") { return no("default() of this type") }
+                let mut a = vec![];
+                for f in self.fields(&of) { let t = self.ty(&f.ty)?; a.push(node("with", f.ident.unwrap().to_string(), Unit, vec![self.default(&t)?])) }
+                node("record", "", Record(of), a)
+            }
+            Choice(of) => {
+                let Item::Enum(e) = &self.scope.data[&of] else { unreachable!() };
+                let first = e.variants.iter().find(|v| v.attrs.iter().any(|a| a.path().is_ident("default"))).ok_or("default() of this type")?;
+                node("str", first.ident.to_string(), Choice(of), vec![])
+            }
+            Maybe(x) => node("nothing", "", Maybe(x), vec![]),
+            t => node("empty", "", t, vec![]),
+        })
     }
 
     fn name_of(&self, l: &Option<Label>) -> String { l.as_ref().map_or(String::new(), |l| l.name.ident.to_string()) }
@@ -715,6 +806,7 @@ impl Walk<'_> {
             // Comparing errors, iterators or sets by themselves has no counterpart.
             return match self.see(&x.t) {
                 Fault | Iter(_) | Range(_) | Set(..) | Map(..) => no("a comparison of this type"),
+                Record(_) | Choice(_) if op.len() == 1 || op.starts_with(['<', '>']) => no("an order of this type"),
                 _ => Ok(node("cmp", op, Bool, vec![x, y])),
             };
         }
@@ -770,6 +862,13 @@ impl Walk<'_> {
             }
             if name == "None" { let x = self.var(Hint::Any); return Ok(node("nothing", "", Maybe(Box::new(x)), vec![])) }
             if self.scope.constants.contains(&name) { return self.constant(&name) }
+        }
+        if let [of, _] = &parts[..] {
+            let mut of = of.clone();
+            while let Some(Item::Type(t)) = self.scope.data.get(&of) { of = type_name(&t.ty) }
+            if let Some(Item::Enum(e)) = self.scope.data.get(&of) {
+                if e.variants.iter().any(|v| v.ident == name) { return Ok(node("str", name, Choice(of), vec![])) }
+            }
         }
         let full = self.full(&parts);
         let base = &full[full.len().saturating_sub(2)..];
@@ -1043,26 +1142,40 @@ impl Walk<'_> {
                 _ => {}
             }
         }
-        if self.scope.functions.contains(&name) && (parts.len() == 1 || (parts.len() == 2 && parts[0] == "self")) {
+        if self.scope.functions.contains(&name) && (parts.len() == 1 || (parts.len() == 2 && parts[0] == "self")) { return self.own(&name, &args) }
+        if parts.len() == 2 && self.scope.data.contains_key(&parts[0]) {
+            let method = parts.join("_");
+            if self.scope.functions.contains(&method) { return self.own(&method, &args) }
+            if name == "default" && args.is_empty() { let t = self.ty(&parse_str::<Type>(&parts[0]).unwrap())?; return self.default(&t) }
+        }
+        self.library(c, parts, name, args)
+    }
+
+    /// A call to a function or a method of the module.
+    fn own(&mut self, name: &str, args: &[&Expr]) -> Out<Node> {
+        {
             let f = functions(self.file).find(|f| f.sig.ident == name).ok_or("a call to a function that is left out")?.clone();
             if !f.sig.generics.params.iter().all(|g| matches!(g, GenericParam::Lifetime(_))) { return no(format!("a call to {name}, which is generic")) }
             let mut a = vec![];
             for (e, p) in args.iter().zip(&f.sig.inputs) {
                 let FnArg::Typed(p) = p else { return no("a method") };
                 let t = self.ty(&p.ty)?;
-                if self.changes.get(&name).is_some_and(|c| c.at.contains(&a.len())) {
-                    let Expr::Reference(r) = e else { return no("a call that changes part of a value") };
-                    let to = self.target(&r.expr)?;
+                if self.changes.get(name).is_some_and(|c| c.at.contains(&a.len())) {
+                    let to = self.target(match e { Expr::Reference(r) => &r.expr, e => e })?;
                     self.same(&to.t, &t)?;
                     a.push(node("mut", "", t, vec![to]));
                     continue;
                 }
                 a.push(self.typed(e, &t)?);
             }
-            let output = match self.changes.get(&name) { Some(c) => c.output.clone(), None => match &f.sig.output { ReturnType::Type(_, t) => Some((**t).clone()), _ => None } };
+            let output = match self.changes.get(name) { Some(c) => c.output.clone(), None => match &f.sig.output { ReturnType::Type(_, t) => Some((**t).clone()), _ => None } };
             let t = match &output { None => Unit, Some(t) => self.ty(t)? };
-            return Ok(node("own", format!("{}.{name}", self.module), t, a));
+            Ok(node("own", format!("{}.{name}", self.module), t, a))
         }
+    }
+
+    fn library(&mut self, c: &ExprCall, parts: Vec<String>, name: String, args: Vec<&Expr>) -> Out<Node> {
+        let Expr::Path(p) = &*c.func else { return no("a call to a value") };
         let full = self.full(&parts);
         if full.len() < 2 { return no(format!("a call to {name}")) }
         let of = full[full.len() - 2].clone();
@@ -1179,6 +1292,13 @@ impl Walk<'_> {
         }
         let on = self.expr(&m.receiver)?;
         if on.k == "written" && ["unwrap", "expect", "ok"].contains(&name.as_str()) { return Ok(node("method", "push_str", Unit, on.a)) }
+        if let Record(of) | Choice(of) = self.see(&on.t) {
+            let method = format!("{of}_{name}");
+            if self.scope.functions.contains(&method) {
+                let all: Vec<&Expr> = std::iter::once(&*m.receiver).chain(args.iter().copied()).collect();
+                return self.own(&method, &all);
+            }
+        }
         match self.see(&on.t) {
             Iter(x) => {
                 // Taken from a variable, which goes on from there.
@@ -1241,7 +1361,7 @@ impl Walk<'_> {
                 let to = self.var(Hint::Any);
                 return Ok(node("call", "try_from", Outcome(Box::new(to)), vec![on]));
             }
-            ("cmp" | "partial_cmp" | "eq" | "ne" | "total_cmp" | "lt" | "le" | "gt" | "ge", [_]) if !matches!(t, Var(_) | Set(..) | Map(..) | Fault) => {
+            ("cmp" | "partial_cmp" | "eq" | "ne" | "total_cmp" | "lt" | "le" | "gt" | "ge", [_]) if !matches!(t, Var(_) | Set(..) | Map(..) | Fault | Record(_) | Choice(_)) => {
                 let gives = match name { "cmp" | "total_cmp" => Order, "partial_cmp" => Maybe(Box::new(Order)), _ => Bool };
                 if gives == Bool {
                     let y = self.typed(args[0], &t)?;

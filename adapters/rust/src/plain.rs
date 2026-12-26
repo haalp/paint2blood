@@ -2,6 +2,7 @@
 //! numbers, and one that changes what it is handed gives that back instead. Only the parsed copy changes: the
 //! original is built and called as it is written.
 use crate::*;
+use proc_macro2::{TokenStream, TokenTree};
 use std::collections::BTreeMap;
 use syn::visit::Visit;
 use syn::visit_mut::{self, VisitMut};
@@ -67,6 +68,85 @@ fn ident(e: &Expr) -> Option<Ident> {
         Expr::Paren(p) => ident(&p.expr),
         _ => None,
     }
+}
+
+/// Where a function came from that was a method: its type, its own name, and its source if that isn't the project's text.
+pub struct Method { pub of: String, pub name: String, pub code: Option<String> }
+
+/// Tokens with `self` as `this` and `Self` as the type. `named`: what the implementation says its own types are.
+fn plainly(tokens: TokenStream, of: Option<&Ident>, named: &HashMap<String, TokenStream>) -> TokenStream {
+    let all: Vec<TokenTree> = tokens.into_iter().collect();
+    let colon = |i: usize| matches!((all.get(i), all.get(i + 1)), (Some(TokenTree::Punct(a)), Some(TokenTree::Punct(b))) if a.as_char() == ':' && b.as_char() == ':');
+    let mut out = TokenStream::new();
+    let mut i = 0;
+    while i < all.len() {
+        match &all[i] {
+            TokenTree::Group(g) => {
+                let mut new = proc_macro2::Group::new(g.delimiter(), plainly(g.stream(), of, named));
+                new.set_span(g.span());
+                out.extend([TokenTree::Group(new)]);
+            }
+            TokenTree::Ident(id) if id == "Self" => {
+                if let (true, Some(TokenTree::Ident(what))) = (colon(i + 1), all.get(i + 3)) {
+                    if let Some(t) = named.get(&what.to_string()) { out.extend(t.clone()); i += 4; continue }
+                }
+                match of { Some(of) => out.extend([TokenTree::Ident(Ident::new(&of.to_string(), id.span()))]), None => out.extend([all[i].clone()]) }
+            }
+            TokenTree::Ident(id) if id == "self" && of.is_some() && !colon(i + 1) => out.extend([TokenTree::Ident(Ident::new("this", id.span()))]),
+            t => out.extend([t.clone()]),
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Puts the methods of the file's own types next to its functions: `fn area(&self)` of `Shape` is `fn Shape_area(this: &Shape)`.
+fn free_methods(file: &mut File) -> HashMap<String, Method> {
+    let mut taken: HashSet<String> = file.items.iter().filter_map(|i| if let Item::Fn(f) = i { Some(f.sig.ident.to_string()) } else { None }).collect();
+    let own: HashSet<String> = file.items.iter().filter_map(|i| match i {
+        Item::Struct(s) if s.generics.params.is_empty() => Some(s.ident.to_string()),
+        Item::Enum(e) if e.generics.params.is_empty() => Some(e.ident.to_string()),
+        _ => None,
+    }).collect();
+    let (mut found, mut freed) = (HashMap::new(), vec![]);
+    for item in &mut file.items {
+        let Item::Impl(i) = item else { continue };
+        let Type::Path(p) = &*i.self_ty else { continue };
+        let Some(of) = p.path.get_ident().cloned() else { continue };
+        if is_test(&i.attrs) || !own.contains(&of.to_string()) || i.generics.params.iter().any(|g| !matches!(g, GenericParam::Lifetime(_))) { continue }
+        if i.trait_.as_ref().is_some_and(|(_, t, _)| t.segments.last().is_some_and(|s| s.ident == "Clone")) { continue }
+        let named: HashMap<String, TokenStream> = i.items.iter().filter_map(|x| if let ImplItem::Type(t) = x { Some((t.ident.to_string(), t.ty.to_token_stream())) } else { None }).collect();
+        i.items.retain(|x| {
+            let ImplItem::Fn(f) = x else { return true };
+            let name = f.sig.ident.to_string();
+            let free = format!("{of}_{name}");
+            let mut sig = f.sig.clone();
+            if let Some(FnArg::Receiver(r)) = sig.inputs.first() {
+                if r.colon_token.is_some() { return true }
+                let own = match (&r.reference, &r.mutability) {
+                    (Some(_), Some(_)) => parse_quote!(this: &mut #of),
+                    (Some(_), None) => parse_quote!(this: &#of),
+                    (None, Some(_)) => parse_quote!(mut this: #of),
+                    (None, None) => parse_quote!(this: #of),
+                };
+                sig.inputs[0] = own;
+            }
+            if is_test(&f.attrs) || taken.contains(&free) { return true }
+            sig.ident = Ident::new(&free, f.sig.ident.span());
+            let whole = ItemFn { attrs: f.attrs.clone(), vis: f.vis.clone(), sig, block: Box::new(f.block.clone()) };
+            let Ok(whole) = syn::parse2::<ItemFn>(plainly(whole.to_token_stream(), Some(&of), &named)) else { return true };
+            let code = (!named.is_empty()).then(|| {
+                let (sig, block) = (&f.sig, &f.block);
+                plainly(quote::quote!(#sig #block), None, &named).to_string()
+            });
+            taken.insert(free.clone());
+            found.insert(free, Method { of: of.to_string(), name, code });
+            freed.push(Item::Fn(whole));
+            false
+        });
+    }
+    file.items.extend(freed);
+    found
 }
 
 type Changing = BTreeMap<String, (Vec<usize>, bool)>;
@@ -334,7 +414,8 @@ fn changed(f: &ItemFn) -> Vec<usize> {
     f.sig.inputs.iter().enumerate().filter(|(_, a)| matches!(a, FnArg::Typed(a) if matches!(&*a.ty, Type::Reference(r) if r.mutability.is_some()))).map(|(i, _)| i).collect()
 }
 
-pub fn plain(file: &mut File) -> HashMap<String, Changes> {
+pub fn plain(file: &mut File) -> (HashMap<String, Changes>, HashMap<String, Method>) {
+    let methods = free_methods(file);
     lift(file);
     let mut all = BTreeMap::new();
     for item in &mut file.items {
@@ -388,5 +469,5 @@ pub fn plain(file: &mut File) -> HashMap<String, Changes> {
         };
         out.insert(name, Changes { at: at.clone(), names, slices, output, gives: value.is_some(), problem });
     }
-    out
+    (out, methods)
 }

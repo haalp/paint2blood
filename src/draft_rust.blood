@@ -80,7 +80,7 @@ pub fn shown(t: str) -> str {
     if t.starts_with("(") && t != "()" { return "(${std.text.join([shown(p) for p in inside(t)], ", ")})" }
     if t.starts_with("Iter<") { return "rust.Iter<${shown(first_of(t))}>" }
     let open = t.find("<") ?? 0
-    if open == 0 { return t.clone() }
+    if open == 0 { return if t.contains(".") { kinds.record_name(t) } else { t.clone() } }
     let name = match t[0..open] { "Result" => "Option", "Sorted" => "Map", "SortedSet" => "Set", _ => t[0..open].clone() }
     "$name<${std.text.join([shown(p) for p in inside(t)], ", ")}>"
 }
@@ -103,6 +103,9 @@ fn zero(t: str) -> str fails { draft.Cannot } {
     }
     fail cannot("a variable of type $t without a value")
 }
+
+/// A field's name, or its number in a tuple.
+fn member(name: str) -> str { if name.byte(0) <= '9' { name.clone() } else { prime.function_name(name) } }
 
 fn pad(depth: u64) -> str { "    ".repeat(depth) }
 
@@ -210,6 +213,7 @@ fn unclear(n: Node) -> bool {
 fn comparable(t: str, ordered: bool) -> bool {
     if whole(t) || t == "char" || t == "str" || floating(t) { return true }
     if !ordered && (t == "bool" || t == "Ordering") { return true }
+    if !ordered && !t.contains("<") && t.contains(".") { return true }
     if ordered || t == "()" || t.starts_with("Iter<") || t.starts_with("Map<") || t.starts_with("Set<") || t.starts_with("Sorted") { return false }
     if !is_list(t) && !is_maybe(t) && !t.starts_with("(") { return false }
     for p in inside(t) { if !comparable(p, false) { return false } }
@@ -319,7 +323,7 @@ fn expr(n: Node, depth: u64, mut m: Maker) -> Code fails { draft.Cannot } {
             if of.starts_with("Map<") || of.starts_with("Sorted<") { return code("rust.must(${on(n.a[0], depth, mut m)?}.lookup(${typed(n.a[1], depth, mut m)?}))") }
             Code { t: "${on(n.a[0], depth, mut m)?}[${expr(n.a[1], depth, mut m)?.t}]", place: true, loose: false, bare: false }
         },
-        "field" => Code { t: "${on(n.a[0], depth, mut m)?}.${n.v}", place: true, loose: false, bare: false },
+        "field" => Code { t: "${on(n.a[0], depth, mut m)?}.${member(n.v)}", place: true, loose: false, bare: false },
         "slice" => {
             let c = expr(n.a[0], depth, mut m)?
             let open = n.a[1].k == "none" || (n.a[1].k == "int" && n.a[1].v == "0")
@@ -329,6 +333,11 @@ fn expr(n: Node, depth: u64, mut m: Maker) -> Code fails { draft.Cannot } {
             if n.a[2].k == "none" { return code("rust.${name}_from(${c.t}, $from)") }
             let to = expr(n.a[2], depth, mut m)?
             code("rust.$name(${c.t}, $from, ${if n.v == "=" { "${tight(to)} + 1" } else { to.t.clone() }})")
+        },
+        "record" => {
+            let parts: Vec<str> = []
+            for x in n.a { parts.push("${member(x.v)}: ${kept(x.a[0], depth, mut m)?}") }
+            code("${shown(n.t)} { ${std.text.join(parts, ", ")} }")
         },
         "tuple" => {
             let parts: Vec<str> = []
@@ -615,7 +624,7 @@ fn unsigned(x: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
 fn place(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
     if n.k == "name" { return if m.stands.lookup(n.v) is .Some(c) { c.t } else { named(n.v) } }
     if n.k == "index" && is_list(n.a[0].t) { return "${place(n.a[0], depth, mut m)?}[${expr(n.a[1], depth, mut m)?.t}]" }
-    if n.k == "field" { return "${place(n.a[0], depth, mut m)?}.${n.v}" }
+    if n.k == "field" { return "${place(n.a[0], depth, mut m)?}.${member(n.v)}" }
     fail cannot("a change to this place")
 }
 
@@ -1136,6 +1145,11 @@ fn quiet(n: Node) -> bool {
 
 // Patterns.
 
+/// A field of a record that a pattern takes apart.
+fn piece(it: Item, f: Node) -> Item {
+    Item { c: Code { t: "${tight(it.c)}.${member(f.v)}", place: true, loose: false, bare: false }, t: f.t.clone(), parts: [] }
+}
+
 fn part(it: Item, i: u64) -> Item {
     if !it.parts.is_empty() { return it.parts[i].clone() }
     Item { c: Code { t: "${tight(it.c)}.$i", place: true, loose: false, bare: false }, t: inside(it.t).get_cloned(i) ?? "", parts: [] }
@@ -1172,6 +1186,7 @@ fn bind(p: Node, it: Item, mut lets: str, depth: u64, mut m: Maker) fails { draf
             lets.push("${pad(depth)}let ${named(p.v)}: ${shown(p.t)} = ${whole_item(it)}\n")
         },
         "ptuple" => for i in 0..p.a.len() { bind(p.a[i], part(it, i), mut lets, depth, mut m)? },
+        "precord" => for f in p.a { bind(f.a[0], piece(it, f), mut lets, depth, mut m)? },
         "plist" => {
             // A window, whose length is known.
             for i in 0..p.a.len() {
@@ -1207,6 +1222,11 @@ fn test_for(p: Node, it: Item, mut lets: str, depth: u64, mut m: Maker) -> Vec<s
         "ptuple" => {
             let out: Vec<str> = []
             for i in 0..p.a.len() { for x in test_for(p.a[i], part(it, i), mut lets, depth, mut m)? { out.push(x.clone()) } }
+            out
+        },
+        "precord" => {
+            let out: Vec<str> = []
+            for f in p.a { for x in test_for(f.a[0], piece(it, f), mut lets, depth, mut m)? { out.push(x.clone()) } }
             out
         },
         "psome" => {

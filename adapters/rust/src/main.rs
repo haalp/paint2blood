@@ -101,7 +101,7 @@ fn is_key(kind: &str) -> bool {
     matches!(kind, "str" | "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64")
 }
 
-/// Whether a type is only data that can be copied out: a struct whose fields can all be set from outside,
+/// Whether a type is only data that can be copied out: a struct with named fields (the copy's can all be set),
 /// an enum without values, or another name for a type.
 fn is_data(item: &Item, module: &str) -> bool {
     let plain = |name: &Ident| !name.to_string().starts_with("r#");
@@ -114,7 +114,7 @@ fn is_data(item: &Item, module: &str) -> bool {
         Item::Enum(e) => e.generics.params.is_empty() && given(&e.attrs) && !e.variants.is_empty()
             && e.variants.iter().all(|v| v.fields.is_empty() && plain(&v.ident) && given(&v.attrs)),
         Item::Struct(s) => s.generics.params.is_empty() && given(&s.attrs) && matches!(s.fields, Fields::Named(_)) && !s.fields.is_empty()
-            && s.fields.iter().all(|f| !matches!(f.vis, Visibility::Inherited) && given(&f.attrs) && f.ident.as_ref().is_some_and(plain)),
+            && s.fields.iter().all(|f| given(&f.attrs) && f.ident.as_ref().is_some_and(plain)),
         _ => false,
     }
 }
@@ -206,6 +206,8 @@ struct Module {
     file: File,
     /// The functions that change their arguments, which are read as giving them back.
     changes: HashMap<String, plain::Changes>,
+    /// The functions that were methods.
+    methods: HashMap<String, plain::Method>,
 }
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -246,8 +248,8 @@ fn load(src: &str) -> (Vec<Module>, Vec<String>) {
         });
         match parsed {
             Ok((text, mut file)) => {
-                let changes = plain::plain(&mut file);
-                out.push(Module { name: parts.join("/"), text, file, changes })
+                let (changes, methods) = plain::plain(&mut file);
+                out.push(Module { name: parts.join("/"), text, file, changes, methods })
             }
             Err(e) => skipped.push(format!("{}: {e}", rel.display())),
         }
@@ -378,6 +380,10 @@ impl<'a> Visit<'a> for Uses<'_> {
         // Only the fields are copied out, not what is implemented on them.
         if self.data && self.scope.methods.contains(&m.method.to_string()) {
             self.note("module", &m.method.to_string(), &format!("the method {}", m.method));
+        } else if self.data {
+            let mut all: Vec<String> = self.scope.data.keys().map(|t| format!("{t}_{}", m.method)).filter(|n| self.scope.functions.contains(n)).collect();
+            all.sort();
+            for name in all { self.note("function", &name, "") }
         }
         visit::visit_expr_method_call(self, m);
     }
@@ -419,6 +425,13 @@ impl<'a> Visit<'a> for Uses<'_> {
             if parts.len() == 1 || variant {
                 return;
             }
+            let method = parts.join("_");
+            if parts.len() == 2 && self.scope.functions.contains(&method) {
+                return self.note("function", &method, "");
+            }
+            if parts.len() == 2 && parts[1] == "default" && derives(item, "Default") {
+                return;
+            }
         }
         if self.scope.types.contains(first) {
             return self.note("module", first, &format!("the type {first}"));
@@ -439,11 +452,24 @@ impl<'a> Visit<'a> for Uses<'_> {
 }
 use syn::Path as Path0;
 
+/// Whether `derive` gives a type this.
+fn derives(item: &Item, name: &str) -> bool {
+    let (Item::Struct(ItemStruct { attrs, .. }) | Item::Enum(ItemEnum { attrs, .. })) = item else { return false };
+    attrs.iter().filter(|a| a.path().is_ident("derive")).any(|a| {
+        a.parse_args_with(punctuated::Punctuated::<Path0, Token![,]>::parse_terminated).is_ok_and(|all| all.iter().any(|p| p.segments.last().unwrap().ident == name))
+    })
+}
+
 fn attributes_ok(attrs: &[Attribute]) -> bool {
     attrs.iter().all(|a| {
         let p = a.path();
         ["doc", "inline", "must_use", "allow", "expect", "warn", "deny", "cold", "track_caller", "rustfmt"].iter().any(|n| p.is_ident(n)) || p.segments.len() > 1
     })
+}
+
+/// Where the source of a function starts; the types in its signature can come from elsewhere.
+fn first_token(sig: &Signature) -> proc_macro2::Span {
+    sig.constness.map(|t| t.span).or(sig.asyncness.map(|t| t.span)).or(sig.unsafety.map(|t| t.span)).or(sig.abi.as_ref().map(|a| a.extern_token.span)).unwrap_or(sig.fn_token.span)
 }
 
 fn describe(m: &Module, s: &Scope, f: &ItemFn) -> Value {
@@ -483,7 +509,7 @@ fn describe(m: &Module, s: &Scope, f: &ItemFn) -> Value {
         ReturnType::Default => String::new(),
         ReturnType::Type(_, t) => place.kind(ok_type(t).unwrap_or(t), &[]),
     };
-    let (from, to) = (f.sig.span().start().line, f.block.span().end().line);
+    let (from, to) = (first_token(&f.sig).start().line, f.block.span().end().line);
     json!({"module": m.name, "name": f.sig.ident.to_string(), "line": from, "lines": to - from + 1, "trouble": trouble,
         "params": params, "returns": returns, "uses": uses.out})
 }
@@ -620,7 +646,11 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>) -> (String, Vec<(Strin
             }
         }
         // The types its functions need, whose compile errors belong to all of those functions.
-        let used: Vec<(String, HashSet<String>)> = functions(&m.file).map(|f| (format!("{}.{}", m.name, f.sig.ident), mentions(f, &s))).filter(|(k, _)| wanted.contains(k)).collect();
+        let used: Vec<(String, HashSet<String>)> = functions(&m.file).map(|f| {
+            let mut of = mentions(f, &s);
+            if let Some(x) = m.methods.get(&f.sig.ident.to_string()) { of.extend(mentions(&Ident::new(&x.of, proc_macro2::Span::call_site()), &s)) }
+            (format!("{}.{}", m.name, f.sig.ident), of)
+        }).filter(|(k, _)| wanted.contains(k)).collect();
         let mut names: Vec<&String> = s.data.keys().filter(|n| used.iter().any(|(_, u)| u.contains(*n))).collect();
         names.sort();
         for name in names {
@@ -640,8 +670,14 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>) -> (String, Vec<(Strin
                 continue;
             }
             let start = out.lines().count() + 1;
-            let from = f.sig.span().byte_range().start;
-            out += &format!("pub {}\n", &m.text[from..f.block.span().byte_range().end]);
+            let from = first_token(&f.sig).byte_range().start;
+            let text = &m.text[from..f.block.span().byte_range().end];
+            let method = m.methods.get(&name);
+            out += &match method {
+                Some(x) => format!("impl {} {{ pub {} }}\n", x.of, x.code.as_deref().unwrap_or(text)),
+                None => format!("pub {text}\n"),
+            };
+            let path = method.map_or(format!("{ns}::{name}"), |x| format!("{ns}::{}::{}", x.of, x.name));
             let (mut decode, mut types, mut pass, mut send) = (vec![], vec![], vec![], vec![]);
             let sliced: Vec<usize> = m.changes.get(&name).map(|c| c.slices.clone()).unwrap_or_default();
             for (i, a) in f.sig.inputs.iter().enumerate() {
@@ -675,8 +711,8 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>) -> (String, Vec<(Strin
                 }
                 None => reply.to_string(),
             };
-            calls += &format!("({:?}, {name:?}) => {{ {lets}let v = {ns}::{name}({}); {reply} }}\n", m.name, pass.join(", "));
-            times += &format!("({:?}, {name:?}) => {{ let inputs: Vec<({},)> = all.iter().map(|r| ({},)).collect();\np2b::best(inputs.len(), || {{ for x in std::hint::black_box(&inputs) {{ std::hint::black_box({ns}::{name}({})); }} }}) }}\n",
+            calls += &format!("({:?}, {name:?}) => {{ {lets}let v = {path}({}); {reply} }}\n", m.name, pass.join(", "));
+            times += &format!("({:?}, {name:?}) => {{ let inputs: Vec<({},)> = all.iter().map(|r| ({},)).collect();\np2b::best(inputs.len(), || {{ for x in std::hint::black_box(&inputs) {{ std::hint::black_box({path}({})); }} }}) }}\n",
                 m.name, types.join(", "), decode.join(", "), send.join(", "));
             places.push((key.clone(), start, out.lines().count()));
             keys.push(key);

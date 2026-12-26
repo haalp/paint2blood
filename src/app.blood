@@ -455,8 +455,8 @@ fn familiar(k: kinds.Kind, language: str) -> bool {
     let known = match k.shape {
         .Scalar | .List | .Maybe => true,
         .Tuple => language != "typescript",
-        .Table => language == "python" || language == "go",
-        .Record | .Choice => language == "python",
+        .Table => language != "typescript",
+        .Record | .Choice => language == "python" || language == "rust",
     }
     if !known { return false }
     for p in k.parts { if !familiar(p, language) { return false } }
@@ -577,7 +577,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
             try {
                 d.bodies.insert(i.key.clone(), if go_trees.get_view(i.key) is .Some(g) { draft_go.body(i, g.body, known)? }
                     else if ts_trees.get_view(i.key) is .Some(x) { draft_ts.body(i, x.body, known, p.tolerance > 0.0)? }
-                    else if rust_trees.get_view(i.key) is .Some(r) { draft_rust.body(i, r.body, r.changes, known, digits)? }
+                    else if rust_trees.get_view(i.key) is .Some(r) { draft_rust.body(plainer(i), r.body, r.changes, known, digits)? }
                     else { draft.body(plainer(i), b.body, plain, records, digits)? })
             } catch { draft.Cannot { why: reason } => { why = reason } }
         }
