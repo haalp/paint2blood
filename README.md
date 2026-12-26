@@ -26,6 +26,12 @@ and not one of 32 million pixels differs. With numba on two cores, Python takes 
 ## Install
 
 ```sh
+npm install -g paint2blood
+```
+
+or without npm:
+
+```sh
 curl -fsSLO https://raw.githubusercontent.com/haalp/paint2blood/main/install.sh && sh install.sh
 ```
 
