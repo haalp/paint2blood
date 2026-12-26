@@ -86,7 +86,7 @@ footer a+a{margin-left:1.25rem}footer .fine a+a{margin:0}
 }
 @media (max-width:520px){.bars td:nth-child(2),.bars th:nth-child(2){display:none}.bar nav{gap:.25rem 1rem}}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}.b::after{transition:none}}
-.races { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 32px; }
+.races { margin-top: 1.5rem; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 32px; }
 .races figure { margin: 0; }
 .races video { margin: 0; }
 .races h3 { margin: 16px 0 6px; }
