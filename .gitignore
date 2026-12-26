@@ -3,3 +3,4 @@ __pycache__/
 painted
 adapters/rust/target/
 site/public/films/*.mp4
+!site/public/films/race-*.mp4

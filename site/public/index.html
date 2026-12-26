@@ -24,6 +24,7 @@
     <a href="#wall">functions</a>
     <a href="#how">how it works</a>
     <a href="#speed">speed</a>
+    <a href="#races">races</a>
     <a href="#film">film</a>
   </nav>
   <a href="https://github.com/haalp/paint2blood">GitHub</a>
@@ -36,7 +37,8 @@
     <p class="lead">Paint your Python, Go, TypeScript and Rust in <a href="https://blood-lang.org">Blood</a>. A function only turns red when it gives the same answers as the original.</p>
     <div class="install">
       <div class="tabs" role="tablist" aria-label="Install">
-        <button role="tab" aria-selected="true" aria-controls="cmd" data-cmd="curl -fsSLO https://raw.githubusercontent.com/haalp/paint2blood/main/install.sh && sh install.sh">terminal</button>
+        <button role="tab" aria-selected="true" aria-controls="cmd" data-cmd="npm install -g paint2blood">npm</button>
+        <button role="tab" aria-selected="false" aria-controls="cmd" tabindex="-1" data-cmd="curl -fsSLO https://raw.githubusercontent.com/haalp/paint2blood/main/install.sh && sh install.sh">terminal</button>
         <button role="tab" aria-selected="false" aria-controls="cmd" tabindex="-1" data-cmd="Set up paint2blood from https://github.com/haalp/paint2blood, read its skill, and paint src/mylib.">agent</button>
       </div>
       <div class="cmd" id="cmd" role="tabpanel"><code></code><button class="copy" type="button">copy</button></div>
@@ -69,6 +71,19 @@
   </article>
 </section>
 
+<section id="races" aria-labelledby="races-h">
+  <h2 id="races-h">Same code, raced</h2>
+  <div class="races">
+    <figure>
+      <video controls muted preload="none" playsinline poster="/films/race-sunfish.jpg" width="1280" height="720" src="/films/race-sunfish.mp4" aria-label="Sunfish in Python plays chess against its port to Blood"></video>
+      <figcaption><h3>Sunfish, a chess engine</h3><p>Half a second a move, 20 games: Blood won 19 and drew one. At equal depth both visit the same 4 million positions. paint2blood ported the rules, a coding agent wrote the faster engine that plays. <a href="https://github.com/haalp/paint2blood/tree/main/bench/sunfish">How it was measured</a></p></figcaption>
+    </figure>
+    <figure>
+      <video controls muted preload="none" playsinline poster="/films/race-opensimplex.jpg" width="1280" height="720" src="/films/race-opensimplex.mp4" aria-label="opensimplex in Python and in Blood draw the same animation"></video>
+      <figcaption><h3>opensimplex, a noise library</h3><p>A frame takes 2,753 ms in Python and 17.5 ms in Blood, with the same 32 million pixels. No hand edits. With numba on two cores, Python takes 12 ms. <a href="https://github.com/haalp/paint2blood/tree/main/bench/opensimplex">How it was measured</a></p></figcaption>
+    </figure>
+  </div>
+</section>
 <section id="how" aria-labelledby="how-h">
   <h2 id="how-h">From source to red</h2>
   <ol class="steps">
