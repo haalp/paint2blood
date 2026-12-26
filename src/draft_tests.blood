@@ -11,7 +11,7 @@ fn function(params: Vec<rules.Param>, returns: str) -> rules.Item {
 
 /// The translation, or why there is none.
 fn drafted(params: Vec<rules.Param>, returns: str, body_: Vec<Node>, tolerant: bool) -> str {
-    try { body(function(params, returns), n("block", "", body_), Map.new(), Map.new(), tolerant)? } catch { Cannot { why } => "no: $why" }
+    try { body(function(params, returns), n("block", "", body_), Map.new(), Map.new(), Digits { tolerant, powers: false, carries: true })? } catch { Cannot { why } => "no: $why" }
 }
 
 fn param(name: str, kind: str) -> rules.Param { rules.Param { name: name.clone(), kind: kind.clone() } }

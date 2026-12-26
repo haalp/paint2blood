@@ -8,6 +8,11 @@ pub struct Node { pub k: str, pub v: str, pub a: Vec<Node> }
 @derive(std.Json)
 pub struct Body { pub key: str, pub problem: str, pub body: Node }
 
+/// What a draft may do with floats. `tolerant`: the last digits may differ. `powers`: this machine's powers, exponentials and
+/// logarithms are the ones in libm.blood. `carries`: this Python's sum() carries along what it rounds off.
+@derive(std.Json)
+pub struct Digits { pub tolerant: bool, pub powers: bool, pub carries: bool }
+
 pub struct Cannot { pub why: str }
 
 /// A piece of Blood with its type. `place`: it names something that must be cloned to be kept.
@@ -26,7 +31,7 @@ struct Maker {
     lifted: Vec<str>,
     temporaries: u64,
     /// Float functions whose last digit can differ from Python's are worth trying only with a tolerance.
-    tolerant: bool,
+    digits: Digits,
     /// Names that start as a whole number and become a float.
     floats: Vec<str>,
     /// The flag a `break` clears, for a loop with else, and the flag for the loop about to start.
@@ -337,7 +342,7 @@ fn compare(n: Node, mut m: Maker) -> Code fails { Cannot } {
     loose("${tight(a)} $op ${tight(b)}", "bool")
 }
 
-fn arithmetic(op: str, left: Code, right: Code, power: str, tolerant: bool) -> Code fails { Cannot } {
+fn arithmetic(op: str, left: Code, right: Code, power: str, digits: Digits) -> Code fails { Cannot } {
     let a = sure(left)?
     let b = sure(right)?
     if is_set(a.kind) && a.kind == b.kind && !a.kind.contains("?") {
@@ -348,7 +353,7 @@ fn arithmetic(op: str, left: Code, right: Code, power: str, tolerant: bool) -> C
     }
     if op == "+" && a.kind == "str" && b.kind == "str" { return code("\"${piece(a)}${piece(b)}\"", "str") }
     if op == "*" && a.kind == "str" && b.kind == "i64" { return code("py.repeat(${a.t}, ${b.t})", "str") }
-    if op == "*" && a.kind == "i64" && (b.kind == "str" || b.kind.starts_with("Vec<")) { return arithmetic(op, b, a, "", tolerant)? }
+    if op == "*" && a.kind == "i64" && (b.kind == "str" || b.kind.starts_with("Vec<")) { return arithmetic(op, b, a, "", digits)? }
     if op == "+" && a.kind == "Vec<?>" && b.kind.starts_with("Vec<") { a = fit(a, b.kind)? }
     if op == "+" && b.kind == "Vec<?>" && a.kind.starts_with("Vec<") { b = fit(b, a.kind)? }
     if op == "*" && a.kind.starts_with("Vec<Vec<") { fail Cannot { why: "a list repeated inside a list, which Python shares" } }
@@ -365,8 +370,8 @@ fn arithmetic(op: str, left: Code, right: Code, power: str, tolerant: bool) -> C
     let kind = if a.kind == "f64" || b.kind == "f64" { "f64" } else { "i64" }
     if op == "+" || op == "-" || op == "*" { return loose("${tight(fit(a, kind)?)} $op ${tight(fit(b, kind)?)}", kind) }
     // Python leaves float powers, even squares, to the system's C library, which now and then rounds the last digit the other way.
-    if op == "**" && kind == "f64" && !tolerant { fail inexact("** on floats") }
-    if op == "**" && power == "2" {
+    if op == "**" && kind == "f64" && !digits.tolerant && !digits.powers { fail inexact("** on floats") }
+    if op == "**" && power == "2" && (kind == "i64" || digits.tolerant) {
         if a.t.len() < 24 { return loose("${tight(a)} * ${tight(a)}", kind) }
         return code("py.square${if kind == "f64" { "_float" } else { "" }}(${a.t})", kind)
     }
@@ -414,7 +419,7 @@ fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
     if count == 0 && name == "dict" { return code("Map.new()", "Map<?>") }
     if count == 0 && name == "list" { return code("[]", "Vec<?>") }
     if name == "len" && count == 1 && n.a[0].k != "list" && is_tuple(a[0].kind) { return code("${parts_of(a[0].kind, "(").len()}", "i64") }
-    if name.starts_with("math.") { return maths(name[5..name.len()], a, m.tolerant)? }
+    if name.starts_with("math.") { return maths(name[5..name.len()], a, m.digits)? }
     if count == 1 {
         let x = a[0].clone()
         let of = inside(x.kind, "Vec")
@@ -455,9 +460,7 @@ fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
         if name == "round" && x.kind == "i64" { return x }
         if name == "commas" { return code("py.grouped(${x.t})", "str") }
         if (name == "max_length" || name == "min_length") && x.kind == "Vec<str>" { return code("py.by_length(${x.t}, ${name == "max_length"})?", "str") }
-        // Python 3.12 started to carry the rounding errors along.
-        if name == "sum" && x.kind == "Vec<f64>" && !m.tolerant { fail inexact("sum() of floats") }
-        if name == "sum" && x.kind == "Vec<f64>" { return code("py.sum_float(${x.t})", "f64") }
+        if name == "sum" && x.kind == "Vec<f64>" { return code("py.sum_${if m.digits.carries { "float" } else { "plain" }}(${x.t})", "f64") }
         if name == "int" && (x.kind == "i64" || x.kind == "bool") { return fit(x, "i64")? }
         if name == "int" && x.kind == "f64" { return code("py.truncate(${x.t})?", "i64") }
         if name == "int" && x.kind == "str" { return code("py.parse(${x.t}, 10)?", "i64") }
@@ -505,15 +508,16 @@ fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
     if name == "int" && count == 2 && a[0].kind == "str" && a[1].kind == "i64" { return code("py.parse(${a[0].t}, ${a[1].t})?", "i64") }
     if name == "round" && count == 2 && a[0].kind == "f64" && a[1].kind == "i64" { return code("py.round_to(${a[0].t}, ${a[1].t})", "f64") }
     if name == "round" && count == 2 && a[0].kind == "i64" && whole(a[1].t) && !a[1].t.starts_with("-") { return a[0].clone() }
-    if name == "pow" && count == 2 { return arithmetic("**", a[0], a[1], exact(n.a[1]), m.tolerant)? }
+    if name == "pow" && count == 2 { return arithmetic("**", a[0], a[1], exact(n.a[1]), m.digits)? }
     if name == "pow" && count == 3 && a[0].kind == "i64" && a[1].kind == "i64" && a[2].kind == "i64" {
         return code("py.power_mod(${a[0].t}, ${a[1].t}, ${a[2].t})?", "i64")
     }
     fail Cannot { why: "$name() with these arguments" }
 }
 
-/// Functions of Python's math module. Square roots are exact everywhere; the others need a tolerance.
-fn maths(name: str, a: Vec<Code>, tolerant: bool) -> Code fails { Cannot } {
+/// Functions of Python's math module. Square roots are exact everywhere, and powers, logarithms and exponentials where `digits` says so.
+/// The others need a tolerance.
+fn maths(name: str, a: Vec<Code>, digits: Digits) -> Code fails { Cannot } {
     let ints = true
     let numbers = true
     for x in a {
@@ -537,7 +541,7 @@ fn maths(name: str, a: Vec<Code>, tolerant: bool) -> Code fails { Cannot } {
         if name == "degrees" { return loose("${tight(x)} * 57.29577951308232", "f64") }
         for known in ["log", "log2", "log10", "exp", "asin", "acos", "sin", "cos", "tan", "atan", "tanh"] {
             if known != name { continue }
-            if !tolerant { fail inexact("math.$name()") }
+            if !digits.tolerant && !(digits.powers && (name == "log" || name == "exp")) { fail inexact("math.$name()") }
             if name == "asin" || name == "acos" { return code("std.f64.$name(py.arc(${x.t})?)", "f64") }
             if name.starts_with("log") || name == "exp" { return code("py.$name(${x.t})?", "f64") }
             return code("std.f64.$name(${x.t})", "f64")
@@ -545,7 +549,8 @@ fn maths(name: str, a: Vec<Code>, tolerant: bool) -> Code fails { Cannot } {
     }
     if count == 2 {
         let y = fit(a[1], "f64")?
-        if name == "pow" && !tolerant { fail inexact("math.pow()") }
+        if (name == "pow" || name == "log") && !digits.tolerant && !digits.powers { fail inexact("math.$name()") }
+        if name == "log" { return code("py.log_base(${x.t}, ${y.t})?", "f64") }
         if name == "pow" { return code("py.math_pow(${x.t}, ${y.t})?", "f64") }
     }
     fail Cannot { why: "math.$name() with these arguments" }
@@ -771,7 +776,7 @@ fn plain(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
             out.push("\"")
             code(out, "str")
         },
-        "bin" => arithmetic(n.v, expr(n.a[0], "", mut m)?, expr(n.a[1], "", mut m)?, exact(n.a[1]), m.tolerant)?,
+        "bin" => arithmetic(n.v, expr(n.a[0], "", mut m)?, expr(n.a[1], "", mut m)?, exact(n.a[1]), m.digits)?,
         "neg" => {
             let c = fit_number(expr(n.a[0], "", mut m)?)?
             loose("-${tight(c)}", c.kind)
@@ -1331,7 +1336,7 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
             if (n.v == "+" || n.v == "-" || n.v == "*") && number(target.kind) && (target.kind == c.kind || target.kind == "f64") {
                 return "$gap${target.t} ${n.v}= ${fit(c, target.kind)?.t}\n"
             }
-            let whole = arithmetic(n.v, target, c, exact(n.a[1]), m.tolerant)?
+            let whole = arithmetic(n.v, target, c, exact(n.a[1]), m.digits)?
             assign(n.a[0].v, whole, "", depth, mut m)?
         },
         "put" => {
@@ -1570,10 +1575,10 @@ fn sets(n: Node, name: str) -> bool {
 }
 
 /// The body of a Blood function, indented, without its braces.
-pub fn body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, records: Map<str, Vec<(str, str)>>, tolerant: bool) -> str fails { Cannot } {
+pub fn body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, records: Map<str, Vec<(str, str)>>, digits: Digits) -> str fails { Cannot } {
     let floats: Vec<str> = []
     loop {
-        let why = try { return attempt(item, tree, known, records, tolerant, floats)? } catch { Cannot { why: reason } => reason }
+        let why = try { return attempt(item, tree, known, records, digits, floats)? } catch { Cannot { why: reason } => reason }
         // Python lets `total = 0` become a float; here it has to start as one.
         let late = why.strip_suffix(TURNS_FLOAT) ?? ""
         if late.is_empty() || floats.contains(late) { fail Cannot { why } }
@@ -1583,9 +1588,9 @@ pub fn body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, recor
 
 const TURNS_FLOAT: str = " changes from int to float"
 
-fn attempt(item: rules.Item, tree: Node, known: Map<str, rules.Function>, records: Map<str, Vec<(str, str)>>, tolerant: bool, floats: Vec<str>) -> str fails { Cannot } {
+fn attempt(item: rules.Item, tree: Node, known: Map<str, rules.Function>, records: Map<str, Vec<(str, str)>>, digits: Digits, floats: Vec<str>) -> str fails { Cannot } {
     let m = Maker { item: item.clone(), tree: tree.clone(), known: known.clone(), kinds: Map.new(), names: Map.new(), lifted: [], temporaries: 0,
-        tolerant, floats: floats.clone(), flag: "", pending: "", here: tree.clone(), at: 0, looping: false, records: records.clone(), asking: "" }
+        digits: digits.clone(), floats: floats.clone(), flag: "", pending: "", here: tree.clone(), at: 0, looping: false, records: records.clone(), asking: "" }
     let out = ""
     for p in item.f.params {
         let shown = prime.function_name(p.name)

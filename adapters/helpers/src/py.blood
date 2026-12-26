@@ -69,7 +69,7 @@ pub fn square_float(a: f64) -> f64 { a * a }
 pub fn power_float(a: f64, b: f64) -> f64 fails { paint.Raise } {
     if a == 0.0 && b < 0.0 { fail bad("ZeroDivisionError") }
     must(a >= 0.0 || b == std.f64.floor(b))  // a complex number
-    let out = std.f64.pow(a, b)
+    let out = libm.pow(a, b)
     if std.f64.is_infinite(out) && std.f64.is_finite(a) && std.f64.is_finite(b) { fail bad("OverflowError") }
     out
 }
@@ -96,9 +96,15 @@ pub fn power_mod(a: i64, b: i64, m: i64) -> i64 fails { paint.Raise } {
     out
 }
 
-pub fn log(x: f64) -> f64 fails { paint.Raise } { std.f64.ln(positive(x)?) }
+pub fn log(x: f64) -> f64 fails { paint.Raise } { libm.log(positive(x)?) }
 pub fn log2(x: f64) -> f64 fails { paint.Raise } { std.f64.log2(positive(x)?) }
 pub fn log10(x: f64) -> f64 fails { paint.Raise } { std.f64.log10(positive(x)?) }
+
+/// math.log(x, base).
+pub fn log_base(x: f64, base: f64) -> f64 fails { paint.Raise } {
+    let top = log(x)?
+    divide(top, log(base)?)?
+}
 
 fn positive(x: f64) -> f64 fails { paint.Raise } {
     if x <= 0.0 { fail bad("ValueError") }
@@ -106,7 +112,7 @@ fn positive(x: f64) -> f64 fails { paint.Raise } {
 }
 
 pub fn exp(x: f64) -> f64 fails { paint.Raise } {
-    let out = std.f64.exp(x)
+    let out = libm.exp(x)
     if std.f64.is_infinite(out) && std.f64.is_finite(x) { fail bad("OverflowError") }
     out
 }
@@ -422,7 +428,19 @@ pub fn sum(xs: Vec<i64>) -> i64 {
     total
 }
 
+/// Since 3.12 Python carries along what each addition rounds off.
 pub fn sum_float(xs: Vec<f64>) -> f64 {
+    let total: f64 = 0.0
+    let lost: f64 = 0.0
+    for x in xs {
+        let next = total + x
+        lost += if std.f64.abs(total) >= std.f64.abs(x) { total - next + x } else { x - next + total }
+        total = next
+    }
+    if lost != 0.0 && std.f64.is_finite(lost) { total + lost } else { total }
+}
+
+pub fn sum_plain(xs: Vec<f64>) -> f64 {
     let total: f64 = 0.0
     for x in xs { total += x }
     total

@@ -1,0 +1,28 @@
+/// Runs std.f64 on the inputs in in.txt, for compare.c.
+namespace math
+
+fn one(f: i64, x: f64, y: f64) -> f64 {
+    match f {
+        0 => std.f64.exp(x), 1 => std.f64.exp2(x), 2 => std.f64.expm1(x), 3 => std.f64.tanh(x),
+        4 => std.f64.sinh(x), 5 => std.f64.cosh(x), 6 => std.f64.ln(x), 7 => std.f64.log1p(x),
+        8 => std.f64.log2(x), 9 => std.f64.log10(x), 10 => std.f64.cbrt(x), 11 => std.f64.tan(x),
+        12 => std.f64.atan(x), 13 => std.f64.asin(x), 14 => std.f64.acos(x), 15 => std.f64.sin(x),
+        16 => std.f64.cos(x), 17 => std.f64.erf(x), 18 => std.f64.erfc(x),
+        19 => std.f64.pow(x, y), 20 => std.f64.hypot(x, y), _ => std.f64.atan2(y, x),
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let text = std.sys.Fs.read_text("in.txt") ?? ""
+    let out = ""
+    for line in std.text.split(text, "\n") {
+        let p = std.text.split(line, " ")
+        if p.len() < 3 { continue }
+        let f = std.num.parse_i64(p[0]) ?? 0
+        let x = std.f64.from_bits(std.num.parse_u64(p[1]) ?? 0)
+        let y = std.f64.from_bits(std.num.parse_u64(p[2]) ?? 0)
+        out.push("$f ${p[1]} ${p[2]} ${std.f64.to_bits(one(f, x, y))}\n")
+    }
+    std.sys.write_text("out.txt", out) catch { _ => { return 1 } }
+    0
+}

@@ -43,6 +43,9 @@ def kind(node):
     return ""
 
 
+# What digits() gets with glibc's functions, on a processor with fused multiplications.
+POWERS = "7b563025aca98ebd26cb6f73987f7a11b291cc975676fd4197e1d8a8e75ecd9f"
+
 class Types:
     """The kinds of annotations, with the dicts, tuples, literals and record classes of a whole project,
     and where the names of its modules come from."""
@@ -1020,6 +1023,18 @@ def clock(root, work, wired=None):
     print(json.dumps({"ns": best}))
 
 
+def digits():
+    """Whether this machine's C library gives the powers, exponentials and logarithms of helpers/src/libm.blood, told by many
+    of them at once, and whether this Python's sum() carries along what it rounds off."""
+    import hashlib, struct
+    seen, state = hashlib.sha256(), 1
+    for _ in range(20000):
+        state = state * 6364136223846793005 % 2 ** 64
+        x, y = (state >> 32) / 2 ** 22, (state >> 20) % 4096 / 1024 - 2
+        seen.update(struct.pack("<5d", math.pow(x, y), math.pow(x, 2.0), math.pow(x / 512, 0.5), math.exp(y * 5), math.log(x)))
+    print(json.dumps({"tolerant": False, "powers": seen.hexdigest() == POWERS, "carries": sum([1.0, 1e100, 1.0, -1e100]) == 2.0}))
+
+
 def homes(root):
     import python_wire
     for line in sys.stdin:
@@ -1032,5 +1047,5 @@ def wire():
 
 
 if __name__ == "__main__":
-    {"facts": facts, "trees": trees, "prepare": prepare, "run": run, "time": clock, "homes": homes, "root": lambda src: print(root_of(src)), "wire": wire,
+    {"facts": facts, "trees": trees, "digits": digits, "prepare": prepare, "run": run, "time": clock, "homes": homes, "root": lambda src: print(root_of(src)), "wire": wire,
      "proof": proof}[sys.argv[1]](*sys.argv[2:])

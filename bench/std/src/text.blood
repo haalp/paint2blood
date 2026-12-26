@@ -1,0 +1,54 @@
+/// Runs the text and number functions of std on the inputs in in.txt, for text.py.
+namespace text
+
+
+fn hexed(s: str) -> str {
+    let v: Vec<u8> = []
+    for i in 0..s.len() { v.push(std.text.byte(s, i)) }
+    std.text.to_hex(v)
+}
+
+fn answer(op: str, a: str, b: str, c: str) -> str {
+    match op {
+        "fixed" => std.text.fmt_f64_fixed(std.f64.from_bits(std.num.parse_u64(a) ?? 0), std.num.parse_u64(b) ?? 0),
+        "even" => std.text.fmt_f64_fixed_ties_even(std.f64.from_bits(std.num.parse_u64(a) ?? 0), std.num.parse_u64(b) ?? 0),
+        "sci" => std.text.fmt_f64_sci(std.f64.from_bits(std.num.parse_u64(a) ?? 0), std.num.parse_u64(b) ?? 0),
+        "short" => { let s = ""; std.text.push_f64_shortest(mut s, std.f64.from_bits(std.num.parse_u64(a) ?? 0)); s },
+        "compact" => { let s = ""; std.text.push_f64_shortest_compact(mut s, std.f64.from_bits(std.num.parse_u64(a) ?? 0)); s },
+        "parse" => { try { let x = std.num.parse_f64(a)?; "${std.f64.to_bits(x)}" } catch { _ => "bad" } },
+        "int" => { try { let x = std.num.parse_i64(a)?; "$x" } catch { _ => "bad" } },
+        "json" => { try { let x = std.json.decode<f64>(a)?; "${std.f64.to_bits(x)}" } catch { _ => "bad" } },
+        "find" => "${std.text.find(a, b) ?? 999}",
+        "rfind" => "${std.text.rfind(a, b) ?? 999}",
+        "count" => "${std.text.count(a, b)}",
+        "replace" => std.text.replace(a, b, c),
+        "split" => std.text.join(std.text.split(a, b), "|"),
+        "splitn" => std.text.join(std.text.splitn(a, b, 2), "|"),
+        "words" => std.text.join(std.text.split_whitespace(a), "|"),
+        "lines" => std.text.join(std.text.lines(a), "|"),
+        "dl" => match std.text.damerau_levenshtein(a, b, 50) { .Some(n) => "$n", .None => "none" },
+        _ => "?",
+    }
+}
+
+fn decoded(h: str) -> str { std.text.from_utf8(std.text.from_hex(h) ?? []) ?? "BADUTF" }
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let all = std.sys.Fs.read_text("in.txt") ?? ""
+    let out = ""
+    for line in std.text.split(all, "\n") {
+        let p = std.text.split(line, " ")
+        if p.len() < 4 { continue }
+        out.push(hexed(answer(p[0], decoded(p[1]), decoded(p[2]), decoded(p[3]))))
+        out.push("\n")
+    }
+    let cases = ""
+    for c in 0..0x110000 {
+        if c >= 0xd800 && c < 0xe000 { continue }
+        let s = std.text.from_scalar(c.to_u32())
+        cases.push("${hexed(std.text.lower(s))} ${hexed(std.text.upper(s))}\n")
+    }
+    std.sys.write_text("out.txt", out) catch { _ => { return 1 } }
+    std.sys.write_text("cases.txt", cases) catch { _ => { return 1 } }
+    0
+}

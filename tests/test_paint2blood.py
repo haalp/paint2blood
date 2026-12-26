@@ -2,10 +2,29 @@
 
 The unit tests are in Blood: run `blood test` in the repository root.
 """
-import json, os, pathlib, shutil, subprocess, sys, tempfile, unittest
+import json, os, pathlib, re, shutil, subprocess, sys, tempfile, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 IGNORE = shutil.ignore_patterns(".blood", "painted", "__pycache__")
+
+FORMULAS = """
+import math
+
+def distance(x1: float, y1: float, x2: float, y2: float) -> float:
+    return ((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5
+
+def compound(p: float, rate: float, n: int) -> float:
+    return p * (1 + rate / 100) ** n
+
+def decay(t: float, k: float) -> float:
+    return math.exp(-k * t / 1000) + math.pow(abs(t), 0.3)
+
+def info(p: float) -> float:
+    return math.log(abs(p) + 1) + math.log(abs(p) + 2, 10)
+
+def mean(xs: list[float]) -> float:
+    return sum(xs) / len(xs)
+"""
 
 
 def run(*args):
@@ -217,7 +236,19 @@ class Draft(unittest.TestCase):
         self.assertRegex(self.draft(), r"░ m\.wave .*set a tolerance in paint\.json")
         config = self.port / "paint.json"
         config.write_text(config.read_text().replace('"tolerance": 0', '"tolerance": 1e-9'))
-        self.assertIn("2 of 2 unwritten", self.draft())
+        self.assertIn("1 of 1 unwritten", self.draft())
+
+    def test_float_formulas_match_to_the_last_digit(self):
+        self.prime(FORMULAS)
+        out = self.draft()
+        exact = json.loads(subprocess.run([sys.executable, str(ROOT / "adapters/python.py"), "digits"], capture_output=True, text=True).stdout)["powers"]
+        for name in re.findall(r"def (\w+)", FORMULAS):
+            with self.subTest(name):
+                if exact or name == "mean":
+                    self.assertRegex(out, rf"█ m\.{name} ")
+                else:
+                    self.assertRegex(out, rf"░ m\.{name} .*set a tolerance in paint\.json")
+        self.assertIn(" 0 differ", run("check", self.port, "--seed", 8, "--cases", 3000).stdout)
 
     def test_too_few_inputs_are_counted_apart(self):
         self.prime("def same(x: int) -> int:\n    return 7\n\ndef slow(x: int) -> int:\n    while x == 5 or x > 900:\n        pass\n    return x\n")

@@ -83,8 +83,8 @@ On folders of [TheAlgorithms/Python](https://github.com/TheAlgorithms/Python) at
 
 | Folder | Stubs | Drafted and matching | Drafted, not checked |
 |---|---:|---:|---:|
-| `maths` | 233 | 133 | 13 |
-| `conversions` | 69 | 46 | 5 |
+| `maths` | 233 | 178 | 15 |
+| `conversions` | 69 | 47 | 5 |
 | `strings` | 69 | 47 | 7 |
 | `bit_manipulation` | 50 | 40 | 1 |
 | `dynamic_programming` | 36 | 18 | 3 |
@@ -92,10 +92,12 @@ On folders of [TheAlgorithms/Python](https://github.com/TheAlgorithms/Python) at
 | `searches` | 14 | 7 | 0 |
 
 "Not checked" means too few usable inputs to tell; give those a domain in `paint.json` and run `check`. Checking all of it again
-with 300 inputs and two other seeds found three functions, all in `maths`, that overflow 64 bits on an input the first run missed.
+with 300 inputs and two other seeds found four functions, all in `maths`, that overflow 64 bits on an input the first run missed.
 
-Powers, sines and sums of floats can differ from Python in the last digit, so `draft` leaves them out unless `paint.json` sets a
-`tolerance`. With `1e-9`, `maths` goes from 133 to 180. Classes, `try`, regular expressions and nested functions aren't translated.
+Floats have to match to the last digit. For `**`, `math.exp` and `math.log`, `draft` uses the same steps as the C library Python
+gets them from on Linux ([`libm.blood`](adapters/helpers/src/libm.blood): no difference in 18 million inputs), after testing that your machine's
+library gives those digits. If it doesn't, as with other C libraries, and for sines and the like, a function is left out unless `paint.json` sets a
+`tolerance`. Sums follow your Python, as 3.12 and later round them better. Classes, `try`, regular expressions and nested functions aren't translated.
 
 On folders of [TheAlgorithms/Go](https://github.com/TheAlgorithms/Go) at commit
 [`5ba447e`](https://github.com/TheAlgorithms/Go/tree/5ba447ec5ff3d1213de65b92e726ee74c5d5cc19), with `draft PORT --seed 11`:
@@ -184,7 +186,8 @@ Coming from Python, usually a lot. Coming from Rust, usually not. From `bench` o
 
 These are small functions, timed inside each language's own process, on a shared 2 vCPU cloud machine. Calling
 Blood from another language costs extra and isn't included. For larger pieces of a real program, see
-[mergeone in Go, Rust and Blood](bench/mergeone/).
+[mergeone in Go, Rust and Blood](bench/mergeone/). The same idea pointed at Blood itself:
+[its `std.f64` against 113-bit results, and its text functions against Python](bench/std/).
 
 ## How it checks
 

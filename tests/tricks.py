@@ -236,5 +236,5 @@ def bad_sine(x: float) -> float:
     return math.sin(x)
 
 
-def bad_sum(xs: list[float]) -> float:
+def float_sum(xs: list[float]) -> float:
     return sum(xs)

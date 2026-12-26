@@ -16,8 +16,8 @@ description: Port the pure functions of a Python, Go, TypeScript or Rust project
    the bodies it can translate and keeps those that match. For each stub left (`░`) it says why:
    what it can't translate, or an input where its translation differs. A `▒` draft had too few usable
    inputs: read it, give it a domain (step 6), and don't count it as painted. `src/py.blood` (`src/golang.blood` for Go, `src/ecma.blood` for TypeScript, `src/rust.blood` for Rust) holds
-   the helpers drafts call; `draft` overwrites it. Powers, sines and sums of floats are left out unless
-   `paint.json` sets a `tolerance`; run `draft` again after setting one, or after writing a body that others call.
+   the helpers drafts call; `draft` overwrites it. Sines and other float functions of the C library are left out unless
+   `paint.json` sets a `tolerance`, except Python's powers, `math.exp` and `math.log`, which match exactly on Linux; run `draft` again after setting one, or after writing a body that others call.
 4. Read `blood guide` and `blood guide std` once. Then write the remaining bodies in
    `PORT/src/<module>.blood`, callees first, several at a time.
    - Raise an exception as `fail paint.Raise { kind: "ValueError" }`, using the class
