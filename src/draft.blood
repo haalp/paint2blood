@@ -1789,13 +1789,16 @@ fn bounds(text: str, name: str) -> Option<(u64, u64)> {
 /// The name of the function that a line of a port belongs to, or "".
 pub fn function_at(text: str, line: u64) -> str {
     let name = ""
+    let part = false
     let at: u64 = 0
     for l in text.lines() {
         at += 1
-        if l.starts_with("/// Part of ") { name = l[12..l.len() - 1].clone() }
-        if l.starts_with("pub fn ") { name = l[7..try { l.find("(")? } catch { std.NotFound => l.len() }].clone() }
+        if l.starts_with("/// Part of ") { part = true
+            name = l[12..l.len() - 1].clone() }
+        if l.starts_with("pub fn ") && !part { name = l[7..try { l.find("(")? } catch { std.NotFound => l.len() }].clone() }
         if at == line { return name }
-        if l == "}" { name = "" }
+        if l == "}" { name = ""
+            part = false }
     }
     ""
 }

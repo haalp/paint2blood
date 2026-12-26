@@ -101,18 +101,22 @@ fn plainly(tokens: TokenStream, of: Option<&Ident>, named: &HashMap<String, Toke
 }
 
 /// The operators and conversions that the file's types have, as they are written: other functions may use them.
-pub fn operators(file: &File, text: &str) -> Vec<String> {
+pub fn is_operator(i: &ItemImpl) -> bool {
     const KNOWN: [&str; 25] = ["Add", "Sub", "Mul", "Div", "Rem", "Neg", "Not", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "AddAssign", "SubAssign", "MulAssign", "DivAssign",
         "RemAssign", "PartialEq", "Eq", "PartialOrd", "Ord", "From", "Default", "Display", "Index"];
+    i.trait_.as_ref().is_some_and(|(_, t, _)| t.segments.last().is_some_and(|s| KNOWN.contains(&s.ident.to_string().as_str())))
+}
+
+pub fn operators(file: &File, text: &str) -> Vec<String> {
     file.items.iter().filter_map(|i| match i {
-        Item::Impl(i) if !is_test(&i.attrs) && i.trait_.as_ref().is_some_and(|(_, t, _)| t.segments.last().is_some_and(|s| KNOWN.contains(&s.ident.to_string().as_str()))) =>
+        Item::Impl(i) if !is_test(&i.attrs) && is_operator(i) =>
             text.get(i.impl_token.span.byte_range().start..i.brace_token.span.close().byte_range().end).map(String::from),
         _ => None,
     }).collect()
 }
 
 /// Puts the methods of the file's own types next to its functions: `fn area(&self)` of `Shape` is `fn Shape_area(this: &Shape)`.
-fn free_methods(file: &mut File) -> HashMap<String, Method> {
+fn free_methods(file: &mut File, linked: &mut link::Linked) -> HashMap<String, Method> {
     let mut taken: HashSet<String> = file.items.iter().filter_map(|i| if let Item::Fn(f) = i { Some(f.sig.ident.to_string()) } else { None }).collect();
     let own: HashSet<String> = file.items.iter().filter_map(|i| match i {
         Item::Struct(s) if s.generics.params.is_empty() => Some(s.ident.to_string()),
@@ -120,7 +124,7 @@ fn free_methods(file: &mut File) -> HashMap<String, Method> {
         _ => None,
     }).collect();
     let (mut found, mut freed) = (HashMap::new(), vec![]);
-    for item in &mut file.items {
+    for (at, item) in file.items.iter_mut().enumerate() {
         let Item::Impl(i) = item else { continue };
         let on = match &*i.self_ty { Type::Reference(r) if r.mutability.is_none() => &*r.elem, t => t };
         let Type::Path(p) = on else { continue };
@@ -151,6 +155,7 @@ fn free_methods(file: &mut File) -> HashMap<String, Method> {
                 let (sig, block) = (&f.sig, &f.block);
                 plainly(quote::quote!(#sig #block), None, &named).to_string()
             });
+            if at >= linked.own { if let Some(home) = linked.homes.get(&of.to_string()).cloned() { linked.homes.insert(free.clone(), home); } }
             taken.insert(free.clone());
             found.insert(free, Method { of: of.to_string(), name, code });
             freed.push(Item::Fn(whole));
@@ -399,7 +404,7 @@ impl<'a> Visit<'a> for Names {
 }
 
 /// Puts the functions inside `file`'s functions next to them, where their names are free.
-fn lift(file: &mut File) {
+fn lift(file: &mut File, homes: &mut HashMap<String, String>) {
     let mut names: HashMap<String, usize> = HashMap::new();
     let mut inner: Vec<ItemFn> = vec![];
     fn count(names: &mut HashMap<String, usize>, items: &[Item]) {
@@ -415,7 +420,11 @@ fn lift(file: &mut File) {
         let Item::Fn(f) = item else { continue };
         if is_test(&f.attrs) { continue }
         f.block.stmts.retain(|s| match s {
-            Stmt::Item(Item::Fn(g)) if names[&g.sig.ident.to_string()] == 1 => { inner.push(g.clone()); false }
+            Stmt::Item(Item::Fn(g)) if names[&g.sig.ident.to_string()] == 1 => {
+                if let Some(home) = homes.get(&f.sig.ident.to_string()).cloned() { homes.insert(g.sig.ident.to_string(), home); }
+                inner.push(g.clone());
+                false
+            }
             _ => true,
         });
     }
@@ -426,9 +435,9 @@ fn changed(f: &ItemFn) -> Vec<usize> {
     f.sig.inputs.iter().enumerate().filter(|(_, a)| matches!(a, FnArg::Typed(a) if matches!(&*a.ty, Type::Reference(r) if r.mutability.is_some()))).map(|(i, _)| i).collect()
 }
 
-pub fn plain(file: &mut File) -> (HashMap<String, Changes>, HashMap<String, Method>) {
-    let methods = free_methods(file);
-    lift(file);
+pub fn plain(file: &mut File, linked: &mut link::Linked) -> (HashMap<String, Changes>, HashMap<String, Method>) {
+    let methods = free_methods(file, linked);
+    lift(file, &mut linked.homes);
     let mut all = BTreeMap::new();
     for item in &mut file.items {
         let Item::Fn(f) = item else { continue };

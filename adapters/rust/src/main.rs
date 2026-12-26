@@ -14,6 +14,8 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::*;
 
+mod cfg;
+mod link;
 mod plain;
 mod trees;
 
@@ -86,11 +88,11 @@ impl Place<'_> {
             Item::Type(t) => self.kind(&t.ty, &open),
             Item::Enum(e) => format!("str{{{}}}", e.variants.iter().map(|v| format!("{:?}", v.ident.to_string())).collect::<Vec<_>>().join(", ")),
             Item::Struct(s) => {
-                let fields: Vec<(String, String)> = s.fields.iter().map(|f| (f.ident.as_ref().unwrap().to_string(), self.kind(&f.ty, &open))).collect();
+                let fields: Vec<(String, String)> = s.fields.iter().enumerate().map(|(i, f)| (field_name(i, f), self.kind(&f.ty, &open))).collect();
                 if fields.iter().any(|(_, k)| k.is_empty()) {
                     return String::new();
                 }
-                format!("{}.{name}{{{}}}", self.module, fields.iter().map(|(n, k)| format!("{n}: {k}")).collect::<Vec<_>>().join(", "))
+                format!("{}.{name}{{{}}}", self.scope.homes.get(name).map_or(self.module, |h| h.as_str()), fields.iter().map(|(n, k)| format!("{n}: {k}")).collect::<Vec<_>>().join(", "))
             }
             _ => String::new(),
         }
@@ -113,11 +115,14 @@ fn is_data(item: &Item, module: &str) -> bool {
         Item::Type(t) => t.generics.params.is_empty() && given(&t.attrs) && !has_reference(&t.ty),
         Item::Enum(e) => e.generics.params.is_empty() && given(&e.attrs) && !e.variants.is_empty()
             && e.variants.iter().all(|v| v.fields.is_empty() && plain(&v.ident) && given(&v.attrs)),
-        Item::Struct(s) => s.generics.params.is_empty() && given(&s.attrs) && matches!(s.fields, Fields::Named(_)) && !s.fields.is_empty()
-            && s.fields.iter().all(|f| given(&f.attrs) && f.ident.as_ref().is_some_and(plain)),
+        Item::Struct(s) => s.generics.params.is_empty() && given(&s.attrs) && !s.fields.is_empty()
+            && s.fields.iter().all(|f| given(&f.attrs) && f.ident.as_ref().is_none_or(plain)),
         _ => false,
     }
 }
+
+/// A field's name; those of `struct Days(u64)` have a number, which becomes `f0`.
+pub fn field_name(i: usize, f: &Field) -> String { f.ident.as_ref().map_or_else(|| format!("f{i}"), |n| n.to_string()) }
 
 fn wrap(outer: &str, inner: String) -> String {
     if inner.is_empty() { inner } else { format!("{outer}<{inner}>") }
@@ -209,6 +214,12 @@ struct Module {
     /// The functions that were methods.
     methods: HashMap<String, plain::Method>,
     operators: Vec<String>,
+    linked: link::Linked,
+}
+
+impl Module {
+    /// The file's own functions, without those that came from other files.
+    fn functions(&self) -> impl Iterator<Item = &ItemFn> { functions(&self.file).filter(|f| !self.linked.homes.contains_key(&f.sig.ident.to_string())) }
 }
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -237,7 +248,8 @@ fn load(src: &str) -> (Vec<Module>, Vec<String>) {
         files.push(src.to_path_buf());
         src.parent().unwrap_or(src)
     };
-    let mut out = vec![];
+    let build = cfg::Build::of(root);
+    let mut sources = vec![];
     for path in files {
         let rel = path.strip_prefix(root).unwrap_or(&path).with_extension("");
         let mut parts: Vec<String> = rel.iter().map(|p| p.to_string_lossy().into_owned()).filter(|p| p != "src").collect();
@@ -249,13 +261,20 @@ fn load(src: &str) -> (Vec<Module>, Vec<String>) {
         });
         match parsed {
             Ok((text, mut file)) => {
-                let operators = plain::operators(&file, &text);
-                let (changes, methods) = plain::plain(&mut file);
-                out.push(Module { name: parts.join("/"), text, file, changes, methods, operators })
+                syn::visit_mut::VisitMut::visit_file_mut(&mut cfg::Only(&build), &mut file);
+                sources.push(link::Source { name: parts.join("/"), text, file });
             }
             Err(e) => skipped.push(format!("{}: {e}", rel.display())),
         }
     }
+    let project = link::Project::new(sources);
+    let out = project.names().iter().enumerate().map(|(n, s)| {
+        let mut file = s.file.clone();
+        let operators = plain::operators(&file, &s.text);
+        let mut linked = project.link(n, &mut file);
+        let (changes, methods) = plain::plain(&mut file, &mut linked);
+        Module { name: s.name.clone(), text: s.text.clone(), file, changes, methods, operators, linked }
+    }).collect();
     (out, skipped)
 }
 
@@ -280,6 +299,7 @@ struct Scope {
     types: HashSet<String>,
     data: HashMap<String, Item>,
     methods: HashSet<String>, // of the types in `data`
+    homes: HashMap<String, String>, // the files of what isn't from this one
 }
 
 fn is_std(path: &str) -> bool {
@@ -293,9 +313,10 @@ fn is_test(attrs: &[Attribute]) -> bool {
     })
 }
 
-fn scope(module: &str, file: &File) -> Scope {
+fn scope(m: &Module) -> Scope {
+    let (module, file) = (m.name.as_str(), &m.file);
     let mut s = Scope { imports: HashMap::new(), functions: HashSet::new(), constants: HashSet::new(), statics: HashSet::new(), types: HashSet::new(),
-        data: HashMap::new(), methods: HashSet::new() };
+        data: HashMap::new(), methods: HashSet::new(), homes: m.linked.homes.clone() };
     for item in &file.items {
         match item {
             Item::Use(u) => {
@@ -356,6 +377,13 @@ impl Uses<'_> {
     }
 }
 
+impl Uses<'_> {
+    fn function(&mut self, name: &str) {
+        let home = self.scope.homes.get(name).cloned().unwrap_or_default();
+        self.note("function", name, &home);
+    }
+}
+
 struct Locals(HashSet<String>);
 impl<'a> Visit<'a> for Locals {
     fn visit_pat_ident(&mut self, p: &'a PatIdent) {
@@ -386,7 +414,7 @@ impl<'a> Visit<'a> for Uses<'_> {
         } else if self.data {
             let mut all: Vec<String> = self.scope.data.keys().map(|t| format!("{t}_{}", m.method)).filter(|n| self.scope.functions.contains(n)).collect();
             all.sort();
-            for name in all { self.note("function", &name, "") }
+            for name in all { self.function(&name) }
         }
         visit::visit_expr_method_call(self, m);
     }
@@ -417,7 +445,7 @@ impl<'a> Visit<'a> for Uses<'_> {
                 return;
             }
             if self.scope.functions.contains(first) {
-                return self.note("function", first, "");
+                return self.function(first);
             }
             if self.scope.constants.contains(first) {
                 return self.note("constant", first, "");
@@ -433,7 +461,7 @@ impl<'a> Visit<'a> for Uses<'_> {
             }
             let method = parts.join("_");
             if parts.len() == 2 && self.scope.functions.contains(&method) {
-                return self.note("function", &method, "");
+                return self.function(&method);
             }
             if parts.len() == 2 && parts[1] == "default" && derives(item, "Default") {
                 return;
@@ -469,7 +497,7 @@ fn derives(item: &Item, name: &str) -> bool {
 fn attributes_ok(attrs: &[Attribute]) -> bool {
     attrs.iter().all(|a| {
         let p = a.path();
-        ["doc", "inline", "must_use", "allow", "expect", "warn", "deny", "cold", "track_caller", "rustfmt"].iter().any(|n| p.is_ident(n)) || p.segments.len() > 1
+        ["doc", "inline", "must_use", "allow", "expect", "warn", "deny", "cold", "track_caller", "rustfmt", "deprecated", "non_exhaustive"].iter().any(|n| p.is_ident(n)) || p.segments.len() > 1
     })
 }
 
@@ -533,8 +561,8 @@ fn facts(src: &str) {
     let (modules, skipped) = load(src);
     let mut out = vec![];
     for m in &modules {
-        let s = scope(&m.name, &m.file);
-        out.extend(functions(&m.file).map(|f| describe(m, &s, f)));
+        let s = scope(m);
+        out.extend(m.functions().map(|f| describe(m, &s, f)));
     }
     println!("{}", json!({"root": src, "functions": out, "skipped": skipped}));
 }
@@ -603,9 +631,9 @@ fn copied(item: &Item) -> String {
 fn encoding(item: &Item, ns: &str) -> String {
     match item {
         Item::Struct(s) => {
-            let names: Vec<String> = s.fields.iter().map(|f| f.ident.as_ref().unwrap().to_string()).collect();
-            let read: String = names.iter().map(|n| format!("{n}: p2b::Arg::arg(v.get({n:?})), ")).collect();
-            let write: String = names.iter().enumerate().map(|(i, n)| format!("out.push_str({:?}); ok &= self.{n}.put(out); ", format!("{}\"{n}\":", if i > 0 { "," } else { "" }))).collect();
+            let names: Vec<(String, String)> = s.fields.iter().enumerate().map(|(i, f)| (field_name(i, f), f.ident.as_ref().map_or_else(|| i.to_string(), |n| n.to_string()))).collect();
+            let read: String = names.iter().map(|(n, own)| format!("{own}: p2b::Arg::arg(v.get({n:?})), ")).collect();
+            let write: String = names.iter().enumerate().map(|(i, (n, own))| format!("out.push_str({:?}); ok &= self.{own}.put(out); ", format!("{}\"{n}\":", if i > 0 { "," } else { "" }))).collect();
             format!("impl p2b::Arg for {ns}::{0} {{ fn arg(v: &p2b::Json) -> Self {{ {ns}::{0} {{ {read}}} }} }}\nimpl p2b::Reply for {ns}::{0} {{ fn put(&self, out: &mut String) -> bool {{ let mut ok = true; out.push('{{'); {write}out.push('}}'); ok }} }}\n", s.ident)
         }
         Item::Enum(e) => {
@@ -628,13 +656,13 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
     let (mut glue, mut glue_places, mut keys) = (String::new(), vec![], vec![]);
     let mut n = 0;
     for m in modules {
-        if !functions(&m.file).any(|f| wanted.contains(&format!("{}.{}", m.name, f.sig.ident))) {
+        if !m.functions().any(|f| wanted.contains(&format!("{}.{}", m.name, f.sig.ident))) {
             continue;
         }
         n += 1;
         let ns = format!("m{n}");
         out += &format!("pub mod {ns} {{\nuse super::p2b::Arg as _P2bArg;\n");
-        let s = scope(&m.name, &m.file);
+        let s = scope(m);
         let mut extras: Vec<String> = vec![];
         for item in &m.file.items {
             match item {
@@ -643,9 +671,14 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
                     imports(&u.tree, "", &mut found);
                     for (name, path) in found.into_iter().filter(|(_, p)| is_std(p)) {
                         let path = path.replacen("alloc::", "std::", 1);
+                        let key = format!("#{}.use {name} {path}", m.name);
+                        if dropped.contains(&key) { continue }
+                        let line = out.lines().count() + 1;
+                        places.push((key, line, line));
                         out += &if name == "*" { format!("use {path}::*;\n") } else { format!("use {path} as {name};\n") };
                     }
                 }
+                Item::Const(c) if m.linked.homes.contains_key(&c.ident.to_string()) => extras.push(c.to_token_stream().to_string()),
                 Item::Const(c) if !is_test(&c.attrs) => extras.push(source(&m.text, c.const_token.span().join(c.semi_token.span()).unwrap()).to_string()),
                 Item::Struct(ItemStruct { ident, generics, .. }) | Item::Enum(ItemEnum { ident, generics, .. }) => {
                     if !s.data.contains_key(&ident.to_string()) && generics.params.is_empty() { extras.push(copied(item)) }
@@ -654,7 +687,7 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
                 _ => {}
             }
         }
-        extras.extend(m.operators.iter().cloned());
+        extras.extend(m.operators.iter().chain(&m.linked.extras).cloned());
         for (i, text) in extras.into_iter().enumerate() {
             let key = format!("#{}.{i}", m.name);
             if dropped.contains(&key) { continue }
@@ -664,7 +697,7 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
             places.push((key, start, out.lines().count()));
         }
         // The types its functions need, whose compile errors belong to all of those functions.
-        let used: Vec<(String, HashSet<String>)> = functions(&m.file).map(|f| {
+        let used: Vec<(String, HashSet<String>)> = m.functions().map(|f| {
             let mut of = mentions(f, &s);
             if let Some(x) = m.methods.get(&f.sig.ident.to_string()) { of.extend(mentions(&Ident::new(&x.of, proc_macro2::Span::call_site()), &s)) }
             (format!("{}.{}", m.name, f.sig.ident), of)
@@ -682,7 +715,7 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
                 glue_places.push((k.clone(), from, glue.lines().count()));
             }
         }
-        for f in functions(&m.file) {
+        for f in m.functions() {
             let name = f.sig.ident.to_string();
             let key = format!("{}.{name}", m.name);
             if !wanted.contains(&key) {
@@ -690,7 +723,7 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
             }
             let start = out.lines().count() + 1;
             let from = first_token(&f.sig).byte_range().start;
-            let text = &m.text[from..f.block.span().byte_range().end];
+            let text = m.linked.sources.get(&from).map_or(&m.text[from..f.block.span().byte_range().end], |s| s.as_str());
             let method = m.methods.get(&name);
             out += &match method {
                 Some(x) => format!("impl {} {{ pub {} }}\n", x.of, x.code.as_deref().unwrap_or(text)),
@@ -754,9 +787,12 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
     (out + &glue + include_str!("runtime.rs"), places)
 }
 
-fn rustc(file: &Path, out: &Path, edition: &str, release: bool) -> std::result::Result<(), Vec<(usize, String)>> {
+fn rustc(file: &Path, out: &Path, src: &str, release: bool) -> std::result::Result<(), Vec<(usize, String)>> {
     let mut cmd = Command::new("rustc");
-    cmd.args(["--edition", edition, "--error-format=json", "-A", "warnings", "-o"]).arg(out).arg(file);
+    let mut features: Vec<String> = cfg::Build::of(Path::new(src)).features.into_iter().collect();
+    features.sort();
+    for f in features { cmd.arg("--cfg").arg(format!("feature={f:?}")); }
+    cmd.args(["--edition", &edition(src), "--error-format=json", "-A", "warnings", "-o"]).arg(out).arg(file);
     // Blood builds for x86-64-v3 by default, so Rust gets the same instructions.
     let cpu = if cfg!(target_arch = "x86_64") { "target-cpu=x86-64-v3" } else { "target-cpu=native" };
     if release { cmd.args(["-C", "opt-level=3", "-C", "codegen-units=1", "-C", cpu]); } else { cmd.args(["-C", "opt-level=1", "-C", "overflow-checks=on", "--cfg", "p2b_checked"]); }
@@ -817,12 +853,12 @@ fn prepare(src: &str, work: &str) {
     let key = |f: &Value| format!("{}.{}", f["module"].as_str().unwrap(), f["name"].as_str().unwrap());
     let mut wanted: HashSet<String> = wanted_list.iter().map(key).collect();
     let (modules, _) = load(src);
-    let (file, edition) = (Path::new(work).join("original.rs"), edition(src));
+    let file = Path::new(work).join("original.rs");
     let mut dropped = HashSet::new();
     loop {
         let (text, places) = assemble(&modules, &wanted, &dropped);
         std::fs::write(&file, &text).unwrap_or_else(|e| fail(e));
-        let Err(errors) = rustc(&file, &Path::new(work).join("original"), &edition, false) else { break };
+        let Err(errors) = rustc(&file, &Path::new(work).join("original"), src, false) else { break };
         let before = (wanted.len(), dropped.len());
         let mut first = String::new();
         for (line, message) in errors {
@@ -840,7 +876,8 @@ fn prepare(src: &str, work: &str) {
         // Whatever calls a removed function goes too; the Blood side works out the same.
         loop {
             let gone: Vec<String> = wanted_list.iter().filter(|f| wanted.contains(&key(f)) && f["uses"].as_array().unwrap().iter().any(|u| {
-                u["what"] == "function" && !wanted.contains(&format!("{}.{}", f["module"].as_str().unwrap(), u["name"].as_str().unwrap()))
+                let home = u["origin"].as_str().filter(|o| !o.is_empty()).or(f["module"].as_str()).unwrap();
+                u["what"] == "function" && !wanted.contains(&format!("{home}.{}", u["name"].as_str().unwrap()))
             })).map(key).collect();
             if gone.is_empty() { break }
             for g in &gone { wanted.remove(g); }
@@ -853,7 +890,7 @@ fn prepare(src: &str, work: &str) {
 fn run(src: &str, work: &str, timing: bool) {
     let release = Path::new(work).join("original-release");
     if timing && !release.exists() {
-        if let Err(e) = rustc(&Path::new(work).join("original.rs"), &release, &edition(src), true) { fail(format!("{e:?}")) }
+        if let Err(e) = rustc(&Path::new(work).join("original.rs"), &release, src, true) { fail(format!("{e:?}")) }
     }
     let mut cmd = Command::new(Path::new(work).join(if timing { "original-release" } else { "original" }));
     if timing { cmd.arg("time"); }

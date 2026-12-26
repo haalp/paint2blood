@@ -45,6 +45,7 @@ enum Hint { Any, Whole, Real }
 struct Node { k: &'static str, v: String, t: Ty, a: Vec<Node> }
 
 fn node(k: &'static str, v: impl Into<String>, t: Ty, a: Vec<Node>) -> Node { Node { k, v: v.into(), t, a } }
+fn member_name(m: &Member) -> String { match m { Member::Named(n) => n.to_string(), Member::Unnamed(i) => format!("f{}", i.index) } }
 fn boxed(t: &Ty) -> Box<Ty> { Box::new(t.clone()) }
 fn no<T>(why: impl Into<String>) -> Out<T> { Err(why.into()) }
 
@@ -79,6 +80,8 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
+    fn home(&self, name: &str) -> &str { self.scope.homes.get(name).map_or(self.module, |h| h.as_str()) }
+
     fn var(&mut self, hint: Hint) -> Ty { self.vars.push((None, hint)); Var(self.vars.len() - 1) }
 
     fn see(&self, t: &Ty) -> Ty {
@@ -148,7 +151,7 @@ impl Walk<'_> {
             Range(x) => format!("Range<{}>", self.text(&x)?),
             Set(sorted, x) => format!("{}<{}>", if sorted { "SortedSet" } else { "Set" }, self.text(&x)?),
             Map(sorted, k, v) => format!("{}<{}, {}>", if sorted { "Sorted" } else { "Map" }, self.text(&k)?, self.text(&v)?),
-            Record(n) => format!("{}.{n}", self.module),
+            Record(n) => format!("{}.{n}", self.home(&n)),
             Choice(_) => "str".into(),
             Tuple(all) => format!("({})", all.iter().map(|x| self.text(x)).collect::<Out<Vec<_>>>()?.join(", ")),
         })
@@ -264,6 +267,13 @@ impl Walk<'_> {
             }
             Pat::TupleStruct(s) => {
                 let name = s.path.segments.last().unwrap().ident.to_string();
+                if let Some(fields) = self.in_order(&name) {
+                    self.same(t, &Record(name))?;
+                    if s.elems.len() != fields.len() { return no("a pattern with ..") }
+                    let mut a = vec![];
+                    for (p, (name, t)) in s.elems.iter().zip(fields) { let t = self.ty(&t)?; a.push(node("with", name, t.clone(), vec![self.pattern(p, &t)?])) }
+                    return Ok(node("precord", "", Unit, a));
+                }
                 let x = self.var(Hint::Any);
                 let (k, of, inner) = match name.as_str() {
                     "Some" => ("psome", Maybe(boxed(&x)), x),
@@ -289,8 +299,8 @@ impl Walk<'_> {
                 self.same(t, &Record(of.clone()))?;
                 let mut a = vec![];
                 for f in &s.fields {
-                    let Member::Named(name) = &f.member else { return no("a pattern of this form") };
-                    let t = self.field(&of, name)?;
+                    let name = member_name(&f.member);
+                    let t = self.field(&of, &name)?;
                     a.push(node("with", name.to_string(), t.clone(), vec![self.pattern(&f.pat, &t)?]));
                 }
                 Ok(node("precord", "", Unit, a))
@@ -581,7 +591,7 @@ impl Walk<'_> {
                 let on = self.expr(&f.base)?;
                 match (&f.member, self.see(&on.t)) {
                     (Member::Unnamed(i), Tuple(all)) => Ok(node("field", i.index.to_string(), all[i.index as usize].clone(), vec![on])),
-                    (Member::Named(f), Record(of)) => { let t = self.field(&of, f)?; Ok(node("field", f.to_string(), t, vec![on])) }
+                    (m, Record(of)) => { let name = member_name(m); let t = self.field(&of, &name)?; Ok(node("field", name, t, vec![on])) }
                     (m, _) => no(format!("the field {}", m.to_token_stream())),
                 }
             }
@@ -662,12 +672,17 @@ impl Walk<'_> {
         }
     }
 
-    fn fields(&self, of: &str) -> Vec<Field> {
-        match self.scope.data.get(of) { Some(Item::Struct(s)) => s.fields.iter().cloned().collect(), _ => vec![] }
+    fn fields(&self, of: &str) -> Vec<(String, Type)> {
+        match self.scope.data.get(of) { Some(Item::Struct(s)) => s.fields.iter().enumerate().map(|(i, f)| (field_name(i, f), f.ty.clone())).collect(), _ => vec![] }
     }
 
-    fn field(&mut self, of: &str, name: &Ident) -> Out<Ty> {
-        match self.fields(of).into_iter().find(|f| f.ident.as_ref() == Some(name)) { Some(f) => self.ty(&f.ty), None => no(format!("the field {name}")) }
+    fn field(&mut self, of: &str, name: &str) -> Out<Ty> {
+        match self.fields(of).into_iter().find(|f| f.0 == name) { Some(f) => self.ty(&f.1), None => no(format!("the field {name}")) }
+    }
+
+    /// The fields of `struct Days(u64)`, when that is what `name` is.
+    fn in_order(&self, name: &str) -> Option<Vec<(String, Type)>> {
+        match self.scope.data.get(name) { Some(Item::Struct(s)) if matches!(s.fields, Fields::Unnamed(_)) => Some(self.fields(name)), _ => None }
     }
 
     /// The name behind a path to one of the module's types.
@@ -681,17 +696,16 @@ impl Walk<'_> {
         let of = self.data(&s.path)?;
         let mut a = vec![];
         for f in &s.fields {
-            let Member::Named(name) = &f.member else { return no("a struct of this form") };
-            let t = self.field(&of, name)?;
+            let name = member_name(&f.member);
+            let t = self.field(&of, &name)?;
             a.push(node("with", name.to_string(), Unit, vec![self.typed(&f.expr, &t)?]));
         }
         if let Some(rest) = &s.rest {
             let whole = self.typed(rest, &Record(of.clone()))?;
             if !matches!(whole.k, "name" | "field" | "record") { return no("a struct with the rest of a value that is worked out") }
-            for f in self.fields(&of) {
-                let name = f.ident.unwrap();
-                if a.iter().any(|x| x.v == name.to_string()) { continue }
-                let t = self.ty(&f.ty)?;
+            for (name, t) in self.fields(&of) {
+                if a.iter().any(|x| x.v == name) { continue }
+                let t = self.ty(&t)?;
                 let x = if whole.k == "record" { whole.a.iter().find(|x| x.v == name.to_string()).unwrap().a[0].clone() } else { node("field", name.to_string(), t, vec![whole.clone()]) };
                 a.push(node("with", name.to_string(), Unit, vec![x]));
             }
@@ -705,7 +719,7 @@ impl Walk<'_> {
             Record(of) => {
                 if !derives(&self.scope.data[&of], "Default") { return no("default() of this type") }
                 let mut a = vec![];
-                for f in self.fields(&of) { let t = self.ty(&f.ty)?; a.push(node("with", f.ident.unwrap().to_string(), Unit, vec![self.default(&t)?])) }
+                for (name, t) in self.fields(&of) { let t = self.ty(&t)?; a.push(node("with", name, Unit, vec![self.default(&t)?])) }
                 node("record", "", Record(of), a)
             }
             Choice(of) => {
@@ -1147,6 +1161,12 @@ impl Walk<'_> {
                 a.insert(0, f);
                 return Ok(node("apply", "", t, a));
             }
+            if let Some(fields) = self.in_order(&name) {
+                if fields.len() != args.len() { return no("a struct of this form") }
+                let mut a = vec![];
+                for (e, (name, t)) in args.iter().zip(fields) { let t = self.ty(&t)?; a.push(node("with", name, Unit, vec![self.typed(e, &t)?])) }
+                return Ok(node("record", "", Record(name), a));
+            }
             match (name.as_str(), &args[..]) {
                 ("Some", [x]) => { let x = self.expr(x)?; return Ok(node("some", "", Maybe(boxed(&x.t)), vec![x])) }
                 ("Ok", [x]) => { let x = self.expr(x)?; return Ok(node("some", "", Outcome(boxed(&x.t)), vec![x])) }
@@ -1182,7 +1202,7 @@ impl Walk<'_> {
             }
             let output = match self.changes.get(name) { Some(c) => c.output.clone(), None => match &f.sig.output { ReturnType::Type(_, t) => Some((**t).clone()), _ => None } };
             let t = match &output { None => Unit, Some(t) => self.ty(t)? };
-            Ok(node("own", format!("{}.{name}", self.module), t, a))
+            Ok(node("own", format!("{}.{name}", self.home(name)), t, a))
         }
     }
 
@@ -1735,8 +1755,8 @@ fn body(m: &Module, s: &Scope, f: &ItemFn) -> Out<Value> {
 pub fn trees(src: &str) {
     let (modules, _) = load(src);
     for m in &modules {
-        let s = scope(&m.name, &m.file);
-        for f in functions(&m.file) {
+        let s = scope(m);
+        for f in m.functions() {
             let (problem, tree) = match body(m, &s, f) { Ok(v) => (String::new(), v), Err(e) => (e, json!({"k": "block", "v": "", "t": "", "a": []})) };
             println!("{}", json!({"key": format!("{}.{}", m.name, f.sig.ident), "problem": problem, "changes": m.changes.get(&f.sig.ident.to_string()).map(|c| c.names.clone()).unwrap_or_default(), "body": tree}));
         }

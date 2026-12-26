@@ -439,7 +439,7 @@ fn own(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
         if x.k == "mut" { in_place = true }
         if x.k == "mut" { args.push("mut ${place(x.a[0], depth, mut m)?}") } else { args.push(typed(x, depth, mut m)?) }
     }
-    if in_place { return "${named(f.name)}_in_place(${std.text.join(args, ", ")})?" }
+    if in_place { return "${prime.module_namespace(f.module)}.${named(f.name)}_in_place(${std.text.join(args, ", ")})?" }
     "${prime.module_namespace(f.module)}.${named(f.name)}(${std.text.join(args, ", ")})?"
 }
 
@@ -2089,7 +2089,7 @@ pub fn body(item: rules.Item, tree: Node, changes: Vec<str>, known: Map<str, rul
         let own_name = named(item.f.name)
         let call = "${own_name}_in_place(${std.text.join(gives, ", ")})?"
         out.push("    ${if t == "()" { "" } else { "let given = " }}$call\n")
-        out.push("    ${if back.len() == 1 { back[0].clone() } else { "(${std.text.join(back, ", ")})" }}\n}\n\n/// Part of $own_name.\nfn ${own_name}_in_place(${std.text.join(takes, ", ")})${if t == "()" { "" } else { " -> ${shown(t)}" }} fails { paint.Raise } {\n")
+        out.push("    ${if back.len() == 1 { back[0].clone() } else { "(${std.text.join(back, ", ")})" }}\n}\n\n/// Part of $own_name.\npub fn ${own_name}_in_place(${std.text.join(takes, ", ")})${if t == "()" { "" } else { " -> ${shown(t)}" }} fails { paint.Raise } {\n")
     }
     for p in item.f.params {
         if changes.contains(p.name) { continue }

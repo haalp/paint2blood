@@ -234,6 +234,132 @@ pub fn entropy(xs: &[f64]) -> f64 { let mut s = 0.0; for x in xs { let a = x.abs
 '''
 
 
+# Structs, enums, methods, operators, characters and functions without input.
+SHAPES = r'''
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Point { x: f64, y: f64 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Turn { Left, Right, Straight }
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Path { points: Vec<Point>, name: String, closed: Option<bool>, uses: u32 }
+
+impl Point {
+    pub const fn new(x: f64, y: f64) -> Self { Self { x, y } }
+    pub fn length(&self) -> f64 { (self.x * self.x + self.y * self.y).sqrt() }
+    pub fn moved(self, by: Point) -> Point { Point { x: self.x + by.x, ..self } }
+    pub fn turn(&self, b: &Point, c: &Point) -> Turn {
+        let cross = (b.x - self.x) * (c.y - self.y) - (b.y - self.y) * (c.x - self.x);
+        if cross > 0.0 { Turn::Left } else if cross < 0.0 { Turn::Right } else { Turn::Straight }
+    }
+    fn scale(&mut self, by: f64) { self.x *= by; self.y *= by; }
+}
+
+impl Turn {
+    pub fn back(self) -> Turn { match self { Turn::Left => Turn::Right, Turn::Right => Self::Left, Turn::Straight => Turn::Straight } }
+    pub fn number(&self) -> i32 { *self as i32 * 10 }
+    pub fn sharp(&self, other: Turn) -> bool { *self == other && !matches!(self, Turn::Straight) }
+}
+
+impl Path {
+    pub fn new(name: &str) -> Self { Path { points: Vec::new(), name: name.to_string(), ..Default::default() } }
+    pub fn add(&mut self, p: Point) -> usize { self.points.push(p); self.uses = self.uses.wrapping_add(1); self.points.len() }
+    pub fn double(&mut self) { for p in self.points.iter_mut() { p.scale(2.0); } self.name.push('!'); }
+    pub fn total(&self) -> f64 { let mut t = 0.0; for p in &self.points { t += p.length(); } t }
+    pub fn describe(&self) -> String { let Path { name, uses, .. } = self; format!("{name}:{uses}:{}", self.points.len()) }
+    pub fn grown(mut self, n: u32) -> Path { for i in 0..n % 5 { self.add(Point::new(i as f64, 1.0)); } self }
+}
+
+impl std::ops::Neg for Point { type Output = Point; fn neg(self) -> Self::Output { Point { x: -self.x, y: -self.y } } }
+
+pub fn fresh() -> Path { Path::default() }
+pub fn most(m: &HashMap<String, i32>) -> i32 { m.values().copied().max().unwrap_or(0) }
+const ORIGIN: Point = Point { x: 0.0, y: 1.0 };
+type Real = f64;
+const HALF: Real = 0.5;
+#[derive(Debug)]
+pub enum Bad { Zero, Named(String) }
+impl std::ops::Sub for Point { type Output = Point; fn sub(self, o: Point) -> Point { Point { x: self.x - o.x, y: self.y - o.y } } }
+impl std::ops::Mul<f64> for &Point { type Output = Point; fn mul(self, k: f64) -> Point { Point { x: self.x * k, y: self.y * k } } }
+impl std::ops::AddAssign for Point { fn add_assign(&mut self, o: Point) { self.x += o.x; self.y += o.y; } }
+pub fn between(a: Point, b: Point) -> Point { let mut d = -(a - b); d += ORIGIN; d }
+pub fn halved(p: Point) -> Result<Point, Bad> { if p.x == 0.0 { return Err(Bad::Zero) } if p.y == 0.0 { return Err(Bad::Named("y".to_string())) } Ok(&p * HALF) }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Days(pub(crate) u64);
+pub struct Pair(i32, String);
+impl Days { pub const fn new(n: u64) -> Self { Self(n) } pub fn weeks(self) -> u64 { let Days(n) = self; n / 7 } pub fn more(&mut self) { self.0 = self.0.wrapping_add(1) } }
+impl Pair { pub fn join(&self) -> String { format!("{}{}", self.1, self.0) } }
+#[cfg(feature = "none")]
+pub fn gone(n: i32) -> i32 { n }
+#[cfg(not(feature = "none"))]
+#[deprecated]
+pub fn here(n: i32) -> i32 { n / 2 }
+pub fn low(c: char) -> bool { c.is_ascii_lowercase() }
+pub fn up(cs: &[char]) -> Vec<char> { cs.iter().map(|c| c.to_ascii_uppercase()).collect() }
+pub fn text(cs: &[char]) -> String { cs.iter().collect() }
+pub fn count(s: &str) -> HashMap<char, usize> { let mut m = HashMap::new(); for c in s.chars() { *m.entry(c).or_insert(0) += 1; } m }
+pub fn first(s: &str) -> Option<char> { s.chars().next() }
+pub fn answer() -> i32 { 6 * 7 }
+pub fn grid(g: &[Vec<i32>], r: usize, c: usize) -> i32 { g[r][c] }
+#[derive(Clone)]
+pub struct Bag { items: Vec<char> }
+impl Bag { pub fn new() -> Self { Bag { items: vec!['a'] } } pub fn get(&self, i: usize) -> char { self.items[i] } }
+'''
+
+# A crate whose files use each other.
+CRATE = {
+    'Cargo.toml': r'''
+[package]
+name = "multi"
+version = "0.1.0"
+edition = "2021"
+[features]
+default = ["std"]
+std = []
+''',
+    'src/area.rs': r'''
+use super::geo::{self, Rect as R};
+use crate::*;
+pub fn total(all: &[Rect]) -> u64 { all.iter().map(|r| r.area()).sum() }
+pub fn tall(r: &R) -> bool { r.side() == geo::Side::Tall }
+pub fn grown(mut r: Rect, n: u32) -> geo::shape::Rect { r.grow(n); r }
+pub fn ratio(a: u32, b: u32) -> u32 { crate::gcd(a, b).max(1) }
+pub fn both(r: Rect) -> i64 { r.scaled() + crate::SCALE }
+''',
+    'src/geo/mod.rs': r'''
+pub mod shape;
+pub use self::shape::{Rect, Side};
+''',
+    'src/geo/shape.rs': r'''
+use crate::SCALE;
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Side { Wide, Tall }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Corner { pub x: i32, pub y: i32 }
+#[derive(Clone, Copy, Debug)]
+pub struct Rect { at: Corner, w: u32, h: u32 }
+impl Rect {
+    pub fn new(x: i32, y: i32, w: u32, h: u32) -> Self { Rect { at: Corner { x, y }, w, h } }
+    pub fn area(&self) -> u64 { self.w as u64 * self.h as u64 }
+    pub fn side(&self) -> Side { if self.w > self.h { Side::Wide } else { Side::Tall } }
+    #[cfg(feature = "std")]
+    pub fn grow(&mut self, by: u32) { self.w = self.w.wrapping_add(by); }
+    pub fn scaled(&self) -> i64 { self.at.x as i64 * SCALE }
+}
+''',
+    'src/lib.rs': r'''
+pub mod geo;
+pub mod area;
+pub use geo::shape::Rect;
+pub const SCALE: i64 = 3;
+pub fn gcd(a: u32, b: u32) -> u32 { if b == 0 { a } else { gcd(b, a % b) } }
+''',
+}
+
+
 def run(*args):
     return subprocess.run([str(ROOT / "paint2blood"), *map(str, args)], capture_output=True, text=True)
 
@@ -273,6 +399,25 @@ class DraftRust(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         # What it is handed is changed in place, so a call that changes one more item doesn't copy the rest.
         self.assertRegex((port / "src/changing.blood").read_text(), r"walk_in_place\(n, [^,]+, k, mut cur, mut all\)\?")
+
+    def test_structs_and_methods(self):
+        port, out = self.draft("shapes", SHAPES, "--seed", 5)
+        self.assertRegex(out, r"(\d+) of \1 unwritten functions drafted")
+        self.assertNotIn("░", out)
+        self.assertNotIn("gone", out)
+        done = run("check", port, "--all", "--seed", 6)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_files_that_use_each_other(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in CRATE.items():
+                path = pathlib.Path(d, "crate", name)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+            port = pathlib.Path(d, "port")
+            self.assertIn("Wrote 11 stubs", run("prime", pathlib.Path(d, "crate"), port).stdout)
+            self.assertIn("11 of 11 unwritten functions drafted", run("draft", port, "--seed", 5).stdout)
+            self.assertIn("geo_shape.rect_grow_in_place(mut r, n)?", (port / "src/area.blood").read_text())
 
     def test_memory_is_limited(self):
         _, out = self.draft("hungry", "pub fn hungry(n: u32) -> usize { let mut v = vec![0u64]; loop { v.push(n as u64); if v.len() == n as usize { return v.len() } } }\n", "--timeout", 20)
