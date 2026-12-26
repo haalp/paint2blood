@@ -101,7 +101,8 @@ pub fn record_name(name: str) -> str {
 pub fn blood(k: Kind) -> str {
     let inner = std.text.join([blood(p) for p in k.parts], ", ")
     match k.shape {
-        .Scalar => k.name.clone(),
+        // A character is its number: Blood has no type for one.
+        .Scalar => if k.name == "char" { "u32" } else { k.name.clone() },
         .Choice => "str",
         .Record => record_name(k.name),
         .Tuple => "($inner)",

@@ -80,6 +80,10 @@ pub fn fits_kind(k: kinds.Kind, v: std.json.Value) -> bool {
     if fuzz.whole(kind) { return digits(kind, v).is_some() }
     if kind == "f64" || kind == "f32" { return v.as_f64().is_some() }
     if kind == "bool" { return v.is_bool() }
+    if kind == "char" {
+        let n = v.as_u64() ?? 0xD800
+        return digits("u32", v).is_some() && (n < 0xD800 || (n > 0xDFFF && n < 0x110000))
+    }
     v.is_str()
 }
 
@@ -238,7 +242,7 @@ pub fn judge(item: rules.Item, inputs: Vec<Vec<str>>, wants: Vec<str>, gots: Vec
         row.detail = "only $compared usable inputs ($skipped skipped); widen its domain"
         return row
     }
-    if outcomes.len() < 2 {
+    if outcomes.len() < 2 && !item.f.params.is_empty() {
         row.detail = "every input gives ${outcomes.items_view()[0]}; choose a better domain"
         return row
     }

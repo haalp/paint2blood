@@ -202,6 +202,12 @@ fn sample(k: kinds.Kind, mut rng: std.rand.Rng, domain: std.json.Value, n: u64) 
         if (domain.get("whole") ?? .Null).as_bool() ?? false { x = std.f64.floor(x) }
         return float(x)
     }
+    if kind == "char" {
+        let low = bound(domain, "range", 0).as_u64() ?? 0
+        let high = bound(domain, "range", 1).as_u64() ?? 0
+        if high > low { return "${between(mut rng, low, high)}" }
+        for c in LETTERS[if n < LETTERS.len() { n } else { rng.below(LETTERS.len()) }].chars() { return "${c.to_u64()}" }
+    }
     if n < WORDS.len() { return std.json.encode(WORDS[n].clone()) }
     let text = ""
     for _i in 0..rng.below(15) { text.push(LETTERS[rng.below(LETTERS.len())]) }
@@ -212,6 +218,14 @@ fn choices(domain: std.json.Value) -> Vec<std.json.Value> {
     let all = domain.get("values") ?? .Null
     if !all.is_array() { return [] }
     [all.at(i) ?? .Null for i in 0..all.len()]
+}
+
+/// A domain for values that fit each other: lists of one length, and numbers that are places in them or have one digit.
+/// Without it a function that wants an index, or a grid, would mostly fail.
+fn close(mut rng: std.rand.Rng, n: u64) -> std.json.Value {
+    let size = between(mut rng, 1, 6)
+    let high = if n % 2 == 0 { size - 1 } else { 9 }
+    std.json.Value.parse("{\"length\": [$size, $size], \"range\": [0, $high]}") ?? .Null
 }
 
 /// Up to `count` distinct argument lists.
@@ -225,10 +239,11 @@ pub fn cases(item: rules.Item, domains: std.json.Value, count: u64, seed: u64) -
     for n in 0..count * 4 {
         if chosen.len() == count { break }
         let args: Vec<str> = []
+        let together: std.json.Value = if n > 40 && n % 3 == 0 { close(mut rng, n) } else { .Null }
         for i in 0..item.f.params.len() {
             // Shift the edge cases per argument, so they meet each other in different pairs.
             let at = if i == 0 { n } else { (n * (i + 2) + i) % (count + 1) }
-            let domain = domains.get(item.f.params[i].name) ?? .Null
+            let domain = domains.get(item.f.params[i].name) ?? together
             args.push(sample(types[i], mut rng, domain, at))
         }
         if seen.insert(std.text.join(args, ", ")) { chosen.push(args) }

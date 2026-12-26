@@ -78,6 +78,7 @@ mod p2b {
     )* } }
     numbers!(i8 i16 i32 i64 isize u8 u16 u32 u64 usize f32 f64);
     impl Arg for bool { fn arg(v: &Json) -> bool { matches!(v, Json::Bool(true)) } }
+    impl Arg for char { fn arg(v: &Json) -> char { char::from_u32(u32::arg(v)).unwrap() } }
     impl Arg for String { fn arg(v: &Json) -> String { v.text().to_string() } }
     impl<T: Arg> Arg for Vec<T> { fn arg(v: &Json) -> Vec<T> { match v { Json::List(l) => l.iter().map(T::arg).collect(), _ => panic!() } } }
     impl<T: Arg> Arg for Option<T> { fn arg(v: &Json) -> Option<T> { match v { Json::Null => None, _ => Some(T::arg(v)) } } }
@@ -116,6 +117,7 @@ mod p2b {
             true
         }
     }
+    impl Reply for char { fn put(&self, out: &mut String) -> bool { (*self as u32).put(out) } }
     impl Reply for String { fn put(&self, out: &mut String) -> bool { self.as_str().put(out) } }
     impl<T: Reply + ?Sized> Reply for &T { fn put(&self, out: &mut String) -> bool { (**self).put(out) } }
     impl<T: Reply> Reply for [T] {

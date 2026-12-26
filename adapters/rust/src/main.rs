@@ -69,7 +69,7 @@ impl Place<'_> {
                     ("i64" | "isize", []) => "i64".into(),
                     ("u64" | "usize", []) => "u64".into(),
                     ("str" | "String", []) => "str".into(),
-                    (n @ ("i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "f32" | "f64" | "bool"), []) => n.into(),
+                    (n @ ("i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "f32" | "f64" | "bool" | "char"), []) => n.into(),
                     _ => String::new(),
                 }
             }
@@ -98,7 +98,7 @@ impl Place<'_> {
 }
 
 fn is_key(kind: &str) -> bool {
-    matches!(kind, "str" | "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64")
+    matches!(kind, "str" | "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "char")
 }
 
 /// Whether a type is only data that can be copied out: a struct with named fields (the copy's can all be set),
@@ -208,6 +208,7 @@ struct Module {
     changes: HashMap<String, plain::Changes>,
     /// The functions that were methods.
     methods: HashMap<String, plain::Method>,
+    operators: Vec<String>,
 }
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -248,8 +249,9 @@ fn load(src: &str) -> (Vec<Module>, Vec<String>) {
         });
         match parsed {
             Ok((text, mut file)) => {
+                let operators = plain::operators(&file, &text);
                 let (changes, methods) = plain::plain(&mut file);
-                out.push(Module { name: parts.join("/"), text, file, changes, methods })
+                out.push(Module { name: parts.join("/"), text, file, changes, methods, operators })
             }
             Err(e) => skipped.push(format!("{}: {e}", rel.display())),
         }
@@ -344,6 +346,7 @@ struct Uses<'a> {
     scope: &'a Scope,
     local: HashSet<String>,
     data: bool, // it has values of the module's data types
+    faults: HashSet<String>, // types that only an error has
     out: Vec<Value>,
 }
 
@@ -406,6 +409,9 @@ impl<'a> Visit<'a> for Uses<'_> {
         visit::visit_path(self, p);
         let parts: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
         let first = parts[0].as_str();
+        if self.faults.contains(first) {
+            return;
+        }
         if parts.len() == 1 {
             if self.local.contains(first) {
                 return;
@@ -503,7 +509,9 @@ fn describe(m: &Module, s: &Scope, f: &ItemFn) -> Value {
     if !attributes_ok(&f.attrs) {
         trouble = "has an attribute that changes how it's built";
     }
-    let mut uses = Uses { scope: s, local: local.0, data: !mentions(f, s).is_empty(), out: vec![] };
+    let output = m.changes.get(&f.sig.ident.to_string()).and_then(|c| c.output.clone()).or(match &f.sig.output { ReturnType::Type(_, t) => Some((**t).clone()), _ => None });
+    let faults = output.iter().filter(|t| ok_type(t).is_some()).filter_map(|t| arguments(t).get(1).map(|e| type_name(e))).filter(|n| s.types.contains(n)).collect();
+    let mut uses = Uses { scope: s, local: local.0, data: !mentions(f, s).is_empty(), faults, out: vec![] };
     uses.visit_block(&f.block);
     let returns = match &f.sig.output {
         ReturnType::Default => String::new(),
@@ -609,8 +617,12 @@ fn encoding(item: &Item, ns: &str) -> String {
     }
 }
 
-/// Write the copied functions. Also returns each function's lines in the result.
-fn assemble(modules: &[Module], wanted: &HashSet<String>) -> (String, Vec<(String, usize, usize)>) {
+/// The inside of a tuple.
+fn listed(all: &[String]) -> String { all.iter().map(|x| format!("{x},")).collect() }
+
+/// Write the copied functions. Also returns each function's lines in the result. What only helps them has a key that
+/// starts with `#`, and stays out when it is in `dropped`.
+fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<String>) -> (String, Vec<(String, usize, usize)>) {
     let mut out = String::from("#![allow(warnings)]\n");
     let (mut calls, mut times, mut places) = (String::new(), String::new(), vec![]);
     let (mut glue, mut glue_places, mut keys) = (String::new(), vec![], vec![]);
@@ -623,6 +635,7 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>) -> (String, Vec<(Strin
         let ns = format!("m{n}");
         out += &format!("pub mod {ns} {{\nuse super::p2b::Arg as _P2bArg;\n");
         let s = scope(&m.name, &m.file);
+        let mut extras: Vec<String> = vec![];
         for item in &m.file.items {
             match item {
                 Item::Use(u) => {
@@ -633,17 +646,22 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>) -> (String, Vec<(Strin
                         out += &if name == "*" { format!("use {path}::*;\n") } else { format!("use {path} as {name};\n") };
                     }
                 }
-                Item::Const(c) if !is_test(&c.attrs) => {
-                    let mut users = Uses { scope: &s, local: HashSet::new(), data: false, out: vec![] };
-                    users.visit_expr(&c.expr);
-                    users.visit_type(&c.ty);
-                    if !mentions(c, &s).is_empty() { continue }
-                    if users.out.iter().all(|u| u["what"] == "constant" || u["origin"].as_str().is_some_and(is_std)) {
-                        out += &format!("{}\n", source(&m.text, c.const_token.span().join(c.semi_token.span()).unwrap()));
-                    }
+                Item::Const(c) if !is_test(&c.attrs) => extras.push(source(&m.text, c.const_token.span().join(c.semi_token.span()).unwrap()).to_string()),
+                Item::Struct(ItemStruct { ident, generics, .. }) | Item::Enum(ItemEnum { ident, generics, .. }) => {
+                    if !s.data.contains_key(&ident.to_string()) && generics.params.is_empty() { extras.push(copied(item)) }
                 }
+                Item::Type(t) if s.data.contains_key(&t.ident.to_string()) => {}
                 _ => {}
             }
+        }
+        extras.extend(m.operators.iter().cloned());
+        for (i, text) in extras.into_iter().enumerate() {
+            let key = format!("#{}.{i}", m.name);
+            if dropped.contains(&key) { continue }
+            let start = out.lines().count() + 1;
+            out += text.trim_end();
+            out += "\n";
+            places.push((key, start, out.lines().count()));
         }
         // The types its functions need, whose compile errors belong to all of those functions.
         let used: Vec<(String, HashSet<String>)> = functions(&m.file).map(|f| {
@@ -651,7 +669,8 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>) -> (String, Vec<(Strin
             if let Some(x) = m.methods.get(&f.sig.ident.to_string()) { of.extend(mentions(&Ident::new(&x.of, proc_macro2::Span::call_site()), &s)) }
             (format!("{}.{}", m.name, f.sig.ident), of)
         }).filter(|(k, _)| wanted.contains(k)).collect();
-        let mut names: Vec<&String> = s.data.keys().filter(|n| used.iter().any(|(_, u)| u.contains(*n))).collect();
+        let others: HashSet<String> = m.file.items.iter().filter(|i| matches!(i, Item::Const(_))).flat_map(|i| mentions(i, &s)).collect();
+        let mut names: Vec<&String> = s.data.keys().filter(|n| others.contains(*n) || used.iter().any(|(_, u)| u.contains(*n))).collect();
         names.sort();
         for name in names {
             let start = out.lines().count() + 1;
@@ -712,8 +731,8 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>) -> (String, Vec<(Strin
                 None => reply.to_string(),
             };
             calls += &format!("({:?}, {name:?}) => {{ {lets}let v = {path}({}); {reply} }}\n", m.name, pass.join(", "));
-            times += &format!("({:?}, {name:?}) => {{ let inputs: Vec<({},)> = all.iter().map(|r| ({},)).collect();\np2b::best(inputs.len(), || {{ for x in std::hint::black_box(&inputs) {{ std::hint::black_box({path}({})); }} }}) }}\n",
-                m.name, types.join(", "), decode.join(", "), send.join(", "));
+            times += &format!("({:?}, {name:?}) => {{ let inputs: Vec<({})> = all.iter().map(|r| ({})).collect();\np2b::best(inputs.len(), || {{ for x in std::hint::black_box(&inputs) {{ std::hint::black_box({path}({})); }} }}) }}\n",
+                m.name, listed(&types), listed(&decode), send.join(", "));
             places.push((key.clone(), start, out.lines().count()));
             keys.push(key);
         }
@@ -799,21 +818,23 @@ fn prepare(src: &str, work: &str) {
     let mut wanted: HashSet<String> = wanted_list.iter().map(key).collect();
     let (modules, _) = load(src);
     let (file, edition) = (Path::new(work).join("original.rs"), edition(src));
+    let mut dropped = HashSet::new();
     loop {
-        let (text, places) = assemble(&modules, &wanted);
+        let (text, places) = assemble(&modules, &wanted, &dropped);
         std::fs::write(&file, &text).unwrap_or_else(|e| fail(e));
         let Err(errors) = rustc(&file, &Path::new(work).join("original"), &edition, false) else { break };
-        let before = wanted.len();
+        let before = (wanted.len(), dropped.len());
         let mut first = String::new();
         for (line, message) in errors {
             for (k, _, _) in places.iter().filter(|(_, from, to)| (*from..=*to).contains(&line)) {
+                if k.starts_with('#') { dropped.insert(k.clone()); }
                 if wanted.remove(k) {
                     println!("{}", json!({"key": k, "problem": format!("doesn't compile on its own: {message}")}));
                 }
             }
             if first.is_empty() { first = message }
         }
-        if wanted.len() == before {
+        if (wanted.len(), dropped.len()) == before {
             fail(format!("rustc: {first}"));
         }
         // Whatever calls a removed function goes too; the Blood side works out the same.

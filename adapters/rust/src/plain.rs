@@ -100,6 +100,17 @@ fn plainly(tokens: TokenStream, of: Option<&Ident>, named: &HashMap<String, Toke
     out
 }
 
+/// The operators and conversions that the file's types have, as they are written: other functions may use them.
+pub fn operators(file: &File, text: &str) -> Vec<String> {
+    const KNOWN: [&str; 25] = ["Add", "Sub", "Mul", "Div", "Rem", "Neg", "Not", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "AddAssign", "SubAssign", "MulAssign", "DivAssign",
+        "RemAssign", "PartialEq", "Eq", "PartialOrd", "Ord", "From", "Default", "Display", "Index"];
+    file.items.iter().filter_map(|i| match i {
+        Item::Impl(i) if !is_test(&i.attrs) && i.trait_.as_ref().is_some_and(|(_, t, _)| t.segments.last().is_some_and(|s| KNOWN.contains(&s.ident.to_string().as_str()))) =>
+            text.get(i.impl_token.span.byte_range().start..i.brace_token.span.close().byte_range().end).map(String::from),
+        _ => None,
+    }).collect()
+}
+
 /// Puts the methods of the file's own types next to its functions: `fn area(&self)` of `Shape` is `fn Shape_area(this: &Shape)`.
 fn free_methods(file: &mut File) -> HashMap<String, Method> {
     let mut taken: HashSet<String> = file.items.iter().filter_map(|i| if let Item::Fn(f) = i { Some(f.sig.ident.to_string()) } else { None }).collect();
@@ -111,7 +122,8 @@ fn free_methods(file: &mut File) -> HashMap<String, Method> {
     let (mut found, mut freed) = (HashMap::new(), vec![]);
     for item in &mut file.items {
         let Item::Impl(i) = item else { continue };
-        let Type::Path(p) = &*i.self_ty else { continue };
+        let on = match &*i.self_ty { Type::Reference(r) if r.mutability.is_none() => &*r.elem, t => t };
+        let Type::Path(p) = on else { continue };
         let Some(of) = p.path.get_ident().cloned() else { continue };
         if is_test(&i.attrs) || !own.contains(&of.to_string()) || i.generics.params.iter().any(|g| !matches!(g, GenericParam::Lifetime(_))) { continue }
         if i.trait_.as_ref().is_some_and(|(_, t, _)| t.segments.last().is_some_and(|s| s.ident == "Clone")) { continue }

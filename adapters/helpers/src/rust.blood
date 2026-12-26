@@ -369,7 +369,7 @@ pub fn is_whitespace(c: u32) -> bool { std.text.is_whitespace(std.text.Char(c)) 
 /// Letters whose class differs between Unicode versions aren't told apart: outside of Latin, Greek, Cyrillic, Chinese,
 /// Japanese, Korean and the older pictures these trap.
 fn settled(c: u32) -> bool {
-    c < 0x530 || (c >= 0x3041 && c <= 0x3096) || (c >= 0x30A1 && c <= 0x30FA) || (c >= 0x4E00 && c <= 0x9FA5) || (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0x1F300 && c <= 0x1F320)
+    c < 0x530 || (c >= 0x3041 && c <= 0x3096) || (c >= 0x30A1 && c <= 0x30FA) || (c >= 0x4E00 && c <= 0x9FA5) || (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0x1F300 && c <= 0x1FAFF)
 }
 pub fn is_alphabetic(c: u32) -> bool {
     assert settled(c)

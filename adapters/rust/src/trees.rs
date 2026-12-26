@@ -788,6 +788,10 @@ impl Walk<'_> {
             UnOp::Deref(_) => Ok(x),
             UnOp::Not(_) if t == Bool => Ok(node("not", "", Bool, vec![x])),
             UnOp::Not(_) if is_whole(&t) || matches!(t, Var(i) if self.vars[i].1 == Hint::Whole) => Ok(node("flip", "", t, vec![x])),
+            UnOp::Neg(_) if matches!(&t, Record(of) if self.scope.functions.contains(&format!("{of}_neg"))) => {
+                let Record(of) = &t else { unreachable!() };
+                self.own(&format!("{of}_neg"), &[&u.expr])
+            }
             UnOp::Neg(_) if matches!(t, Num(_)) || matches!(t, Var(i) if self.vars[i].1 != Hint::Any) => Ok(node("neg", "", t, vec![x])),
             _ => no("this operator on a value whose type isn't clear"),
         }
@@ -799,6 +803,14 @@ impl Walk<'_> {
         let op = b.op.to_token_stream().to_string();
         let change = op.len() > 1 && op.ends_with('=') && !["==", "!=", "<=", ">="].contains(&op.as_str());
         let x = if change { self.target(&b.left)? } else { self.expr(&b.left)? };
+        if let Record(of) = self.see(&x.t) {
+            let verb = match op.trim_end_matches('=') { "+" => "add", "-" => "sub", "*" => "mul", "/" => "div", "%" => "rem", "" | "!" => "eq", _ => "" };
+            let method = format!("{of}_{verb}{}", if change { "_assign" } else { "" });
+            if self.scope.functions.contains(&method) {
+                let n = self.own(&method, &[&b.left, &b.right])?;
+                return Ok(if op == "!=" { node("not", "", Bool, vec![n]) } else { n });
+            }
+        }
         let y = self.expr(&b.right)?;
         let bare = op.trim_end_matches('=');
         if ["==", "!=", "<", "<=", ">", ">="].contains(&op.as_str()) {
