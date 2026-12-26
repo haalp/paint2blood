@@ -219,13 +219,18 @@ fn duration(ns: f64) -> str {
     out
 }
 
+/// An output this long ended at the limit of `ulimit -f` below, and says nothing about the input it ended at.
+const FULL: u64 = 100_000_000
+
 /// What the original replied, one line per input, and why it stopped early, if it did.
 struct Asked { replies: Vec<str>, problem: str }
 
 /// An input that hangs or stops the original is marked and left out, up to `spare` times.
 fn ask_original(item: rules.Item, inputs: Vec<Vec<str>>, language: str, root: str, scratch: str, seconds: u64, spare: u64) -> Asked
     needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Stop } {
-    let argv = adapter(language)?
+    // Random inputs can ask for any amount of memory or output. Node sets aside far more than it uses, so only its output is held.
+    let argv: Vec<str> = ["sh", "-c", "ulimit -f 200000 2>/dev/null; ${if language == "typescript" { "" } else { "ulimit -v 4000000 2>/dev/null; " }}exec \"$@\"", "sh"]
+    for a in adapter(language)? { argv.push(a.clone()) }
     for a in ["run", root.clone(), "$scratch/original"] { argv.push(a.clone()) }
     let out = Asked { replies: [], problem: "" }
     let stops: u64 = 0
@@ -236,6 +241,7 @@ fn ask_original(item: rules.Item, inputs: Vec<Vec<str>>, language: str, root: st
         let end = match std.bytes.rfind_byte(ran.out, '\n') { .Some(at) => at + 1, .None => 0 }
         for line in ran.out[0..end].lines() { out.replies.push(line.clone()) }
         if out.replies.len() >= inputs.len() { break }
+        if end > 0 && ran.out.len() > FULL { continue }
         stops += 1
         if stops > spare {
             out.problem = if ran.timed_out { "the original took over ${seconds}s; give it a smaller domain in paint.json" }
@@ -275,11 +281,11 @@ fn ask_port(binary: str, item: rules.Item, inputs: Vec<Vec<str>>, wants: Vec<str
     let replies: Vec<str> = []
     let crashes: u64 = 0
     while replies.len() < inputs.len() && crashes < 3 {
-        // Random inputs can ask for any amount of memory; past 3 GB the port stops, where the system can hold it to that.
-        let ran = child.run(["sh", "-c", "ulimit -v 3000000 2>/dev/null; exec \"$0\"", binary.clone()], port_requests(item, inputs, replies.len()), scratch, seconds)?
+        let ran = child.run(["sh", "-c", "ulimit -f 200000 2>/dev/null; ulimit -v 4000000 2>/dev/null; exec \"$0\"", binary.clone()], port_requests(item, inputs, replies.len()), scratch, seconds)?
         // Only whole lines count.
         let end = match std.bytes.rfind_byte(ran.out, '\n') { .Some(at) => at + 1, .None => 0 }
         for line in ran.out[0..end].lines() { replies.push(line.clone()) }
+        if end > 0 && ran.out.len() > FULL { continue }
         if replies.len() < inputs.len() {
             if ran.timed_out {
                 crashes += 1

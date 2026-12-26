@@ -8,7 +8,7 @@ function rough(X,Y,W,H,s,k=1){x.beginPath();const n=Math.max(2,Math.round(W/(16*
 async function init(){const d=await(await fetch('/data/wall.json')).json();F=d.functions;P=d.projects
  PICK=F.findIndex(f=>f[0]=='prime_factors'&&f[1]==1);const k=await(await fetch(`/data/code-${F[PICK][3]}.json`)).json();[OLD,NEW]=k[PICK].map(s=>s.replace(/\t/g,'    ').split('\n'))
  logo=new Image;logo.src='/logo.webp';await logo.decode();await document.fonts.load('400 90px Anton');await document.fonts.load('400 20px JB');await document.fonts.load('700 20px JB')
- let X=96,Y=300;for(const[i,f]of F.entries()){const w=Math.min(150,11+f[2]*2.45);if(X+w>1824){X=96;Y+=22.6}B.push([X,Y,w,17]);X+=w+4}
+ let X=96,Y=300;for(const[i,f]of F.entries()){const w=Math.min(120,8+f[2]*1.72);if(X+w>1824){X=96;Y+=19.6}B.push([X,Y,w,14.6]);X+=w+4}
  B.order=B.map((b,i)=>[i==PICK?-1:b[0]/1728+(b[1]-300)/2600+rnd(i+5)*.2,i]).sort((a,b)=>a[0]-b[0]).map(a=>a[1]);B.when=[];B.order.forEach((i,n)=>B.when[i]=n/B.length);window.bottom=Y;return[OLD.length,NEW.length,Y]}
 const KW=/\b(def|return|if|elif|else|for|while|in|not|and|or|pub|fn|let|fails|push|loop|int|list|i64|Vec|bool)\b|(".*?"|'.*?')|(#.*|\/\/(?!=).*)/g
 function code(L,X,Y,lh,size,chars){x.font=`400 ${size}px JB`;const cw=x.measureText('M').width;let left=chars;for(const[n,l]of L.entries()){if(left<=0)break;const s=l.slice(0,left);left-=l.length+1;let at=0;const put=(t,col)=>{x.fillStyle=col;x.fillText(t,X+at*cw,Y+n*lh);at+=t.length};let p=0;for(const m of s.matchAll(KW)){put(s.slice(p,m.index),BONE);put(m[0],m[1]?'#ff6a73':m[2]?'#e9b9a6':'#85766f');p=m.index+m[0].length}put(s.slice(p),BONE)}}
@@ -22,9 +22,9 @@ function draw(t){x.globalAlpha=1;x.setTransform(1,0,0,1,0,0);x.fillStyle=NIGHT;x
   for(const[i,q]of B.entries()){const st=F[i][1],age=i==PICK?9:(front-B.when[i])*4.6;if(age>0&&st==1)n++
    if(!(age>0&&st==1)){x.strokeStyle=LINE;x.lineWidth=1/Math.min(S,3);x.strokeRect(q[0]+.5,q[1]+.5,q[2]-1,q[3]-1)}
    if(age>0&&st==1){x.fillStyle=age<.14&&i!=PICK?'#ff8a90':RED;rough(q[0]-.5,q[1]-.5,(q[2]+1)*out(age/.22),q[3]+1,i*31,S>4?.35:1)}
-   if(age>0&&st==2){x.save();x.beginPath();x.rect(q[0],q[1],q[2],q[3]);x.clip();x.strokeStyle='#7d2b33';x.lineWidth=2;for(let h=-20;h<q[2]+20;h+=6){x.beginPath();x.moveTo(q[0]+h,q[1]+18);x.lineTo(q[0]+h+9,q[1]);x.stroke()}x.restore()}}
+   if(age>0&&st==2){x.save();x.beginPath();x.rect(q[0],q[1],q[2],q[3]);x.clip();x.strokeStyle='#7d2b33';x.lineWidth=2;for(let h=-20;h<q[2]+20;h+=6){x.beginPath();x.moveTo(q[0]+h,q[1]+16);x.lineTo(q[0]+h+9,q[1]);x.stroke()}x.restore()}}
   x.restore()
-  const h=cl((t-4.5)/.4)*a;x.globalAlpha=h;x.fillStyle=NIGHT;if(h>0)x.fillRect(0,0,1920,280);x.font='400 190px Anton';x.fillStyle=RED;const N=f>=1?763:Math.max(1,n);x.fillText(N,90,232);const w=x.measureText('763').width;x.font='400 92px Anton';x.fillStyle=BONE;x.fillText('OF 1,044 FUNCTIONS PORTED',90+w+38,232);x.font='400 27px JB';x.fillStyle=ASH;x.fillText('Python, Go, TypeScript and Rust. Same answers, or it stays empty.',90+w+42,112)
+  const h=cl((t-4.5)/.4)*a;x.globalAlpha=h;x.fillStyle=NIGHT;if(h>0)x.fillRect(0,0,1920,280);x.font='400 190px Anton';x.fillStyle=RED;const all=F.filter(f=>f[1]==1).length,N=(f>=1?all:Math.max(1,n)).toLocaleString('en');x.fillText(N,90,232);const w=x.measureText(all.toLocaleString('en')).width;x.font='400 92px Anton';x.fillStyle=BONE;x.fillText(`OF ${F.length.toLocaleString('en')} FUNCTIONS PORTED`,90+w+38,232);x.font='400 27px JB';x.fillStyle=ASH;x.fillText('Python, Go, TypeScript and Rust. Same answers, or it stays empty.',90+w+42,112)
   x.globalAlpha=1}
  // one function
  if(t<3.9){const a=1-cl((t-3.6)/.2),red=ease((t-3.05)/.4);x.globalAlpha=a

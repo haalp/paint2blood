@@ -12,7 +12,7 @@ times them. The tool itself is written in Blood.
 Each block is one function, and longer functions get wider blocks. Red means the
 Blood version gave the same answers as the original.
 
-**[paint2blood.dev](https://paint2blood.dev)** shows 1,044 functions from open source projects, the 763 it ported by itself, and both versions of each.
+**[paint2blood.dev](https://paint2blood.dev)** shows 1,616 functions from open source projects, the 1,293 it ported by itself, and both versions of each.
 
 ## Install
 
@@ -85,16 +85,16 @@ On folders of [TheAlgorithms/Python](https://github.com/TheAlgorithms/Python) at
 
 | Folder | Stubs | Drafted and matching | Drafted, not checked |
 |---|---:|---:|---:|
-| `maths` | 233 | 181 | 16 |
-| `conversions` | 69 | 48 | 5 |
-| `strings` | 69 | 48 | 8 |
+| `maths` | 233 | 192 | 6 |
+| `conversions` | 69 | 50 | 3 |
+| `strings` | 69 | 49 | 7 |
 | `bit_manipulation` | 50 | 40 | 1 |
-| `dynamic_programming` | 36 | 21 | 3 |
-| `boolean_algebra` | 15 | 9 | 6 |
+| `dynamic_programming` | 36 | 22 | 2 |
+| `boolean_algebra` | 15 | 15 | 0 |
 | `searches` | 14 | 12 | 0 |
 
 "Not checked" means too few usable inputs to tell; give those a domain in `paint.json` and run `check`. Checking all of it again
-with 300 inputs and two other seeds found four functions, all in `maths`, that overflow 64 bits on an input the first run missed.
+with 300 inputs and two other seeds found three functions, all in `maths`, that differ on an input the first run missed: two overflow 64 bits, one rounds to 94 digits.
 
 Floats have to match to the last digit. For `**`, `math.exp` and `math.log`, `draft` uses the same steps as the C library Python
 gets them from on Linux ([`libm.blood`](adapters/helpers/src/libm.blood): no difference in 18 million inputs), after testing that your machine's
@@ -107,9 +107,9 @@ On folders of [TheAlgorithms/Go](https://github.com/TheAlgorithms/Go) at commit
 
 | Folder | Stubs | Drafted and matching | Drafted, not checked |
 |---|---:|---:|---:|
-| `math` | 51 | 43 | 4 |
-| `strings` | 32 | 14 | 1 |
-| `dynamic` | 24 | 21 | 1 |
+| `math` | 51 | 42 | 4 |
+| `strings` | 32 | 13 | 2 |
+| `dynamic` | 24 | 20 | 2 |
 | `conversion` | 6 | 6 | 0 |
 
 `math.Pow` and logarithms, regular expressions, function values, loops over maps and slices shared under two names are left out.
@@ -118,20 +118,32 @@ In TypeScript, with `draft PORT --seed 11`:
 
 | Project | Stubs | Drafted and matching | Drafted, not checked |
 |---|---:|---:|---:|
-| [es-toolkit](https://github.com/toss/es-toolkit) at `e37c4e7`, `src` | 80 | 76 | 0 |
-| [TheAlgorithms/TypeScript](https://github.com/TheAlgorithms/TypeScript) at `19b4ced`, `--timeout 5` | 67 | 43 | 14 |
+| [es-toolkit](https://github.com/toss/es-toolkit) at `e37c4e7`, `src` | 93 | 89 | 1 |
+| [TheAlgorithms/TypeScript](https://github.com/TheAlgorithms/TypeScript) at `19b4ced`, `--timeout 5` | 67 | 49 | 8 |
 
 Functions inside functions, objects, `try`, `normalize`, lookaheads and arrays shared under two names are left out.
 
-In Rust, on all of [TheAlgorithms/Rust](https://github.com/TheAlgorithms/Rust) at commit `976f1cd`, `draft PORT --seed 5` wrote
-284 of 405 bodies that match, and 35 more that weren't checked. Types are worked out from the source, so a function that leaves
-one unclear is left out. So are 128-bit integers and `unsafe`. A generic function is taken for `i64` when that type has all it asks
-for, and one with `&mut` arguments gives what it changed back: `fn sort<T: Ord>(xs: &mut [T])` is `sort(xs: Vec<i64>) -> Vec<i64>`,
-around a function that sorts in place.
+In Rust, with `draft PORT --seed 5`; the last three with `--cases 100 --timeout 2`, on their `src`:
+
+| Project | Functions and methods | Stubs | Drafted and matching | Drafted, not checked |
+|---|---:|---:|---:|---:|
+| [TheAlgorithms/Rust](https://github.com/TheAlgorithms/Rust) at `976f1cd`, `--timeout 5` | 1,039 | 664 | 526 | 33 |
+| [chrono](https://github.com/chronotope/chrono) at `e7742ad` | 537 | 128 | 113 | 6 |
+| [memchr](https://github.com/BurntSushi/memchr) at `9a17961` | 348 | 45 | 36 | 5 |
+| [base64](https://github.com/marshallpierce/rust-base64) at `fe14bcf` | 93 | 20 | 19 | 0 |
+
+- A method is a function with its type in front: `fn area(&self)` of `Rect` is `rect_area(this: Rect)`.
+- One with `&mut` arguments gives what it changed back: `fn sort<T: Ord>(xs: &mut [T])` is `sort(xs: Vec<i64>) -> Vec<i64>`, around a
+  function that sorts in place, which other drafts call without a copy.
+- A generic function is taken for `i64` when that type has all it asks for.
+- `use`, `crate::` and `super::` are followed through the crate, and `#[cfg]` is what `cargo build` gives by default.
+
+Methods of generic types and traits aren't in the first column. Most of a real crate still has no stub: generic types, trait objects, enums with values, references kept in structs and `unsafe` are left out.
+Types are worked out from the source, so a function that leaves one unclear is left out too, and so are 128-bit integers.
 
 In Python, `draft` also reads dataclasses, `NamedTuple` and `TypedDict`, and a function may use the functions, records and simple
-constants of another module of the project. Records from the other languages aren't read yet, nor tuples and maps from TypeScript,
-nor maps from Rust. Those functions get stubs, and `check` compares them like the rest.
+constants of another module of the project. Records from Go and TypeScript aren't read yet, nor tuples and maps from TypeScript.
+Those functions get stubs, and `check` compares them like the rest.
 
 ## Use it in your project
 
@@ -165,7 +177,7 @@ on 3, with a median of 1.3x. Run it yourself with `ports/es-toolkit/run.sh`.
 | Python 3.10+ | `int`, `float`, `str`, `bool`, `list`, `dict`, `tuple`, optional, string `Literal`, dataclasses, `NamedTuple`, `TypedDict` | the exception's class | `python3` |
 | Go | all integers, floats, `string`, `bool`, slices, maps, several results, structs with exported fields | `error`, or a panic | `go` |
 | TypeScript | `number`, `string`, `boolean`, arrays, tuples, `Record`, `Map`, object types, string unions, `null` and `undefined` | the error's class | `node` 20+ |
-| Rust | all integers but 128-bit, floats, `&str`, `String`, `bool`, `Vec`, slices, tuples, `HashMap`, `BTreeMap`, structs with public fields, enums without values, `Option`, `Result` | `Err`, or a panic | `cargo` |
+| Rust | all integers but 128-bit, floats, `&str`, `String`, `char`, `bool`, `Vec`, slices, tuples, `HashMap`, `BTreeMap`, structs, enums without values, `Option`, `Result` | `Err`, or a panic | `cargo` |
 
 How much of a real project that covers, from `scan`:
 
@@ -187,7 +199,7 @@ Coming from Python, usually a lot. Coming from Rust, usually not. From `bench` o
 | Python | 12 | 12 | 4.2x to 45.6x |
 | TypeScript | 8 | 5 | 0.3x to 17.4x |
 | Go | 7 | 3 | 0.5x to 2.5x |
-| Rust | 7 | 1 | 0.3x to 1.9x |
+| Rust | 8 | 1 | 0.4x to 1.7x |
 
 These are small functions, timed inside each language's own process, on a shared 2 vCPU cloud machine. Calling
 Blood from another language costs extra and isn't included. For larger pieces of a real program, see
@@ -197,7 +209,8 @@ Blood from another language costs extra and isn't included. For larger pieces of
 ## How it checks
 
 - `check` runs the current original each time, so a change there shows up as a difference.
-- Inputs come from the types: edge cases first, then random values with a new seed every run. `--seed` repeats a run.
+- Inputs come from the types: edge cases first, then random values with a new seed every run. A third of those fit each other: lists of
+  one length, and numbers that are places in them. An input that hangs or stops the original is left out, twice at most. `--seed` repeats a run.
 - Failures count: if Python raises `ValueError`, the port must fail with `ValueError`. Messages aren't compared. A panic in Go or Rust matches a trap in Blood.
 - A crash or a hang is reported with the input that caused it.
 - Fewer than 16 usable inputs, or the same answer for all of them, isn't called painted.
@@ -224,7 +237,7 @@ functions needs that language, so each one has a small [adapter](adapters/). Sup
 - **It builds and runs your project.** Use it only on code you trust.
 - "Pure" is a guess from the source. `scan` misses side effects hidden behind other objects.
 - Matching on sampled inputs isn't a proof.
-- Rust functions are copied out with their module's constants and `std` imports. One that needs more of its crate is set aside, with the compiler's reason.
+- Rust functions are copied out with the constants, types and functions of the crate that they use. One that needs more is set aside, with the compiler's reason.
 - `draft` writes only simple functions. A Go string that isn't UTF-8, or half of a surrogate pair in TypeScript, can't be a Blood `str`, so a port traps there.
 - Blood is pre-alpha and changes often. This was tested with 0.0.23 on Linux x86-64. The tool builds with the Blood you have, and a
   new port names that version. A later Blood may refuse a port that names an older one: raise `toolchain` in its `package.blood`.

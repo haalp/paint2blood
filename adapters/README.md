@@ -38,8 +38,8 @@ Its name has only letters, digits, `_`, `$`, `.`, `/` and `-`. A type that conta
 - Go: structs with only exported fields. Any other type the project declares stands for what is under it, so `type ID string` is a `str`.
 - TypeScript: interfaces and object types, not classes. One without a name is named after the function and argument. An enum of strings
   counts by its values.
-- Rust: structs with only `pub` fields, enums without values, and `type` names, all from the function's own module and without generics.
-  What is implemented on them isn't copied.
+- Rust: structs, enums without values, and `type` names, without generics. A field without a name is `f0`. Their methods are functions of
+  their module, named `Type_method`, with `this` for `self`.
 
 `src/prime.blood` writes each record as a Blood struct into the port's generated `paint.blood`, under the namespace of its module. A choice is a plain `str` in Blood.
 
