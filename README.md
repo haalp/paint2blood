@@ -21,13 +21,13 @@ written in Blood.
 ## Install
 
 ```sh
-brew install haalp/tap/paint2blood
+curl -fsSLO https://raw.githubusercontent.com/haalp/paint2blood/main/install.sh && sh install.sh
 ```
 
-or
+or with Homebrew, which asks you to trust a tap once:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/haalp/paint2blood/main/install.sh && sh install.sh
+brew trust --formula haalp/tap/paint2blood && brew install haalp/tap/paint2blood
 ```
 
 The script puts the latest release in `~/.local/share/paint2blood` and a link in `~/.local/bin`. Run it again to update. You also need
