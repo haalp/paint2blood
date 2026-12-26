@@ -1,0 +1,16 @@
+{
+  "name": "paint2blood",
+  "compatibility_date": "2026-09-01",
+  "main": "worker.js",
+  "routes": [
+    { "pattern": "paint2blood.dev", "custom_domain": true },
+    { "pattern": "www.paint2blood.dev", "custom_domain": true }
+  ],
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    // only the film needs the worker; see worker.js
+    "run_worker_first": ["/films/*"],
+    "not_found_handling": "none"
+  }
+}

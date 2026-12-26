@@ -2,3 +2,4 @@ __pycache__/
 .blood/
 painted
 adapters/rust/target/
+site/public/films/*.mp4

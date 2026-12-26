@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>paint2blood: port your functions to Blood, and check every one</title>
+<meta name="description" content="paint2blood ports pure Python, Go, TypeScript and Rust functions to the Blood language, runs both versions on the same inputs, and keeps only what matches.">
+<link rel="canonical" href="https://paint2blood.dev/">
+<meta property="og:title" content="paint2blood">
+<meta property="og:description" content="Port your functions to Blood, and check every one against the original.">
+<meta property="og:image" content="https://paint2blood.dev/og.png">
+<meta property="og:url" content="https://paint2blood.dev/">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0e0b0b">
+<link rel="icon" href="/icon.png">
+<link rel="preload" href="/fonts/jetbrains-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<a class="skip" href="#wall">Skip to the functions</a>
+<header class="bar">
+  <nav aria-label="Main">
+    <a href="#wall">functions</a>
+    <a href="#how">how it works</a>
+    <a href="#speed">speed</a>
+    <a href="#film">film</a>
+  </nav>
+  <a href="https://github.com/haalp/paint2blood">GitHub</a>
+</header>
+
+<main>
+<section class="hero">
+  <h1><img src="/logo.webp" width="1084" height="365" alt="paint2blood"></h1>
+  <div class="say">
+    <p class="lead">Paint your Python, Go, TypeScript and Rust in <a href="https://blood-lang.org">Blood</a>. A function only turns red when it gives the same answers as the original.</p>
+    <div class="install">
+      <div class="tabs" role="tablist" aria-label="Install">
+        <button role="tab" aria-selected="true" aria-controls="cmd" data-cmd="curl -fsSLO https://raw.githubusercontent.com/haalp/paint2blood/main/install.sh && sh install.sh">terminal</button>
+        <button role="tab" aria-selected="false" aria-controls="cmd" tabindex="-1" data-cmd="Set up paint2blood from https://github.com/haalp/paint2blood, read its skill, and paint src/mylib.">agent</button>
+      </div>
+      <div class="cmd" id="cmd" role="tabpanel"><code></code><button class="copy" type="button">copy</button></div>
+    </div>
+  </div>
+</section>
+
+<section id="wall" aria-labelledby="wall-h">
+  <div class="wall-head">
+    <h2 id="wall-h"><span class="count" id="count">763</span> <span class="of">of <span id="total">1,044</span> functions painted</span></h2>
+    <div class="filters" role="group" aria-label="Language" id="filters"></div>
+  </div>
+  <p class="note">Every block is a real function from an open source project, wider when it is longer. The tool wrote every red one by itself. Pick a block to read both versions.</p>
+  <div class="blocks" id="blocks" role="group" aria-label="Functions. Use the arrow keys to move."></div>
+  <ul class="legend">
+    <li><i class="b s1"></i> same answers on every input tried</li>
+    <li><i class="b s2"></i> written, but too few usable inputs to tell</li>
+    <li><i class="b s0"></i> left for you, with the reason</li>
+  </ul>
+  <article class="sheet" id="sheet" aria-live="polite" hidden>
+    <header>
+      <h3 id="f-name"></h3>
+      <p id="f-why"></p>
+      <p id="f-src"></p>
+    </header>
+    <div class="pair">
+      <figure><figcaption id="f-lang"></figcaption><pre tabindex="0"><code id="f-old"></code></pre></figure>
+      <figure><figcaption>Blood</figcaption><pre tabindex="0"><code id="f-new"></code></pre></figure>
+    </div>
+  </article>
+</section>
+
+<section id="how" aria-labelledby="how-h">
+  <h2 id="how-h">From source to red</h2>
+  <ol class="steps">
+    <li>
+      <h3>Find what can move</h3>
+      <p>A function qualifies when it is pure and its types are written. The rest are listed with the reason.</p>
+      <pre><code><b>paint2blood scan src/mylib</b>
+· textkit.roll    depends on random
+· textkit.shout   return type is missing</code></pre>
+    </li>
+    <li>
+      <h3>Write the package</h3>
+      <p>You get a Blood package with a typed stub for each function and the glue to run it. Bodies you have written are never replaced.</p>
+      <pre><code><b>paint2blood prime src/mylib blood/</b>
+Wrote 12 stubs for 12 functions</code></pre>
+    </li>
+    <li>
+      <h3>Fill in the bodies</h3>
+      <p>It translates what it knows how to and leaves the rest to you or your coding agent.</p>
+      <pre><code><b>paint2blood draft blood/</b>
+11 of 12 unwritten functions drafted
+and matching the original</code></pre>
+    </li>
+    <li>
+      <h3>Compare, then time</h3>
+      <p>Both versions run on the same inputs. If one answer differs, you see the input that did it.</p>
+      <pre><code><b>paint2blood check blood/</b>
+<em>✗</em> textkit.floor_mod   differs
+  floor_mod(1, -20)
+  original -19, Blood 1</code></pre>
+    </li>
+  </ol>
+</section>
+
+<section id="speed" aria-labelledby="speed-h">
+  <div class="split">
+    <div>
+      <h2 id="speed-h">Then it times both</h2>
+      <p>One call to each function in the Python example, inside each language's own process.</p>
+      <p>It isn't always a win. In the other examples Blood ran at 0.3 to 17.4 times the speed of TypeScript, 0.5 to 2.5 times Go and 0.3 to 1.9 times Rust. That is why it measures yours.</p>
+    </div>
+    <table class="bars">
+      <caption>Time per call, in nanoseconds</caption>
+      <thead><tr><th scope="col">function</th><th scope="col">Python</th><th scope="col">Blood</th><th scope="col" class="last">Blood is</th></tr></thead>
+      <tbody id="bars"></tbody>
+    </table>
+  </div>
+  <p class="fine">One run on a shared cloud machine with 2 CPUs, Python 3.13 and Blood 0.0.23. Calling Blood from Python costs extra; <code>paint2blood wire</code> only switches a function when it is still faster with that included.</p>
+</section>
+
+<section id="film" aria-labelledby="film-h">
+  <h2 id="film-h">The film</h2>
+  <video controls preload="none" playsinline poster="/films/poster.jpg" width="1920" height="1080" src="/films/paint2blood.mp4"></video>
+  <p class="fine">35 seconds, with sound. Made with Kling.</p>
+</section>
+
+<section id="limits" aria-labelledby="limits-h">
+  <h2 id="limits-h">What it won't tell you</h2>
+  <div class="limits">
+    <p>Matching on sampled inputs isn't a proof. When we checked the Python functions again with new inputs, four that had matched ran past 64 bits on a number nobody had tried.</p>
+    <p>It ports functions, not programs. Files, network, clocks and random numbers stay where they are.</p>
+    <p>Blood is pre-alpha and changes quickly. paint2blood is tested against each release, on Linux.</p>
+  </div>
+</section>
+</main>
+
+<footer>
+  <p>Written in Blood by <a href="https://haalp.dev">haalp</a>. MIT license.</p>
+  <p><a href="https://github.com/haalp/paint2blood">Source</a> <a href="https://github.com/haalp/paint2blood/releases">Releases</a> <a href="https://github.com/sponsors/haalp">Sponsor</a></p>
+  <p class="fine">The functions come from <a href="https://github.com/TheAlgorithms">TheAlgorithms</a> and <a href="https://github.com/toss/es-toolkit">es-toolkit</a>, both under the MIT license. Not affiliated with Anomaly, who make Blood.</p>
+</footer>
+<script src="/app.js" defer></script>
+</body>
+</html>
