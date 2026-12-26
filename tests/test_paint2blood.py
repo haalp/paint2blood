@@ -204,7 +204,7 @@ class Draft(unittest.TestCase):
         for line in out.splitlines():
             if " tricks." in line:
                 self.assertRegex(line, r"^░ .* can't translate" if ".bad_" in line else r"^█ .* drafted, \d+ inputs")
-        self.assertIn("30 of 38", out)
+        self.assertIn("31 of 38", out)
 
     def test_your_bodies_are_kept(self):
         self.prime("def mine(x: int) -> int:\n    return x + 1\n\ndef other(x: int) -> int:\n    return mine(x) * 2\n")
