@@ -1,0 +1,6 @@
+namespace compat__internal_stuba
+
+// compat/_internal/stubA.stubA, line 1 of the original
+pub fn stub_a() -> str fails { paint.Raise } {
+    return "a"
+}

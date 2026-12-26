@@ -1,0 +1,6 @@
+namespace function_retry
+
+// function/retry.DEFAULT_SHOULD_RETRY, line 45 of the original
+pub fn default_should_retry() -> bool fails { paint.Raise } {
+    return true
+}

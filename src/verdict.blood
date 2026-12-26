@@ -238,6 +238,11 @@ pub fn judge(item: rules.Item, inputs: Vec<Vec<str>>, wants: Vec<str>, gots: Vec
     // Yes-or-no arguments and choices have few combinations; the generator finds them all.
     let small = true
     for p in item.f.params { if !few(kinds.read(p.kind)) { small = false } }
+    if compared == 0 && item.f.params.is_empty() {
+        row.status = .No
+        row.detail = "its only result can't be compared"
+        return row
+    }
     if compared < 16 && !small {
         row.detail = "only $compared usable inputs ($skipped skipped); widen its domain"
         return row

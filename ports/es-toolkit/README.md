@@ -1,10 +1,10 @@
 # es-toolkit in Blood
 
-[es-toolkit](https://github.com/toss/es-toolkit) is a TypeScript utility library. `scan` finds 80 functions
-in it that can be painted, out of 834, and all 80 are here. In six runs with different seeds and up to 600 inputs per function,
+[es-toolkit](https://github.com/toss/es-toolkit) is a TypeScript utility library. `scan` finds 93 functions
+in it that can be painted, out of 834, and all but one, which returns NaN, are here. Twelve take no input. In six runs with different seeds and up to 600 inputs per function,
 none of them differed from the original.
 
-![Map: the 80 painted functions among all 834](port/map.svg)
+![Map: the 92 painted functions among all 834](port/map.svg)
 
 Run it with `./run.sh`, or `./run.sh bench` for timings. It fetches es-toolkit at commit `e37c4e7`.
 
@@ -38,7 +38,7 @@ about even on 3. The median is 1.3x, from 0.1x to 29.6x. `parseHex`, timed later
 
 ## Limits
 
-- The other 754 functions are mostly generic, or take objects and callbacks.
+- The other 742 functions are mostly generic, or take objects and callbacks.
 - `deburrChar` is internal and always gets one character, so that's all it was checked with.
 - Some inputs are lists in [`paint.json`](port/paint.json), chosen because random text rarely has an `&amp;` in it.
 

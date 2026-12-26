@@ -1,0 +1,6 @@
+namespace compat__internal_stubnan
+
+// compat/_internal/stubNaN.stubNaN, line 1 of the original
+pub fn stub_na_n() -> f64 fails { paint.Raise } {
+    return std.f64.NAN
+}

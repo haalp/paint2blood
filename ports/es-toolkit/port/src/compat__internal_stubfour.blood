@@ -1,0 +1,6 @@
+namespace compat__internal_stubfour
+
+// compat/_internal/stubFour.stubFour, line 1 of the original
+pub fn stub_four() -> f64 fails { paint.Raise } {
+    return 4.0
+}

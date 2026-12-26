@@ -12,7 +12,7 @@ times them. The tool itself is written in Blood.
 Each block is one function, and longer functions get wider blocks. Red means the
 Blood version gave the same answers as the original.
 
-**[paint2blood.dev](https://paint2blood.dev)** shows 1,616 functions from open source projects, the 1,293 it ported by itself, and both versions of each.
+**[paint2blood.dev](https://paint2blood.dev)** shows 1,616 functions from open source projects, the 1,292 it ported by itself, and both versions of each.
 
 ## Install
 
@@ -118,7 +118,7 @@ In TypeScript, with `draft PORT --seed 11`:
 
 | Project | Stubs | Drafted and matching | Drafted, not checked |
 |---|---:|---:|---:|
-| [es-toolkit](https://github.com/toss/es-toolkit) at `e37c4e7`, `src` | 93 | 89 | 1 |
+| [es-toolkit](https://github.com/toss/es-toolkit) at `e37c4e7`, `src` | 93 | 88 | 2 |
 | [TheAlgorithms/TypeScript](https://github.com/TheAlgorithms/TypeScript) at `19b4ced`, `--timeout 5` | 67 | 49 | 8 |
 
 Functions inside functions, objects, `try`, `normalize`, lookaheads and arrays shared under two names are left out.
@@ -138,7 +138,7 @@ In Rust, with `draft PORT --seed 5`; the last three with `--cases 100 --timeout 
 - A generic function is taken for `i64` when that type has all it asks for.
 - `use`, `crate::` and `super::` are followed through the crate, and `#[cfg]` is what `cargo build` gives by default.
 
-Methods of generic types and traits aren't in the first column. Most of a real crate still has no stub: generic types, trait objects, enums with values, references kept in structs and `unsafe` are left out.
+Two more seeds with 300 inputs found no difference in any of them. Methods of generic types and traits aren't in the first column. Most of a real crate still has no stub: generic types, trait objects, enums with values, references kept in structs and `unsafe` are left out.
 Types are worked out from the source, so a function that leaves one unclear is left out too, and so are 128-bit integers.
 
 In Python, `draft` also reads dataclasses, `NamedTuple` and `TypedDict`, and a function may use the functions, records and simple
@@ -166,8 +166,8 @@ maps and records aren't wired yet, and neither are Go, TypeScript and Rust.
 
 ## A real library
 
-[es-toolkit in Blood](ports/es-toolkit/): all 80 functions of the TypeScript library that `scan` can handle, out of 834. None
-of them differed from the original in six runs with up to 600 inputs each. Blood was faster on 48, slower on 29 and about even
+[es-toolkit in Blood](ports/es-toolkit/): 92 functions of the TypeScript library, out of 834, all that `scan` finds but one that returns NaN. None
+of them differed from the original in six runs with up to 600 inputs each. Of the 80 that take input, Blood was faster on 48, slower on 29 and about even
 on 3, with a median of 1.3x. Run it yourself with `ports/es-toolkit/run.sh`.
 
 ## Languages
@@ -183,7 +183,7 @@ How much of a real project that covers, from `scan`:
 
 | Project | Language | Can be painted |
 |---|---|---:|
-| [es-toolkit](https://github.com/toss/es-toolkit) | TypeScript | 80 of 834 |
+| [es-toolkit](https://github.com/toss/es-toolkit) | TypeScript | 92 of 834 |
 | [keon/algorithms](https://github.com/keon/algorithms) | Python | 305 of 583 |
 | [mergeone](https://github.com/haalp/mergeone) gateway | Go | 65 of 276 |
 | [rust-anything](https://github.com/erkamyaman/rust-anything) | Rust | 1,425 of 8,137 |
@@ -213,7 +213,8 @@ Blood from another language costs extra and isn't included. For larger pieces of
   one length, and numbers that are places in them. An input that hangs or stops the original is left out, twice at most. `--seed` repeats a run.
 - Failures count: if Python raises `ValueError`, the port must fail with `ValueError`. Messages aren't compared. A panic in Go or Rust matches a trap in Blood.
 - A crash or a hang is reported with the input that caused it.
-- Fewer than 16 usable inputs, or the same answer for all of them, isn't called painted.
+- Fewer than 16 usable inputs, or the same answer for all of them, isn't called painted. A function without input needs only its one
+  result to match; 34 of those counted above are like that.
 - The order of a map's keys isn't compared. A function that changes its argument is set aside, also when that only shows while it runs.
 - `check --all` also fails on functions that aren't written yet, for CI.
 

@@ -1,0 +1,6 @@
+namespace compat_util_stubstring
+
+// compat/util/stubString.stubString, line 10 of the original
+pub fn stub_string() -> str fails { paint.Raise } {
+    return ""
+}

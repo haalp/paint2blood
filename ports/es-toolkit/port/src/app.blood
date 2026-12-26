@@ -5,130 +5,130 @@ namespace app
 struct Args0 { a0: f64 }
 
 @derive(std.Json)
-struct Args1 { a0: str, a1: f64 }
+struct Args1 {  }
 
 @derive(std.Json)
-struct Args2 { a0: str }
+struct Args2 {  }
 
 @derive(std.Json)
-struct Args3 { a0: f64 }
+struct Args3 {  }
 
 @derive(std.Json)
-struct Args4 { a0: str }
+struct Args4 {  }
 
 @derive(std.Json)
-struct Args5 { a0: Option<str>, a1: Option<str>, a2: Option<f64> }
+struct Args5 {  }
 
 @derive(std.Json)
-struct Args6 { a0: str }
+struct Args6 {  }
 
 @derive(std.Json)
-struct Args7 { a0: str }
+struct Args7 {  }
 
 @derive(std.Json)
-struct Args8 { a0: str }
+struct Args8 {  }
 
 @derive(std.Json)
-struct Args9 { a0: Option<str>, a1: Option<str>, a2: Option<f64> }
+struct Args9 {  }
 
 @derive(std.Json)
-struct Args10 { a0: str }
+struct Args10 { a0: str, a1: f64 }
 
 @derive(std.Json)
-struct Args11 { a0: str, a1: Option<Vec<str>> }
+struct Args11 { a0: str }
 
 @derive(std.Json)
-struct Args12 { a0: str, a1: Option<Vec<str>> }
+struct Args12 { a0: f64 }
 
 @derive(std.Json)
-struct Args13 { a0: Option<f64> }
+struct Args13 { a0: str }
 
 @derive(std.Json)
-struct Args14 { a0: str }
+struct Args14 { a0: Option<str>, a1: Option<str>, a2: Option<f64> }
 
 @derive(std.Json)
 struct Args15 { a0: str }
 
 @derive(std.Json)
-struct Args16 { a0: f64, a1: f64, a2: Option<f64> }
+struct Args16 { a0: str }
 
 @derive(std.Json)
-struct Args17 { a0: f64, a1: f64, a2: Option<f64> }
+struct Args17 { a0: str }
 
 @derive(std.Json)
-struct Args18 { a0: f64, a1: f64, a2: f64 }
+struct Args18 { a0: Option<str>, a1: Option<str>, a2: Option<f64> }
 
 @derive(std.Json)
-struct Args19 { a0: f64, a1: f64, a2: f64 }
+struct Args19 { a0: str }
 
 @derive(std.Json)
-struct Args20 { a0: Vec<f64> }
+struct Args20 { a0: str, a1: Option<Vec<str>> }
 
 @derive(std.Json)
-struct Args21 { a0: Vec<f64> }
+struct Args21 { a0: str, a1: Option<Vec<str>> }
 
 @derive(std.Json)
-struct Args22 { a0: Vec<f64> }
+struct Args22 { a0: Option<f64> }
 
 @derive(std.Json)
-struct Args23 { a0: Vec<f64>, a1: f64 }
+struct Args23 { a0: str }
 
 @derive(std.Json)
-struct Args24 { a0: f64, a1: Option<f64>, a2: f64 }
+struct Args24 { a0: str }
 
 @derive(std.Json)
-struct Args25 { a0: f64, a1: Option<f64>, a2: f64 }
+struct Args25 {  }
 
 @derive(std.Json)
-struct Args26 { a0: f64, a1: f64 }
+struct Args26 {  }
 
 @derive(std.Json)
-struct Args27 { a0: str }
+struct Args27 {  }
 
 @derive(std.Json)
-struct Args28 { a0: str, a1: str, a2: str }
+struct Args28 {  }
 
 @derive(std.Json)
-struct Args29 { a0: str, a1: str, a2: str }
+struct Args29 { a0: f64, a1: f64, a2: Option<f64> }
 
 @derive(std.Json)
-struct Args30 { a0: str }
+struct Args30 { a0: f64, a1: f64, a2: Option<f64> }
 
 @derive(std.Json)
-struct Args31 { a0: str }
+struct Args31 { a0: f64, a1: f64, a2: f64 }
 
 @derive(std.Json)
-struct Args32 { a0: str }
+struct Args32 { a0: f64, a1: f64, a2: f64 }
 
 @derive(std.Json)
-struct Args33 { a0: str }
+struct Args33 { a0: Vec<f64> }
 
 @derive(std.Json)
-struct Args34 { a0: str }
+struct Args34 { a0: Vec<f64> }
 
 @derive(std.Json)
-struct Args35 { a0: str }
+struct Args35 { a0: Vec<f64> }
 
 @derive(std.Json)
-struct Args36 { a0: str }
+struct Args36 { a0: Vec<f64>, a1: f64 }
 
 @derive(std.Json)
-struct Args37 { a0: str }
+struct Args37 { a0: f64, a1: Option<f64>, a2: f64 }
 
 @derive(std.Json)
-struct Args38 { a0: str }
+struct Args38 { a0: f64, a1: Option<f64>, a2: f64 }
 
 @derive(std.Json)
-struct Args39 { a0: str }
+struct Args39 { a0: f64, a1: f64 }
 
 @derive(std.Json)
 struct Args40 { a0: str }
 
 @derive(std.Json)
-struct Args41 { a0: str }
+struct Args41 { a0: str, a1: str, a2: str }
 
 @derive(std.Json)
-struct Args42 { a0: str }
+struct Args42 { a0: str, a1: str, a2: str }
 
 @derive(std.Json)
 struct Args43 { a0: str }
@@ -212,10 +212,10 @@ struct Args68 { a0: str }
 struct Args69 { a0: str }
 
 @derive(std.Json)
-struct Args70 { a0: f64 }
+struct Args70 { a0: str }
 
 @derive(std.Json)
-struct Args71 { a0: f64 }
+struct Args71 { a0: str }
 
 @derive(std.Json)
 struct Args72 { a0: str }
@@ -227,342 +227,433 @@ struct Args73 { a0: str }
 struct Args74 { a0: str }
 
 @derive(std.Json)
-struct Args75 { a0: str, a1: f64, a2: str }
+struct Args75 { a0: str }
 
 @derive(std.Json)
 struct Args76 { a0: str }
 
 @derive(std.Json)
-struct Args77 { a0: f64 }
+struct Args77 { a0: str }
 
 @derive(std.Json)
-struct Args78 { a0: str, a1: str }
+struct Args78 { a0: str }
 
 @derive(std.Json)
 struct Args79 { a0: str }
+
+@derive(std.Json)
+struct Args80 { a0: str }
+
+@derive(std.Json)
+struct Args81 { a0: str }
+
+@derive(std.Json)
+struct Args82 { a0: str }
+
+@derive(std.Json)
+struct Args83 { a0: f64 }
+
+@derive(std.Json)
+struct Args84 { a0: f64 }
+
+@derive(std.Json)
+struct Args85 { a0: str }
+
+@derive(std.Json)
+struct Args86 { a0: str }
+
+@derive(std.Json)
+struct Args87 { a0: str }
+
+@derive(std.Json)
+struct Args88 { a0: str, a1: f64, a2: str }
+
+@derive(std.Json)
+struct Args89 { a0: str }
+
+@derive(std.Json)
+struct Args90 { a0: f64 }
+
+@derive(std.Json)
+struct Args91 { a0: str, a1: str }
+
+@derive(std.Json)
+struct Args92 { a0: str }
 
 fn p2b_dispatch(p2b_op: str, p2b_body: str) -> str fails { paint.Raise, std.json.Bad } {
     if p2b_op == "compat/_internal/doubled.doubled" {
         let p2b_a: Args0 = std.json.decode(p2b_body)?
         return std.json.encode(compat__internal_doubled.doubled(p2b_a.a0)?)
     }
-    if p2b_op == "compat/util/toPath.isEmptySegmentEnd" {
+    if p2b_op == "compat/_internal/stubA.stubA" {
         let p2b_a: Args1 = std.json.decode(p2b_body)?
+        return std.json.encode(compat__internal_stuba.stub_a()?)
+    }
+    if p2b_op == "compat/_internal/stubB.stubB" {
+        let p2b_a: Args2 = std.json.decode(p2b_body)?
+        return std.json.encode(compat__internal_stubb.stub_b()?)
+    }
+    if p2b_op == "compat/_internal/stubC.stubC" {
+        let p2b_a: Args3 = std.json.decode(p2b_body)?
+        return std.json.encode(compat__internal_stubc.stub_c()?)
+    }
+    if p2b_op == "compat/_internal/stubFour.stubFour" {
+        let p2b_a: Args4 = std.json.decode(p2b_body)?
+        return std.json.encode(compat__internal_stubfour.stub_four()?)
+    }
+    if p2b_op == "compat/_internal/stubNaN.stubNaN" {
+        let p2b_a: Args5 = std.json.decode(p2b_body)?
+        return std.json.encode(compat__internal_stubnan.stub_na_n()?)
+    }
+    if p2b_op == "compat/_internal/stubOne.stubOne" {
+        let p2b_a: Args6 = std.json.decode(p2b_body)?
+        return std.json.encode(compat__internal_stubone.stub_one()?)
+    }
+    if p2b_op == "compat/_internal/stubThree.stubThree" {
+        let p2b_a: Args7 = std.json.decode(p2b_body)?
+        return std.json.encode(compat__internal_stubthree.stub_three()?)
+    }
+    if p2b_op == "compat/_internal/stubTwo.stubTwo" {
+        let p2b_a: Args8 = std.json.decode(p2b_body)?
+        return std.json.encode(compat__internal_stubtwo.stub_two()?)
+    }
+    if p2b_op == "compat/_internal/stubZero.stubZero" {
+        let p2b_a: Args9 = std.json.decode(p2b_body)?
+        return std.json.encode(compat__internal_stubzero.stub_zero()?)
+    }
+    if p2b_op == "compat/util/toPath.isEmptySegmentEnd" {
+        let p2b_a: Args10 = std.json.decode(p2b_body)?
         return std.json.encode(compat_util_topath.is_empty_segment_end(p2b_a.a0, p2b_a.a1)?)
     }
     if p2b_op == "compat/util/toPath.isSeparator" {
-        let p2b_a: Args2 = std.json.decode(p2b_body)?
+        let p2b_a: Args11 = std.json.decode(p2b_body)?
         return std.json.encode(compat_util_topath.is_separator(p2b_a.a0)?)
     }
     if p2b_op == "compat/util/toPath.isDigit" {
-        let p2b_a: Args3 = std.json.decode(p2b_body)?
+        let p2b_a: Args12 = std.json.decode(p2b_body)?
         return std.json.encode(compat_util_topath.is_digit(p2b_a.a0)?)
     }
     if p2b_op == "compat/util/toPath.isLineTerminator" {
-        let p2b_a: Args4 = std.json.decode(p2b_body)?
+        let p2b_a: Args13 = std.json.decode(p2b_body)?
         return std.json.encode(compat_util_topath.is_line_terminator(p2b_a.a0)?)
     }
     if p2b_op == "compat/string/endsWith.endsWith" {
-        let p2b_a: Args5 = std.json.decode(p2b_body)?
+        let p2b_a: Args14 = std.json.decode(p2b_body)?
         return std.json.encode(compat_string_endswith.ends_with(p2b_a.a0, p2b_a.a1, p2b_a.a2)?)
     }
     if p2b_op == "string/escape.escape" {
-        let p2b_a: Args6 = std.json.decode(p2b_body)?
+        let p2b_a: Args15 = std.json.decode(p2b_body)?
         return std.json.encode(string_escape.escape(p2b_a.a0)?)
     }
     if p2b_op == "string/escapeRegExp.escapeRegExp" {
-        let p2b_a: Args7 = std.json.decode(p2b_body)?
+        let p2b_a: Args16 = std.json.decode(p2b_body)?
         return std.json.encode(string_escaperegexp.escape_reg_exp(p2b_a.a0)?)
     }
     if p2b_op == "string/lowerFirst.lowerFirst" {
-        let p2b_a: Args8 = std.json.decode(p2b_body)?
+        let p2b_a: Args17 = std.json.decode(p2b_body)?
         return std.json.encode(string_lowerfirst.lower_first(p2b_a.a0)?)
     }
     if p2b_op == "compat/string/startsWith.startsWith" {
-        let p2b_a: Args9 = std.json.decode(p2b_body)?
+        let p2b_a: Args18 = std.json.decode(p2b_body)?
         return std.json.encode(compat_string_startswith.starts_with(p2b_a.a0, p2b_a.a1, p2b_a.a2)?)
     }
     if p2b_op == "compat/string/template.escapeString" {
-        let p2b_a: Args10 = std.json.decode(p2b_body)?
+        let p2b_a: Args19 = std.json.decode(p2b_body)?
         return std.json.encode(compat_string_template.escape_string(p2b_a.a0)?)
     }
     if p2b_op == "compat/string/trimEnd.trimEndImpl" {
-        let p2b_a: Args11 = std.json.decode(p2b_body)?
+        let p2b_a: Args20 = std.json.decode(p2b_body)?
         return std.json.encode(compat_string_trimend.trim_end_impl(p2b_a.a0, p2b_a.a1)?)
     }
     if p2b_op == "compat/string/trimStart.trimStartImpl" {
-        let p2b_a: Args12 = std.json.decode(p2b_body)?
+        let p2b_a: Args21 = std.json.decode(p2b_body)?
         return std.json.encode(compat_string_trimstart.trim_start_impl(p2b_a.a0, p2b_a.a1)?)
     }
     if p2b_op == "compat/string/truncate.parseLength" {
-        let p2b_a: Args13 = std.json.decode(p2b_body)?
+        let p2b_a: Args22 = std.json.decode(p2b_body)?
         return std.json.encode(compat_string_truncate.parse_length(p2b_a.a0)?)
     }
     if p2b_op == "string/unescape.unescape" {
-        let p2b_a: Args14 = std.json.decode(p2b_body)?
+        let p2b_a: Args23 = std.json.decode(p2b_body)?
         return std.json.encode(string_unescape.unescape(p2b_a.a0)?)
     }
     if p2b_op == "string/upperFirst.upperFirst" {
-        let p2b_a: Args15 = std.json.decode(p2b_body)?
+        let p2b_a: Args24 = std.json.decode(p2b_body)?
         return std.json.encode(string_upperfirst.upper_first(p2b_a.a0)?)
     }
+    if p2b_op == "compat/util/stubFalse.stubFalse" {
+        let p2b_a: Args25 = std.json.decode(p2b_body)?
+        return std.json.encode(compat_util_stubfalse.stub_false()?)
+    }
+    if p2b_op == "compat/util/stubString.stubString" {
+        let p2b_a: Args26 = std.json.decode(p2b_body)?
+        return std.json.encode(compat_util_stubstring.stub_string()?)
+    }
+    if p2b_op == "compat/util/stubTrue.stubTrue" {
+        let p2b_a: Args27 = std.json.decode(p2b_body)?
+        return std.json.encode(compat_util_stubtrue.stub_true()?)
+    }
+    if p2b_op == "function/retry.DEFAULT_SHOULD_RETRY" {
+        let p2b_a: Args28 = std.json.decode(p2b_body)?
+        return std.json.encode(function_retry.default_should_retry()?)
+    }
     if p2b_op == "math/clamp.clamp" {
-        let p2b_a: Args16 = std.json.decode(p2b_body)?
+        let p2b_a: Args29 = std.json.decode(p2b_body)?
         return std.json.encode(math_clamp.clamp(p2b_a.a0, p2b_a.a1, p2b_a.a2)?)
     }
     if p2b_op == "math/inRange.inRange" {
-        let p2b_a: Args17 = std.json.decode(p2b_body)?
+        let p2b_a: Args30 = std.json.decode(p2b_body)?
         return std.json.encode(math_inrange.in_range(p2b_a.a0, p2b_a.a1, p2b_a.a2)?)
     }
     if p2b_op == "math/inverseLerp.inverseLerp" {
-        let p2b_a: Args18 = std.json.decode(p2b_body)?
+        let p2b_a: Args31 = std.json.decode(p2b_body)?
         return std.json.encode(math_inverselerp.inverse_lerp(p2b_a.a0, p2b_a.a1, p2b_a.a2)?)
     }
     if p2b_op == "math/lerp.lerp" {
-        let p2b_a: Args19 = std.json.decode(p2b_body)?
+        let p2b_a: Args32 = std.json.decode(p2b_body)?
         return std.json.encode(math_lerp.lerp(p2b_a.a0, p2b_a.a1, p2b_a.a2)?)
     }
     if p2b_op == "math/sum.sum" {
-        let p2b_a: Args20 = std.json.decode(p2b_body)?
+        let p2b_a: Args33 = std.json.decode(p2b_body)?
         return std.json.encode(math_sum.sum(p2b_a.a0)?)
     }
     if p2b_op == "math/mean.mean" {
-        let p2b_a: Args21 = std.json.decode(p2b_body)?
+        let p2b_a: Args34 = std.json.decode(p2b_body)?
         return std.json.encode(math_mean.mean(p2b_a.a0)?)
     }
     if p2b_op == "math/median.median" {
-        let p2b_a: Args22 = std.json.decode(p2b_body)?
+        let p2b_a: Args35 = std.json.decode(p2b_body)?
         return std.json.encode(math_median.median(p2b_a.a0)?)
     }
     if p2b_op == "math/percentile.percentile" {
-        let p2b_a: Args23 = std.json.decode(p2b_body)?
+        let p2b_a: Args36 = std.json.decode(p2b_body)?
         return std.json.encode(math_percentile.percentile(p2b_a.a0, p2b_a.a1)?)
     }
     if p2b_op == "math/range.range" {
-        let p2b_a: Args24 = std.json.decode(p2b_body)?
+        let p2b_a: Args37 = std.json.decode(p2b_body)?
         return std.json.encode(math_range.range(p2b_a.a0, p2b_a.a1, p2b_a.a2)?)
     }
     if p2b_op == "math/rangeRight.rangeRight" {
-        let p2b_a: Args25 = std.json.decode(p2b_body)?
+        let p2b_a: Args38 = std.json.decode(p2b_body)?
         return std.json.encode(math_rangeright.range_right(p2b_a.a0, p2b_a.a1, p2b_a.a2)?)
     }
     if p2b_op == "math/round.round" {
-        let p2b_a: Args26 = std.json.decode(p2b_body)?
+        let p2b_a: Args39 = std.json.decode(p2b_body)?
         return std.json.encode(math_round.round(p2b_a.a0, p2b_a.a1)?)
     }
     if p2b_op == "server/colors/_internal/parseHex.parseHex" {
-        let p2b_a: Args27 = std.json.decode(p2b_body)?
+        let p2b_a: Args40 = std.json.decode(p2b_body)?
         let p2b_out = ""
         let p2b_result = server_colors__internal_parsehex.parse_hex(p2b_a.a0)?
         p2b_write0(mut p2b_out, p2b_result)
         return p2b_out
     }
     if p2b_op == "server/colors/_internal/wrapAnsi.wrapAnsi" {
-        let p2b_a: Args28 = std.json.decode(p2b_body)?
+        let p2b_a: Args41 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors__internal_wrapansi.wrap_ansi(p2b_a.a0, p2b_a.a1, p2b_a.a2)?)
     }
     if p2b_op == "server/colors/_internal/wrapAnsiBg.wrapAnsiBg" {
-        let p2b_a: Args29 = std.json.decode(p2b_body)?
+        let p2b_a: Args42 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors__internal_wrapansibg.wrap_ansi_bg(p2b_a.a0, p2b_a.a1, p2b_a.a2)?)
     }
     if p2b_op == "server/colors/bgBlack.bgBlack" {
-        let p2b_a: Args30 = std.json.decode(p2b_body)?
+        let p2b_a: Args43 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_bgblack.bg_black(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/bgBlackBright.bgBlackBright" {
-        let p2b_a: Args31 = std.json.decode(p2b_body)?
+        let p2b_a: Args44 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_bgblackbright.bg_black_bright(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/bgBlue.bgBlue" {
-        let p2b_a: Args32 = std.json.decode(p2b_body)?
+        let p2b_a: Args45 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_bgblue.bg_blue(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/bgBlueBright.bgBlueBright" {
-        let p2b_a: Args33 = std.json.decode(p2b_body)?
+        let p2b_a: Args46 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_bgbluebright.bg_blue_bright(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/bgCyan.bgCyan" {
-        let p2b_a: Args34 = std.json.decode(p2b_body)?
+        let p2b_a: Args47 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_bgcyan.bg_cyan(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/bgCyanBright.bgCyanBright" {
-        let p2b_a: Args35 = std.json.decode(p2b_body)?
+        let p2b_a: Args48 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_bgcyanbright.bg_cyan_bright(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/bgGreen.bgGreen" {
-        let p2b_a: Args36 = std.json.decode(p2b_body)?
+        let p2b_a: Args49 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_bggreen.bg_green(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/bgGreenBright.bgGreenBright" {
-        let p2b_a: Args37 = std.json.decode(p2b_body)?
+        let p2b_a: Args50 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_bggreenbright.bg_green_bright(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/bgMagenta.bgMagenta" {
-        let p2b_a: Args38 = std.json.decode(p2b_body)?
+        let p2b_a: Args51 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_bgmagenta.bg_magenta(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/bgMagentaBright.bgMagentaBright" {
-        let p2b_a: Args39 = std.json.decode(p2b_body)?
+        let p2b_a: Args52 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_bgmagentabright.bg_magenta_bright(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/bgRed.bgRed" {
-        let p2b_a: Args40 = std.json.decode(p2b_body)?
+        let p2b_a: Args53 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_bgred.bg_red(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/bgRedBright.bgRedBright" {
-        let p2b_a: Args41 = std.json.decode(p2b_body)?
+        let p2b_a: Args54 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_bgredbright.bg_red_bright(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/bgWhite.bgWhite" {
-        let p2b_a: Args42 = std.json.decode(p2b_body)?
+        let p2b_a: Args55 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_bgwhite.bg_white(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/bgWhiteBright.bgWhiteBright" {
-        let p2b_a: Args43 = std.json.decode(p2b_body)?
+        let p2b_a: Args56 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_bgwhitebright.bg_white_bright(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/bgYellow.bgYellow" {
-        let p2b_a: Args44 = std.json.decode(p2b_body)?
+        let p2b_a: Args57 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_bgyellow.bg_yellow(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/bgYellowBright.bgYellowBright" {
-        let p2b_a: Args45 = std.json.decode(p2b_body)?
+        let p2b_a: Args58 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_bgyellowbright.bg_yellow_bright(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/black.black" {
-        let p2b_a: Args46 = std.json.decode(p2b_body)?
+        let p2b_a: Args59 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_black.black(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/blackBright.blackBright" {
-        let p2b_a: Args47 = std.json.decode(p2b_body)?
+        let p2b_a: Args60 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_blackbright.black_bright(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/blue.blue" {
-        let p2b_a: Args48 = std.json.decode(p2b_body)?
+        let p2b_a: Args61 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_blue.blue(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/blueBright.blueBright" {
-        let p2b_a: Args49 = std.json.decode(p2b_body)?
+        let p2b_a: Args62 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_bluebright.blue_bright(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/bold.bold" {
-        let p2b_a: Args50 = std.json.decode(p2b_body)?
+        let p2b_a: Args63 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_bold.bold(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/cyan.cyan" {
-        let p2b_a: Args51 = std.json.decode(p2b_body)?
+        let p2b_a: Args64 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_cyan.cyan(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/cyanBright.cyanBright" {
-        let p2b_a: Args52 = std.json.decode(p2b_body)?
+        let p2b_a: Args65 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_cyanbright.cyan_bright(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/dim.dim" {
-        let p2b_a: Args53 = std.json.decode(p2b_body)?
+        let p2b_a: Args66 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_dim.dim(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/green.green" {
-        let p2b_a: Args54 = std.json.decode(p2b_body)?
+        let p2b_a: Args67 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_green.green(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/greenBright.greenBright" {
-        let p2b_a: Args55 = std.json.decode(p2b_body)?
+        let p2b_a: Args68 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_greenbright.green_bright(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/hidden.hidden" {
-        let p2b_a: Args56 = std.json.decode(p2b_body)?
+        let p2b_a: Args69 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_hidden.hidden(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/inverse.inverse" {
-        let p2b_a: Args57 = std.json.decode(p2b_body)?
+        let p2b_a: Args70 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_inverse.inverse(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/italic.italic" {
-        let p2b_a: Args58 = std.json.decode(p2b_body)?
+        let p2b_a: Args71 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_italic.italic(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/magenta.magenta" {
-        let p2b_a: Args59 = std.json.decode(p2b_body)?
+        let p2b_a: Args72 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_magenta.magenta(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/magentaBright.magentaBright" {
-        let p2b_a: Args60 = std.json.decode(p2b_body)?
+        let p2b_a: Args73 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_magentabright.magenta_bright(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/red.red" {
-        let p2b_a: Args61 = std.json.decode(p2b_body)?
+        let p2b_a: Args74 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_red.red(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/redBright.redBright" {
-        let p2b_a: Args62 = std.json.decode(p2b_body)?
+        let p2b_a: Args75 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_redbright.red_bright(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/reset.reset" {
-        let p2b_a: Args63 = std.json.decode(p2b_body)?
+        let p2b_a: Args76 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_reset.reset(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/strikethrough.strikethrough" {
-        let p2b_a: Args64 = std.json.decode(p2b_body)?
+        let p2b_a: Args77 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_strikethrough.strikethrough(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/underline.underline" {
-        let p2b_a: Args65 = std.json.decode(p2b_body)?
+        let p2b_a: Args78 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_underline.underline(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/white.white" {
-        let p2b_a: Args66 = std.json.decode(p2b_body)?
+        let p2b_a: Args79 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_white.white(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/whiteBright.whiteBright" {
-        let p2b_a: Args67 = std.json.decode(p2b_body)?
+        let p2b_a: Args80 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_whitebright.white_bright(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/yellow.yellow" {
-        let p2b_a: Args68 = std.json.decode(p2b_body)?
+        let p2b_a: Args81 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_yellow.yellow(p2b_a.a0)?)
     }
     if p2b_op == "server/colors/yellowBright.yellowBright" {
-        let p2b_a: Args69 = std.json.decode(p2b_body)?
+        let p2b_a: Args82 = std.json.decode(p2b_body)?
         return std.json.encode(server_colors_yellowbright.yellow_bright(p2b_a.a0)?)
     }
     if p2b_op == "string/deburr.isCombiningMark" {
-        let p2b_a: Args70 = std.json.decode(p2b_body)?
+        let p2b_a: Args83 = std.json.decode(p2b_body)?
         return std.json.encode(string_deburr.is_combining_mark(p2b_a.a0)?)
     }
     if p2b_op == "string/deburr.isLatinLetter" {
-        let p2b_a: Args71 = std.json.decode(p2b_body)?
+        let p2b_a: Args84 = std.json.decode(p2b_body)?
         return std.json.encode(string_deburr.is_latin_letter(p2b_a.a0)?)
     }
     if p2b_op == "string/deburr.deburrChar" {
-        let p2b_a: Args72 = std.json.decode(p2b_body)?
+        let p2b_a: Args85 = std.json.decode(p2b_body)?
         return std.json.encode(string_deburr.deburr_char(p2b_a.a0)?)
     }
     if p2b_op == "string/deburr.deburr" {
-        let p2b_a: Args73 = std.json.decode(p2b_body)?
+        let p2b_a: Args86 = std.json.decode(p2b_body)?
         return std.json.encode(string_deburr.deburr(p2b_a.a0)?)
     }
     if p2b_op == "string/dedent.dedentImpl" {
-        let p2b_a: Args74 = std.json.decode(p2b_body)?
+        let p2b_a: Args87 = std.json.decode(p2b_body)?
         return std.json.encode(string_dedent.dedent_impl(p2b_a.a0)?)
     }
     if p2b_op == "string/pad.pad" {
-        let p2b_a: Args75 = std.json.decode(p2b_body)?
+        let p2b_a: Args88 = std.json.decode(p2b_body)?
         return std.json.encode(string_pad.pad(p2b_a.a0, p2b_a.a1, p2b_a.a2)?)
     }
     if p2b_op == "string/reverseString.reverseString" {
-        let p2b_a: Args76 = std.json.decode(p2b_body)?
+        let p2b_a: Args89 = std.json.decode(p2b_body)?
         return std.json.encode(string_reversestring.reverse_string(p2b_a.a0)?)
     }
     if p2b_op == "util/serialize.serializeNumber" {
-        let p2b_a: Args77 = std.json.decode(p2b_body)?
+        let p2b_a: Args90 = std.json.decode(p2b_body)?
         return std.json.encode(util_serialize.serialize_number(p2b_a.a0)?)
     }
     if p2b_op == "util/serialize.compareStrings" {
-        let p2b_a: Args78 = std.json.decode(p2b_body)?
+        let p2b_a: Args91 = std.json.decode(p2b_body)?
         return std.json.encode(util_serialize.compare_strings(p2b_a.a0, p2b_a.a1)?)
     }
     if p2b_op == "util/serialize.serializeString" {
-        let p2b_a: Args79 = std.json.decode(p2b_body)?
+        let p2b_a: Args92 = std.json.decode(p2b_body)?
         return std.json.encode(util_serialize.serialize_string(p2b_a.a0)?)
     }
     fail paint.Raise { kind: "UnknownFunction" }
@@ -584,8 +675,143 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         }
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
-    if p2b_op == "compat/util/toPath.isEmptySegmentEnd" {
+    if p2b_op == "compat/_internal/stubA.stubA" {
         let p2b_inputs: Vec<Args1> = []
+        for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
+        let p2b_began = std.sys.Clock.now()
+        let p2b_best: u64 = std.u64.MAX
+        let p2b_passes: u64 = 0
+        while p2b_passes < 5 || std.sys.Clock.now() - p2b_began < 200_000_000 {
+            let p2b_start = std.sys.Clock.now()
+            let p2b_kept: Vec<str> = Vec.with_capacity(p2b_inputs.len())
+            for p2b_a in p2b_inputs { p2b_kept.push(compat__internal_stuba.stub_a()?) }
+            p2b_best = std.num.min(p2b_best, std.sys.Clock.now() - p2b_start)
+            p2b_passes += 1
+        }
+        return p2b_best.to_f64() / p2b_inputs.len().to_f64()
+    }
+    if p2b_op == "compat/_internal/stubB.stubB" {
+        let p2b_inputs: Vec<Args2> = []
+        for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
+        let p2b_began = std.sys.Clock.now()
+        let p2b_best: u64 = std.u64.MAX
+        let p2b_passes: u64 = 0
+        while p2b_passes < 5 || std.sys.Clock.now() - p2b_began < 200_000_000 {
+            let p2b_start = std.sys.Clock.now()
+            let p2b_kept: Vec<str> = Vec.with_capacity(p2b_inputs.len())
+            for p2b_a in p2b_inputs { p2b_kept.push(compat__internal_stubb.stub_b()?) }
+            p2b_best = std.num.min(p2b_best, std.sys.Clock.now() - p2b_start)
+            p2b_passes += 1
+        }
+        return p2b_best.to_f64() / p2b_inputs.len().to_f64()
+    }
+    if p2b_op == "compat/_internal/stubC.stubC" {
+        let p2b_inputs: Vec<Args3> = []
+        for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
+        let p2b_began = std.sys.Clock.now()
+        let p2b_best: u64 = std.u64.MAX
+        let p2b_passes: u64 = 0
+        while p2b_passes < 5 || std.sys.Clock.now() - p2b_began < 200_000_000 {
+            let p2b_start = std.sys.Clock.now()
+            let p2b_kept: Vec<str> = Vec.with_capacity(p2b_inputs.len())
+            for p2b_a in p2b_inputs { p2b_kept.push(compat__internal_stubc.stub_c()?) }
+            p2b_best = std.num.min(p2b_best, std.sys.Clock.now() - p2b_start)
+            p2b_passes += 1
+        }
+        return p2b_best.to_f64() / p2b_inputs.len().to_f64()
+    }
+    if p2b_op == "compat/_internal/stubFour.stubFour" {
+        let p2b_inputs: Vec<Args4> = []
+        for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
+        let p2b_began = std.sys.Clock.now()
+        let p2b_best: u64 = std.u64.MAX
+        let p2b_passes: u64 = 0
+        while p2b_passes < 5 || std.sys.Clock.now() - p2b_began < 200_000_000 {
+            let p2b_start = std.sys.Clock.now()
+            let p2b_kept: Vec<f64> = Vec.with_capacity(p2b_inputs.len())
+            for p2b_a in p2b_inputs { p2b_kept.push(compat__internal_stubfour.stub_four()?) }
+            p2b_best = std.num.min(p2b_best, std.sys.Clock.now() - p2b_start)
+            p2b_passes += 1
+        }
+        return p2b_best.to_f64() / p2b_inputs.len().to_f64()
+    }
+    if p2b_op == "compat/_internal/stubNaN.stubNaN" {
+        let p2b_inputs: Vec<Args5> = []
+        for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
+        let p2b_began = std.sys.Clock.now()
+        let p2b_best: u64 = std.u64.MAX
+        let p2b_passes: u64 = 0
+        while p2b_passes < 5 || std.sys.Clock.now() - p2b_began < 200_000_000 {
+            let p2b_start = std.sys.Clock.now()
+            let p2b_kept: Vec<f64> = Vec.with_capacity(p2b_inputs.len())
+            for p2b_a in p2b_inputs { p2b_kept.push(compat__internal_stubnan.stub_na_n()?) }
+            p2b_best = std.num.min(p2b_best, std.sys.Clock.now() - p2b_start)
+            p2b_passes += 1
+        }
+        return p2b_best.to_f64() / p2b_inputs.len().to_f64()
+    }
+    if p2b_op == "compat/_internal/stubOne.stubOne" {
+        let p2b_inputs: Vec<Args6> = []
+        for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
+        let p2b_began = std.sys.Clock.now()
+        let p2b_best: u64 = std.u64.MAX
+        let p2b_passes: u64 = 0
+        while p2b_passes < 5 || std.sys.Clock.now() - p2b_began < 200_000_000 {
+            let p2b_start = std.sys.Clock.now()
+            let p2b_kept: Vec<f64> = Vec.with_capacity(p2b_inputs.len())
+            for p2b_a in p2b_inputs { p2b_kept.push(compat__internal_stubone.stub_one()?) }
+            p2b_best = std.num.min(p2b_best, std.sys.Clock.now() - p2b_start)
+            p2b_passes += 1
+        }
+        return p2b_best.to_f64() / p2b_inputs.len().to_f64()
+    }
+    if p2b_op == "compat/_internal/stubThree.stubThree" {
+        let p2b_inputs: Vec<Args7> = []
+        for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
+        let p2b_began = std.sys.Clock.now()
+        let p2b_best: u64 = std.u64.MAX
+        let p2b_passes: u64 = 0
+        while p2b_passes < 5 || std.sys.Clock.now() - p2b_began < 200_000_000 {
+            let p2b_start = std.sys.Clock.now()
+            let p2b_kept: Vec<f64> = Vec.with_capacity(p2b_inputs.len())
+            for p2b_a in p2b_inputs { p2b_kept.push(compat__internal_stubthree.stub_three()?) }
+            p2b_best = std.num.min(p2b_best, std.sys.Clock.now() - p2b_start)
+            p2b_passes += 1
+        }
+        return p2b_best.to_f64() / p2b_inputs.len().to_f64()
+    }
+    if p2b_op == "compat/_internal/stubTwo.stubTwo" {
+        let p2b_inputs: Vec<Args8> = []
+        for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
+        let p2b_began = std.sys.Clock.now()
+        let p2b_best: u64 = std.u64.MAX
+        let p2b_passes: u64 = 0
+        while p2b_passes < 5 || std.sys.Clock.now() - p2b_began < 200_000_000 {
+            let p2b_start = std.sys.Clock.now()
+            let p2b_kept: Vec<f64> = Vec.with_capacity(p2b_inputs.len())
+            for p2b_a in p2b_inputs { p2b_kept.push(compat__internal_stubtwo.stub_two()?) }
+            p2b_best = std.num.min(p2b_best, std.sys.Clock.now() - p2b_start)
+            p2b_passes += 1
+        }
+        return p2b_best.to_f64() / p2b_inputs.len().to_f64()
+    }
+    if p2b_op == "compat/_internal/stubZero.stubZero" {
+        let p2b_inputs: Vec<Args9> = []
+        for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
+        let p2b_began = std.sys.Clock.now()
+        let p2b_best: u64 = std.u64.MAX
+        let p2b_passes: u64 = 0
+        while p2b_passes < 5 || std.sys.Clock.now() - p2b_began < 200_000_000 {
+            let p2b_start = std.sys.Clock.now()
+            let p2b_kept: Vec<f64> = Vec.with_capacity(p2b_inputs.len())
+            for p2b_a in p2b_inputs { p2b_kept.push(compat__internal_stubzero.stub_zero()?) }
+            p2b_best = std.num.min(p2b_best, std.sys.Clock.now() - p2b_start)
+            p2b_passes += 1
+        }
+        return p2b_best.to_f64() / p2b_inputs.len().to_f64()
+    }
+    if p2b_op == "compat/util/toPath.isEmptySegmentEnd" {
+        let p2b_inputs: Vec<Args10> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -600,7 +826,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "compat/util/toPath.isSeparator" {
-        let p2b_inputs: Vec<Args2> = []
+        let p2b_inputs: Vec<Args11> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -615,7 +841,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "compat/util/toPath.isDigit" {
-        let p2b_inputs: Vec<Args3> = []
+        let p2b_inputs: Vec<Args12> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -630,7 +856,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "compat/util/toPath.isLineTerminator" {
-        let p2b_inputs: Vec<Args4> = []
+        let p2b_inputs: Vec<Args13> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -645,7 +871,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "compat/string/endsWith.endsWith" {
-        let p2b_inputs: Vec<Args5> = []
+        let p2b_inputs: Vec<Args14> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -660,7 +886,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "string/escape.escape" {
-        let p2b_inputs: Vec<Args6> = []
+        let p2b_inputs: Vec<Args15> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -675,7 +901,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "string/escapeRegExp.escapeRegExp" {
-        let p2b_inputs: Vec<Args7> = []
+        let p2b_inputs: Vec<Args16> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -690,7 +916,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "string/lowerFirst.lowerFirst" {
-        let p2b_inputs: Vec<Args8> = []
+        let p2b_inputs: Vec<Args17> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -705,7 +931,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "compat/string/startsWith.startsWith" {
-        let p2b_inputs: Vec<Args9> = []
+        let p2b_inputs: Vec<Args18> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -720,7 +946,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "compat/string/template.escapeString" {
-        let p2b_inputs: Vec<Args10> = []
+        let p2b_inputs: Vec<Args19> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -735,7 +961,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "compat/string/trimEnd.trimEndImpl" {
-        let p2b_inputs: Vec<Args11> = []
+        let p2b_inputs: Vec<Args20> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -750,7 +976,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "compat/string/trimStart.trimStartImpl" {
-        let p2b_inputs: Vec<Args12> = []
+        let p2b_inputs: Vec<Args21> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -765,7 +991,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "compat/string/truncate.parseLength" {
-        let p2b_inputs: Vec<Args13> = []
+        let p2b_inputs: Vec<Args22> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -780,7 +1006,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "string/unescape.unescape" {
-        let p2b_inputs: Vec<Args14> = []
+        let p2b_inputs: Vec<Args23> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -795,7 +1021,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "string/upperFirst.upperFirst" {
-        let p2b_inputs: Vec<Args15> = []
+        let p2b_inputs: Vec<Args24> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -809,8 +1035,68 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         }
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
+    if p2b_op == "compat/util/stubFalse.stubFalse" {
+        let p2b_inputs: Vec<Args25> = []
+        for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
+        let p2b_began = std.sys.Clock.now()
+        let p2b_best: u64 = std.u64.MAX
+        let p2b_passes: u64 = 0
+        while p2b_passes < 5 || std.sys.Clock.now() - p2b_began < 200_000_000 {
+            let p2b_start = std.sys.Clock.now()
+            let p2b_kept: Vec<bool> = Vec.with_capacity(p2b_inputs.len())
+            for p2b_a in p2b_inputs { p2b_kept.push(compat_util_stubfalse.stub_false()?) }
+            p2b_best = std.num.min(p2b_best, std.sys.Clock.now() - p2b_start)
+            p2b_passes += 1
+        }
+        return p2b_best.to_f64() / p2b_inputs.len().to_f64()
+    }
+    if p2b_op == "compat/util/stubString.stubString" {
+        let p2b_inputs: Vec<Args26> = []
+        for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
+        let p2b_began = std.sys.Clock.now()
+        let p2b_best: u64 = std.u64.MAX
+        let p2b_passes: u64 = 0
+        while p2b_passes < 5 || std.sys.Clock.now() - p2b_began < 200_000_000 {
+            let p2b_start = std.sys.Clock.now()
+            let p2b_kept: Vec<str> = Vec.with_capacity(p2b_inputs.len())
+            for p2b_a in p2b_inputs { p2b_kept.push(compat_util_stubstring.stub_string()?) }
+            p2b_best = std.num.min(p2b_best, std.sys.Clock.now() - p2b_start)
+            p2b_passes += 1
+        }
+        return p2b_best.to_f64() / p2b_inputs.len().to_f64()
+    }
+    if p2b_op == "compat/util/stubTrue.stubTrue" {
+        let p2b_inputs: Vec<Args27> = []
+        for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
+        let p2b_began = std.sys.Clock.now()
+        let p2b_best: u64 = std.u64.MAX
+        let p2b_passes: u64 = 0
+        while p2b_passes < 5 || std.sys.Clock.now() - p2b_began < 200_000_000 {
+            let p2b_start = std.sys.Clock.now()
+            let p2b_kept: Vec<bool> = Vec.with_capacity(p2b_inputs.len())
+            for p2b_a in p2b_inputs { p2b_kept.push(compat_util_stubtrue.stub_true()?) }
+            p2b_best = std.num.min(p2b_best, std.sys.Clock.now() - p2b_start)
+            p2b_passes += 1
+        }
+        return p2b_best.to_f64() / p2b_inputs.len().to_f64()
+    }
+    if p2b_op == "function/retry.DEFAULT_SHOULD_RETRY" {
+        let p2b_inputs: Vec<Args28> = []
+        for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
+        let p2b_began = std.sys.Clock.now()
+        let p2b_best: u64 = std.u64.MAX
+        let p2b_passes: u64 = 0
+        while p2b_passes < 5 || std.sys.Clock.now() - p2b_began < 200_000_000 {
+            let p2b_start = std.sys.Clock.now()
+            let p2b_kept: Vec<bool> = Vec.with_capacity(p2b_inputs.len())
+            for p2b_a in p2b_inputs { p2b_kept.push(function_retry.default_should_retry()?) }
+            p2b_best = std.num.min(p2b_best, std.sys.Clock.now() - p2b_start)
+            p2b_passes += 1
+        }
+        return p2b_best.to_f64() / p2b_inputs.len().to_f64()
+    }
     if p2b_op == "math/clamp.clamp" {
-        let p2b_inputs: Vec<Args16> = []
+        let p2b_inputs: Vec<Args29> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -825,7 +1111,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "math/inRange.inRange" {
-        let p2b_inputs: Vec<Args17> = []
+        let p2b_inputs: Vec<Args30> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -840,7 +1126,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "math/inverseLerp.inverseLerp" {
-        let p2b_inputs: Vec<Args18> = []
+        let p2b_inputs: Vec<Args31> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -855,7 +1141,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "math/lerp.lerp" {
-        let p2b_inputs: Vec<Args19> = []
+        let p2b_inputs: Vec<Args32> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -870,7 +1156,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "math/sum.sum" {
-        let p2b_inputs: Vec<Args20> = []
+        let p2b_inputs: Vec<Args33> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -885,7 +1171,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "math/mean.mean" {
-        let p2b_inputs: Vec<Args21> = []
+        let p2b_inputs: Vec<Args34> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -900,7 +1186,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "math/median.median" {
-        let p2b_inputs: Vec<Args22> = []
+        let p2b_inputs: Vec<Args35> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -915,7 +1201,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "math/percentile.percentile" {
-        let p2b_inputs: Vec<Args23> = []
+        let p2b_inputs: Vec<Args36> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -930,7 +1216,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "math/range.range" {
-        let p2b_inputs: Vec<Args24> = []
+        let p2b_inputs: Vec<Args37> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -945,7 +1231,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "math/rangeRight.rangeRight" {
-        let p2b_inputs: Vec<Args25> = []
+        let p2b_inputs: Vec<Args38> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -960,7 +1246,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "math/round.round" {
-        let p2b_inputs: Vec<Args26> = []
+        let p2b_inputs: Vec<Args39> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -975,7 +1261,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/_internal/parseHex.parseHex" {
-        let p2b_inputs: Vec<Args27> = []
+        let p2b_inputs: Vec<Args40> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -990,7 +1276,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/_internal/wrapAnsi.wrapAnsi" {
-        let p2b_inputs: Vec<Args28> = []
+        let p2b_inputs: Vec<Args41> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1005,7 +1291,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/_internal/wrapAnsiBg.wrapAnsiBg" {
-        let p2b_inputs: Vec<Args29> = []
+        let p2b_inputs: Vec<Args42> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1020,7 +1306,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/bgBlack.bgBlack" {
-        let p2b_inputs: Vec<Args30> = []
+        let p2b_inputs: Vec<Args43> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1035,7 +1321,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/bgBlackBright.bgBlackBright" {
-        let p2b_inputs: Vec<Args31> = []
+        let p2b_inputs: Vec<Args44> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1050,7 +1336,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/bgBlue.bgBlue" {
-        let p2b_inputs: Vec<Args32> = []
+        let p2b_inputs: Vec<Args45> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1065,7 +1351,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/bgBlueBright.bgBlueBright" {
-        let p2b_inputs: Vec<Args33> = []
+        let p2b_inputs: Vec<Args46> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1080,7 +1366,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/bgCyan.bgCyan" {
-        let p2b_inputs: Vec<Args34> = []
+        let p2b_inputs: Vec<Args47> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1095,7 +1381,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/bgCyanBright.bgCyanBright" {
-        let p2b_inputs: Vec<Args35> = []
+        let p2b_inputs: Vec<Args48> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1110,7 +1396,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/bgGreen.bgGreen" {
-        let p2b_inputs: Vec<Args36> = []
+        let p2b_inputs: Vec<Args49> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1125,7 +1411,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/bgGreenBright.bgGreenBright" {
-        let p2b_inputs: Vec<Args37> = []
+        let p2b_inputs: Vec<Args50> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1140,7 +1426,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/bgMagenta.bgMagenta" {
-        let p2b_inputs: Vec<Args38> = []
+        let p2b_inputs: Vec<Args51> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1155,7 +1441,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/bgMagentaBright.bgMagentaBright" {
-        let p2b_inputs: Vec<Args39> = []
+        let p2b_inputs: Vec<Args52> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1170,7 +1456,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/bgRed.bgRed" {
-        let p2b_inputs: Vec<Args40> = []
+        let p2b_inputs: Vec<Args53> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1185,7 +1471,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/bgRedBright.bgRedBright" {
-        let p2b_inputs: Vec<Args41> = []
+        let p2b_inputs: Vec<Args54> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1200,7 +1486,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/bgWhite.bgWhite" {
-        let p2b_inputs: Vec<Args42> = []
+        let p2b_inputs: Vec<Args55> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1215,7 +1501,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/bgWhiteBright.bgWhiteBright" {
-        let p2b_inputs: Vec<Args43> = []
+        let p2b_inputs: Vec<Args56> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1230,7 +1516,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/bgYellow.bgYellow" {
-        let p2b_inputs: Vec<Args44> = []
+        let p2b_inputs: Vec<Args57> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1245,7 +1531,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/bgYellowBright.bgYellowBright" {
-        let p2b_inputs: Vec<Args45> = []
+        let p2b_inputs: Vec<Args58> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1260,7 +1546,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/black.black" {
-        let p2b_inputs: Vec<Args46> = []
+        let p2b_inputs: Vec<Args59> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1275,7 +1561,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/blackBright.blackBright" {
-        let p2b_inputs: Vec<Args47> = []
+        let p2b_inputs: Vec<Args60> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1290,7 +1576,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/blue.blue" {
-        let p2b_inputs: Vec<Args48> = []
+        let p2b_inputs: Vec<Args61> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1305,7 +1591,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/blueBright.blueBright" {
-        let p2b_inputs: Vec<Args49> = []
+        let p2b_inputs: Vec<Args62> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1320,7 +1606,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/bold.bold" {
-        let p2b_inputs: Vec<Args50> = []
+        let p2b_inputs: Vec<Args63> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1335,7 +1621,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/cyan.cyan" {
-        let p2b_inputs: Vec<Args51> = []
+        let p2b_inputs: Vec<Args64> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1350,7 +1636,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/cyanBright.cyanBright" {
-        let p2b_inputs: Vec<Args52> = []
+        let p2b_inputs: Vec<Args65> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1365,7 +1651,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/dim.dim" {
-        let p2b_inputs: Vec<Args53> = []
+        let p2b_inputs: Vec<Args66> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1380,7 +1666,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/green.green" {
-        let p2b_inputs: Vec<Args54> = []
+        let p2b_inputs: Vec<Args67> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1395,7 +1681,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/greenBright.greenBright" {
-        let p2b_inputs: Vec<Args55> = []
+        let p2b_inputs: Vec<Args68> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1410,7 +1696,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/hidden.hidden" {
-        let p2b_inputs: Vec<Args56> = []
+        let p2b_inputs: Vec<Args69> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1425,7 +1711,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/inverse.inverse" {
-        let p2b_inputs: Vec<Args57> = []
+        let p2b_inputs: Vec<Args70> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1440,7 +1726,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/italic.italic" {
-        let p2b_inputs: Vec<Args58> = []
+        let p2b_inputs: Vec<Args71> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1455,7 +1741,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/magenta.magenta" {
-        let p2b_inputs: Vec<Args59> = []
+        let p2b_inputs: Vec<Args72> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1470,7 +1756,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/magentaBright.magentaBright" {
-        let p2b_inputs: Vec<Args60> = []
+        let p2b_inputs: Vec<Args73> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1485,7 +1771,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/red.red" {
-        let p2b_inputs: Vec<Args61> = []
+        let p2b_inputs: Vec<Args74> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1500,7 +1786,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/redBright.redBright" {
-        let p2b_inputs: Vec<Args62> = []
+        let p2b_inputs: Vec<Args75> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1515,7 +1801,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/reset.reset" {
-        let p2b_inputs: Vec<Args63> = []
+        let p2b_inputs: Vec<Args76> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1530,7 +1816,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/strikethrough.strikethrough" {
-        let p2b_inputs: Vec<Args64> = []
+        let p2b_inputs: Vec<Args77> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1545,7 +1831,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/underline.underline" {
-        let p2b_inputs: Vec<Args65> = []
+        let p2b_inputs: Vec<Args78> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1560,7 +1846,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/white.white" {
-        let p2b_inputs: Vec<Args66> = []
+        let p2b_inputs: Vec<Args79> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1575,7 +1861,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/whiteBright.whiteBright" {
-        let p2b_inputs: Vec<Args67> = []
+        let p2b_inputs: Vec<Args80> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1590,7 +1876,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/yellow.yellow" {
-        let p2b_inputs: Vec<Args68> = []
+        let p2b_inputs: Vec<Args81> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1605,7 +1891,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "server/colors/yellowBright.yellowBright" {
-        let p2b_inputs: Vec<Args69> = []
+        let p2b_inputs: Vec<Args82> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1620,7 +1906,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "string/deburr.isCombiningMark" {
-        let p2b_inputs: Vec<Args70> = []
+        let p2b_inputs: Vec<Args83> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1635,7 +1921,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "string/deburr.isLatinLetter" {
-        let p2b_inputs: Vec<Args71> = []
+        let p2b_inputs: Vec<Args84> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1650,7 +1936,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "string/deburr.deburrChar" {
-        let p2b_inputs: Vec<Args72> = []
+        let p2b_inputs: Vec<Args85> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1665,7 +1951,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "string/deburr.deburr" {
-        let p2b_inputs: Vec<Args73> = []
+        let p2b_inputs: Vec<Args86> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1680,7 +1966,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "string/dedent.dedentImpl" {
-        let p2b_inputs: Vec<Args74> = []
+        let p2b_inputs: Vec<Args87> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1695,7 +1981,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "string/pad.pad" {
-        let p2b_inputs: Vec<Args75> = []
+        let p2b_inputs: Vec<Args88> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1710,7 +1996,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "string/reverseString.reverseString" {
-        let p2b_inputs: Vec<Args76> = []
+        let p2b_inputs: Vec<Args89> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1725,7 +2011,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "util/serialize.serializeNumber" {
-        let p2b_inputs: Vec<Args77> = []
+        let p2b_inputs: Vec<Args90> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1740,7 +2026,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "util/serialize.compareStrings" {
-        let p2b_inputs: Vec<Args78> = []
+        let p2b_inputs: Vec<Args91> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX
@@ -1755,7 +2041,7 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
         return p2b_best.to_f64() / p2b_inputs.len().to_f64()
     }
     if p2b_op == "util/serialize.serializeString" {
-        let p2b_inputs: Vec<Args79> = []
+        let p2b_inputs: Vec<Args92> = []
         for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
         let p2b_began = std.sys.Clock.now()
         let p2b_best: u64 = std.u64.MAX

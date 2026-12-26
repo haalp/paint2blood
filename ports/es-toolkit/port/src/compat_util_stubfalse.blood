@@ -1,0 +1,6 @@
+namespace compat_util_stubfalse
+
+// compat/util/stubFalse.stubFalse, line 19 of the original
+pub fn stub_false() -> bool fails { paint.Raise } {
+    return false
+}
