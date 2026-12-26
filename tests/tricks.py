@@ -53,7 +53,7 @@ def classes(s: str) -> list[bool]:
 
 
 def cases(s: str) -> list[str]:
-    return [s.upper(), s.lower(), s.capitalize(), s.strip(), s.lstrip(), s.rstrip("dc "), s.zfill(9), s.ljust(7), s.rjust(7)]
+    return [s.upper(), s.lower(), s.capitalize(), s.strip(), s.lstrip(), s.rstrip("dc "), s.zfill(9), s.ljust(7), s.rjust(7), s.swapcase()]
 
 
 def searched(s: str) -> int:

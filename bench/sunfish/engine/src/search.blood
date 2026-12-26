@@ -1,0 +1,252 @@
+/// The search of sunfish: the same moves in the same order, cut at the same points, so it visits the same positions.
+namespace sunfish
+
+const MATE_LOWER: i64 = 60000 - 13 * 929
+const MATE_UPPER: i64 = 60000 + 10 * 929
+const QS: i64 = 36
+const QS_A: i64 = 180
+const LMR: i64 = 70
+const ROUGH: i64 = 15
+const NULL_MARGIN: i64 = -200
+const TABLE_SIZE: u64 = 1_000_000
+
+struct Stop {}
+
+/// One step of the search, as the original yields it. `move_` is -1 when there is none.
+@derive(Copy)
+pub struct Step { depth: i64, gamma: i64, score: i64, move_: i64, nodes: u64 }
+
+pub struct Searcher {
+    scores: Table
+    moves: Table
+    seen: Vec<Key>
+    marks: Vec<bool>
+    stack: Vec<i64>
+    root: Key
+    king: u64
+    nodes: u64
+    deadline: u64
+}
+
+pub fn Searcher.new() -> Searcher {
+    Searcher {
+        scores: Table.new(), moves: Table.new(), seen: [], marks: Vec.filled(65536, false), stack: [],
+        root: Key { a: 0, b: 0, c: 0, d: 0, m: 0 }, king: 6, nodes: 0, deadline: 0,
+    }
+}
+
+/// The move that takes the king, or -1.
+fn Searcher.king_capture(mut s: Searcher, p: Position) -> i64 {
+    let base = s.stack.len()
+    gen_moves(p, mut s.stack)
+    let found: i64 = -1
+    for n in base..s.stack.len() {
+        let j = (s.stack[n] >> 3) & 127
+        if p.board[j.to_u64()] == K + 8 || (j - p.kp < 2 && p.kp - j < 2) {
+            found = s.stack[n]
+            break
+        }
+    }
+    s.stack.truncate(base)
+    found
+}
+
+/// Whether no move leaves the own king safe.
+fn Searcher.stuck(mut s: Searcher, p: Position) -> bool {
+    let base = s.stack.len()
+    gen_moves(p, mut s.stack)
+    let end = s.stack.len()
+    let all = true
+    for n in base..end {
+        let next = play(p, s.stack[n], s.king)
+        if s.king_capture(next) < 0 {
+            all = false
+            break
+        }
+    }
+    s.stack.truncate(base)
+    all
+}
+
+fn ceiling(p: Position, depth: i64, v: i64) -> i64 {
+    if depth > 4 || v >= MATE_LOWER { MATE_UPPER } else { p.score + v + std.num.max(depth - 1, 0) * QS_A }
+}
+
+fn Searcher.bound(mut s: Searcher, p: Position, gamma: i64, deep: i64, root: bool) -> i64 needs { std.sys.Clock } fails { Stop } {
+    s.nodes += 1
+    if s.nodes % 2048 == 0 && std.sys.Clock.now() > s.deadline { fail Stop {} }
+    let depth = std.num.max(deep, 0)
+    if p.score <= -MATE_LOWER { return -MATE_UPPER }
+
+    let k = key(p)
+    let h = hash(k)
+    let dk = Key { m: k.m | (depth.to_u64() << 48), ..k }
+    let dh = hash(dk)
+    let lower = -MATE_UPPER
+    let upper = MATE_UPPER
+    if !root {
+        let at = s.scores.slot(dk, dh)
+        if s.scores.slots[at] != 0 {
+            let e = s.scores.slots[at].to_u64() - 1
+            lower = s.scores.ring[e].x
+            upper = s.scores.ring[e].y
+        }
+        if lower >= gamma { return lower }
+        if upper < gamma { return upper }
+        if depth > 0 && s.marks[h & 65535] && s.seen.contains(k) { return 0 }
+    }
+
+    let killer: i64 = -1
+    let known = s.moves.slots[s.moves.slot(k, h)]
+    if known != 0 { killer = s.moves.ring[known.to_u64() - 1].x }
+
+    let calm = p.score < 750 && p.score > -750 && has_piece(p)
+    let guard = !root && calm
+    let t = p.score + NULL_MARGIN
+    let nmr = calm && depth >= 6 && -s.bound(rotate(p, true), 1 - t, depth - 7, false)? >= t
+
+    let best = -MATE_UPPER
+    let live = false
+    let base = s.stack.len()
+    let made = false
+    // 0: pass, 1: stand pat, 2: the move that was best before, 3: every move, best value first.
+    let stage: u64 = 0
+    loop {
+        let val: i64 = 0
+        let move_: i64 = -1
+        let score: i64 = 0
+        if stage == 0 {
+            stage = 1
+            if !(depth > 2 && depth < 6 && guard) { continue }
+            let cap = p.score + ROUGH
+            score = cap
+            if cap >= gamma {
+                score = std.num.min(cap, -s.bound(rotate(p, true), 1 - gamma, depth - 4, false)?)
+                if score >= gamma {
+                    let proof = s.king_capture(p)
+                    if proof >= 0 {
+                        move_ = proof
+                        score = MATE_UPPER
+                        live = true
+                    }
+                }
+            }
+        } else if stage == 1 {
+            stage = 2
+            if depth != 0 { continue }
+            score = p.score
+        } else {
+            if stage == 2 {
+                stage = 3
+                if killer < 0 { continue }
+                val = value(p, killer, s.king)
+                if !((val >= QS || depth > 0) && ceiling(p, depth, val) >= gamma) { continue }
+                move_ = killer
+            } else {
+                if !made {
+                    made = true
+                    gen_moves(p, mut s.stack)
+                    let kept = base
+                    for n in base..s.stack.len() {
+                        let v = value(p, s.stack[n], s.king)
+                        if v >= QS || depth > 0 {
+                            s.stack[kept] = ((v + (1 << 20)) << 17) | s.stack[n]
+                            kept += 1
+                        }
+                    }
+                    s.stack.truncate(kept)
+                }
+                let end = s.stack.len()
+                if end == base { break }
+                let top = base
+                for n in base + 1..end { if s.stack[n] > s.stack[top] { top = n } }
+                let x = s.stack[top]
+                s.stack[top] = s.stack[end - 1]
+                s.stack.truncate(end - 1)
+                val = (x >> 17) - (1 << 20)
+                move_ = x & 131071
+            }
+            if val >= MATE_LOWER {
+                score = MATE_UPPER
+                live = true
+            } else {
+                let cap = ceiling(p, depth, val)
+                if cap < gamma {
+                    best = std.num.max(best, cap)
+                    break
+                }
+                let less: i64 = (if guard && depth >= 7 && val < LMR { 1i64 } else { 0 }) + (if nmr { 1i64 } else { 0 })
+                score = std.num.min(cap, -s.bound(play(p, move_, s.king), 1 - gamma, depth - 1 - less, false)?)
+                if score > -MATE_UPPER { live = true }
+            }
+        }
+        best = std.num.max(best, score)
+        if best >= gamma {
+            if move_ >= 0 && depth > 0 {
+                s.moves.set(k, h, move_, 0)
+                if s.moves.len > TABLE_SIZE { s.moves.drop_oldest(s.root) }
+            }
+            break
+        }
+    }
+    s.stack.truncate(base)
+
+    if depth > 0 && !live && s.stuck(p) {
+        best = if s.king_capture(rotate(p, true)) >= 0 { std.num.max(1 - MATE_UPPER, -MATE_LOWER - depth * ROUGH) } else { 0 }
+    }
+    if !root {
+        if best >= gamma { s.scores.set(dk, dh, best, upper) } else { s.scores.set(dk, dh, lower, best) }
+        if s.scores.len > TABLE_SIZE { s.scores.drop_oldest(Key { a: 0, b: 0, c: 0, d: 0, m: 0 }) }
+    }
+    best
+}
+
+fn has_piece(p: Position) -> bool {
+    for i in 21..99u64 { if p.board[i] >= 2 && p.board[i] <= 5 { return true } }
+    false
+}
+
+fn queens(p: Position) -> bool {
+    let own = false
+    let other = false
+    for c in p.board {
+        if c == 5 { own = true }
+        if c == 13 { other = true }
+    }
+    own && other
+}
+
+/// Searches deeper and deeper until `until`, the end of depth `most`, or, after a depth, `soft`. Times are in nanoseconds.
+pub fn Searcher.search(mut s: Searcher, history: Vec<Position>, most: i64, soft: u64, until: u64) -> Vec<Step> needs { std.sys.Clock } {
+    let steps: Vec<Step> = []
+    s.nodes = 0
+    s.scores.clear()
+    s.stack.clear()
+    s.seen.clear()
+    s.deadline = until
+    for x in mut s.marks { x = false }
+    for p in history {
+        let k = key(p)
+        s.marks[hash(k) & 65535] = true
+        s.seen.push(k)
+    }
+    let p = history[history.len() - 1]
+    let k = key(p)
+    let h = hash(k)
+    s.root = k
+    s.king = if queens(p) { 6 } else { 7 }
+    let gamma: i64 = 0
+    for depth in 1..most + 1 {
+        let lower = 1 - MATE_UPPER
+        let upper = MATE_UPPER
+        while lower < upper - ROUGH {
+            let score = try { s.bound(p, gamma, depth, true)? } catch { Stop {} => return steps }
+            if score >= gamma { lower = score } else { upper = score }
+            let known = s.moves.slots[s.moves.slot(k, h)]
+            steps.push(Step { depth, gamma, score, move_: if known == 0 { -1 } else { s.moves.ring[known.to_u64() - 1].x }, nodes: s.nodes })
+            gamma = (lower + upper + 1) >> 1
+        }
+        if std.sys.Clock.now() > soft { break }
+    }
+    steps
+}

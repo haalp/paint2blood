@@ -23,6 +23,11 @@ written in Blood.
 [opensimplex](bench/opensimplex/), a noise library in Python, after paint2blood translated its 1,800 lines of maths: 2,753 ms per frame in Python, 17.5 ms in Blood,
 and not one of 32 million pixels differs. With numba on two cores, Python takes 12 ms.
 
+[![Sunfish in Python plays its port to Blood: with the same time for a move, Blood looks at 52 times more positions](assets/chess.gif)](bench/sunfish/)
+
+[Sunfish](bench/sunfish/), a chess engine in Python, against its port to Blood with half a second a move: Blood won 19 games of 20 and drew one.
+At equal depth both visit the same 4 million positions. paint2blood ported the rules, a coding agent wrote the faster engine that plays.
+
 ## Install
 
 ```sh
@@ -247,7 +252,8 @@ Narrow an argument in the port's `paint.json`, for example where results would o
 ```
 
 Use `values` for exact choices, `length` for list sizes, `"whole": true` for a TypeScript `number` that must be an
-integer, and `tolerance` for floats. `keys`, `parts` and `fields` narrow what is inside a map, tuple or record.
+integer, and `tolerance` for floats. `keys`, `parts` and `fields` narrow what is inside a map, tuple or record. For a record,
+`values` can also list whole ones.
 
 ## How it's built
 

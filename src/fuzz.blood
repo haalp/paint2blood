@@ -78,8 +78,30 @@ pub fn domain_problem(k: kinds.Kind, domain: std.json.Value) -> str {
 
 fn fits_some(k: kinds.Kind, v: std.json.Value) -> bool {
     if k.shape == .Scalar || k.shape == .Choice { return verdict.fits_kind(k, v) }
+    if k.shape == .Record && exact(k, v) { return true }
     for p in k.parts { if fits_some(p, v) { return true } }
     false
+}
+
+/// Whether `v` is a whole value of a type, with every field and part.
+fn exact(k: kinds.Kind, v: std.json.Value) -> bool {
+    match k.shape {
+        .Scalar | .Choice => verdict.fits_kind(k, v),
+        .Maybe => v.is_null() || exact(k.parts[0], v),
+        .List => {
+            for i in 0..v.len() { if !exact(k.parts[0], v.at(i) ?? .Null) { return false } }
+            v.is_array()
+        },
+        .Tuple => {
+            for i in 0..k.parts.len() { if !exact(k.parts[i], v.at(i) ?? .Null) { return false } }
+            v.is_array() && v.len() == k.parts.len()
+        },
+        .Record => {
+            for i in 0..k.parts.len() { if !exact(k.parts[i], v.get(k.names[i]) ?? .Null) { return false } }
+            v.is_object()
+        },
+        _ => false,
+    }
 }
 
 /// Whether `parts`, `fields` or `keys` name something that isn't there.
@@ -162,6 +184,8 @@ fn sample(k: kinds.Kind, mut rng: std.rand.Rng, domain: std.json.Value, n: u64) 
             return "[${std.text.join(items, ", ")}]"
         },
         .Record => {
+            let known = [v.clone() for v in choices(domain) if exact(k, v)]
+            if !known.is_empty() { return known[rng.below(known.len())].encode() }
             let items: Vec<str> = []
             for i in 0..k.parts.len() {
                 let at = shifted(mut rng, n, i)

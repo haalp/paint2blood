@@ -47,6 +47,15 @@ test "tuples, maps, records and choices are valid and keep their domains" (seed:
     }
 }
 
+test "whole records can be listed" (seed: u64) {
+    let domains = std.json.Value.parse("""
+        {"m.P{x: i64, s: str}": {"values": [{"x": 5, "s": "a"}, {"x": 6, "s": "b"}]}}
+        """)?
+    for args in cases(item(["m.P{x: i64, s: str}"]), domains, 5, seed) {
+        assert args[0] == "{\"x\":5,\"s\":\"a\"}" || args[0] == "{\"x\":6,\"s\":\"b\"}"
+    }
+}
+
 test "an inner map keeps its own keys, and integers their size" (seed: u64) {
     let kind: str = "Map<i64, Map<u8, i64>>"
     let domains = std.json.Value.parse("{\"Map<i64, Map<u8, i64>>\":{\"keys\":{\"range\":[-2,-1]},\"range\":[-3,3]}}")?
@@ -63,5 +72,7 @@ test "a domain that names nothing is refused" {
     assert problem("(i64, i64)", "{\"parts\":[{}]}") == "(i64, i64) has no tuple of 1 parts"
     assert problem("Vec<i64>", "{\"keys\":{}}") == "Vec<i64> has no keys"
     assert problem("(i64, str)", "{\"values\":[1,\"a\"]}") == ""
+    assert problem("m.P{x: i64, b: (bool, bool)}", "{\"values\":[{\"x\":1,\"b\":[true,false]}]}") == ""
+    assert problem("m.P{x: i64, b: (bool, bool)}", "{\"values\":[{\"x\":1,\"b\":[true]}]}").contains("fits no part")
     assert problem("(i64, i64)", "{\"values\":[\"a\"]}") == "the value \"a\" fits no part of (i64, i64)"
 }

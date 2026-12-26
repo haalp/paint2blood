@@ -740,7 +740,7 @@ fn method(n: Node, mut m: Maker) -> Code fails { Cannot } {
             if n.v == "find" || n.v == "count" { return code("py.${n.v}(${on.t}, ${a[0].t})", "i64") }
         }
         if count == 0 {
-            if n.v == "upper" || n.v == "lower" { return code("py.${n.v}(${on.t})", "str") }
+            if n.v == "upper" || n.v == "lower" || n.v == "swapcase" { return code("py.${n.v}(${on.t})", "str") }
             if n.v == "split" { return code("py.words(${on.t})", "Vec<str>") }
             if n.v == "strip" || n.v == "lstrip" || n.v == "rstrip" { return code("py.strip(${on.t}, .None, ${n.v != "rstrip"}, ${n.v != "lstrip"})", "str") }
             if n.v == "capitalize" { return code("py.capitalize(${on.t})", "str") }

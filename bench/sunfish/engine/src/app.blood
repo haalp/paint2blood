@@ -1,0 +1,110 @@
+/// A UCI engine: play it in any chess program.
+namespace app
+
+const FILES: str = "abcdefgh"
+const PROMS: str = " bnqr"
+
+fn square(i: i64) -> str {
+    let c = ((i - 21) % 10).to_u64()
+    "${FILES[c..c + 1]}${8 - (i - 21) / 10}"
+}
+
+fn shown(m: i64, black: bool) -> str {
+    let i = m >> 10
+    let j = (m >> 3) & 127
+    if black {
+        i = 119 - i
+        j = 119 - j
+    }
+    let prom = (m & 7).to_u64()
+    "${square(i)}${square(j)}${if prom > 0 { PROMS[prom..prom + 1] } else { "" }}"
+}
+
+fn place(text: str, at: u64) -> i64 { 91 + (text.byte(at) - 'a').to_i64() - 10 * (text.byte(at + 1) - '1').to_i64() }
+
+fn read(text: str, black: bool) -> i64 {
+    let i = place(text, 0)
+    let j = place(text, 2)
+    if black {
+        i = 119 - i
+        j = 119 - j
+    }
+    sunfish.packed(i, j, if text.len() > 4 { (PROMS.find(text[4..5]) ?? 0).to_i64() } else { 0 })
+}
+
+fn number(words: Vec<str>, name: str, other: i64) -> i64 {
+    for i in 0..words.len() { if words[i] == name && i + 1 < words.len() { return std.num.parse_i64(words[i + 1]) ?? other } }
+    other
+}
+
+fn go(mut s: sunfish.Searcher, history: Vec<sunfish.Position>, words: Vec<str>) needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let black = history.len() % 2 == 0
+    let ms = std.num.max(number(words, if black { "btime" } else { "wtime" }, 60000), 0)
+    let budget = ms / 40 + number(words, if black { "binc" } else { "winc" }, 0) - 200
+    let soft = std.num.max(std.num.min(budget, ms / 4 - 200), 100)
+    let hard = std.num.max(std.num.min(5 * budget, ms / 2 - 200), 200)
+    let fixed = number(words, "movetime", 0)
+    let most = number(words, "depth", 0)
+    if fixed > 0 {
+        soft = fixed
+        hard = fixed
+    }
+    if most > 0 {
+        soft = 1 << 40
+        hard = 1 << 40
+    }
+    let began = std.sys.Clock.now()
+    let steps = s.search(history, if most > 0 { most } else { 999 }, began + soft.to_u64() * 1_000_000, began + hard.to_u64() * 1_000_000)
+    let took = std.num.max((std.sys.Clock.now() - began) / 1_000_000, 1)
+    // The last move of a finished depth. An unfinished one may have stopped at a strange window.
+    let best: i64 = -1
+    let next: i64 = -1
+    let depth: i64 = 1
+    for x in steps {
+        if x.depth > depth {
+            if next >= 0 { best = next }
+            next = -1
+            depth = x.depth
+        }
+        if x.score >= x.gamma && x.move_ >= 0 { next = x.move_ }
+        if number(words, "trace", 0) > 0 {
+            std.sys.Stdio.write_out("info string ${x.depth} ${x.gamma} ${x.score} ${if x.move_ < 0 { "-" } else { shown(x.move_, black) }} ${x.nodes}\n")?
+        } else if x.score >= x.gamma && x.move_ >= 0 {
+            std.sys.Stdio.write_out("info depth ${x.depth} score cp ${x.score} nodes ${x.nodes} pv ${shown(x.move_, black)}\n")?
+        }
+    }
+    if most > 0 && next >= 0 { best = next }
+    if best < 0 { best = next }
+    std.sys.Stdio.write_out("info nodes ${s.nodes} time $took nps ${s.nodes * 1000 / took}\nbestmove ${if best < 0 { "0000" } else { shown(best, black) }}\n")?
+}
+
+fn main() needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let s = sunfish.Searcher.new()
+    let history: Vec<sunfish.Position> = [sunfish.start()]
+    let buf = std.bytes.Bytes.new()
+    let from: u64 = 0
+    loop {
+        while from < buf.len() && buf.byte(from) != '\n' { from += 1 }
+        if from == buf.len() {
+            if std.sys.Stdio.read_in(mut buf)? == 0 { return }
+            continue
+        }
+        let line = buf.to_str_range(0, from)?
+        buf.consume(from + 1)
+        from = 0
+        let words = [w.clone() for w in line.trim().split(" ") if !w.is_empty()]
+        if words.is_empty() { continue }
+        if words[0] == "uci" { std.sys.Stdio.write_out("id name sunfish in Blood\nid author Thomas Ahle and contributors, ported with paint2blood\nuciok\n")? }
+        if words[0] == "isready" { std.sys.Stdio.write_out("readyok\n")? }
+        if words[0] == "ucinewgame" { s = sunfish.Searcher.new() }
+        if words[0] == "quit" { return }
+        if words[0] == "position" && words.len() > 1 && words[1] == "startpos" {
+            history = [sunfish.start()]
+            for w in words.view_of()[2..] {
+                if w == "moves" { continue }
+                history.push(sunfish.play(history[history.len() - 1], read(w, history.len() % 2 == 0), s.king))
+            }
+        }
+        if words[0] == "go" { go(mut s, history, words)? }
+    }
+}

@@ -382,11 +382,44 @@ pub fn chars(text: str) -> Vec<str> {
 
 pub fn length(text: str) -> i64 { std.text.char_count(text).to_i64() }
 
-pub fn char_at(text: str, i: i64) -> str fails { paint.Raise } { at(chars(text), i)? }
+/// Text of one byte per character can be read where it is.
+fn plain(text: str) -> bool { std.text.char_count(text) == text.len() }
 
-pub fn cut_text(text: str, start: Option<i64>, stop: Option<i64>) -> str { std.text.join(cut(chars(text), start, stop), "") }
+/// The byte where character `i` begins, or the end.
+fn byte_of(text: str, i: u64) -> u64 {
+    let at: u64 = 0
+    for _n in 0..i {
+        if at >= text.len() { break }
+        at += 1
+        while !text.is_char_boundary(at) { at += 1 }
+    }
+    at
+}
 
-pub fn reversed_text(text: str) -> str { std.text.join(reversed(chars(text)), "") }
+pub fn char_at(text: str, i: i64) -> str fails { paint.Raise } {
+    let k = position(i, std.text.char_count(text))?
+    let from = if plain(text) { k } else { byte_of(text, k) }
+    let to = from + 1
+    while !text.is_char_boundary(to) { to += 1 }
+    text[from..to].clone()
+}
+
+pub fn cut_text(text: str, start: Option<i64>, stop: Option<i64>) -> str {
+    let n = std.text.char_count(text)
+    let from = edge(start, n, 0)
+    let to = edge(stop, n, n)
+    if from >= to { return "" }
+    if n == text.len() { return text[from..to].clone() }
+    text[byte_of(text, from)..byte_of(text, to)].clone()
+}
+
+pub fn reversed_text(text: str) -> str {
+    if !plain(text) { return std.text.join(reversed(chars(text)), "") }
+    let out = ""
+    let n = text.len()
+    for i in 0..n { out.push_byte(text.byte(n - 1 - i)) }
+    out
+}
 
 pub fn repeat(text: str, n: i64) -> str {
     let out = ""
@@ -621,19 +654,47 @@ fn known(c: std.text.Char) -> std.text.Char {
     c
 }
 
+fn big(c: u8) -> bool { c >= 'A' && c <= 'Z' }
+fn small(c: u8) -> bool { c >= 'a' && c <= 'z' }
+
 pub fn upper(text: str) -> str {
     let out = ""
+    if plain(text) {
+        for i in 0..text.len() { out.push_byte(if small(text.byte(i)) { text.byte(i) - 32 } else { text.byte(i) }) }
+        return out
+    }
     for c in text.chars() { if c == 'ß' { out.push("SS") } else { out.push_char(std.text.upper_char(known(c))) } }
     out
 }
 
 pub fn lower(text: str) -> str {
     let out = ""
+    if plain(text) {
+        for i in 0..text.len() { out.push_byte(if big(text.byte(i)) { text.byte(i) + 32 } else { text.byte(i) }) }
+        return out
+    }
     for c in text.chars() {
         must(c != 'Σ')  // the lower case of Σ depends on its place in the word
         out.push_char(std.text.lower_char(known(c)))
         // İ is an i and a dot above.
         if c == 'İ' { out.push_char(std.text.Char(0x307)) }
+    }
+    out
+}
+
+pub fn swapcase(text: str) -> str {
+    let out = ""
+    if plain(text) {
+        for i in 0..text.len() {
+            let c = text.byte(i)
+            out.push_byte(if small(c) { c - 32 } else if big(c) { c + 32 } else { c })
+        }
+        return out
+    }
+    for c in text.chars() {
+        let one = ""
+        one.push_char(c)
+        out.push(if isupper(one) { lower(one) } else if islower(one) { upper(one) } else { one })
     }
     out
 }

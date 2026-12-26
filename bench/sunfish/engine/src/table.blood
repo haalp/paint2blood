@@ -1,0 +1,106 @@
+namespace sunfish
+
+/// A position packed whole, so two different ones never pass for each other: 4 bits a square, then the score, en passant,
+/// castling and, in the table of scores, the depth.
+@derive(Copy, Eq)
+struct Key { a: u64, b: u64, c: u64, d: u64, m: u64 }
+
+@derive(Copy)
+struct Entry { key: Key, hash: u64, x: i64, y: i64 }
+
+const SLOTS: u64 = 1 << 22
+const RING: u64 = 1 << 21
+
+/// A dict that remembers the order its keys came in, to drop the oldest when it's full, as sunfish does with Python's.
+struct Table { slots: Vec<u32>, ring: Vec<Entry>, head: u64, tail: u64, len: u64 }
+
+fn Table.new() -> Table { Table { slots: Vec.filled(SLOTS, 0), ring: [], head: 0, tail: 0, len: 0 } }
+
+fn Table.clear(mut t: Table) {
+    // Emptying the few slots in use is quicker than emptying them all.
+    if t.tail - t.head < SLOTS / 16 {
+        for n in t.head..t.tail {
+            let at = t.ring[n & (RING - 1)].hash & (SLOTS - 1)
+            while t.slots[at] != 0 {
+                t.slots[at] = 0
+                at = (at + 1) & (SLOTS - 1)
+            }
+        }
+    } else {
+        for x in mut t.slots { x = 0 }
+    }
+    t.head = 0
+    t.tail = 0
+    t.len = 0
+}
+
+@inline
+fn hash(k: Key) -> u64 {
+    let h = (k.a ^ (k.b.rotate_left(23))).wrapping_mul(0x9E3779B97F4A7C15)
+    h = (h ^ (h >> 32) ^ k.c).wrapping_mul(0xD6E8FEB86659FD93)
+    h = (h ^ (h >> 32) ^ k.d).wrapping_mul(0x9E3779B97F4A7C15)
+    h = (h ^ (h >> 32) ^ k.m).wrapping_mul(0xD6E8FEB86659FD93)
+    h ^ (h >> 32)
+}
+
+/// The slot of a key, or the empty one where it belongs. A slot holds the place in the ring, plus one.
+fn Table.slot(t: Table, k: Key, h: u64) -> u64 {
+    let at = h & (SLOTS - 1)
+    while t.slots[at] != 0 {
+        let e = t.slots[at].to_u64() - 1
+        if t.ring[e].hash == h && t.ring[e].key == k { return at }
+        at = (at + 1) & (SLOTS - 1)
+    }
+    at
+}
+
+fn Table.set(mut t: Table, k: Key, h: u64, x: i64, y: i64) {
+    let at = t.slot(k, h)
+    if t.slots[at] != 0 {
+        let e = t.slots[at].to_u64() - 1
+        t.ring[e].x = x
+        t.ring[e].y = y
+        return
+    }
+    assert t.tail - t.head < RING
+    let e = t.tail & (RING - 1)
+    let made = Entry { key: k, hash: h, x, y }
+    if e < t.ring.len() { t.ring[e] = made } else { t.ring.push(made) }
+    t.slots[at] = (e + 1).to_u32()
+    t.tail += 1
+    t.len += 1
+}
+
+/// Forgets the oldest key that isn't `keep`.
+fn Table.drop_oldest(mut t: Table, keep: Key) {
+    let n = t.head
+    loop {
+        let e = n & (RING - 1)
+        let at = t.slot(t.ring[e].key, t.ring[e].hash)
+        let here = t.slots[at].to_u64() == e + 1
+        if here && t.ring[e].key != keep {
+            t.empty(at)
+            t.len -= 1
+            if n == t.head { t.head += 1 }
+            return
+        }
+        if !here && n == t.head { t.head += 1 }
+        n += 1
+    }
+}
+
+/// Empties a slot and moves back the ones after it that would no longer be found.
+fn Table.empty(mut t: Table, slot: u64) {
+    let hole = slot
+    let at = slot
+    loop {
+        at = (at + 1) & (SLOTS - 1)
+        if t.slots[at] == 0 { break }
+        let home = t.ring[t.slots[at].to_u64() - 1].hash & (SLOTS - 1)
+        if (at.wrapping_sub(home) & (SLOTS - 1)) >= (at.wrapping_sub(hole) & (SLOTS - 1)) {
+            t.slots[hole] = t.slots[at]
+            hole = at
+        }
+    }
+    t.slots[hole] = 0
+}

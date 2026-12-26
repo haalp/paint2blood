@@ -861,10 +861,15 @@ def modules(src, skipped):
                 functions[n.name] = n
             elif isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
                 stored = {x.id for x in ast.walk(n) if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store)}
+                target = n.targets[0] if isinstance(n, ast.Assign) else n.target
+                # A, B = 1, 2 sets two constants.
+                pairs = zip(target.elts, n.value.elts) if isinstance(target, ast.Tuple) and isinstance(n.value, ast.Tuple) \
+                    and len(target.elts) == len(n.value.elts) == len(stored) and all(isinstance(x, ast.Name) for x in target.elts) else []
+                values = {x.id: value for x, value in pairs} or ({x: n.value for x in stored} if len(stored) == 1 else {})
                 for x in stored:
                     constants.pop(x, None)
-                    if x not in variables and x.isupper() and not isinstance(n, ast.AugAssign) and n.value and len(stored) == 1:
-                        constants[x] = n.value
+                    if x not in variables and x.isupper() and not isinstance(n, ast.AugAssign) and values.get(x):
+                        constants[x] = values[x]
                 variables |= stored
         package = module.split(".") if parts[-1] == "__init__" and len(parts) > 1 else list(parts[:-1])
         homes = {}

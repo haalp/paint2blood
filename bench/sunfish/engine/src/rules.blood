@@ -1,0 +1,148 @@
+/// The rules of sunfish. A board is 120 bytes, as in the original: 0 is an empty square, 1 to 6 are P, N, B, R, Q and K of
+/// the side to move, 9 to 14 those of the other side, and 7 is the edge.
+namespace sunfish
+
+const P: u8 = 1
+const N: u8 = 2
+const R: u8 = 4
+const K: u8 = 6
+const EDGE: u8 = 7
+
+@derive(Copy)
+struct Position { board: [u8; 120], score: i64, castle: [bool; 4], ep: i64, kp: i64 }
+
+/// A move in 17 bits: from, to, and the new piece as "", B, N, Q, R, which is how the original sorts them.
+fn packed(i: i64, j: i64, prom: i64) -> i64 { (i << 10) | (j << 3) | prom }
+const PROMOTED: [u8; 5] = [0, 3, 2, 5, 4]
+
+const RAYS: [i64; 56] = [
+    0, 0, 0, 0, 0, 0, 0, 0,
+    -10, -20, -11, -9, 0, 0, 0, 0,
+    -19, -8, 12, 21, 19, 8, -12, -21,
+    -9, 11, 9, -11, 0, 0, 0, 0,
+    -10, 1, 10, -1, 0, 0, 0, 0,
+    -10, 1, 10, -1, -9, 11, 9, -11,
+    -10, 1, 10, -1, -9, 11, 9, -11,
+]
+
+fn mine(q: u8) -> bool { q >= 1 && q <= 6 }
+
+/// Adds every move of a position to `out`, in the order of the original.
+fn gen_moves(p: Position, mut out: Vec<i64>) {
+    for i in 21..99i64 {
+        let own = p.board[i.to_u64()]
+        if !mine(own) { continue }
+        for r in 0..8u64 {
+            let d = RAYS[own.to_u64() * 8 + r]
+            if d == 0 { break }
+            let j = i
+            loop {
+                j += d
+                let q = p.board[j.to_u64()]
+                if q >= 1 && q <= 7 { break }
+                if own == P {
+                    if (d == -10 || d == -20) && q != 0 { break }
+                    if d == -20 && (i < 81 || p.board[(i - 10).to_u64()] != 0) { break }
+                    if (d == -11 || d == -9) && q == 0 && j != p.ep && (j - p.kp > 1 || p.kp - j > 1) { break }
+                    if j <= 28 {
+                        for prom in [2i64, 1, 4, 3] { out.push(packed(i, j, prom)) }
+                        break
+                    }
+                }
+                out.push(packed(i, j, 0))
+                if own == P || own == N || own == K || q != 0 { break }
+                if i == 91 && p.board[(j + 1).to_u64()] == K && p.castle[0] { out.push(packed(j + 1, j - 1, 0)) }
+                if i == 98 && p.board[(j - 1).to_u64()] == K && p.castle[1] { out.push(packed(j - 1, j + 1, 0)) }
+            }
+        }
+    }
+}
+
+/// `king` is the row of the table for kings: 6, or 7 in an endgame.
+fn worth(piece: u8, i: i64, king: u64) -> i64 {
+    WORTH[(if piece == K { king } else { piece.to_u64() }) * 120 + i.to_u64()]
+}
+
+fn value(p: Position, m: i64, king: u64) -> i64 {
+    let i = m >> 10
+    let j = (m >> 3) & 127
+    let own = p.board[i.to_u64()]
+    let q = p.board[j.to_u64()]
+    let score = worth(own, j, king) - worth(own, i, king)
+    if q >= 9 { score += worth(q - 8, 119 - j, king) }
+    if j - p.kp < 2 && p.kp - j < 2 { score += worth(K, 119 - j, king) }
+    if own == K && (i - j == 2 || j - i == 2) { score += worth(R, (i + j) / 2, king) - worth(R, if j < i { 91 } else { 98 }, king) }
+    if own == P {
+        if j <= 28 { score += worth(PROMOTED[(m & 7).to_u64()], j, king) - worth(P, j, king) }
+        if j == p.ep { score += worth(P, 119 - (j + 10), king) }
+    }
+    score
+}
+
+/// Turns the board around for the other side.
+fn rotate(p: Position, pass: bool) -> Position {
+    let board = p.board
+    for i in 0..120u64 {
+        let c = p.board[119 - i]
+        board[i] = if c == 0 || c == EDGE { c } else { c ^ 8 }
+    }
+    Position {
+        board, score: -p.score, castle: [p.castle[2], p.castle[3], p.castle[0], p.castle[1]],
+        ep: if p.ep != 0 && !pass { 119 - p.ep } else { 0 },
+        kp: if p.kp != 0 && !pass { 119 - p.kp } else { 0 },
+    }
+}
+
+fn play(p: Position, m: i64, king: u64) -> Position {
+    let i = m >> 10
+    let j = (m >> 3) & 127
+    let n = p
+    let own = p.board[i.to_u64()]
+    n.score += value(p, m, king)
+    n.ep = 0
+    n.kp = 0
+    n.board[j.to_u64()] = own
+    n.board[i.to_u64()] = 0
+    n.castle = [p.castle[0] && i != 91, p.castle[1] && i != 98, p.castle[2] && j != 28, p.castle[3] && j != 21]
+    if own == K {
+        n.castle[0] = false
+        n.castle[1] = false
+        if j - i == 2 || i - j == 2 {
+            n.kp = (i + j) / 2
+            n.board[if j < i { 91u64 } else { 98 }] = 0
+            n.board[n.kp.to_u64()] = R
+        }
+    }
+    if own == P {
+        if j <= 28 { n.board[j.to_u64()] = PROMOTED[(m & 7).to_u64()] }
+        if j - i == -20 { n.ep = i - 10 }
+        if j == p.ep { n.board[(j + 10).to_u64()] = 0 }
+    }
+    rotate(n, false)
+}
+
+fn key(p: Position) -> Key {
+    let rows: [u64; 4] = [0, 0, 0, 0]
+    for r in 0..8u64 {
+        let row: u64 = 0
+        for c in 0..8u64 { row = (row << 4) | p.board[21 + r * 10 + c].to_u64() }
+        rows[r / 2] = (rows[r / 2] << 32) | row
+    }
+    let m = (p.score + (1 << 20)).to_u64()
+    m = (((m << 7) | p.ep.to_u64()) << 7) | p.kp.to_u64()
+    for i in 0..4u64 { m = (m << 1) | (if p.castle[i] { 1 } else { 0 }) }
+    Key { a: rows[0], b: rows[1], c: rows[2], d: rows[3], m }
+}
+
+fn start() -> Position {
+    let board: [u8; 120] = [EDGE; 120]
+    let back: [u8; 8] = [4, 2, 3, 5, 6, 3, 2, 4]
+    for c in 0..8u64 {
+        board[21 + c] = back[c] + 8
+        board[31 + c] = P + 8
+        for r in 4..8u64 { board[r * 10 + 1 + c] = 0 }
+        board[81 + c] = P
+        board[91 + c] = back[c]
+    }
+    Position { board, score: 0, castle: [true, true, true, true], ep: 0, kp: 0 }
+}

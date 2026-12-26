@@ -1,0 +1,190 @@
+namespace rules
+
+// rules.directions, line 32 of the original
+pub fn directions(p: str) -> Vec<i64> fails { paint.Raise } {
+    if p == "P" {
+        return [-10, (-10) + (-10), (-10) + (-1), (-10) + 1]
+    }
+    if p == "N" {
+        return [((-10) + (-10)) + 1, (1 + (-10)) + 1, (1 + 10) + 1, (10 + 10) + 1, (10 + 10) + (-1), ((-1) + 10) + (-1), ((-1) + (-10)) + (-1), ((-10) + (-10)) + (-1)]
+    }
+    if p == "B" {
+        return [(-10) + 1, 10 + 1, 10 + (-1), (-10) + (-1)]
+    }
+    if p == "R" {
+        return [-10, 1, 10, -1]
+    }
+    return [-10, 1, 10, -1, (-10) + 1, 10 + 1, 10 + (-1), (-10) + (-1)]
+}
+
+// rules.pst, line 40 of the original
+pub fn pst(p: str, i: i64, endgame: bool) -> i64 fails { paint.Raise } {
+    if p == "P" {
+        return py.entry([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100, 100, 100, 100, 100, 100, 100, 100, 0, 0, 178, 183, 186, 173, 202, 182, 185, 190, 0, 0, 107, 129, 121, 144, 140, 131, 144, 107, 0, 0, 83, 116, 98, 115, 114, 100, 115, 87, 0, 0, 74, 103, 110, 109, 106, 101, 100, 77, 0, 0, 78, 109, 105, 89, 90, 98, 103, 81, 0, 0, 69, 108, 93, 63, 64, 86, 103, 69, 0, 0, 100, 100, 100, 100, 100, 100, 100, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], i)?
+    }
+    if p == "N" {
+        return py.entry([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 214, 227, 205, 205, 270, 225, 222, 210, 0, 0, 277, 274, 380, 244, 284, 342, 276, 266, 0, 0, 290, 347, 281, 354, 353, 307, 342, 278, 0, 0, 304, 304, 325, 317, 313, 321, 305, 297, 0, 0, 279, 285, 311, 301, 302, 315, 282, 280, 0, 0, 262, 290, 293, 302, 298, 295, 291, 266, 0, 0, 257, 265, 282, 280, 282, 280, 257, 260, 0, 0, 206, 257, 254, 256, 261, 245, 258, 211, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], i)?
+    }
+    if p == "B" {
+        return py.entry([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 261, 242, 238, 244, 297, 213, 283, 270, 0, 0, 309, 340, 355, 278, 281, 351, 322, 298, 0, 0, 311, 359, 288, 361, 372, 310, 348, 306, 0, 0, 345, 337, 340, 354, 346, 345, 335, 330, 0, 0, 333, 330, 337, 343, 337, 336, 320, 327, 0, 0, 334, 345, 344, 335, 328, 345, 340, 335, 0, 0, 339, 340, 331, 326, 327, 326, 340, 336, 0, 0, 313, 322, 305, 308, 306, 305, 310, 310, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], i)?
+    }
+    if p == "R" {
+        return py.entry([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 514, 508, 512, 483, 516, 512, 535, 529, 0, 0, 534, 508, 535, 546, 534, 541, 513, 539, 0, 0, 498, 514, 507, 512, 524, 506, 504, 494, 0, 0, 479, 484, 495, 492, 497, 475, 470, 473, 0, 0, 451, 444, 463, 458, 466, 450, 433, 449, 0, 0, 437, 451, 437, 454, 454, 444, 453, 433, 0, 0, 426, 441, 448, 453, 450, 436, 435, 426, 0, 0, 449, 455, 461, 484, 477, 461, 448, 447, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], i)?
+    }
+    if p == "Q" {
+        return py.entry([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 935, 930, 921, 825, 998, 953, 1017, 955, 0, 0, 943, 961, 989, 919, 949, 1005, 986, 953, 0, 0, 927, 972, 961, 989, 1001, 992, 972, 931, 0, 0, 930, 913, 951, 946, 954, 949, 916, 923, 0, 0, 915, 914, 927, 924, 928, 919, 909, 907, 0, 0, 899, 923, 916, 918, 913, 918, 913, 902, 0, 0, 893, 911, 929, 910, 914, 914, 908, 891, 0, 0, 890, 899, 898, 916, 898, 893, 895, 887, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], i)?
+    }
+    if endgame {
+        return py.entry([59870, 59890, 59910, 59930, 59950, 59950, 59930, 59910, 59890, 59870, 59890, 59910, 59930, 59950, 59970, 59970, 59950, 59930, 59910, 59890, 59910, 59930, 59950, 59970, 59990, 59990, 59970, 59950, 59930, 59910, 59930, 59950, 59970, 59990, 60010, 60010, 59990, 59970, 59950, 59930, 59950, 59970, 59990, 60010, 60030, 60030, 60010, 59990, 59970, 59950, 59970, 59990, 60010, 60030, 60050, 60050, 60030, 60010, 59990, 59970, 59970, 59990, 60010, 60030, 60050, 60050, 60030, 60010, 59990, 59970, 59950, 59970, 59990, 60010, 60030, 60030, 60010, 59990, 59970, 59950, 59930, 59950, 59970, 59990, 60010, 60010, 59990, 59970, 59950, 59930, 59910, 59930, 59950, 59970, 59990, 59990, 59970, 59950, 59930, 59910, 59890, 59910, 59930, 59950, 59970, 59970, 59950, 59930, 59910, 59890, 59870, 59890, 59910, 59930, 59950, 59950, 59930, 59910, 59890, 59870], i)?
+    }
+    return py.entry([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 60004, 60054, 60047, 59901, 59901, 60060, 60083, 59938, 0, 0, 59968, 60010, 60055, 60056, 60056, 60055, 60010, 60003, 0, 0, 59938, 60012, 59943, 60044, 59933, 60028, 60037, 59969, 0, 0, 59945, 60050, 60011, 59996, 59981, 60013, 60000, 59951, 0, 0, 59945, 59957, 59948, 59972, 59949, 59953, 59992, 59950, 0, 0, 59953, 59958, 59957, 59921, 59936, 59968, 59971, 59968, 0, 0, 59996, 60003, 59986, 59950, 59943, 59982, 60013, 60004, 0, 0, 60017, 60030, 59997, 59986, 60006, 59999, 60040, 60018, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], i)?
+}
+
+// rules.gen_moves, line 50 of the original
+pub fn gen_moves(pos: Position) -> Vec<Move> fails { paint.Raise } {
+    let i: i64 = 0
+    let p: str = ""
+    let j: i64 = 0
+    let q: str = ""
+    let moves: Vec<rules.Move> = []
+    let list_1_0 = py.chars(pos.board)
+    for at_1 in 0..list_1_0.len() {
+        i = at_1.to_i64()
+        p = list_1_0[at_1].clone()
+        if !"PNBRQK".contains(p) {
+            continue
+        }
+        for d in rules.directions(p)? {
+            j = i
+            loop {
+                j += d
+                q = py.char_at(pos.board, j)?
+                if " \nPNBRQK".contains(q) {
+                    break
+                }
+                if p == "P" {
+                    if py.has_int([-10, (-10) + (-10)], d) && (q != ".") {
+                        break
+                    }
+                    if (d == ((-10) + (-10))) && ((i < (91 + (-10))) || (py.char_at(pos.board, i + (-10))? != ".")) {
+                        break
+                    }
+                    if py.has_int([(-10) + (-1), (-10) + 1], d) && (q == ".") && (j != pos.ep) && (std.num.max(j - pos.kp, -(j - pos.kp)) > 1) {
+                        break
+                    }
+                    if (21 <= j) && (j <= 28) {
+                        for prom in py.chars("NBRQ") {
+                            moves.push(rules.Move { i: i, j: j, prom: prom.clone() })
+                        }
+                        break
+                    }
+                }
+                moves.push(rules.Move { i: i, j: j, prom: "" })
+                if "PNK".contains(p) || "pnbrqk".contains(q) {
+                    break
+                }
+                if (i == 91) && (py.char_at(pos.board, j + 1)? == "K") && pos.wc.0 {
+                    moves.push(rules.Move { i: j + 1, j: j + (-1), prom: "" })
+                }
+                if (i == 98) && (py.char_at(pos.board, j + (-1))? == "K") && pos.wc.1 {
+                    moves.push(rules.Move { i: j + (-1), j: j + 1, prom: "" })
+                }
+            }
+        }
+    }
+    return moves.clone()
+}
+
+// rules.rotate, line 82 of the original
+pub fn rotate(pos: Position, nullmove: bool) -> Position fails { paint.Raise } {
+    return rules.Position { board: py.swapcase(py.reversed_text(pos.board)), score: -pos.score, wc: pos.bc.clone(), bc: pos.wc.clone(), ep: if (pos.ep != 0) && !nullmove { 119 - pos.ep } else { 0 }, kp: if (pos.kp != 0) && !nullmove { 119 - pos.kp } else { 0 } }
+}
+
+// rules.put, line 88 of the original
+pub fn put(board: str, i: i64, p: str) -> str fails { paint.Raise } {
+    return "${py.cut_text(board, .None, .Some(i))}${p}${py.cut_text(board, .Some(i + 1), .None)}"
+}
+
+// rules.value, line 92 of the original
+pub fn value(pos: Position, move_: Move, endgame: bool) -> i64 fails { paint.Raise } {
+    let next_1: i64 = move_.i
+    let next_2: i64 = move_.j
+    let next_3: str = move_.prom.clone()
+    let i: i64 = next_1
+    let j: i64 = next_2
+    let prom: str = next_3
+    let next_4: str = py.char_at(pos.board, i)?
+    let next_5: str = py.char_at(pos.board, j)?
+    let p: str = next_4
+    let q: str = next_5
+    let score: i64 = rules.pst(p, j, endgame)? - rules.pst(p, i, endgame)?
+    if "pnbrqk".contains(q) {
+        score += rules.pst(py.upper(q), 119 - j, endgame)?
+    }
+    if std.num.max(j - pos.kp, -(j - pos.kp)) < 2 {
+        score += rules.pst("K", 119 - j, endgame)?
+    }
+    if (p == "K") && (std.num.max(i - j, -(i - j)) == 2) {
+        score += rules.pst("R", py.floor_div(i + j, 2)?, endgame)?
+        score -= rules.pst("R", if j < i { 91i64 } else { 98 }, endgame)?
+    }
+    if p == "P" {
+        if (21 <= j) && (j <= 28) {
+            score += rules.pst(prom, j, endgame)? - rules.pst("P", j, endgame)?
+        }
+        if j == pos.ep {
+            score += rules.pst("P", 119 - (j + 10), endgame)?
+        }
+    }
+    return score
+}
+
+// rules.apply, line 112 of the original
+pub fn apply(pos: Position, move_: Move, endgame: bool) -> Position fails { paint.Raise } {
+    let next_1: i64 = move_.i
+    let next_2: i64 = move_.j
+    let next_3: str = move_.prom.clone()
+    let i: i64 = next_1
+    let j: i64 = next_2
+    let prom: str = next_3
+    let next_4: str = py.char_at(pos.board, i)?
+    let next_5: str = pos.board.clone()
+    let next_6: (bool, bool) = pos.wc.clone()
+    let next_7: (bool, bool) = pos.bc.clone()
+    let p: str = next_4
+    let board: str = next_5
+    let wc: (bool, bool) = next_6
+    let bc: (bool, bool) = next_7
+    let ep: i64 = 0
+    let kp: i64 = 0
+    let score: i64 = pos.score + rules.value(pos, move_, endgame)?
+    board = rules.put(board, j, py.char_at(board, i)?)?
+    board = rules.put(board, i, ".")?
+    wc = (wc.0 && (i != 91), wc.1 && (i != 98))
+    bc = (bc.0 && (j != 28), bc.1 && (j != 21))
+    if p == "K" {
+        wc = (false, false)
+        if std.num.max(j - i, -(j - i)) == 2 {
+            kp = py.floor_div(i + j, 2)?
+            board = rules.put(board, if j < i { 91i64 } else { 98 }, ".")?
+            board = rules.put(board, kp, "R")?
+        }
+    }
+    if p == "P" {
+        if (21 <= j) && (j <= 28) {
+            board = rules.put(board, j, prom)?
+        }
+        if (j - i) == (2 * (-10)) {
+            ep = i + (-10)
+        }
+        if j == pos.ep {
+            board = rules.put(board, j + 10, ".")?
+        }
+    }
+    return rules.rotate(rules.Position { board: board.clone(), score: score, wc: wc.clone(), bc: bc.clone(), ep: ep, kp: kp }, false)?
+}
+
+// rules.king_capture, line 139 of the original
+pub fn king_capture(pos: Position) -> bool fails { paint.Raise } {
+    return py.any([(py.char_at(pos.board, m.j)? == "k") || (std.num.max(m.j - pos.kp, -(m.j - pos.kp)) < 2) for m in rules.gen_moves(pos)?])
+}
