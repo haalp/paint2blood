@@ -12,6 +12,8 @@ times them. The tool itself is written in Blood.
 Each block is one function, and longer functions get wider blocks. Red means the
 Blood version gave the same answers as the original.
 
+**[paint2blood.dev](https://paint2blood.dev)** shows 1,044 functions from open source projects, the 763 it ported by itself, and both versions of each.
+
 ## Install
 
 ```sh
@@ -83,13 +85,13 @@ On folders of [TheAlgorithms/Python](https://github.com/TheAlgorithms/Python) at
 
 | Folder | Stubs | Drafted and matching | Drafted, not checked |
 |---|---:|---:|---:|
-| `maths` | 233 | 178 | 15 |
-| `conversions` | 69 | 47 | 5 |
-| `strings` | 69 | 47 | 7 |
+| `maths` | 233 | 181 | 16 |
+| `conversions` | 69 | 48 | 5 |
+| `strings` | 69 | 48 | 8 |
 | `bit_manipulation` | 50 | 40 | 1 |
-| `dynamic_programming` | 36 | 18 | 3 |
+| `dynamic_programming` | 36 | 21 | 3 |
 | `boolean_algebra` | 15 | 9 | 6 |
-| `searches` | 14 | 7 | 0 |
+| `searches` | 14 | 12 | 0 |
 
 "Not checked" means too few usable inputs to tell; give those a domain in `paint.json` and run `check`. Checking all of it again
 with 300 inputs and two other seeds found four functions, all in `maths`, that overflow 64 bits on an input the first run missed.
@@ -97,7 +99,8 @@ with 300 inputs and two other seeds found four functions, all in `maths`, that o
 Floats have to match to the last digit. For `**`, `math.exp` and `math.log`, `draft` uses the same steps as the C library Python
 gets them from on Linux ([`libm.blood`](adapters/helpers/src/libm.blood): no difference in 18 million inputs), after testing that your machine's
 library gives those digits. If it doesn't, as with other C libraries, and for sines and the like, a function is left out unless `paint.json` sets a
-`tolerance`. Sums follow your Python, as 3.12 and later round them better. Classes, `try`, regular expressions and nested functions aren't translated.
+`tolerance`. Sums follow your Python, as 3.12 and later round them better. A function inside another is written next to it, with its cache if it has one. Classes and regular
+expressions aren't translated.
 
 On folders of [TheAlgorithms/Go](https://github.com/TheAlgorithms/Go) at commit
 [`5ba447e`](https://github.com/TheAlgorithms/Go/tree/5ba447ec5ff3d1213de65b92e726ee74c5d5cc19), with `draft PORT --seed 11`:

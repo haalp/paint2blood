@@ -259,7 +259,8 @@ def owner(n):
 def uses(node, params, imports, variables, functions, module, types):
     """What the body touches outside itself, in reading order."""
     stored = {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
-    local, out, seen = set(params) | stored, [], set()
+    inner = {name for n in ast.walk(node) if n is not node for name in ([n.arg] if isinstance(n, ast.arg) else [n.name] if isinstance(n, ast.FunctionDef) else [])}
+    local, out, seen = set(params) | stored | inner, [], set()
     def note(what, name="", origin=""):
         out.append({"what": what, "name": name, "origin": origin})
     def project(n):
@@ -277,7 +278,7 @@ def uses(node, params, imports, variables, functions, module, types):
     for n in ast.walk(node):
         if id(n) in seen:
             continue
-        if isinstance(n, (ast.Global, ast.Nonlocal)):
+        if isinstance(n, ast.Global):
             note("outer")
         elif isinstance(n, (ast.Yield, ast.YieldFrom, ast.Await)):
             note("generator")
@@ -336,6 +337,7 @@ class Trees:
         reads = [n for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)]
         self.messages = {n.id for n in reads if id(n) in messages} - {n.id for n in reads if id(n) not in messages}
         self.defaults = self.with_defaults(node)
+        self.inner = self.inner_functions(node)
         self.counters = {t.id for n in ast.walk(node) if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call) and self.member(n.value.func, "collections") == "Counter"
                          for t in n.targets if isinstance(t, ast.Name)}
 
@@ -370,6 +372,47 @@ class Trees:
         value = self.defaults.get(n.value.id) if isinstance(n.value, ast.Name) else None
         return value and tree("method", "get", self.expr(n.value), self.expr(n.slice), self.expr(value))
 
+    def inner_functions(self, node):
+        """The functions defined inside this one, each with what it takes from outside itself."""
+        found = {n.name: n for n in ast.walk(node) if isinstance(n, ast.FunctionDef) and n is not node}
+        names = lambda n, kind: {x.id for x in ast.walk(n) if isinstance(x, ast.Name) and isinstance(x.ctx, kind)}
+        bound, taken = {}, {}
+        for name, n in found.items():
+            outer = {x for y in ast.walk(n) if isinstance(y, ast.Nonlocal) for x in y.names}
+            bound[name] = {x.arg for x in ast.walk(n) if isinstance(x, ast.arg)} | names(n, ast.Store) - outer
+            taken[name] = names(n, ast.Load) | outer
+        own = {x.arg for x in ast.walk(node.args) if isinstance(x, ast.arg)} | names(ast.Module([n for n in node.body if not isinstance(n, ast.FunctionDef)], []), ast.Store)
+        captures = {name: (taken[name] - bound[name]) & own for name in found}
+        for _ in found:  # what a function calls takes things too
+            for name in found:
+                for other in taken[name] & set(found):
+                    captures[name] = captures[name] | captures[other]
+        return {name: (n, sorted(captures[name])) for name, n in found.items()}
+
+    def definition(self, n):
+        """A function inside this one."""
+        a, module = n.args, self.module
+        cached = False
+        for d in n.decorator_list:
+            made = d.func if isinstance(d, ast.Call) else d
+            sizes = [*d.args, *(k.value for k in d.keywords)] if isinstance(d, ast.Call) else []
+            if self.member(made, "functools") not in ("cache", "lru_cache") or not all(isinstance(x, ast.Constant) for x in sizes):
+                self.no(n)
+            cached = True
+        if a.vararg or a.kwarg or a.posonlyargs or a.kwonlyargs or any(isinstance(x, (ast.FunctionDef, ast.Yield, ast.YieldFrom)) for y in n.body for x in ast.walk(y)):
+            self.no(n)
+        gives = any(isinstance(x, ast.Return) and x.value and not (isinstance(x.value, ast.Constant) and x.value.value is None) for x in ast.walk(n))
+        returns = self.types.kind(module, n.returns) if gives else ""
+        kinds = [self.types.kind(module, x.annotation) for x in a.args]
+        if gives and not returns or not all(kinds):
+            self.no(n, "a function inside it whose types aren't written")
+        before, self.local = self.local, self.local | {x.arg for x in ast.walk(n) if isinstance(x, ast.arg)}
+        body = self.block(n.body)
+        self.local = before
+        return tree("def", n.name, body, tree("kind", returns), tree("cached" if cached else "plain"),
+                    tree("captures", "", *(tree("name", x) for x in self.inner[n.name][1])),
+                    tree("params", "", *(tree("param", x.arg, tree("kind", k)) for x, k in zip(a.args, kinds))))
+
     def member(self, n, module):
         """The name in a standard module that this refers to, or None."""
         if isinstance(n, ast.Name) and n.id not in self.local and n.id not in self.functions:
@@ -384,7 +427,7 @@ class Trees:
 
     def project(self, n, among):
         """Where the thing of the project that `n` names is defined: (module, name), or None."""
-        return None if owner(n) in self.local else self.types.find(self.module, n, among)
+        return None if owner(n) in self.local or owner(n) in self.inner else self.types.find(self.module, n, among)
 
     def own_args(self, n, function):
         """The arguments of a call to a function of the project, in order, with its defaults filled in."""
@@ -538,6 +581,10 @@ class Trees:
             for x in n.values:
                 if isinstance(x, ast.FormattedValue):
                     spec = x.format_spec.values if x.format_spec else []
+                    if x.conversion == -1 and len(spec) in (2, 3) and isinstance(spec[0], ast.Constant) and spec[0].value == "0" and isinstance(spec[1], ast.FormattedValue) \
+                            and all(isinstance(v, ast.Constant) and v.value in ("b", "o", "x", "X", "d") for v in spec[2:]):
+                        parts.append(tree("method", "zfill", tree("shown", "".join(v.value for v in spec[2:]), self.expr(x.value)), self.expr(spec[1].value)))
+                        continue
                     if x.conversion != -1 or any(not isinstance(v, ast.Constant) for v in spec):
                         self.no(x, "a format specification")
                     parts.append(self.format(x, self.expr(x.value), "".join(v.value for v in spec)) if spec
@@ -575,6 +622,8 @@ class Trees:
             return out
         if isinstance(n, ast.Call):
             named = {k.arg: k.value for k in n.keywords}
+            if isinstance(n.func, ast.Name) and n.func.id in self.inner:
+                return tree("inner", n.func.id, *self.own_args(n, self.inner[n.func.id][0]))
             own = self.project(n.func, self.types.functions)
             if own:
                 return tree("own", ".".join(own), *self.own_args(n, self.types.functions[own[0]][own[1]]))
@@ -652,6 +701,10 @@ class Trees:
         return tree("block", "", *(x for x in map(self.stmt, body) if x))
 
     def stmt(self, n):
+        if isinstance(n, ast.FunctionDef):
+            return self.definition(n)
+        if isinstance(n, ast.Nonlocal):
+            return None
         if isinstance(n, ast.Pass) or isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant):
             return None
         if isinstance(n, ast.Return):
@@ -678,7 +731,7 @@ class Trees:
             targets = n.target.elts if isinstance(n.target, ast.Tuple) else [n.target]
             return tree("for", "", self.expr(n.iter), self.block(n.body), *map(self.name, targets))
         if isinstance(n, ast.AnnAssign) and n.value:
-            return tree("set", kind(n.annotation), self.name(n.target), self.expr(n.value))
+            return tree("set", self.types.kind(self.module, n.annotation), self.name(n.target), self.expr(n.value))
         if isinstance(n, ast.AnnAssign):
             return None  # only a type, no value
         if isinstance(n, ast.AugAssign) and type(n.op) in BINARY:
@@ -696,6 +749,19 @@ class Trees:
                 # a = b = value: the others take the first one's value.
                 sets.append(self.assign(to, n.targets[0] if isinstance(n.targets[0], ast.Name) else self.no(n)))
             return sets[0] if len(sets) == 1 else tree("block", "", *sets)
+        if isinstance(n, ast.Try) and n.handlers and not n.orelse and not n.finalbody:
+            catches = []
+            for h in n.handlers:
+                kinds = h.type.elts if isinstance(h.type, ast.Tuple) else [h.type] if h.type else [ast.Name("Exception", ast.Load())]
+                caught = [getattr(builtins, k.id, None) if isinstance(k, ast.Name) and k.id not in {*self.local, *self.functions, *self.names, *self.classes} else None for k in kinds]
+                if not all(isinstance(k, type) and issubclass(k, BaseException) for k in caught) or h.name and any(isinstance(x, ast.Name) and x.id == h.name \
+                        and x.id not in self.messages for y in h.body for x in ast.walk(y) if not isinstance(y, ast.Raise)):
+                    self.no(n)
+                known = {x.__name__ for x in vars(builtins).values() if isinstance(x, type) and issubclass(x, tuple(caught))}
+                catches.append(tree("catch", "" if Exception in caught or BaseException in caught else " ".join(sorted(known)), self.block(h.body)))
+            return tree("try", "", self.block(n.body), *catches)
+        if isinstance(n, ast.Raise) and not n.exc:
+            return tree("raise again")
         if isinstance(n, ast.Raise) and n.exc:
             made = n.exc.func if isinstance(n.exc, ast.Call) else n.exc
             if isinstance(made, ast.Name) and hasattr(builtins, made.id) and made.id not in self.local and made.id not in self.names:
