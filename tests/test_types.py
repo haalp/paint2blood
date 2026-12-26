@@ -397,13 +397,13 @@ class Types(unittest.TestCase):
         side = 'if s.side == "Left" && d == "Left" { ("Left", s.at.len()) } else { ("Right", s.meta.len()) }'
         borrowed = "let n = g.len()\n    for x in xs { n += x.0.len() }\n    if o is .Some(b) { n += b.len() }\n    n"
         self.painted({"geo": {
-            "flip": "Point { x: 0.0 - p.x, label: p.label.clone() }", "swap": "(t.1, t.0)", "count": count.replace("{}", ""), "sum": sums, "side": side, "borrowed": borrowed,
+            "flip": "Point { x: 0.0 - p.x, label: p.label.clone() }", "swap": "(t.1, t.0)", "count": count.replace("{}", ""), "sum": sums, "side": side, "borrowed": borrowed, "hidden": "h.a", "method": "t.a * 2",
         }}, {"geo": {
             "flip": ["Point { x: 0.0 - p.x, label: .None }"], "swap": ["t"], "count": [count.replace("{}", self.LOSE)],
-            "sum": [sums.replace("a += k", "a -= k")], "side": [side.replace('"Right"', '"right"')], "borrowed": [borrowed.replace("g.len()", "0")],
+            "sum": [sums.replace("a += k", "a -= k")], "side": [side.replace('"Right"', '"right"')], "borrowed": [borrowed.replace("g.len()", "0")], "hidden": ["0"], "method": ["t.a + t.a + 1"],
         }}, {
-            "hidden": "missing or unsupported type", "nested": "missing or unsupported type", "cloned": "missing or unsupported type",
-            "method": "depends on the method twice",
+            "nested": "missing or unsupported type", "cloned": "missing or unsupported type",
+            "Twice_twice": "not written",
             "shown": "doesn't compile on its own", "forever": "doesn't compile on its own",
         })
 

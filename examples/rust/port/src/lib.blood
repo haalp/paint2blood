@@ -66,3 +66,8 @@ pub fn bump(v: Version, part: str) -> Version fails { paint.Raise } {
         _ => Version { major: v.major, minor: v.minor, patch: v.patch + 1 },
     }
 }
+
+// lib.double_all, line 76 of the original
+pub fn double_all(xs: Vec<i64>) -> Vec<i64> fails { paint.Raise } {
+    [x * 2 for x in xs]
+}

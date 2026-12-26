@@ -26,6 +26,9 @@ fn p2b_args6(p2b_body: str) -> Args6 fails { std.json.Bad } {
     Args6 { a0: p2b_read0((p2b_v.get("a0") ?? .Null))?, a1: std.json.decode<str>((p2b_v.get("a1") ?? .Null).encode())? }
 }
 
+@derive(std.Json)
+struct Args7 { a0: Vec<i64> }
+
 fn p2b_dispatch(p2b_op: str, p2b_body: str) -> str fails { paint.Raise, std.json.Bad } {
     if p2b_op == "lib.adler32" {
         let p2b_a: Args0 = std.json.decode(p2b_body)?
@@ -60,6 +63,10 @@ fn p2b_dispatch(p2b_op: str, p2b_body: str) -> str fails { paint.Raise, std.json
         let p2b_result = lib.bump(p2b_a.a0, p2b_a.a1)?
         p2b_write0(mut p2b_out, p2b_result)
         return p2b_out
+    }
+    if p2b_op == "lib.double_all" {
+        let p2b_a: Args7 = std.json.decode(p2b_body)?
+        return std.json.encode(lib.double_all(p2b_a.a0)?)
     }
     fail paint.Raise { kind: "UnknownFunction" }
 }
@@ -165,6 +172,21 @@ fn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fa
             let p2b_start = std.sys.Clock.now()
             let p2b_kept: Vec<lib.Version> = Vec.with_capacity(p2b_inputs.len())
             for p2b_a in p2b_inputs { p2b_kept.push(lib.bump(p2b_a.a0, p2b_a.a1)?) }
+            p2b_best = std.num.min(p2b_best, std.sys.Clock.now() - p2b_start)
+            p2b_passes += 1
+        }
+        return p2b_best.to_f64() / p2b_inputs.len().to_f64()
+    }
+    if p2b_op == "lib.double_all" {
+        let p2b_inputs: Vec<Args7> = []
+        for p2b_b in p2b_bodies { p2b_inputs.push(std.json.decode(p2b_b)?) }
+        let p2b_began = std.sys.Clock.now()
+        let p2b_best: u64 = std.u64.MAX
+        let p2b_passes: u64 = 0
+        while p2b_passes < 5 || std.sys.Clock.now() - p2b_began < 200_000_000 {
+            let p2b_start = std.sys.Clock.now()
+            let p2b_kept: Vec<Vec<i64>> = Vec.with_capacity(p2b_inputs.len())
+            for p2b_a in p2b_inputs { p2b_kept.push(lib.double_all(p2b_a.a0)?) }
             p2b_best = std.num.min(p2b_best, std.sys.Clock.now() - p2b_start)
             p2b_passes += 1
         }

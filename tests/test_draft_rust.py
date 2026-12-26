@@ -453,8 +453,8 @@ class DraftRust(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             port = pathlib.Path(d, "port")
             run("prime", ROOT / "examples/rust", port)
-            self.assertIn("7 of 8 unwritten functions drafted", run("draft", port).stdout)
-            self.assertIn("7 painted, 0 differ", run("check", port).stdout)
+            self.assertIn("8 of 8 unwritten functions drafted", run("draft", port).stdout)
+            self.assertIn("8 painted, 0 differ", run("check", port).stdout)
 
 
 if __name__ == "__main__":

@@ -364,7 +364,7 @@ class Languages(unittest.TestCase):
                                   ("toHex", 'kind: "RangeError"', 'kind: "Error"'),
                                   ("roundHalfUp", ">= 0.5", "> 0.5"),
                                   ("average", "return .None", "return .Some(0.0)")]),
-        "rust": ("lib", 7, [("bump", "minor: v.minor + 1, patch: 0", "minor: v.minor + 1, patch: v.patch"),
+        "rust": ("lib", 8, [("bump", "minor: v.minor + 1, patch: 0", "minor: v.minor + 1, patch: v.patch"),
                             ("mix", "y >> 27", "y >> 28"), ("parse_hex", "n > 4_294_967_295", "n > 4_294_967_294"),
                             ("window_sum", "xs[i] +", "(if i < xs.len() { xs[i] } else { 0 }) +"),
                             ("most_common", "> longest", ">= longest")]),
