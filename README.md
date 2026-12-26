@@ -1,26 +1,36 @@
 <h1><img src="assets/logo.png" alt="paint2blood" width="100%"></h1>
 
-**Paint your code in Blood. Check every function. Benchmark it.**
+**Port your Python, Go, TypeScript and Rust to [Blood](https://github.com/anomalyco/blood). It writes the functions, runs them against the originals, and keeps only what matches.**
 
-Point it at a Python, Go, TypeScript or Rust project. It finds the pure functions, writes the
-[Blood](https://github.com/anomalyco/blood) package around them, and leaves only the function bodies to
-you or your coding agent. Then it runs both versions on the same inputs, shows where they differ, and
-times them. The tool itself is written in Blood.
+[![1,616 functions from open source projects; the 1,292 that paint2blood ported by itself turn red](assets/wall.gif)](https://paint2blood.dev)
 
-![Map of an example: each block is a function, red once it matches the original](examples/python/port/map.svg)
+Each block is a real function from an open source project. Red ones were ported with no hand edits and gave the same answers as the
+original. **[See all of them, with both versions side by side](https://paint2blood.dev).**
 
-Each block is one function, and longer functions get wider blocks. Red means the
-Blood version gave the same answers as the original.
+| | Ported by itself | Of |
+|---|---:|---:|
+| Rust: TheAlgorithms, chrono, memchr, base64 | 694 | 857 |
+| Python: TheAlgorithms, 7 folders | 380 | 486 |
+| TypeScript: es-toolkit, TheAlgorithms | 137 | 160 |
+| Go: TheAlgorithms, 4 folders | 81 | 113 |
 
-**[paint2blood.dev](https://paint2blood.dev)** shows 1,616 functions from open source projects, the 1,292 it ported by itself, and both versions of each.
+The second number is the functions it can take: ones that only work on their input. It lists the rest with the reason. What `draft` can't
+translate stays a typed stub for you or your coding agent, and gets the same check. Then it times both versions. The tool itself is
+written in Blood.
 
 ## Install
+
+```sh
+brew install haalp/tap/paint2blood
+```
+
+or
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/haalp/paint2blood/main/install.sh && sh install.sh
 ```
 
-It puts the latest release in `~/.local/share/paint2blood` and a link in `~/.local/bin`. Run it again to update. You also need
+The script puts the latest release in `~/.local/share/paint2blood` and a link in `~/.local/bin`. Run it again to update. You also need
 [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) and the tools of the language you port from. paint2blood
 builds itself the first time you run it.
 

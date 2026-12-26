@@ -6,3 +6,4 @@ ports/** linguist-detectable=false
 tests/** linguist-detectable=false
 site/** linguist-detectable=false
 site export-ignore
+assets/wall.gif export-ignore

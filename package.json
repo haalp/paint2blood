@@ -1,0 +1,15 @@
+{
+  "name": "paint2blood",
+  "version": "0.2.0",
+  "description": "Port Python, Go, TypeScript and Rust functions to Blood by itself, and check each against the original.",
+  "keywords": ["blood", "blood-lang", "porting", "transpiler", "differential-testing", "rewrite", "python", "go", "typescript", "rust"],
+  "homepage": "https://paint2blood.dev",
+  "repository": { "type": "git", "url": "git+https://github.com/haalp/paint2blood.git" },
+  "bugs": "https://github.com/haalp/paint2blood/issues",
+  "funding": "https://github.com/sponsors/haalp",
+  "license": "MIT",
+  "author": "haalp",
+  "bin": { "paint2blood": "paint2blood" },
+  "files": ["paint2blood", "package.blood", "src", "!src/*_tests.blood", "adapters/*.*", "adapters/go", "adapters/helpers/package.blood", "adapters/helpers/src", "adapters/rust/src", "adapters/rust/Cargo.*", "skills"],
+  "os": ["darwin", "linux"]
+}
