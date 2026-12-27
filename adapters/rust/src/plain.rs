@@ -147,7 +147,12 @@ fn stand_in(all: &[&Bounds], own: &Traits) -> Option<Type> {
         _ => None,
     });
     let t = match named {
-        None if asks.iter().any(|(name, _)| own.contains_key(name)) => ["f64", "i64", "u64", "i32", "u32", "usize", "u8", "f32"].into_iter().find(|t| allowed(t, all, own))?,
+        None if asks.iter().any(|(name, _)| own.contains_key(name)) => {
+            // Numbers first, then the project's own types by name.
+            let mut others: Vec<&str> = own.values().flatten().map(|t| t.as_str()).filter(|t| parse_str::<Ident>(t).is_ok()).collect();
+            others.sort();
+            ["f64", "i64", "u64", "i32", "u32", "usize", "u8", "f32", "String"].into_iter().chain(others).find(|t| allowed(t, all, own))?
+        }
         t => t.unwrap_or("i64"),
     };
     if !allowed(t, all, own) { return None }
@@ -433,15 +438,17 @@ fn settle_types(file: &mut File, traits: &Traits, everywhere: &dyn Fn(&str) -> O
 
 /// Writes out other names for types that have type parameters, and those for a slice, which has no size of its own:
 /// `Graph<i64>` for `type Graph<V> = BTreeMap<V, V>`.
-struct Aliases(HashMap<String, ItemType>);
+struct Aliases(HashMap<String, ItemType>, HashMap<String, ItemType>);
 
 impl Aliases {
     fn of(file: &File) -> Aliases {
+        // In front of a function's name it can be any other name of a type.
+        let all = file.items.iter().filter_map(|i| if let Item::Type(t) = i { Some((t.ident.to_string(), t.clone())) } else { None }).collect();
         Aliases(file.items.iter().filter_map(|i| match i {
             // `<F as Float>::Int` is told when `F` is known.
             Item::Type(t) if (!t.generics.params.is_empty() || matches!(&*t.ty, Type::Slice(_))) && !matches!(&*t.ty, Type::Path(TypePath { qself: Some(_), .. })) => Some((t.ident.to_string(), t.clone())),
             _ => None,
-        }).collect())
+        }).collect(), all)
     }
 }
 
@@ -465,7 +472,7 @@ impl VisitMut for Aliases {
     fn visit_expr_path_mut(&mut self, e: &mut ExprPath) {
         visit_mut::visit_expr_path_mut(self, e);
         if e.path.segments.len() != 2 { return }
-        let Some(Type::Path(to)) = self.0.get(&e.path.segments[0].ident.to_string()).map(|a| &*a.ty) else { return };
+        let Some(Type::Path(to)) = self.1.get(&e.path.segments[0].ident.to_string()).map(|a| &*a.ty) else { return };
         let Some(last) = to.path.segments.last() else { return };
         e.path.segments[0] = PathSegment { ident: last.ident.clone(), arguments: PathArguments::None };
     }
@@ -1014,7 +1021,7 @@ pub struct Plain { pub args: Args, pub lifetimes: HashMap<String, usize>, pub ch
 pub fn plain(file: &mut File, name: &str, text: &str, linked: &mut link::Linked, args: &Args) -> Plain {
     safe::check(file);
     let mut aliases = Aliases::of(file);
-    if !aliases.0.is_empty() { aliases.visit_file_mut(file) }
+    if !aliases.1.is_empty() { aliases.visit_file_mut(file) }
     let own = traits(file);
     let (lifetimes, lasting) = settle_lifetimes(file);
     let (made, mut whole) = settle_types(file, &own, &|n| args.get(linked.homes.get(n).unwrap_or(&format!("{name}.{n}"))).cloned());

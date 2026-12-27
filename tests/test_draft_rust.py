@@ -831,6 +831,23 @@ impl Value {
 }
 """
 
+ALIASES = """type Ll = i64;
+type Graph = Vec<Vec<usize>>;
+type Word = u32;
+pub trait IntoUnit { fn into_unit(self) -> Result<Unit, String>; }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Unit { Bar, Pascal }
+impl IntoUnit for Unit { fn into_unit(self) -> Result<Unit, String> { Ok(self) } }
+impl IntoUnit for &str { fn into_unit(self) -> Result<Unit, String> { match self { "bar" => Ok(Unit::Bar), "pa" => Ok(Unit::Pascal), _ => Err("no unit".to_string()) } } }
+pub fn size(a: Ll, b: Ll) -> Ll { Ll::abs(a / 2 - b / 2) }
+pub fn joined(n: usize) -> Graph { let mut g = Graph::new(); g.resize(n % 5, vec![]); for i in 1..n % 5 { g[i - 1].push(i); } g }
+pub fn word(b: &[u8]) -> Word { let mut w = [0u8; 4]; for (i, x) in b.iter().take(4).enumerate() { w[i] = *x; } Word::from_le_bytes(w) }
+pub fn converted<F, T>(x: f64, from: F, to: T) -> Result<f64, String> where F: IntoUnit, T: IntoUnit {
+    let (a, b) = (from.into_unit()?, to.into_unit()?);
+    Ok(match (a, b) { (Unit::Bar, Unit::Pascal) => x * 100000.0, (Unit::Pascal, Unit::Bar) => x / 100000.0, _ => x })
+}
+"""
+
 EMPTIES = """#[derive(Clone, Debug, PartialEq)]
 pub struct Out;
 #[derive(Clone, Debug, PartialEq)]
@@ -1064,6 +1081,10 @@ pub fn hand(t: Hand) -> i64 { match t { Hand::A(n) => n, _ => 0 } }
 
     def test_types_that_contain_each_other_and_types_without_fields(self):
         self.all_of("units", UNITS)
+
+    def test_other_names_of_types_and_traits_of_types(self):
+        _, out = self.draft("names", ALIASES, "--seed", 5)
+        self.assertIn("5 of 5 unwritten functions drafted and matching", out)
 
     def test_results_without_fields(self):
         # Two of these always give the same but for how many there are.
