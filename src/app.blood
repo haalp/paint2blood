@@ -802,7 +802,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     for r in rows { 
         if !d.bodies.contains(r.key) { continue }
         if r.status == .Wrong { drop_draft(mut d, tried.items, r.key, "translated, but it differs: ${r.detail}") }
-        if r.status == .No { drop_draft(mut d, tried.items, r.key, "translated, but it ${r.detail}") }
+        if r.status == .No && (r.detail.starts_with("changes ") || r.detail.starts_with("takes ")) { drop_draft(mut d, tried.items, r.key, "translated, but it ${r.detail}") }
         if r.status == .Bare { drop_draft(mut d, tried.items, r.key, "calls a function that isn't written yet") }
     }
     for r in rows {

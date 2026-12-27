@@ -13,7 +13,7 @@ proof ROOT          which of the functions named on stdin don't call Blood when 
 profile SRC SCRIPT ARG...   run a script, and print how long the functions under SRC took
 observe SRC [SCRIPT ARG...]   run a script, or else the doctests under SRC, and print the types that functions without annotations were used with
 """
-import ast, builtins, copy, dis, importlib, importlib.util, inspect, itertools, json, math, os, pathlib, re, signal, string, sys, time
+import ast, builtins, contextlib, copy, dis, importlib, importlib.util, inspect, itertools, json, math, os, pathlib, re, signal, string, sys, time
 from python_changes import HELPERS, MUTATORS, Changes, given_to, is_new, owner
 
 SCALARS = {"int": "i64", "float": "f64", "str": "str", "bool": "bool"}
@@ -44,6 +44,7 @@ class Types:
         self.classes = {module: classes for module, *_, classes, _ in project}
         self.functions = {module: functions for module, _, functions, *_ in project}
         self.constants = {module: constants for module, _, _, _, constants, *_ in project}
+        self.either = False  # whether a kind since `enter` had `int | float` in it
         self.variables = {}  # of the function being described: its own type variables, and why one can't be an int, or ""
         self.open = []  # the classes being described: one that contains itself has no kind
 
@@ -78,20 +79,61 @@ class Types:
             return node.attr == name and homes.get(node.value.id, ("", "x")) in [(o, "") for o in origins]
         return isinstance(node, ast.Name) and homes.get(node.id) in [(o, name) for o in origins]
 
+    def alias(self, module, node):
+        """What a name for a type stands for, and the module that says so: `Matrix = list[list[int]]`, or a NewType. None for anything else."""
+        found = self.find(module, node, self.constants)
+        value = found and self.constants[found[0]][found[1]]
+        if isinstance(value, ast.Call):
+            value = value.args[1] if self.comes_from(found[0], value.func, TYPING, "NewType") and len(value.args) == 2 else None
+        return (found[0], value) if value and not self.holds_itself(found) else None
+
+    def holds_itself(self, start):
+        """Whether an alias leads back to itself, as in `Tree = list["Tree"]`."""
+        todo, seen = [start], set()
+        while todo:
+            module, name = todo.pop()
+            value = self.constants[module][name]
+            for n in ast.walk(value.args[-1] if isinstance(value, ast.Call) and value.args else value):  # not the name in a NewType
+                n = written(n)
+                found = self.find(module, n, self.constants)
+                if found == start:
+                    return True
+                if found and found not in seen:
+                    seen.add(found)
+                    todo.append(found)
+        return False
+
     def kind(self, module, node):
         node = written(node)
         if self.find(module, node, self.classes):
             return self.record(*self.find(module, node, self.classes))
         if self.variable(module, node) == "":
             return "i64"
+        if self.alias(module, node):
+            return self.kind(*self.alias(module, node))
         if isinstance(node, ast.Name):
             return SCALARS.get(node.id, "")
+        if self.is_either(module, node):
+            self.either = True
+            return "f64"
         if isinstance(node, ast.Subscript) and self.named(module, node.value, "Literal"):
             items = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
             texts = [x.value for x in items if isinstance(x, ast.Constant) and type(x.value) is str]
             return "str{" + ", ".join(json.dumps(t) for t in texts) + "}" if len(texts) == len(items) else ""
         name, items = self.container(module, node)
         return self.built(name, [self.kind(module, x) for x in items or []])
+
+    def new_type(self, module, node):
+        """Whether a name is a NewType, which gives back what it is called with."""
+        found = self.find(module, node, self.constants)
+        value = found and self.constants[found[0]][found[1]]
+        return isinstance(value, ast.Call) and self.comes_from(found[0], value.func, TYPING, "NewType")
+
+    def is_either(self, module, node):
+        """`int | float`, or the same as a Union."""
+        sides = [node.left, node.right] if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr) else \
+            node.slice.elts if isinstance(node, ast.Subscript) and self.named(module, node.value, "Union") and isinstance(node.slice, ast.Tuple) else []
+        return sorted(self.kind(module, x) for x in sides if not isinstance(x, ast.Constant)) == ["f64", "i64"] and len(sides) == 2
 
     def named(self, module, node, name):
         return isinstance(node, ast.Name) and node.id == name or self.comes_from(module, node, TYPING, name)
@@ -108,6 +150,8 @@ class Types:
         items = (node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]) if inside else None
         if inside and self.named(module, base, "Optional"):
             return "Optional", items
+        if inside and self.named(module, base, "Union") and len(items) == 2 and any(isinstance(x, ast.Constant) and x.value is None for x in items):
+            return "Optional", [x for x in items if not isinstance(x, ast.Constant)]
         for name in BARE:
             if name[0].isupper():
                 found = self.comes_from(module, base, (*TYPING, "collections.abc"), name)
@@ -133,7 +177,7 @@ class Types:
 
     def enter(self, module, node):
         """Know the type variables of a function, as in `def f[T: Comparable](xs: list[T])`, until the next one."""
-        self.variables = {}
+        self.variables, self.either = {}, False
         for x in getattr(node, "type_params", []):
             bound = getattr(x, "bound", None)
             single = type(x).__name__ == "TypeVar"
@@ -189,6 +233,8 @@ class Types:
             return True
         if self.kind(module, node):
             return False
+        if self.alias(module, node):
+            return self.lacks(*self.alias(module, node))
         name, items = self.container(module, node)
         if not name or items is None:
             return bool(name)
@@ -200,6 +246,8 @@ class Types:
         known = self.kind(module, node)
         if known or seen is None:
             return known
+        if self.alias(module, node):
+            return self.filled(*self.alias(module, node), seen)
         if node is None or self.anything(module, node):
             return self.kind(module, seen)
         name, items = self.container(module, node)
@@ -405,6 +453,8 @@ def uses(node, params, imports, variables, functions, module, types, changes):
             note("outer")
         elif isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Load) and owner(n) not in local and project(n):
             seen |= {id(x) for x in ast.walk(n)}
+        elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id not in local and types.new_type(module, n):
+            pass
         elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id not in local:
             if n.id in functions:
                 note("function", n.id)
@@ -760,6 +810,8 @@ class Trees:
             return out
         if isinstance(n, ast.Call):
             named = {k.arg: k.value for k in n.keywords}
+            if owner(n.func) not in self.local and self.types.new_type(self.module, n.func) and len(n.args) == 1 and not named:
+                return self.expr(n.args[0])
             if isinstance(n.func, ast.Name) and n.func.id in self.inner:
                 return tree("inner", n.func.id, *self.own_args(n, self.inner[n.func.id][0]))
             own = self.project(n.func, self.types.functions)
@@ -1001,6 +1053,14 @@ def trees(src, observed=None):
             print(json.dumps(reply))
 
 
+def like_a_type(n):
+    """Whether what a module gives a name may be a type."""
+    if isinstance(n, ast.Call):
+        return ast.unparse(n.func).split(".")[-1] in ("TypeVar", "NewType")
+    return isinstance(n, (ast.Subscript, ast.Name, ast.Attribute)) or isinstance(n, ast.BinOp) and isinstance(n.op, ast.BitOr) \
+        or isinstance(n, ast.Constant) and isinstance(n.value, str)
+
+
 def modules(src, skipped, paths=None):
     """Each module under SRC: name, imports, functions, variables, constants with one simple value,
     and what each imported name is (its module, and its name there or ""), its classes by name, and the imported
@@ -1038,6 +1098,9 @@ def modules(src, skipped, paths=None):
                 # The mark of `wire` isn't part of the original.
                 n.decorator_list = [d for d in n.decorator_list if not (isinstance(d, ast.Call) and ast.unparse(d.func) == "_p2b.wired")]
                 functions[n.name] = n
+            elif type(n).__name__ == "TypeAlias" and not n.type_params:  # type X = ..., since Python 3.12
+                constants[n.name.id] = n.value
+                variables.add(n.name.id)
             elif isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
                 stored = {x.id for x in ast.walk(n) if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store)}
                 target = n.targets[0] if isinstance(n, ast.Assign) else n.target
@@ -1047,7 +1110,7 @@ def modules(src, skipped, paths=None):
                 values = {x.id: value for x, value in pairs} or ({x: n.value for x in stored} if len(stored) == 1 else {})
                 for x in stored:
                     constants.pop(x, None)
-                    if x not in variables and (x.isupper() or isinstance(n.value, ast.Call) and ast.unparse(n.value.func).endswith("TypeVar")) and not isinstance(n, ast.AugAssign) and values.get(x):
+                    if x not in variables and (x.isupper() or like_a_type(n.value)) and not isinstance(n, ast.AugAssign) and values.get(x):
                         constants[x] = values[x]
                 variables |= stored
         package = module.split(".") if parts[-1] == "__init__" and len(parts) > 1 else list(parts[:-1])
@@ -1093,10 +1156,13 @@ def facts(src, observed=None):
             else:
                 trouble = types.refused(module, node) or changes.problems[key]
             params = [{"name": x.arg, "kind": types.place(module, name, x.arg, x.annotation)} for x in a.posonlyargs + a.args]
+            returns = types.place(module, name, "return", node.returns)
+            if types.either and not trouble and not any("f64" in p["kind"] for p in params):
+                trouble = "its result is an int or a float, and it takes no float that would show whether that matters"
             found.append({"module": module, "name": name, "line": node.lineno, "trouble": trouble,
                           "lines": node.end_lineno - node.lineno + 1, "params": params,
                           "changes": changes.names[key], "gives": changes.gives[key],
-                          "returns": combined(types.place(module, name, "return", node.returns), key, changes),
+                          "returns": combined(returns, key, changes), "either": types.either,
                           "uses": uses(node, {p["name"]: p["kind"] for p in params}, imports, variables, functions, module, types, changes)})
     json.dump({"root": str(root_of(src)), "functions": found, "skipped": skipped}, sys.stdout)
 
@@ -1130,7 +1196,7 @@ def prepare(root, work):
     os.dup2(2, 1)
     functions, problems = [json.loads(line) for line in sys.stdin], {}
     kinds = {f"{f['module']}.{f['name']}": {"params": [[p["name"], p["kind"]] for p in f["params"]], "returns": f["returns"],
-                                              "changes": f.get("changes", []), "gives": f.get("gives", "")} for f in functions}
+                                              "changes": f.get("changes", []), "gives": f.get("gives", ""), "either": f.get("either", False)} for f in functions}
     pathlib.Path(work, "kinds.json").write_text(json.dumps(kinds))
     find_modules(root)
     for module in dict.fromkeys(f["module"] for f in functions):
@@ -1268,6 +1334,8 @@ def run(root, work, wired=None):
             params, _ = signature(work, request)
             changed, gives, returns = handed_back(work, request)
             call = original(request)
+            asked = 0
+            either = json.loads(pathlib.Path(work, "kinds.json").read_text())[f"{request['module']}.{request['name']}"]["either"]
         args = [build(k, v) for (_, k), v in zip(params, request["args"])]
         before = [json.dumps(flat(k, v)) for (_, k), v in zip(params, args)]
         try:
@@ -1290,8 +1358,47 @@ def run(root, work, wired=None):
         for (name, k), v, sent in zip(params, args, before):
             if name not in changed and not same_text(k, v, sent):
                 reply = json.dumps({"changes": name})
+        if either and asked < 100:
+            asked += 1
+            shown = told_apart(call, params, request["args"])
+            if shown is not None:
+                reply = json.dumps({"differs": shown})
         channel.write(reply + "\n")
         channel.flush()
+
+
+def whole_numbers(k, v, make):
+    """A decoded value with a small whole number for every float, as `make` writes it."""
+    if v is None:
+        return None
+    if k[0] == "f64":
+        return make(math.fmod(v, 20)) if math.isfinite(v) else v
+    if k[0] in ("Vec", "Option"):
+        return [whole_numbers(k[1], x, make) for x in v] if k[0] == "Vec" else whole_numbers(k[1], v, make)
+    if k[0] == "Map":
+        return [[a, whole_numbers(k[2], b, make)] for a, b in v]
+    if k[0] == "()":
+        return [whole_numbers(p, x, make) for p, x in zip(k[1:], v)]
+    if k[0] == "{}":
+        return {name: whole_numbers(p, v[name], make) for name, p in k[2]}
+    return v
+
+
+def told_apart(call, params, sent):
+    """The arguments, as text, when a function does something else with whole numbers than with the same floats, or None."""
+    def outcome(make):
+        args = [build(k, whole_numbers(k, v, make)) for (_, k), v in zip(params, sent)]
+        shown = ", ".join(map(repr, args))
+        try:
+            return shown, "", [call(*args), args]
+        except Exception as error:
+            return shown, type(error).__name__, None
+    try:
+        with limited(1):
+            (shown, *ints), (_, *floats) = outcome(int), outcome(lambda x: float(int(x)))
+    except Late:
+        return None
+    return None if ints[0] == floats[0] and alike(ints[1], floats[1]) else shown[:200]
 
 
 def same_text(k, v, sent):
@@ -1587,7 +1694,8 @@ def as_floats(k, v):
 def alike(a, b):
     """Whether two results are equal, when 2 and 2.0 are."""
     if {type(a), type(b)} <= {int, float}:
-        return a == b or a != a and b != b
+        # Past 2 ** 53 a float has no room for every whole number.
+        return a == b or a != a and b != b or 2 ** 53 < abs(a) < 1e300 and math.isfinite(b) and math.isclose(a, b)
     if type(a) is not type(b):
         return False
     if isinstance(a, (list, tuple)):
@@ -1601,37 +1709,45 @@ class Late(BaseException):
     pass
 
 
-def with_floats(f, kinds):
-    """The results when every whole number in the place of a float is a float too, or None when they aren't equal to those
-    of the script: then the function doesn't treat the two the same."""
+@contextlib.contextmanager
+def limited(seconds):
+    """Raise Late when what is inside takes longer."""
     def late(*_):
         raise Late
-    call, out = f.globals.get(f.name), []
-    if getattr(call, "__code__", None) is not f.code:
-        return None
     before = signal.signal(signal.SIGALRM, late)
-    signal.setitimer(signal.ITIMER_REAL, 2)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
     try:
-        for c in f.calls:
-            sent = {x: as_floats(kinds[x], v) for x, v in c.args.items()}
-            if repr(sent) == repr(c.args):
-                again, returned = c.result, c.returned
-            elif not c.whole:
-                return None
-            else:
-                try:
-                    again, returned = keep(call(*sent.values()), [ROOM]), True
-                except Exception:
-                    returned = False
-            if returned != c.returned or returned and not alike(again, c.result):
-                return None
-            if returned:
-                out.append(again)
-    except (SystemExit, Late):
-        return None
+        yield
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, before)
+
+
+def with_floats(f, kinds):
+    """The results when every whole number in the place of a float is a float too, or None when they aren't equal to those
+    of the script: then the function doesn't treat the two the same."""
+    call, out = f.globals.get(f.name), []
+    if getattr(call, "__code__", None) is not f.code:
+        return None
+    try:
+        with limited(2):
+            for c in f.calls:
+                sent = {x: as_floats(kinds[x], v) for x, v in c.args.items()}
+                if repr(sent) == repr(c.args):
+                    again, returned = c.result, c.returned
+                elif not c.whole:
+                    return None
+                else:
+                    try:
+                        again, returned = keep(call(*sent.values()), [ROOM]), True
+                    except Exception:
+                        returned = False
+                if returned != c.returned or returned and not alike(again, c.result):
+                    return None
+                if returned:
+                    out.append(again)
+    except (SystemExit, Late):
+        return None
     return out
 
 

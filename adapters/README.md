@@ -21,6 +21,7 @@ reason) and `functions`. Each function has:
 | `hints` | texts and numbers that are written in the body, each as JSON. Inputs are made from them too. It can be left out |
 | `changes` | arguments that the function changes and a port gives back. They come after its own result in `returns`, as a tuple when there are several values. Leave it out when there are none |
 | `gives` | the one of `changes` that is the result itself, which is then in `returns` only once |
+| `either` | true when some float of the signature may be a whole number too, as in Python's `int \| float`. `run` then checks that it makes no difference |
 
 A kind is a Blood type, or `""` when nothing fits. The third column is how its values are written in requests and replies:
 
@@ -80,6 +81,7 @@ For each line `{"module": .., "name": .., "args": [..]}` on stdin, call the func
   where a tuple should be
 - `{"changes": "name"}` when the call changed that argument. Write the arguments down before the call and compare them after it.
   Rust doesn't need this. `check` then sets the function aside, also when `facts` saw nothing. The arguments in `changes` are part of the value instead
+- `{"differs": "2, [3]"}`, with the arguments, when such a function does something else with whole numbers than with the same floats
 - `{"shares": "name"}` when such an argument, or something in it, is also in the result, where a port would have two copies
 
 The order of a map's keys isn't compared, in any language, but a port gets the keys in the same order as the original, except that JavaScript

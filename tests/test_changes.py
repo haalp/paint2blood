@@ -84,6 +84,12 @@ def from_inside(xs: list[int]) -> int:
         return 1 + go(i + 1)
     return go(0)
 
+def flip(xs: list[int], start: int, end: int) -> None:
+    while start < end:
+        xs[start], xs[end] = xs[end], xs[start]
+        start += 1
+        end -= 1
+
 def raises(xs: list[int]) -> None:
     xs.append(1)
     if len(xs) > 3:
@@ -161,7 +167,7 @@ def new_value(xs: list[int]) -> None:
 def middle(xs: list[int]) -> int:
     return len(xs) + drop(xs)
 ''')
-        self.assertIn("22 of 22", run("scan", self.source).stdout)
+        self.assertIn("23 of 23", run("scan", self.source).stdout)
         run("prime", self.source, self.port)
         out = run("draft", self.port, "--seed", 5, "--cases", 200).stdout
         for name in self.facts(FINE):

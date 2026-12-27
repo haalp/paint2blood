@@ -25,6 +25,8 @@ pub struct Function {
     /// them that is also its result, which is then there only once.
     pub changes: Vec<str> = [],
     pub gives: str = "",
+    /// Some of its floats may be whole numbers too, as in `int | float`. Running it shows whether it treats them the same.
+    pub either: bool = false,
 }
 
 @derive(std.Json)

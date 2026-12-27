@@ -1787,9 +1787,13 @@ fn stops(n: Node) -> bool {
     n.k == "block" && !n.a.is_empty() && stops(n.a[n.a.len() - 1])
 }
 
-fn sets(n: Node, name: str) -> bool {
+fn sets(n: Node, name: str) -> bool { rebinds(n, name) || adds_to(n, name) }
+
+/// Whether there is a `name += value`, or the same with another operator.
+fn adds_to(n: Node, name: str) -> bool {
     if n.k == "change" && n.a[0].v == name { return true }
-    rebinds(n, name)
+    for x in n.a { if adds_to(x, name) { return true } }
+    false
 }
 
 /// Whether a name gets another value, rather than its value a change.

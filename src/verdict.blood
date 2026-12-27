@@ -242,6 +242,11 @@ pub fn judge(item: rules.Item, inputs: Vec<Vec<str>>, wants: Vec<str>, gots: Vec
             row.detail = "changes its argument ${name.as_str() ?? ""}"
             return row
         }
+        if field(std.json.Value.parse(w)?, "differs") is .Some(with) {
+            row.status = .No
+            row.detail = "takes int or float and treats them differently: ${item.f.name}(${with.as_str() ?? ""})"
+            return row
+        }
         if field(std.json.Value.parse(w)?, "shares") is .Some(name) {
             row.status = .No
             row.detail = "changes its argument ${name.as_str() ?? ""} and has a part of it in its result"
