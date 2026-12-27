@@ -248,7 +248,7 @@ impl Walk<'_> {
                     "BinaryHeap" => Ok(Heap(Box::new(given(0)?))),
                     "Reverse" => Ok(Flip(Box::new(given(0)?))),
                     "Range" => Ok(Range(Box::new(given(0)?))),
-                    "Vec" | "VecDeque" | "LinkedList" | "IntoIter" => Ok(List(Box::new(given(0)?))),
+                    "Vec" | "VecDeque" | "LinkedList" | "IntoIter" | "Iter" => Ok(List(Box::new(given(0)?))),
                     // An iterator that is kept, handed over or given back is the list of what is left.
                     "Fuse" | "Peekable" | "Rev" | "Cloned" | "Copied" | "Skip" | "Take" | "StepBy" | "Chain" => match given(0)? { List(x) => Ok(List(x)), _ => no(format!("the type {name}")) },
                     "Enumerate" => match given(0)? { List(x) => Ok(List(Box::new(Tuple(vec![size(), *x])))), _ => no(format!("the type {name}")) },
@@ -572,6 +572,7 @@ impl Walk<'_> {
     fn block(&mut self, b: &Block) -> Out<Node> { self.within(|w| w.statements(&b.stmts)) }
 
     fn statements(&mut self, all: &[Stmt]) -> Out<Node> {
+        if let Some(all) = opened_first(all) { return self.statements(&all) }
         let mut out = vec![];
         let mut t = Unit;
         let t_;
@@ -935,6 +936,7 @@ impl Walk<'_> {
                     let empty = |p: &Pat| matches!(p, Pat::Wild(_)) || matches!(p, Pat::Ident(i) if i.ident == "None");
                     let (yes, no) = if empty(&a.pat) { (b, a) } else { (a, b) };
                     if empty(&no.pat) && !matches!(a.pat, Pat::Wild(_)) {
+                        if gives_reference(&yes.pat, &yes.body) { return Err("a reference into an Option".into()) }
                         if let Some((place, name, t)) = self.opened(&m.expr, &yes.pat)? {
                             return self.within_option(place, &name, &t, |w| w.expr(&yes.body), |w| w.expr(&no.body));
                         }
@@ -2670,6 +2672,29 @@ fn asks_on(on: &Expr, name: &str, args: &[&Expr]) -> Option<Expr> {
     })
 }
 
+/// `Some(ref mut x) => x`: the arm gives a reference to what is inside.
+fn gives_reference(p: &Pat, body: &Expr) -> bool {
+    let Pat::TupleStruct(s) = p else { return false };
+    matches!((s.elems.first(), body), (Some(Pat::Ident(PatIdent { ident, .. })), Expr::Path(b)) if b.path.is_ident(ident)) && matches!(s.elems.first(), Some(Pat::Ident(i)) if i.by_ref.is_some() && i.mutability.is_some())
+}
+
+/// `let x = match place { None => return, Some(ref mut x) => x };` as a check, and then `let x = place.as_mut().unwrap();`.
+fn opened_first(all: &[Stmt]) -> Option<Vec<Stmt>> {
+    let (at, x, m) = all.iter().enumerate().find_map(|(i, s)| match s {
+        Stmt::Local(syn::Local { pat: Pat::Ident(x), init: Some(LocalInit { expr, diverge: None, .. }), .. }) => match &**expr { Expr::Match(m) => Some((i, x, m)), _ => None },
+        _ => None,
+    })?;
+    let [a, b] = &m.arms[..] else { return None };
+    let (none, some) = if matches!(&a.pat, Pat::Ident(_)) { (a, b) } else { (b, a) };
+    if !matches!(&none.pat, Pat::Ident(i) if i.ident == "None") || !gives_reference(&some.pat, &some.body) || a.guard.is_some() || b.guard.is_some() { return None }
+    let (on, leave) = (&m.expr, &none.body);
+    let mut out = all[..at].to_vec();
+    out.push(parse_quote!(if #on.is_none() { #leave; }));
+    out.push(parse_quote!(let #x = #on.as_mut().unwrap();));
+    out.extend_from_slice(&all[at + 1..]);
+    Some(out)
+}
+
 /// Whether an iterator with this name is asked for one more.
 fn asked(b: &Block, name: &str) -> bool {
     struct Asked<'a>(&'a str, bool);
@@ -2720,7 +2745,7 @@ impl<'b> Walk<'b> {
             let t = w.ty(&a.ty)?;
             let taken = match &*a.pat {
                 // One that is asked for its next again and again has a place in its list.
-                Pat::Ident(p) if ["IntoIter", "Fuse", "Peekable"].contains(&type_name(&a.ty).as_str()) => Some(p.ident.to_string()).filter(|n| asked(&f.block, n) && !w.handed.iter().any(|h| h == n.trim_start_matches("r#"))),
+                Pat::Ident(p) if ["IntoIter", "Iter", "Fuse", "Peekable"].contains(&type_name(&a.ty).as_str()) => Some(p.ident.to_string()).filter(|n| asked(&f.block, n) && !w.handed.iter().any(|h| h == n.trim_start_matches("r#"))),
                 _ => None,
             };
             if let (Some(name), List(x)) = (taken, &t) {

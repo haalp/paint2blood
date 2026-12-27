@@ -70,7 +70,7 @@ fn library(language: str) -> Library {
         },
         _ => Library {
             modules: words("""
-                std::borrow std::char std::cmp std::collections std::convert std::fmt std::iter std::mem std::num std::ops
+                std::ascii std::borrow std::boxed std::char std::cmp std::collections std::convert std::fmt std::iter std::mem std::num std::ops
                 std::slice std::str std::string std::vec std::f32 std::f64 std::hash std::rc std::result std::option
                 """),
             members: [],

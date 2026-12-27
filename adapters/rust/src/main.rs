@@ -77,6 +77,7 @@ impl Place<'_> {
                     ("Range", [x]) if own && is_key(x, true) && !x.starts_with('(') => format!("({x}, {x})"),
                     // What is left to go over.
                     ("IntoIter", [x]) if p.path.segments.iter().any(|s| s.ident == "vec") || self.scope.imports.get(&name).is_some_and(|p| p.ends_with("vec::IntoIter")) => wrap("Vec", x.clone()),
+                    ("Iter", [x]) if p.path.segments.iter().any(|s| s.ident == "slice") || self.scope.imports.get(&name).is_some_and(|p| p.ends_with("slice::Iter")) => wrap("Vec", x.clone()),
                     ("Fuse" | "Peekable", [x]) if own && x.starts_with("Vec<") => x.clone(),
                     ("VecDeque" | "LinkedList", [x]) if own => wrap("Vec", x.clone()),
                     // Only a type that contains itself needs the box: otherwise what is in it does.
@@ -268,6 +269,7 @@ fn owned(t: &Type, scope: &Scope, ns: &str) -> String {
             }
             n @ ("Rc" | "Arc") => format!("std::{}::{n}<{}>", if n == "Rc" { "rc" } else { "sync" }, inner(t)),
             "Ordering" => "std::cmp::Ordering".into(),
+            "Iter" => format!("std::slice::Iter<'static, {}>", inner(t)),
             "IntoIter" => format!("std::vec::IntoIter<{}>", inner(t)),
             n @ ("Fuse" | "Peekable") => format!("std::iter::{n}<{}>", inner(t)),
             "Cow" => format!("std::borrow::Cow<'static, {}>", arguments(t)[0].to_token_stream()),
@@ -438,17 +440,26 @@ fn load(src: &str) -> (Vec<Module>, Vec<String>) {
     let project = link::Project::new(sources);
     // Files can have different types for one generic type, which is taken for one of them everywhere.
     let mut args = plain::Args::new();
+    // Where the project's own types among those are, for the file of the generic type, which may not name them.
+    let mut homes: HashMap<String, (usize, String)> = HashMap::new();
     for (n, s) in project.names().iter().enumerate() {
         let mut file = s.file.clone();
-        let mut linked = project.link(n, &mut file);
+        let mut linked = project.link(n, &mut file, &[]);
         for (of, all) in plain::plain(&mut file, &s.name, &s.text, &mut linked, &plain::Args::new()).args {
             let seen = args.entry(of).or_default();
+            let mut words = HashSet::new();
+            all.iter().flatten().for_each(|t| link::words(t.to_token_stream(), &mut words));
+            for w in words { if let Some(home) = project.home(linked.homes.get(&w).unwrap_or(&format!("{}.{w}", s.name))) { homes.entry(w).or_insert(home); } }
             for a in all { if !seen.contains(&a) { seen.push(a) } }
         }
     }
     let out = project.names().iter().enumerate().map(|(n, s)| {
         let mut file = s.file.clone();
-        let mut linked = project.link(n, &mut file);
+        let mut also = HashSet::new();
+        args.iter().filter(|(of, _)| of.rsplit_once('.').is_some_and(|x| x.0 == s.name)).flat_map(|(_, all)| all.iter().flatten()).for_each(|t| link::words(t.to_token_stream(), &mut also));
+        let mut also: Vec<(usize, String)> = also.iter().filter_map(|w| homes.get(w).cloned()).filter(|h| h.0 != n).collect();
+        also.sort();
+        let mut linked = project.link(n, &mut file, &also);
         let plain::Plain { changes, methods, made, lifetimes, constants, generic, .. } = plain::plain(&mut file, &s.name, &s.text, &mut linked, &args);
         Module { name: s.name.clone(), guest: !s.krate.is_empty(), text: s.text.clone(), file, changes, methods, made, lifetimes, constants, generic, linked, macros: macros.clone() }
     }).collect();

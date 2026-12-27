@@ -229,8 +229,15 @@ impl Project {
         out
     }
 
-    /// Adds to `file`, the parsed copy of file `m`, what it uses from the others.
-    pub fn link(&self, m: usize, file: &mut File) -> Linked {
+    /// Where something of the project is that was given as `file.name`.
+    pub fn home(&self, whole: &str) -> Option<(usize, String)> {
+        let (file, name) = whole.rsplit_once('.')?;
+        let n = self.files.iter().position(|f| f.name == file)?;
+        self.has(n, name).then(|| (n, name.to_string()))
+    }
+
+    /// Adds to `file`, the parsed copy of file `m`, what it uses from the others, and `also`.
+    pub fn link(&self, m: usize, file: &mut File, also: &[(usize, String)]) -> Linked {
         let mut out = Linked { homes: HashMap::new(), brought: vec![], files: HashSet::new(), types: HashMap::new(), methods: vec![], impls: vec![], sources: HashMap::new(), own: file.items.len() };
         let mut short = Short { project: self, m, to: m, changed: false, found: vec![], locals: HashSet::new(), opened: vec![] };
         for i in file.items.iter_mut().filter(|i| !tests(i)) {
@@ -257,6 +264,7 @@ impl Project {
             if !is_test(&i.attrs) { self.own(m, i, &mut out) }
         }
         let mut left = short.found;
+        left.extend(also.iter().cloned());
         let mut known = HashSet::new();
         // A trait gives methods without being named.
         for (name, _) in &self.uses[m] {

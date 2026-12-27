@@ -123,6 +123,19 @@ impl Buffer {
 }
 pub fn backwards(it: std::vec::IntoIter<i32>) -> i64 { it.rfold(1, |a, x| a / 2 + x as i64) }
 pub fn twice(mut it: std::vec::IntoIter<i32>) -> i32 { if it.any(|x| x > 5) { it.next().unwrap_or(-1) } else { it.len() as i32 } }
+
+/// Goes over a list of the caller's.
+#[derive(Debug)]
+pub struct Borrowed<'a>(std::slice::Iter<'a, u16>);
+impl<'a> Iterator for Borrowed<'a> { type Item = u16; fn next(&mut self) -> Option<u16> { self.0.next().map(|x| x / 2) } }
+pub fn borrowed(xs: &[u16]) -> Borrowed<'_> { Borrowed(xs.iter()) }
+
+/// Literals, or no end of them.
+pub struct Literals { all: Option<Vec<Vec<u8>>> }
+impl Literals {
+    pub fn push(&mut self, x: Vec<u8>) { let all = match self.all { None => return, Some(ref mut all) => all }; if all.last().map_or(false, |y| y == &x) { return; } all.push(x); }
+    pub fn clear(&mut self) { let all = match self.all { None => return, Some(ref mut all) => all }; for x in all.iter_mut() { x.clear(); } }
+}
 '''
 
 # A field that can't be written down, texts and lists that are shared, and an iterator of the project's own.
@@ -177,6 +190,42 @@ tiny-shape = { path = "../shape", version = "0.1", features = ["named"] }
 pub fn width(s: &Span) -> usize { s.end.saturating_sub(s.start) + s.name.len() }
 pub fn called(s: &tiny_shape::span::Span) -> String { format!("{}!", s.name) }
 pub fn mapped(n: usize) -> usize { tiny_shape::double(n) + 1 }
+""",
+}
+
+# A generic type in a file that doesn't know what it is used for.
+APART = {
+    "Cargo.toml": '[package]\nname = "apart"\nversion = "0.1.0"\nedition = "2021"\n',
+    "src/interval.rs": """
+pub trait Interval: Copy + std::fmt::Debug + PartialEq { fn low(&self) -> u32; fn high(&self) -> u32; }
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Set<I> { all: Vec<I>, folded: bool }
+
+impl<I: Interval> Set<I> {
+    pub fn push(&mut self, x: I) { self.all.push(x); self.folded = false }
+    pub fn len(&self) -> usize { self.all.len() }
+}
+""",
+    "src/lib.rs": """
+use crate::interval::{Interval, Set};
+mod interval;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bytes { a: u8, b: u8 }
+impl Interval for Bytes { fn low(&self) -> u32 { self.a as u32 } fn high(&self) -> u32 { self.b as u32 } }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Chars { a: char, b: char }
+impl Interval for Chars { fn low(&self) -> u32 { self.a as u32 } fn high(&self) -> u32 { self.b as u32 } }
+
+#[derive(Clone, Debug)]
+pub struct ByteClass { set: Set<Bytes> }
+impl ByteClass { pub fn size(&self) -> usize { self.set.len() + 1 } }
+
+#[derive(Clone, Debug)]
+pub struct CharClass { set: Set<Chars> }
+impl CharClass { pub fn size(&self) -> usize { self.set.len() * 2 } }
 """,
 }
 
@@ -246,6 +295,19 @@ class RustReach(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             done = run("draft", root / "port", "--seed", 5)
             self.assertIn("2 of 2 unwritten functions drafted and matching the original", done.stdout, done.stdout + done.stderr)
+
+    def test_a_generic_type_that_others_use(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            for path, text in APART.items():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(text)
+            said = run("scan", root / "src").stdout
+            self.assertRegex(said, r"(\d+) of \1 functions can be painted")
+            done = run("prime", root / "src", root / "port")
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            done = run("draft", root / "port", "--seed", 5)
+            self.assertRegex(done.stdout, r"(\d+) of \1 unwritten functions drafted and matching the original", done.stdout + done.stderr)
 
     def written(self, bodies):
         port = self.primed(GOING)

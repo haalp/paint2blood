@@ -118,6 +118,7 @@ mod p2b {
     held!(std::sync::Arc);
     impl<T: Arg> Arg for std::collections::LinkedList<T> { fn arg(v: &Json) -> Self { items(v) } }
     // What is left to go over is a list, also when it was looked ahead.
+    impl<T: Arg> Arg for std::slice::Iter<'static, T> { fn arg(v: &Json) -> Self { let all: &'static [T] = Arg::arg(v); all.iter() } }
     impl<T: Arg> Arg for std::vec::IntoIter<T> { fn arg(v: &Json) -> Self { Vec::<T>::arg(v).into_iter() } }
     impl<I: Arg + Iterator> Arg for std::iter::Fuse<I> { fn arg(v: &Json) -> Self { I::arg(v).fuse() } }
     impl<I: Arg + Iterator> Arg for std::iter::Peekable<I> { fn arg(v: &Json) -> Self { I::arg(v).peekable() } }
@@ -198,6 +199,7 @@ mod p2b {
     impl<T: Reply + ?Sized> Reply for std::sync::Arc<T> { fn maybe(&self) -> bool { (**self).maybe() } fn put(&self, out: &mut String) -> bool { (**self).put(out) } }
     impl Reply for std::cmp::Ordering { fn put(&self, out: &mut String) -> bool { format!("{self:?}").put(out) } }
     impl<T: Reply> Reply for std::collections::LinkedList<T> { fn put(&self, out: &mut String) -> bool { put_items(self.iter(), out) } }
+    impl<T: Reply> Reply for std::slice::Iter<'_, T> { fn put(&self, out: &mut String) -> bool { self.as_slice().put(out) } }
     impl<T: Reply> Reply for std::vec::IntoIter<T> { fn put(&self, out: &mut String) -> bool { self.as_slice().put(out) } }
     impl<I: Iterator + Clone> Reply for std::iter::Fuse<I> where I::Item: Reply { fn put(&self, out: &mut String) -> bool { self.clone().collect::<Vec<_>>().put(out) } }
     impl<I: Iterator + Clone> Reply for std::iter::Peekable<I> where I::Item: Reply + Clone { fn put(&self, out: &mut String) -> bool { self.clone().collect::<Vec<_>>().put(out) } }
