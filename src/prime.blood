@@ -120,6 +120,7 @@ fn given_name(t: str) -> str {
         let c = t.byte(i)
         if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { words[words.len() - 1].push_byte(c) }
         else if c == 'V' { words[words.len() - 1].push("v") }
+        else if c == 'O' { words[words.len() - 1].push("o") }
         else if !words[words.len() - 1].is_empty() { words.push("") }
     }
     std.text.join([w.clone() for w in words if !w.is_empty()], "_")
@@ -141,9 +142,10 @@ fn writing(mut c: Codec, k: kinds.Kind, value: str) -> str {
 
 fn codec(mut c: Codec, k: kinds.Kind) -> u64 {
     let name = kinds.blood(k)
-    if c.made.lookup(name) is .Some(n) { return n }
+    let key = if k.shape == .Tuple && k.parts.len() == 1 { "($name)" } else { name.clone() }
+    if c.made.lookup(key) is .Some(n) { return n }
     let n = c.made.len()
-    c.made.insert(name.clone(), n)
+    c.made.insert(key, n)
     let read = ""
     let write = ""
     match k.shape {
@@ -183,7 +185,7 @@ fn codec(mut c: Codec, k: kinds.Kind) -> u64 {
         .Tuple => {
             read = "    (${std.text.join([reading(mut c, k.parts[i], "(p2b_v.at($i) ?? .Null)") for i in 0..k.parts.len()], ", ")})\n"
             if k.parts.is_empty() { write = "    p2b_out.push(\"[\")\n" }
-            for i in 0..k.parts.len() { write.push("    p2b_out.push(\"${if i == 0 { "[" } else { "," }}\")\n    ${writing(mut c, k.parts[i], "p2b_x.$i")}\n") }
+            for i in 0..k.parts.len() { write.push("    p2b_out.push(\"${if i == 0 { "[" } else { "," }}\")\n    ${writing(mut c, k.parts[i], if k.parts.len() == 1 { "p2b_x" } else { "p2b_x.$i" })}\n") }
             write.push("    p2b_out.push(\"]\")\n")
         },
         .Record => {

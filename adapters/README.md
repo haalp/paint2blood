@@ -29,7 +29,7 @@ A kind is a Blood type, or `""` when nothing fits. The third column is how its v
 |---|---|---|
 | `i8` to `i64`, `u8` to `u64`, `f32`, `f64`, `str`, `bool` | | a number, string or boolean |
 | `Vec<T>` | a list | a list |
-| `Option<T>`, never directly inside another | a value that may be missing | the value or `null` |
+| `Option<T>` | a value that may be missing | the value or `null`; in an option of an option, a value is in a list of one: `null`, `[null]`, `[5]` |
 | `(T, U)`, two or more | a tuple, or several results of a Go function | a list |
 | `Map<K, V>`, where `K` is `str` or an integer; in Rust also a tuple of those, or a type of the project | a dict, a map, a JavaScript object with any keys | a list of `[key, value]` pairs |
 | `geo/shapes.Point{x: f64, y: f64}` | a record: its module, its name and all its fields | an object with those fields |
@@ -61,7 +61,9 @@ Its name has only letters, digits, `_`, `$`, `.`, `/` and `-`. What each adapter
   `typescript_classes.cjs` shows the compiler each method as a function that takes the fields first, `Stack_push(this_items, x)`.
   `typescript_curried.cjs` shows the compiler a function that gives back a function as one with the arguments of both; `run` calls the original twice.
 - Rust: structs, enums, and `type` names. A generic one is taken for one type, mostly `i64`. An enum is a union when any of its variants has values, and those can't
-  be references. A field without a name is `f0`. Their methods are functions of
+  be references. A field without a name is `f0`. An iterator that goes in is a list, `I: Iterator` one of whole numbers, and
+  one that comes back is the list of what it gives, up to a million items; one that a struct holds is what is left of it. Lifetimes make no
+  difference: a port has its own copy of what a type borrows. Their methods are functions of
   their module, named `Type_method`, with `this` for `self`. A function that changes what it is handed gives that back, after its own result.
 
 `src/prime.blood` writes each record as a Blood struct into the port's generated `paint.blood`, under the namespace of its module, and

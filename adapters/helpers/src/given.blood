@@ -17,6 +17,9 @@ pub fn vec_f64_vec_f64_hill(x: Vec<f64>) -> Vec<f64> { [1.5 - (v - 1.0) * (v - 1
 pub fn i64_i64_half(x: i64) -> i64 { x / 2 }
 pub fn i64_i64_bowl(x: i64) -> i64 { x.wrapping_mul(x).wrapping_sub(2) }
 pub fn i64_i64_down(x: i64) -> i64 { (3i64).wrapping_sub(x) }
+pub fn i64_one() -> i64 { 41 }
+pub fn i64_i64_ordering_up(x: i64, y: i64) -> std.Ordering { if x < y { .Less } else if x > y { .Greater } else { .Equal } }
+pub fn i64_i64_ordering_down(x: i64, y: i64) -> std.Ordering { if x > y { .Less } else if x < y { .Greater } else { .Equal } }
 pub fn i64_i64_i64_least(x: i64, y: i64) -> i64 { std.num.min(x, y) }
 pub fn i64_i64_i64_most(x: i64, y: i64) -> i64 { std.num.max(x, y) }
 pub fn i64_i64_i64_sum(x: i64, y: i64) -> i64 { x.wrapping_add(y) }

@@ -223,14 +223,18 @@ impl<'b> Macros<'b> {
     /// A file's text with the macros between its items written out, on the lines that they are on. Nothing if there are none.
     pub fn items(&self, file: &File, text: &str) -> Option<String> {
         let mut out = text.to_string();
-        for i in file.items.iter().rev() {
-            let Item::Macro(m) = i else { continue };
-            if m.ident.is_some() { continue }
-            let Some(new) = self.write_out(&m.mac, false) else { continue };
-            if parse2::<File>(new.clone()).is_err() { continue }
+        // Those among the methods of a type are alike.
+        let all: Vec<(&Macro, Span, bool)> = file.items.iter().flat_map(|i| match i {
+            Item::Macro(m) if m.ident.is_none() => vec![(&m.mac, m.span(), false)],
+            Item::Impl(i) => i.items.iter().filter_map(|x| if let ImplItem::Macro(m) = x { Some((&m.mac, m.span(), true)) } else { None }).collect(),
+            _ => vec![],
+        }).collect();
+        for (mac, span, within) in all.into_iter().rev() {
+            let Some(new) = self.write_out(mac, false) else { continue };
+            if within && parse2::<ItemImpl>(quote::quote!(impl Of { #new })).is_err() || !within && parse2::<File>(new.clone()).is_err() { continue }
             let mut bare = TokenStream::new();
             flat(new, &mut bare);
-            let at = m.span().byte_range();
+            let at = span.byte_range();
             let lines = "\n".repeat(text[at.clone()].matches('\n').count());
             out.replace_range(at, &format!("{bare}{lines}"));
         }

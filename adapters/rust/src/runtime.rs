@@ -74,7 +74,8 @@ mod p2b {
         pub fn at(&self, i: usize) -> &Json { match self { Json::List(l) => &l[i], _ => panic!() } }
     }
 
-    pub trait Arg { fn arg(v: &Json) -> Self; }
+    /// `MAYBE`: null is one of its values, so an Option of it puts what is there in a list of one.
+    pub trait Arg: Sized { const MAYBE: bool = false; fn arg(v: &Json) -> Self; }
     macro_rules! numbers { ($($t:ty)*) => { $(
         impl Arg for $t { fn arg(v: &Json) -> $t { match v { Json::Num(n) => n.parse().unwrap(), _ => panic!() } } }
     )* } }
@@ -93,8 +94,11 @@ mod p2b {
     impl Arg for String { fn arg(v: &Json) -> String { v.text().to_string() } }
     impl<T: Arg> Arg for &'static [T] { fn arg(v: &Json) -> &'static [T] { Vec::<T>::arg(v).leak() } }
     impl Arg for &'static str { fn arg(v: &Json) -> &'static str { String::arg(v).leak() } }
+    impl<T: Arg> Arg for &'static T { const MAYBE: bool = T::MAYBE; fn arg(v: &Json) -> &'static T { Box::leak(Box::new(T::arg(v))) } }
+    impl<T: Arg> Arg for &'static [T] { fn arg(v: &Json) -> &'static [T] { Vec::<T>::arg(v).leak() } }
+    impl<T: ToOwned + ?Sized> Arg for std::borrow::Cow<'static, T> where T::Owned: Arg { fn arg(v: &Json) -> Self { std::borrow::Cow::Owned(T::Owned::arg(v)) } }
     impl<T: Arg> Arg for Vec<T> { fn arg(v: &Json) -> Vec<T> { match v { Json::List(l) => l.iter().map(T::arg).collect(), _ => panic!() } } }
-    impl<T: Arg> Arg for Option<T> { fn arg(v: &Json) -> Option<T> { match v { Json::Null => None, _ => Some(T::arg(v)) } } }
+    impl<T: Arg> Arg for Option<T> { const MAYBE: bool = true; fn arg(v: &Json) -> Option<T> { match v { Json::Null => None, _ => Some(T::arg(if T::MAYBE { v.at(0) } else { v })) } } }
 
     impl<K: Arg + std::hash::Hash + Eq, V: Arg> Arg for std::collections::HashMap<K, V> { fn arg(v: &Json) -> Self { pairs(v) } }
     impl<K: Arg + Ord, V: Arg> Arg for std::collections::BTreeMap<K, V> { fn arg(v: &Json) -> Self { pairs(v) } }
@@ -103,10 +107,14 @@ mod p2b {
     impl<T: Arg + Ord> Arg for std::collections::BTreeSet<T> { fn arg(v: &Json) -> Self { items(v) } }
     impl<T: Arg> Arg for std::collections::VecDeque<T> { fn arg(v: &Json) -> Self { items(v) } }
     impl<T: Arg, const N: usize> Arg for [T; N] { fn arg(v: &Json) -> Self { std::convert::TryFrom::try_from(items::<T, Vec<T>>(v)).ok().unwrap() } }
-    impl<T: Arg> Arg for Box<T> { fn arg(v: &Json) -> Self { Box::new(T::arg(v)) } }
-    impl<T: Arg> Arg for std::rc::Rc<T> { fn arg(v: &Json) -> Self { std::rc::Rc::new(T::arg(v)) } }
-    impl<T: Arg> Arg for std::sync::Arc<T> { fn arg(v: &Json) -> Self { std::sync::Arc::new(T::arg(v)) } }
+    impl<T: Arg> Arg for Box<T> { const MAYBE: bool = T::MAYBE; fn arg(v: &Json) -> Self { Box::new(T::arg(v)) } }
+    impl<T: Arg> Arg for std::rc::Rc<T> { const MAYBE: bool = T::MAYBE; fn arg(v: &Json) -> Self { std::rc::Rc::new(T::arg(v)) } }
+    impl<T: Arg> Arg for std::sync::Arc<T> { const MAYBE: bool = T::MAYBE; fn arg(v: &Json) -> Self { std::sync::Arc::new(T::arg(v)) } }
     impl<T: Arg> Arg for std::collections::LinkedList<T> { fn arg(v: &Json) -> Self { items(v) } }
+    // What is left to go over is a list, also when it was looked ahead.
+    impl<T: Arg> Arg for std::vec::IntoIter<T> { fn arg(v: &Json) -> Self { Vec::<T>::arg(v).into_iter() } }
+    impl<I: Arg + Iterator> Arg for std::iter::Fuse<I> { fn arg(v: &Json) -> Self { I::arg(v).fuse() } }
+    impl<I: Arg + Iterator> Arg for std::iter::Peekable<I> { fn arg(v: &Json) -> Self { I::arg(v).peekable() } }
     impl<T: Arg> Arg for std::ops::Range<T> { fn arg(v: &Json) -> Self { T::arg(v.at(0))..T::arg(v.at(1)) } }
     impl Arg for std::cmp::Ordering {
         fn arg(v: &Json) -> Self { match v.text() { "Less" => std::cmp::Ordering::Less, "Equal" => std::cmp::Ordering::Equal, _ => std::cmp::Ordering::Greater } }
@@ -122,6 +130,10 @@ mod p2b {
             "down" |x| x.iter().map(|v| 3.0 - v).collect(), "hill" |x| x.iter().map(|v| 1.5 - (v - 1.0) * (v - 1.0)).collect();
         fn(i64) -> i64: "half" |x| x / 2, "bowl" |x| x.wrapping_mul(x).wrapping_sub(2), "down" |x| 3i64.wrapping_sub(x);
         fn(i64, i64) -> i64: "least" |x, y| x.min(y), "most" |x, y| x.max(y), "sum" |x, y| x.wrapping_add(y);
+        fn(&i64) -> i64: "half" |x| x / 2, "bowl" |x| x.wrapping_mul(*x).wrapping_sub(2), "down" |x| 3i64.wrapping_sub(*x);
+        fn() -> i64: "one" || 41;
+        fn(i64, i64) -> std::cmp::Ordering: "up" |x, y| x.cmp(&y), "down" |x, y| y.cmp(&x);
+        fn(&i64, &i64) -> std::cmp::Ordering: "up" |x, y| x.cmp(y), "down" |x, y| y.cmp(x);
         fn(i64, i64) -> bool: "less" |x, y| x < y, "more" |x, y| x > y;
         fn(&i64, &i64) -> bool: "less" |x, y| x < y, "more" |x, y| x > y;
         fn(i64) -> bool: "even" |x| x % 2 == 0, "above" |x| x > 3;
@@ -144,7 +156,7 @@ mod p2b {
     tuples!(A 0, B 1; A 0, B 1, C 2; A 0, B 1, C 2, D 3; A 0, B 1, C 2, D 3, E 4; A 0, B 1, C 2, D 3, E 4, F 5;
         A 0, B 1, C 2, D 3, E 4, F 5, G 6; A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7;);
 
-    pub trait Reply { fn put(&self, out: &mut String) -> bool; }
+    pub trait Reply { fn maybe(&self) -> bool { false } fn put(&self, out: &mut String) -> bool; }
     macro_rules! shown { ($($t:ty)*) => { $( impl Reply for $t { fn put(&self, out: &mut String) -> bool { out.push_str(&self.to_string()); true } } )* } }
     shown!(i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize bool);
     impl Reply for f64 { fn put(&self, out: &mut String) -> bool { out.push_str(&format!("{self:?}")); self.is_finite() } }
@@ -161,7 +173,8 @@ mod p2b {
     }
     impl Reply for char { fn put(&self, out: &mut String) -> bool { (*self as u32).put(out) } }
     impl Reply for String { fn put(&self, out: &mut String) -> bool { self.as_str().put(out) } }
-    impl<T: Reply + ?Sized> Reply for &T { fn put(&self, out: &mut String) -> bool { (**self).put(out) } }
+    impl<T: Reply + ?Sized> Reply for &T { fn maybe(&self) -> bool { (**self).maybe() } fn put(&self, out: &mut String) -> bool { (**self).put(out) } }
+    impl<T: Reply + ToOwned + ?Sized> Reply for std::borrow::Cow<'_, T> { fn put(&self, out: &mut String) -> bool { (**self).put(out) } }
     fn put_items<'a, T: Reply + 'a>(all: impl Iterator<Item = &'a T>, out: &mut String) -> bool {
         out.push('[');
         let mut ok = true;
@@ -174,11 +187,14 @@ mod p2b {
     impl<T: Reply> Reply for std::collections::VecDeque<T> { fn put(&self, out: &mut String) -> bool { put_items(self.iter(), out) } }
     impl<T: Reply> Reply for std::collections::HashSet<T> { fn put(&self, out: &mut String) -> bool { put_items(self.iter(), out) } }
     impl<T: Reply> Reply for std::collections::BTreeSet<T> { fn put(&self, out: &mut String) -> bool { put_items(self.iter(), out) } }
-    impl<T: Reply + ?Sized> Reply for Box<T> { fn put(&self, out: &mut String) -> bool { (**self).put(out) } }
-    impl<T: Reply + ?Sized> Reply for std::rc::Rc<T> { fn put(&self, out: &mut String) -> bool { (**self).put(out) } }
-    impl<T: Reply + ?Sized> Reply for std::sync::Arc<T> { fn put(&self, out: &mut String) -> bool { (**self).put(out) } }
+    impl<T: Reply + ?Sized> Reply for Box<T> { fn maybe(&self) -> bool { (**self).maybe() } fn put(&self, out: &mut String) -> bool { (**self).put(out) } }
+    impl<T: Reply + ?Sized> Reply for std::rc::Rc<T> { fn maybe(&self) -> bool { (**self).maybe() } fn put(&self, out: &mut String) -> bool { (**self).put(out) } }
+    impl<T: Reply + ?Sized> Reply for std::sync::Arc<T> { fn maybe(&self) -> bool { (**self).maybe() } fn put(&self, out: &mut String) -> bool { (**self).put(out) } }
     impl Reply for std::cmp::Ordering { fn put(&self, out: &mut String) -> bool { format!("{self:?}").put(out) } }
     impl<T: Reply> Reply for std::collections::LinkedList<T> { fn put(&self, out: &mut String) -> bool { put_items(self.iter(), out) } }
+    impl<T: Reply> Reply for std::vec::IntoIter<T> { fn put(&self, out: &mut String) -> bool { self.as_slice().put(out) } }
+    impl<I: Iterator + Clone> Reply for std::iter::Fuse<I> where I::Item: Reply { fn put(&self, out: &mut String) -> bool { self.clone().collect::<Vec<_>>().put(out) } }
+    impl<I: Iterator + Clone> Reply for std::iter::Peekable<I> where I::Item: Reply + Clone { fn put(&self, out: &mut String) -> bool { self.clone().collect::<Vec<_>>().put(out) } }
     impl<T: Reply> Reply for std::ops::Range<T> { fn put(&self, out: &mut String) -> bool { put_items([&self.start, &self.end].into_iter(), out) } }
     // A function in a result is told by what it gives for a few numbers.
     const TRIED: [i64; 5] = [-7, 0, 1, 2, 40];
@@ -213,7 +229,16 @@ mod p2b {
     impl<K: Reply, V: Reply> Reply for std::collections::HashMap<K, V> { fn put(&self, out: &mut String) -> bool { put_pairs(self.iter(), out) } }
     impl<K: Reply, V: Reply> Reply for std::collections::BTreeMap<K, V> { fn put(&self, out: &mut String) -> bool { put_pairs(self.iter(), out) } }
     impl<T: Reply> Reply for Vec<T> { fn put(&self, out: &mut String) -> bool { self.as_slice().put(out) } }
-    impl<T: Reply> Reply for Option<T> { fn put(&self, out: &mut String) -> bool { match self { None => { out.push_str("null"); true } Some(x) => x.put(out) } } }
+    impl<T: Reply> Reply for Option<T> {
+        fn maybe(&self) -> bool { true }
+        fn put(&self, out: &mut String) -> bool {
+            match self {
+                None => { out.push_str("null"); true }
+                Some(x) if x.maybe() => { out.push('['); let ok = x.put(out); out.push(']'); ok }
+                Some(x) => x.put(out),
+            }
+        }
+    }
 
     pub fn ok<T: Reply + ?Sized>(v: &T) -> String {
         let mut out = String::from("{\"ok\":");

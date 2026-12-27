@@ -37,7 +37,7 @@ pub fn lower(k: kinds.Kind) -> str {
     if is_link(k) { return "u64" }
     if !linked(k) { return kinds.blood(k) }
     let inner = std.text.join([lower(p) for p in k.parts], ", ")
-    match k.shape { .Record | .Again => named(k.name), .List => "Vec<$inner>", .Tuple => "($inner)", _ => "${k.name}<$inner>" }
+    match k.shape { .Record | .Again => named(k.name), .List => "Vec<$inner>", .Tuple => if k.parts.len() == 1 { inner } else { "($inner)" }, _ => "${k.name}<$inner>" }
 }
 
 /// What a function in linked.blood for this type is called, without `_in` or `_out`.

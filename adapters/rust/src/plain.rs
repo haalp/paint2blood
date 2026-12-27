@@ -73,9 +73,61 @@ fn allowed(t: &str, all: &[&Bounds], own: &Traits) -> bool {
     asked(all).is_some_and(|asks| asks.iter().all(|(name, of)| match own.get(name) { Some(types) => types.contains(t), None => meets(t, name, of) }))
 }
 
+const ITERATORS: [&str; 5] = ["Iterator", "DoubleEndedIterator", "ExactSizeIterator", "FusedIterator", "IntoIterator"];
+
+/// The list that stands for what is gone over once: `I: Iterator` is `std::vec::IntoIter<i64>`. `items`: what is asked of what it gives.
+fn iterated(all: &[&Bounds], items: &[&Bounds], own: &Traits) -> Option<Type> {
+    let mut given = None;
+    let mut whole = true;
+    for b in all.iter().flat_map(|b| b.iter()) {
+        let TypeParamBound::Trait(t) = b else { continue };
+        let last = t.path.segments.last()?;
+        let name = last.ident.to_string();
+        if !ITERATORS.contains(&name.as_str()) { if ["Clone", "Debug", "Sized", "Default", "Send", "Sync"].contains(&name.as_str()) { continue } else { return None } }
+        whole &= name == "IntoIterator";
+        if let PathArguments::AngleBracketed(a) = &last.arguments { given = given.or(a.args.iter().find_map(|a| if let GenericArgument::AssocType(x) = a { (x.ident == "Item").then(|| x.ty.clone()) } else { None })) }
+    }
+    let item = match given { Some(t) => t, None => stand_in(items, own)? };
+    Some(if whole { parse_quote!(Vec<#item>) } else { parse_quote!(std::vec::IntoIter<#item>) })
+}
+
+/// What a list that stands for an iterator gives.
+fn item_of(t: &Type) -> Option<Type> { matches!(type_name(t).as_str(), "Vec" | "IntoIter").then(|| arguments(t).first().copied().cloned()).flatten() }
+
+fn iterates(all: &[&Bounds]) -> bool { all.iter().flat_map(|b| b.iter()).any(|b| matches!(b, TypeParamBound::Trait(t) if t.path.segments.last().is_some_and(|s| ITERATORS.contains(&s.ident.to_string().as_str())))) }
+
+/// Adds what the lists among these give: `I::Item` and `I::IntoIter`.
+fn with_parts(mut all: HashMap<String, Type>) -> HashMap<String, Type> {
+    for (n, t) in all.clone() {
+        let Some(of) = item_of(&t) else { continue };
+        all.insert(format!("{n}::IntoIter"), parse_quote!(std::vec::IntoIter<#of>));
+        all.insert(format!("{n}::Item"), of);
+    }
+    all
+}
+
+/// What stands for the type parameters of an implementation that its type doesn't have: `T` in `impl<I: Iterator<Item = T>, T> .. for Seen<I>`.
+fn others(i: &ItemImpl, args: &[String], own: &Traits) -> Option<HashMap<String, Type>> {
+    let mut g = i.generics.clone();
+    g.params = g.params.into_iter().filter(|p| !matches!(p, GenericParam::Type(t) if args.contains(&t.ident.to_string()))).collect();
+    if !g.params.iter().any(|p| matches!(p, GenericParam::Type(_))) { return Some(HashMap::new()) }
+    stand_ins(&g, &HashMap::new(), own)
+}
+
+/// `I::Item` or `<I as IntoIterator>::Item` as "I::Item".
+fn part_of(t: &Type) -> Option<String> {
+    let Type::Path(p) = t else { return None };
+    let names: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+    match &p.qself {
+        Some(q) => Some(format!("{}::{}", if let Type::Path(i) = &*q.ty { i.path.get_ident()?.to_string() } else { return None }, names.last()?)),
+        None => (names.len() == 2).then(|| names.join("::")),
+    }
+}
+
 /// The type to take for a type parameter with these bounds: the one it can be turned into when they name one, and
 /// otherwise `i64`, or the first number that has the project's own traits.
 fn stand_in(all: &[&Bounds], own: &Traits) -> Option<Type> {
+    if iterates(all) { return iterated(all, &[], own) }
     for b in all.iter().flat_map(|b| b.iter()) {
         let TypeParamBound::Trait(t) = b else { continue };
         let last = t.path.segments.last()?;
@@ -85,10 +137,6 @@ fn stand_in(all: &[&Bounds], own: &Traits) -> Option<Type> {
         if let ("Fn" | "FnMut" | "FnOnce", PathArguments::Parenthesized(p)) = (last.ident.to_string().as_str(), &last.arguments) {
             let (inputs, output) = (&p.inputs, &p.output);
             return Some(parse_quote!(fn(#inputs) #output));
-        }
-        // Anything that can be gone over is a list.
-        if let ("IntoIterator", PathArguments::AngleBracketed(a)) = (last.ident.to_string().as_str(), &last.arguments) {
-            return a.args.iter().find_map(|a| if let GenericArgument::AssocType(x) = a { let t = &x.ty; Some(parse_quote!(Vec<#t>)) } else { None });
         }
     }
     let asks = asked(all)?;
@@ -130,6 +178,7 @@ pub struct Named<'a>(pub &'a HashMap<String, Type>);
 
 impl VisitMut for Named<'_> {
     fn visit_type_mut(&mut self, t: &mut Type) {
+        if let Some(to) = part_of(t).and_then(|n| self.0.get(&n)) { *t = to.clone(); return }
         if let Type::Path(p) = t {
             if let Some(to) = p.path.get_ident().filter(|_| p.qself.is_none()).and_then(|i| self.0.get(&i.to_string())) { *t = to.clone(); return }
         }
@@ -159,6 +208,7 @@ impl VisitMut for Named<'_> {
 /// for them, by their names there.
 fn stand_ins(g: &Generics, more: &HashMap<String, Vec<Bounds>>, own: &Traits) -> Option<HashMap<String, Type>> {
     let mut bounds: BTreeMap<String, Vec<&Bounds>> = BTreeMap::new();
+    let mut items: HashMap<String, Vec<&Bounds>> = HashMap::new();
     for p in &g.params {
         match p {
             GenericParam::Type(t) => drop(bounds.insert(t.ident.to_string(), vec![&t.bounds])),
@@ -168,15 +218,28 @@ fn stand_ins(g: &Generics, more: &HashMap<String, Vec<Bounds>>, own: &Traits) ->
     }
     for w in g.where_clause.iter().flat_map(|w| &w.predicates) {
         let WherePredicate::Type(t) = w else { continue };
+        if let Some(n) = part_of(&t.bounded_ty) { items.entry(n).or_default().push(&t.bounds) }
         // The compiler sees to what is asked of other types.
         let Type::Path(p) = &t.bounded_ty else { continue };
         if let Some(all) = p.path.get_ident().and_then(|i| bounds.get_mut(&i.to_string())) { all.push(&t.bounds) }
     }
     for (name, all) in &mut bounds { all.extend(more.get(name).into_iter().flatten()) }
-    let mut out: HashMap<String, Type> = bounds.into_iter().map(|(name, all)| Some((name, stand_in(&all, own)?))).collect::<Option<_>>()?;
-    // One can be made of others: `I: IntoIterator<Item = T>`.
-    let plain = out.clone();
-    out.values_mut().for_each(|t| Named(&plain).visit_type_mut(t));
+    let mut out: HashMap<String, Type> = HashMap::new();
+    for (name, all) in bounds {
+        let item = format!("{name}::Item");
+        let t = if iterates(&all) { iterated(&all, items.get(&item).map_or(&[], |x| x), own)? } else { stand_in(&all, own)? };
+        if iterates(&all) {
+            let of = item_of(&t)?;
+            out.insert(format!("{name}::IntoIter"), parse_quote!(std::vec::IntoIter<#of>));
+            out.insert(item, of);
+        }
+        out.insert(name, t);
+    }
+    // One can be made of others: `I: IntoIterator<Item = T>`, also in turn.
+    for _ in 0..3 {
+        let plain = out.clone();
+        out.values_mut().for_each(|t| Named(&plain).visit_type_mut(t));
+    }
     Some(out)
 }
 
@@ -239,9 +302,46 @@ impl VisitMut for Taken<'_> {
         for s in &mut p.segments {
             let (Some(made), PathArguments::AngleBracketed(a)) = (self.0.get(&s.ident.to_string()), &s.arguments) else { continue };
             let given: Vec<String> = a.args.iter().filter(|a| !matches!(a, GenericArgument::Lifetime(_))).map(|a| a.to_token_stream().to_string()).collect();
-            if given == made.args.iter().map(|t| t.to_token_stream().to_string()).collect::<Vec<_>>() { s.arguments = PathArguments::None }
+            // Those that are left out have a default.
+            let all: Vec<String> = made.args.iter().map(|t| t.to_token_stream().to_string()).collect();
+            if !given.is_empty() && all.starts_with(&given) { s.arguments = PathArguments::None }
         }
     }
+}
+
+/// Leaves the lifetimes out where a type has nothing else in its brackets: `Input<'h>` is `Input`.
+struct Lasting<'a>(&'a HashMap<String, usize>);
+
+impl VisitMut for Lasting<'_> {
+    fn visit_path_segment_mut(&mut self, s: &mut PathSegment) {
+        visit_mut::visit_path_segment_mut(self, s);
+        if let PathArguments::AngleBracketed(a) = &s.arguments {
+            if self.0.contains_key(&s.ident.to_string()) && a.args.iter().all(|a| matches!(a, GenericArgument::Lifetime(_))) { s.arguments = PathArguments::None }
+        }
+    }
+}
+
+/// The file's types that only have lifetimes are read without them. Gives back how many each has, and the implementations
+/// as they were.
+fn settle_lifetimes(file: &mut File) -> (HashMap<String, usize>, HashMap<usize, ItemImpl>) {
+    let only = |g: &Generics| !g.params.is_empty() && g.params.iter().all(|p| matches!(p, GenericParam::Lifetime(_)));
+    let all: HashMap<String, usize> = file.items.iter().filter_map(generics).filter(|(_, g)| only(g)).map(|(n, g)| (n.to_string(), g.params.len())).collect();
+    let mut whole = HashMap::new();
+    if all.is_empty() { return (all, whole) }
+    for (at, item) in file.items.iter_mut().enumerate() {
+        match item {
+            Item::Struct(ItemStruct { ident, generics, .. }) | Item::Enum(ItemEnum { ident, generics, .. }) if all.contains_key(&ident.to_string()) => generics.params.clear(),
+            Item::Impl(i) if only(&i.generics) => {
+                let on = match &*i.self_ty { Type::Reference(r) => &*r.elem, t => t };
+                if !all.contains_key(&type_name(on)) { continue }
+                whole.insert(at, i.clone());
+                i.generics.params.clear();
+            }
+            _ => {}
+        }
+        Lasting(&all).visit_item_mut(item);
+    }
+    (all, whole)
 }
 
 /// The project's types without parameters.
@@ -278,12 +378,15 @@ fn settle_types(file: &mut File, traits: &Traits, everywhere: &dyn Fn(&str) -> O
             let on = match &*i.self_ty { Type::Reference(r) => &*r.elem, t => t };
             let Some((of, args)) = parameters(on) else { continue };
             if *name != of || args.len() != own.len() { continue }
+            // Where something else stands for one, the bounds say it.
+            let Some(rest) = others(i, &args, traits) else { continue };
+            let said = |b: &Bounds| { let mut b = b.clone(); for x in &mut b { Named(&rest).visit_type_param_bound_mut(x) } b };
             let place = |n: &Ident| args.iter().position(|a| n == a).map(|k| own[k].clone());
-            for p in &i.generics.params { if let GenericParam::Type(t) = p { if let Some(n) = place(&t.ident) { more.entry(n).or_default().push(t.bounds.clone()) } } }
+            for p in &i.generics.params { if let GenericParam::Type(t) = p { if let Some(n) = place(&t.ident) { more.entry(n).or_default().push(said(&t.bounds)) } } }
             for w in i.generics.where_clause.iter().flat_map(|w| &w.predicates) {
                 let WherePredicate::Type(t) = w else { continue };
                 let Type::Path(p) = &t.bounded_ty else { continue };
-                if let Some(n) = p.path.get_ident().and_then(place) { more.entry(n).or_default().push(t.bounds.clone()) }
+                if let Some(n) = p.path.get_ident().and_then(place) { more.entry(n).or_default().push(said(&t.bounds)) }
             }
         }
         let Some(mut all) = stand_ins(g, &more, traits) else { continue };
@@ -314,7 +417,9 @@ fn settle_types(file: &mut File, traits: &Traits, everywhere: &dyn Fn(&str) -> O
                 let on = match &*i.self_ty { Type::Reference(r) => &*r.elem, t => t };
                 let Some((of, args)) = parameters(on) else { continue };
                 let Some(made) = made.get(&of) else { continue };
-                let all: HashMap<String, Type> = args.into_iter().zip(made.args.iter().cloned()).collect();
+                let Some(mut all) = others(i, &args, traits) else { continue };
+                all.extend(args.into_iter().zip(made.args.iter().cloned()));
+                let all = with_parts(all);
                 if i.generics.params.iter().any(|p| match p { GenericParam::Type(t) => !all.contains_key(&t.ident.to_string()), GenericParam::Lifetime(_) => false, _ => true }) { continue }
                 whole.insert(at, i.clone());
                 only_lifetimes(&mut i.generics);
@@ -450,7 +555,7 @@ fn free_methods(file: &mut File, linked: &mut link::Linked, whole: &HashMap<usiz
         let settled = whole.get(&at);
         let source = settled.unwrap_or(i).clone();
         let mut bare = source.generics.clone();
-        bare.params = bare.params.into_iter().filter(|p| !matches!(p, GenericParam::Lifetime(_))).collect();
+        if !source.self_ty.to_token_stream().to_string().contains('\'') { bare.params = bare.params.into_iter().filter(|p| !matches!(p, GenericParam::Lifetime(_))).collect(); }
         let (g, _, w) = bare.split_for_impl();
         let on = match &*source.self_ty { Type::Reference(r) => &*r.elem, t => t };
         let head = quote::quote!(impl #g #on #w).to_string();
@@ -485,7 +590,7 @@ fn free_methods(file: &mut File, linked: &mut link::Linked, whole: &HashMap<usiz
             let whole = ItemFn { attrs: f.attrs.clone(), vis: f.vis.clone(), sig, block: Box::new(f.block.clone()) };
             let Ok(whole) = syn::parse2::<ItemFn>(plainly(whole.to_token_stream(), Some(&of), &named)) else { return true };
             // As it is written, for other types than those that its type is taken for.
-            let generic = settled.and_then(|i| {
+            let generic = settled.filter(|i| i.generics.params.iter().any(|p| matches!(p, GenericParam::Type(_)))).and_then(|i| {
                 let ImplItem::Fn(f) = i.items.iter().find(|x| matches!(x, ImplItem::Fn(x) if x.sig.ident == f.sig.ident))? else { return None };
                 let (mut sig, on) = (f.sig.clone(), &i.self_ty);
                 if let Some(FnArg::Receiver(r)) = sig.inputs.first() {
@@ -902,7 +1007,8 @@ fn changed(f: &ItemFn) -> Vec<usize> {
 
 /// What `plain` found: see the fields of `Module`.
 /// `args`: what the file has for the type parameters of each generic type, by where that lives.
-pub struct Plain { pub args: Args, pub changes: HashMap<String, Changes>, pub methods: HashMap<String, Method>, pub made: HashMap<String, Made>, pub constants: HashMap<String, String>, pub generic: HashMap<String, ItemFn> }
+/// `lifetimes`: the types that have those, and how many.
+pub struct Plain { pub args: Args, pub lifetimes: HashMap<String, usize>, pub changes: HashMap<String, Changes>, pub methods: HashMap<String, Method>, pub made: HashMap<String, Made>, pub constants: HashMap<String, String>, pub generic: HashMap<String, ItemFn> }
 
 /// `args`: what the whole project has for the type parameters of its generic types.
 pub fn plain(file: &mut File, name: &str, text: &str, linked: &mut link::Linked, args: &Args) -> Plain {
@@ -910,8 +1016,10 @@ pub fn plain(file: &mut File, name: &str, text: &str, linked: &mut link::Linked,
     let mut aliases = Aliases::of(file);
     if !aliases.0.is_empty() { aliases.visit_file_mut(file) }
     let own = traits(file);
-    let (made, whole) = settle_types(file, &own, &|n| args.get(linked.homes.get(n).unwrap_or(&format!("{name}.{n}"))).cloned());
+    let (lifetimes, lasting) = settle_lifetimes(file);
+    let (made, mut whole) = settle_types(file, &own, &|n| args.get(linked.homes.get(n).unwrap_or(&format!("{name}.{n}"))).cloned());
     if !made.is_empty() { Taken(&made).visit_file_mut(file) }
+    whole.extend(lasting);
     let methods = free_methods(file, linked, &whole);
     let constants = free_constants(file, text, linked, &whole);
     lift(file, &mut linked.homes);
@@ -980,5 +1088,5 @@ pub fn plain(file: &mut File, name: &str, text: &str, linked: &mut link::Linked,
         };
         out.insert(name, Changes { at: at.clone(), names, slices, output, gives: value.is_some(), problem });
     }
-    Plain { args: found, changes: out, methods, made, constants, generic }
+    Plain { lifetimes, args: found, changes: out, methods, made, constants, generic }
 }

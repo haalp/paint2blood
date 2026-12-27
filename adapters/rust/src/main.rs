@@ -63,6 +63,7 @@ impl Place<'_> {
                 match &last.arguments {
                     PathArguments::AngleBracketed(a) => {
                         for a in &a.args {
+                            if matches!(a, GenericArgument::Lifetime(_)) { continue }
                             let GenericArgument::Type(t) = a else { return String::new() };
                             inner.push(self.kind(t, open));
                         }
@@ -74,12 +75,17 @@ impl Place<'_> {
                 match (name.as_str(), &inner[..]) {
                     ("Vec", [x]) => wrap("Vec", x.clone()),
                     ("Range", [x]) if own && is_key(x, true) && !x.starts_with('(') => format!("({x}, {x})"),
+                    // What is left to go over.
+                    ("IntoIter", [x]) if p.path.segments.iter().any(|s| s.ident == "vec") || self.scope.imports.get(&name).is_some_and(|p| p.ends_with("vec::IntoIter")) => wrap("Vec", x.clone()),
+                    ("Fuse" | "Peekable", [x]) if own && x.starts_with("Vec<") => x.clone(),
                     ("VecDeque" | "LinkedList", [x]) if own => wrap("Vec", x.clone()),
                     // Only a type that contains itself needs the box: otherwise what is in it does.
                     ("Box" | "Rc" | "Arc", [x]) if own => if self.scope.boxed(arguments(t)[0]) { wrap("Box", x.clone()) } else { x.clone() },
+                    // A text or list that may be borrowed.
+                    ("Cow", [x]) if own => x.clone(),
                     ("HashSet" | "BTreeSet", [x]) if own && is_key(x, name == "BTreeSet") => wrap("Set", x.clone()),
                     ("Ordering", []) if own => "Ordering{\"Less\", \"Equal\", \"Greater\"}".into(),
-                    ("Option", [x]) if !x.starts_with("Option") => wrap("Option", x.clone()),
+                    ("Option", [x]) => wrap("Option", x.clone()),
                     ("HashMap" | "BTreeMap", [k, v]) if own && is_key(k, name == "BTreeMap") && !v.is_empty() => format!("Map<{k}, {v}>"),
                     ("i64" | "isize", []) => "i64".into(),
                     ("u64" | "usize", []) => "u64".into(),
@@ -93,14 +99,36 @@ impl Place<'_> {
         }
     }
 
+    /// What an iterator that comes back gives, or "". A port gives the whole list.
+    fn given(&self, t: &Type) -> String {
+        if let Type::ImplTrait(i) = t {
+            let of = i.bounds.iter().find_map(|b| match b { TypeParamBound::Trait(t) => t.path.segments.last().filter(|s| s.ident == "Iterator" || s.ident == "DoubleEndedIterator"), _ => None });
+            let Some(PathArguments::AngleBracketed(a)) = of.map(|s| &s.arguments) else { return String::new() };
+            return a.args.iter().find_map(|a| if let GenericArgument::AssocType(x) = a { Some(self.kind(&x.ty, &[])) } else { None }).unwrap_or_default();
+        }
+        let (name, all) = (type_name(t), arguments(t));
+        if self.scope.types.contains(&name) || self.scope.imports.get(&name).is_some_and(|p| !is_std(p)) { return String::new() }
+        let one = |t: &Type| match self.kind(t, &[]).strip_prefix("Vec<") { Some(k) => k[..k.len() - 1].to_string(), None => self.given(t) };
+        match (name.as_str(), &all[..]) {
+            ("Zip", [a, b]) => { let (a, b) = (one(a), one(b)); if a.is_empty() || b.is_empty() { String::new() } else { format!("({a}, {b})") } }
+            ("Enumerate", [a]) => { let a = one(a); if a.is_empty() { a } else { format!("(u64, {a})") } }
+            ("Chain", [a, _]) => one(a),
+            ("Rev" | "Cloned" | "Copied" | "Skip" | "Take" | "StepBy", [a]) => one(a),
+            _ => String::new(),
+        }
+    }
+
     /// A function that is handed over, when there are some of its type to try.
     fn function(&self, f: &TypeBareFn) -> String {
         let takes: Vec<String> = f.inputs.iter().map(|a| self.kind(&a.ty, &[])).collect();
         let ReturnType::Type(_, gives) = &f.output else { return String::new() };
-        let whole = format!("fn({}) -> {}", takes.join(", "), self.kind(gives, &[]));
+        let gives = self.kind(gives, &[]);
+        let whole = format!("fn({}) -> {}", takes.join(", "), if gives.starts_with("Ordering") { "Ordering" } else { &gives });
         let names: &[&str] = match whole.as_str() {
             "fn(f64) -> f64" | "fn(f32) -> f32" | "fn(Vec<f64>) -> Vec<f64>" => &["half", "bowl", "down", "hill"],
             "fn(i64) -> i64" => &["half", "bowl", "down"],
+            "fn() -> i64" => &["one"],
+            "fn(i64, i64) -> Ordering" => &["up", "down"],
             "fn(i64, i64) -> i64" => &["least", "most", "sum"],
             "fn(i64, i64) -> bool" => &["less", "more"],
             "fn(i64) -> bool" => &["even", "above"],
@@ -164,7 +192,7 @@ fn is_data(item: &Item, module: &str) -> bool {
         // Another name for a slice is written out where it is used.
         Item::Type(t) => t.generics.params.is_empty() && !matches!(&*t.ty, Type::Slice(_)) && given(&t.attrs) && !has_reference(&t.ty),
         Item::Enum(e) => e.generics.params.is_empty() && given(&e.attrs) && !e.variants.is_empty()
-            && e.variants.iter().all(|v| plain(&v.ident) && given(&v.attrs) && v.fields.iter().all(|f| given(&f.attrs) && f.ident.as_ref().is_none_or(plain) && !has_reference(&f.ty)))
+            && e.variants.iter().all(|v| plain(&v.ident) && given(&v.attrs) && v.fields.iter().all(|f| given(&f.attrs) && f.ident.as_ref().is_none_or(plain)))
             // Blood's variants start with a capital letter too.
             && (!carries(e) || e.variants.iter().all(|v| { let n = v.ident.to_string(); n.is_ascii() && n.starts_with(|c: char| c.is_ascii_uppercase()) })),
         Item::Struct(s) => s.generics.params.is_empty() && given(&s.attrs)
@@ -218,7 +246,11 @@ fn owned(t: &Type, scope: &Scope, ns: &str) -> String {
         Type::Group(g) => owned(&g.elem, scope, ns),
         Type::Reference(r) => owned(&r.elem, scope, ns),
         Type::Slice(s) => format!("Vec<{}>", owned(&s.elem, scope, ns)),
-        Type::BareFn(f) => f.to_token_stream().to_string(),
+        Type::BareFn(f) => {
+            let mut f = f.clone();
+            if let ReturnType::Type(_, t) = &mut f.output { if type_name(t) == "Ordering" { **t = parse_quote!(std::cmp::Ordering) } }
+            f.to_token_stream().to_string()
+        }
         Type::Array(a) => format!("[{}; {}]", owned(&a.elem, scope, ns), scope.size(&a.len).unwrap_or(0)),
         Type::Tuple(t) => format!("({})", t.elems.iter().map(|e| owned(e, scope, ns)).collect::<Vec<_>>().join(", ")),
         _ => match type_name(t).as_str() {
@@ -227,6 +259,9 @@ fn owned(t: &Type, scope: &Scope, ns: &str) -> String {
             n @ ("HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "VecDeque" | "LinkedList") => format!("std::collections::{n}<{}>", inner(t)),
             n @ ("Rc" | "Arc") => format!("std::{}::{n}<{}>", if n == "Rc" { "rc" } else { "sync" }, inner(t)),
             "Ordering" => "std::cmp::Ordering".into(),
+            "IntoIter" => format!("std::vec::IntoIter<{}>", inner(t)),
+            n @ ("Fuse" | "Peekable") => format!("std::iter::{n}<{}>", inner(t)),
+            "Cow" => format!("std::borrow::Cow<'static, {}>", arguments(t)[0].to_token_stream()),
             "Range" => format!("std::ops::Range<{}>", inner(t)),
             n if n.starts_with("NonZero") => format!("std::num::{n}"),
             n @ ("Vec" | "Option" | "Box") => format!("{n}<{}>", inner(t)),
@@ -281,6 +316,8 @@ struct Module {
     methods: HashMap<String, plain::Method>,
     /// The generic types, which are taken for one type each.
     made: HashMap<String, plain::Made>,
+    /// The types that have lifetimes, and how many.
+    lifetimes: HashMap<String, usize>,
     /// The functions that were generic, as they were.
     generic: HashMap<String, ItemFn>,
     /// The constants that belonged to types, as they are written.
@@ -378,8 +415,8 @@ fn load(src: &str) -> (Vec<Module>, Vec<String>) {
     let out = project.names().iter().enumerate().map(|(n, s)| {
         let mut file = s.file.clone();
         let mut linked = project.link(n, &mut file);
-        let plain::Plain { changes, methods, made, constants, generic, .. } = plain::plain(&mut file, &s.name, &s.text, &mut linked, &args);
-        Module { name: s.name.clone(), text: s.text.clone(), file, changes, methods, made, constants, generic, linked, macros: macros.clone() }
+        let plain::Plain { changes, methods, made, lifetimes, constants, generic, .. } = plain::plain(&mut file, &s.name, &s.text, &mut linked, &args);
+        Module { name: s.name.clone(), text: s.text.clone(), file, changes, methods, made, lifetimes, constants, generic, linked, macros: macros.clone() }
     }).collect();
     (out, skipped)
 }
@@ -475,6 +512,16 @@ impl Scope {
     }
 }
 
+/// Whether a Clone that is written by hand does what a derived one does: `Self { a: self.a.clone(), .. }`.
+fn clones_all(i: &ItemImpl) -> bool {
+    let [ImplItem::Fn(f)] = &i.items[..] else { return false };
+    let [Stmt::Expr(Expr::Struct(s), None)] = &f.block.stmts[..] else { return false };
+    s.rest.is_none() && s.fields.iter().all(|f| {
+        let Member::Named(name) = &f.member else { return false };
+        matches!(&f.expr, Expr::MethodCall(m) if m.method == "clone" && m.receiver.to_token_stream().to_string() == format!("self . {name}"))
+    })
+}
+
 fn is_std(path: &str) -> bool {
     matches!(path.split("::").next(), Some("std" | "core" | "alloc"))
 }
@@ -486,11 +533,14 @@ fn is_test(attrs: &[Attribute]) -> bool {
     })
 }
 
+/// How a type with lifetimes is written where its values are read: what those refer to is never freed.
+fn lasting(m: &Module) -> impl Iterator<Item = (String, String)> + '_ { m.lifetimes.iter().map(|(name, n)| (name.clone(), format!("{name}::<{}>", vec!["'static"; *n].join(", ")))) }
+
 fn scope(m: &Module) -> Scope {
     let (module, file) = (m.name.as_str(), &m.file);
     let mut s = Scope { imports: HashMap::new(), functions: HashSet::new(), constants: HashSet::new(), statics: HashSet::new(), types: HashSet::new(),
         data: HashMap::new(), idle: HashSet::new(), traits: HashSet::new(), methods: HashSet::new(), homes: m.linked.homes.clone(), sizes: HashMap::new(), rounds: HashSet::new(),
-        made: m.made.iter().map(|(n, x)| { let args = &x.args; (n.clone(), format!("{n}::<{}>", quote::quote!(#(#args),*))) }).collect() };
+        made: m.made.iter().map(|(n, x)| { let args = &x.args; (n.clone(), format!("{n}::<{}>", quote::quote!(#(#args),*))) }).chain(lasting(m)).collect() };
     // One can be made from others that come later.
     loop {
         let before = s.sizes.len();
@@ -532,7 +582,7 @@ fn scope(m: &Module) -> Scope {
     // A copied type gets a derived Clone, which must not stand in for one written by hand.
     for item in &file.items {
         let Item::Impl(i) = item else { continue };
-        if i.trait_.as_ref().is_some_and(|(_, t, _)| t.segments.last().unwrap().ident == "Clone") {
+        if i.trait_.as_ref().is_some_and(|(_, t, _)| t.segments.last().unwrap().ident == "Clone") && !clones_all(i) {
             s.data.remove(&type_name(&i.self_ty));
         }
     }
@@ -787,7 +837,7 @@ fn describe(m: &Module, s: &Scope, f: &ItemFn) -> Value {
         ReturnType::Default => String::new(),
         // Whether it fails is an answer.
         ReturnType::Type(_, t) if ok_type(t).is_some_and(is_unit) => "()".into(),
-        ReturnType::Type(_, t) => place.kind(ok_type(t).unwrap_or(t), &[]),
+        ReturnType::Type(_, t) => match place.kind(ok_type(t).unwrap_or(t), &[]) { k if k.is_empty() => wrap("Vec", place.given(t)), k => k },
     };
     let (from, to) = (first_token(&f.sig).start().line, f.block.span().end().line);
     json!({"hints": hints(m, f), "module": m.name, "name": f.sig.ident.to_string(), "line": from, "lines": to - from + 1, "trouble": trouble,
@@ -880,13 +930,15 @@ fn copied(item: &Item, passed: bool) -> String {
 fn encoding(item: &Item, ns: &str, s: &Scope) -> String {
     let own = match item { Item::Struct(ItemStruct { ident, .. }) | Item::Enum(ItemEnum { ident, .. }) => ident.to_string(), _ => String::new() };
     let own = s.shown(&own);
+    // What comes back may refer to something that isn't kept.
+    let any = own.replace("'static", "'_");
     match item {
         Item::Struct(s) => {
             let nothing: String = s.fields.iter().enumerate().filter(|(_, f)| hollow(f)).map(|(i, f)| format!("{}: Default::default(), ", f.ident.as_ref().map_or_else(|| i.to_string(), |n| n.to_string()))).collect();
             let names: Vec<(String, String)> = s.fields.iter().enumerate().filter(|(_, f)| !hollow(f)).map(|(i, f)| (field_name(i, f), f.ident.as_ref().map_or_else(|| i.to_string(), |n| n.to_string()))).collect();
             let read: String = names.iter().map(|(n, own)| format!("{own}: p2b::Arg::arg(v.get({n:?})), ")).collect();
             let write: String = names.iter().enumerate().map(|(i, (n, own))| format!("out.push_str({:?}); ok &= self.{own}.put(out); ", format!("{}\"{n}\":", if i > 0 { "," } else { "" }))).collect();
-            format!("impl p2b::Arg for {ns}::{0} {{ fn arg(v: &p2b::Json) -> Self {{ {ns}::{0} {{ {read}{nothing}}} }} }}\nimpl p2b::Reply for {ns}::{0} {{ fn put(&self, out: &mut String) -> bool {{ let mut ok = true; out.push('{{'); {write}out.push('}}'); ok }} }}\n", own)
+            format!("impl p2b::Arg for {ns}::{0} {{ fn arg(v: &p2b::Json) -> Self {{ {ns}::{0} {{ {read}{nothing}}} }} }}\nimpl p2b::Reply for {ns}::{any} {{ fn put(&self, out: &mut String) -> bool {{ let mut ok = true; out.push('{{'); {write}out.push('}}'); ok }} }}\n", own)
         }
         Item::Enum(e) if carries(e) => {
             let (mut read, mut write) = (String::new(), String::new());
@@ -898,9 +950,9 @@ fn encoding(item: &Item, ns: &str, s: &Scope) -> String {
                 let taken: String = fields.iter().enumerate().map(|(i, (_, own))| format!("{own}: x{i}, ")).collect();
                 let put: String = fields.iter().enumerate().map(|(i, (n, _))| format!("out.push_str({:?}); ok &= x{i}.put(out); ", format!("{}\"{n}\":", if i > 0 { "," } else { "" }))).collect();
                 read += &format!("{name:?} => {ns}::{own}::{name} {{ {given}}}, ");
-                write += &format!("{ns}::{own}::{name} {{ {taken}}} => {{ out.push_str({:?}); {put}}} ", format!("{{\"{name}\":{{"));
+                write += &format!("{ns}::{any}::{name} {{ {taken}}} => {{ out.push_str({:?}); {put}}} ", format!("{{\"{name}\":{{"));
             }
-            format!("impl p2b::Arg for {ns}::{0} {{ fn arg(v: &p2b::Json) -> Self {{ let (name, v) = v.only(); match name {{ {read}_ => panic!() }} }} }}\nimpl p2b::Reply for {ns}::{0} {{ fn put(&self, out: &mut String) -> bool {{ let mut ok = true; match self {{ {write}}} out.push_str(\"}}}}\"); ok }} }}\n", own)
+            format!("impl p2b::Arg for {ns}::{0} {{ fn arg(v: &p2b::Json) -> Self {{ let (name, v) = v.only(); match name {{ {read}_ => panic!() }} }} }}\nimpl p2b::Reply for {ns}::{any} {{ fn put(&self, out: &mut String) -> bool {{ let mut ok = true; match self {{ {write}}} out.push_str(\"}}}}\"); ok }} }}\n", own)
         }
         Item::Enum(e) => {
             let read: String = e.variants.iter().map(|v| format!("{:?} => {ns}::{}::{}, ", v.ident.to_string(), e.ident, v.ident)).collect();
@@ -940,7 +992,7 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
     let scopes: HashMap<usize, Scope> = there.iter().map(|n| {
         let mut s = scope(&modules[*n]);
         // The types in `Heap::<Job>` are looked for from outside of the module.
-        let made = modules[*n].made.iter().map(|(name, x)| (name.clone(), format!("{name}::<{}>", x.args.iter().map(|t| owned(t, &s, &format!("m{n}"))).collect::<Vec<_>>().join(", ")))).collect();
+        let made = modules[*n].made.iter().map(|(name, x)| (name.clone(), format!("{name}::<{}>", x.args.iter().map(|t| owned(t, &s, &format!("m{n}"))).collect::<Vec<_>>().join(", ")))).chain(lasting(&modules[*n])).collect();
         s.made = made;
         (*n, s)
     }).collect();
@@ -1031,7 +1083,11 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
                 continue;
             }
             out += &text;
-            let path = method.map_or(format!("{ns}::{name}"), |x| format!("{ns}::{}::{}", s.shown(&x.of), x.name));
+            let path = method.map_or(format!("{ns}::{name}"), |x| {
+                // The compiler finds the lifetimes of a call.
+                let of = if m.lifetimes.contains_key(&x.of) { &x.of } else { s.shown(&x.of) };
+                format!("{ns}::{of}::{}", x.name)
+            });
             let (mut decode, mut types, mut pass, mut send) = (vec![], vec![], vec![], vec![]);
             let sliced: Vec<usize> = m.changes.get(&name).map(|c| c.slices.clone()).unwrap_or_default();
             for (i, a) in f.sig.inputs.iter().enumerate() {
@@ -1057,11 +1113,13 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
                 None => format!("{path}({})", a.join(", ")),
             };
             let lets: String = decode.iter().enumerate().map(|(i, d)| format!("let mut a{i} = {d}; ")).collect();
+            let gives = Place { module: &m.name, scope: s };
+            let list = m.changes.get(&name).is_none() && matches!(&f.sig.output, ReturnType::Type(_, t) if ok_type(t).is_none() && gives.kind(t, &[]).is_empty() && !gives.given(t).is_empty());
             let failing = match m.changes.get(&name) {
                 Some(c) => c.output.as_ref().is_some_and(|t| ok_type(t).is_some()),
                 None => matches!(&f.sig.output, ReturnType::Type(_, t) if ok_type(t).is_some()),
             };
-            let reply = if failing { "match v { Ok(v) => p2b::ok(&v), Err(_) => p2b::error() }" } else { "p2b::ok(&v)" };
+            let reply = if failing { "match v { Ok(v) => p2b::ok(&v), Err(_) => p2b::error() }" } else if list { "p2b::ok(&v.take(1 << 20).collect::<Vec<_>>())" } else { "p2b::ok(&v)" };
             let reply = match m.changes.get(&name).filter(|c| !c.at.is_empty()) {
                 Some(c) => {
                     let mut all: Vec<String> = c.at.iter().map(|i| format!("a{i}")).collect();

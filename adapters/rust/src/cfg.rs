@@ -140,6 +140,17 @@ impl VisitMut for Only<'_> {
     fn visit_item_enum_mut(&mut self, e: &mut ItemEnum) {
         e.variants = std::mem::take(&mut e.variants).into_iter().filter_map(|mut v| self.0.keeps(&mut v.attrs).then_some(v)).collect();
     }
+    fn visit_fields_unnamed_mut(&mut self, f: &mut FieldsUnnamed) {
+        f.unnamed = std::mem::take(&mut f.unnamed).into_iter().filter_map(|mut x| self.0.keeps(&mut x.attrs).then_some(x)).collect();
+    }
+    fn visit_expr_struct_mut(&mut self, s: &mut ExprStruct) {
+        s.fields = std::mem::take(&mut s.fields).into_iter().filter_map(|mut x| self.0.keeps(&mut x.attrs).then_some(x)).collect();
+        visit_mut::visit_expr_struct_mut(self, s);
+    }
+    fn visit_expr_match_mut(&mut self, m: &mut ExprMatch) {
+        m.arms.retain_mut(|a| self.0.keeps(&mut a.attrs));
+        visit_mut::visit_expr_match_mut(self, m);
+    }
     fn visit_fields_named_mut(&mut self, f: &mut FieldsNamed) {
         f.named = std::mem::take(&mut f.named).into_iter().filter_map(|mut x| self.0.keeps(&mut x.attrs).then_some(x)).collect();
     }

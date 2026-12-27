@@ -82,7 +82,10 @@ fn next(text: str, mut at: u64) -> Kind {
     let name = word(text, mut at)
     if skip(text, mut at, "<") {
         let shape: Shape = if name == "Vec" { .List } else if name == "Option" { .Maybe } else if name == "Set" { .Set } else if name == "Box" { .Box } else { .Table }
-        return Kind { shape, name, parts: parts(text, mut at, ">"), names: [] }
+        let inside = parts(text, mut at, ">")
+        // null says that nothing is there; what is there may be nothing again, and is in a list of one.
+        if shape == .Maybe && inside.len() == 1 && inside[0].shape == .Maybe { inside = [Kind { shape: .Tuple, name: "", parts: inside, names: [] }] }
+        return Kind { shape, name, parts: inside, names: [] }
     }
     if !skip(text, mut at, "{") { return Kind { shape: if name.contains(".") { .Again } else { .Scalar }, name, parts: [], names: [] } }
     // The first thing in a union is a variant with its own braces.
@@ -198,7 +201,7 @@ pub fn blood(k: Kind) -> str {
         .List => "Vec<$inner>",
         .Record | .Union | .Again => record_name(k.name),
         .Box => "Box<$inner>",
-        .Tuple => "($inner)",
+        .Tuple => if k.parts.len() == 1 { inner } else { "($inner)" },
         _ => "${k.name}<$inner>",
     }
 }
