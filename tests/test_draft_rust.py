@@ -831,6 +831,16 @@ impl Value {
 }
 """
 
+EMPTIES = """#[derive(Clone, Debug, PartialEq)]
+pub struct Out;
+#[derive(Clone, Debug, PartialEq)]
+pub struct Never { _of: () }
+pub fn out(n: i64) -> Result<Out, String> { if n > 3 { Ok(Out) } else { Err("no".into()) } }
+pub fn outs(n: u8) -> Vec<Out> { vec![Out; (n % 4) as usize] }
+pub fn pair(n: i64) -> (Never, i64) { (Never { _of: () }, n / 2) }
+pub fn maybe(n: i64) -> Option<Out> { if n > 0 { Some(Out) } else { None } }
+"""
+
 FLOATS = """use std::f32::consts::{FRAC_PI_2, LN_2};
 pub fn turn(x: f32) -> f32 { x * FRAC_PI_2 + LN_2 }
 pub fn half(x: f64) -> f64 { x - std::f64::consts::FRAC_PI_4 }
@@ -1042,6 +1052,11 @@ pub fn hand(t: Hand) -> i64 { match t { Hand::A(n) => n, _ => 0 } }
 
     def test_types_that_contain_each_other_and_types_without_fields(self):
         self.all_of("units", UNITS)
+
+    def test_results_without_fields(self):
+        # Two of these always give the same but for how many there are.
+        _, out = self.draft("empties", EMPTIES, "--seed", 5)
+        self.assertIn("4 of 4 unwritten functions drafted and matching", out)
 
     def test_constants_of_f32_and_carries_of_128_bits(self):
         self.all_of("floats", FLOATS)

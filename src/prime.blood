@@ -188,6 +188,8 @@ fn codec(mut c: Codec, k: kinds.Kind) -> u64 {
         },
         .Record => {
             read = "    $name { ${std.text.join(["${function_name(k.names[i])}: ${reading(mut c, k.parts[i], "(p2b_v.get(\"${k.names[i]}\") ?? .Null)")}" for i in 0..k.names.len()], ", ")} }\n"
+            // A type can have no fields.
+            if k.names.is_empty() { write = "    p2b_out.push(\"{\")\n" }
             for i in 0..k.names.len() {
                 write.push("    p2b_out.push(\"${if i == 0 { "{" } else { "," }}\\\"${k.names[i]}\\\":\")\n    ${writing(mut c, k.parts[i], "p2b_x.${function_name(k.names[i])}")}\n")
             }
