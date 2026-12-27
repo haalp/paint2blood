@@ -520,6 +520,34 @@ export function make(n: number): string { const s = new Square(n); s.grow(1); re
 '''
 
 # Variables that point into arrays are whole numbers in a port, where they surely are.
+# Generic functions of objects, functions that only throw, and arguments that may be one array.
+ANY = r'''
+export function keep<T extends Record<string, any>, K extends keyof T>(obj: T, keys: readonly K[]): Pick<T, K> { const out = {} as Pick<T, K>; for (const k of keys) if (Object.hasOwn(obj, k)) out[k] = obj[k]; return out }
+export function drop<T extends object, K extends keyof T>(obj: T, keys: K[]): Omit<T, K> { const out = { ...obj }; for (const k of keys) delete out[k]; return out as Omit<T, K> }
+export function each<T extends object, K extends keyof T, V>(obj: T, f: (value: T[K], key: K, obj: T) => V): Record<K, V> { const out = {} as Record<K, V>; for (const k of Object.keys(obj) as K[]) out[k] = f(obj[k], k, obj); return out }
+export function some<T extends Record<PropertyKey, any>>(obj: T, test: (value: T[keyof T], key: keyof T) => boolean): Partial<T> { const out: Partial<T> = {}; for (const [k, v] of Object.entries(obj)) if (test(v, k)) out[k as keyof T] = v; return out }
+export function byKey<K, V, K2>(m: Map<K, V>, f: (value: V, key: K) => K2): Map<K2, V> { const out = new Map<K2, V>(); for (const [k, v] of m) out.set(f(v, k), v); return out }
+export function check(xs: number[]): void { for (let i = 1; i < xs.length; i++) if (xs[i] < xs[i - 1]) throw new RangeError("not in order") }
+export function sorted(xs: number[]): boolean { try2(xs); return true }
+export function nothing(): void {}
+function try2(xs: number[]): void { if (!xs.length) return; check(xs) }
+function visit(graph: number[][], seen: number[], node: number, out: number[]): boolean { if (seen[node] === 1) return false; seen[node] = 1; out.push(node); for (const n of graph[node] ?? []) visit(graph, seen, n, out); return true }
+export function reach(graph: number[][], from: number): number[] { const seen: number[] = new Array(graph.length).fill(0), out: number[] = []; if (seen.length > 0 && !visit(graph, seen, from, out)) return []; return out }
+export function shared(graph: number[][]): number { const row = graph[0]; if (!row) return 0; visit(graph, row, 0, []); return row.length } // both hold the row
+export function open(graph: number[][], seen: number[]): number { seen.push(1); return graph.length } // others can call it
+const hidden = (a: number[], b: number[]): number => { a.push(1); return b.length }
+export function one(xs: number[]): number { return hidden(xs, xs) } // one array for both
+export { hidden as shown2 }
+export function nul(s: string): string { return s + "\x00" }
+'''
+
+# Functions that are only right for whole numbers, or for places in what they are given.
+WHOLE = '''
+export function swap(xs: number[], a: number, b: number): void { [xs[a], xs[b]] = [xs[b], xs[a]] }
+export function perfect(n: number): boolean { let s = 0; for (let i = 1; i < n; i++) if (n % i === 0) s += i; return s === n && n !== 0 }
+export function later(xs: number[], from: number): number[] { const out = xs.slice(); out[from] = 1; return out }
+'''
+
 # A class that extends one of another file gets its methods with what they need from there.
 FAR = {
     "shapes.ts": '''
@@ -890,6 +918,30 @@ class DraftTypeScript(unittest.TestCase):
         text = (port / "src/ext.blood").read_text()
         for line in ["// ext.Cube_volume, line 5 of the original", "// ext.Square_label, line 2 of the original", "pub fn cube_shape_grow(this: Cube, by: f64) -> Cube"]:
             self.assertIn(line, text)
+
+    def test_any_object_and_functions_that_only_throw(self):
+        port, out = self.draft("any", ANY, "--seed", 5)
+        for name in ["keep", "drop", "each", "some", "byKey", "check", "try2", "sorted", "nothing", "nul"]:
+            with self.subTest(name):
+                self.assertRegex(out, rf"█ any\.{name} +drafted")
+        self.assertRegex(out, r"[█▓] any\.reach +drafted")
+        for name, why in [("open", "seen, which changes and could be the same as graph"), ("hidden", "a, which changes and could be the same as b"), ("shared", "a call to visit, which changes what has no name here")]:
+            with self.subTest(name):
+                self.assertRegex(out, rf"░ any\.{name} +can't translate {why}")
+        self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+        text = (port / "src/any.blood").read_text()
+        self.assertIn("pub fn check(xs: Vec<f64>) -> () fails", text)
+        self.assertIn("pub fn keep(obj: Map<str, f64>, keys: Vec<str>) -> Map<str, f64>", text)
+
+    def test_whole_numbers_and_places(self):
+        port, out = self.draft("whole", WHOLE, "--seed", 5)
+        self.assertRegex(out, r"▓ whole\.swap +drafted, only for small whole numbers, with lists that they are places in")
+        self.assertRegex(out, r"▓ whole\.perfect +drafted, only for whole numbers from (-1000 to 1000|0 to 30)")
+        self.assertIn("3 matching only for the smaller numbers that are in paint.json now", out)
+        domains = json.loads((port / "paint.json").read_text())["domains"]
+        self.assertEqual(domains["whole.swap"], {name: {"near": True} for name in ["xs", "a", "b"]})
+        done = run("check", port, "--all", "--seed", 6)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_classes_that_extend_one_of_another_file(self):
         with tempfile.TemporaryDirectory() as d:

@@ -24,6 +24,7 @@ reason) and `functions`. Each function has:
 | `either` | true when some float of the signature may be a whole number too, as in Python's `int \| float`. `run` then checks that it makes no difference |
 | `method` | true for a method of a class, as Python's `wire` only replaces functions |
 | `inside` | true for a method that only its class calls, such as a private one |
+| `local` | true for a function that only its own file can call. Two of its arguments are never the same array then, as no draft does that |
 
 A kind is a Blood type, or `""` when nothing fits. The third column is how its values are written in requests and replies:
 

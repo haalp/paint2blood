@@ -207,6 +207,8 @@ A `Set`, a `Map` and an object used as one keep JavaScript's order and its rules
 arguments and written when they are the result. Where a function changes one, keeps one in an array or follows links from one to the next, as in lists and trees,
 every object has a place in a list in the generated `src/linked.blood`, so two names for one object stay that. One that has no objects inside and only one name, such as a stack's `this`, is changed without that list. Inputs are trees: no object is in one twice. A function that takes a function is handed a few simple ones, the same on both sides.
 What it changes in an array, `Map` or `Set` that it was handed is given back after its result, as in Python.
+A generic function is taken for `number`, for `string` where it makes keys, and for `Record<string, number>` where it asks for any object.
+Arguments that change must be of another type than the others, as both could be one array, unless only its own file can call the function.
 One that gives back a function, `add = a => b => a + b`, takes the arguments of both in its port, `add(a, b)`, when nothing is kept from one call of
 the second to the next. Properties that are put on the function given back aren't compared.
 Regular expressions may have the flags `g`, `i`, `m`, `s` and `u`, `\p{...}` for letters, numbers, punctuation, symbols and emoji, and look ahead, but not back.
@@ -340,8 +342,9 @@ Blood from another language costs extra and isn't included. For larger pieces of
   original makes itself: its constructor is called, and then up to 12 of its methods that change it, picked at random, with random arguments. The object after each step is an
   input for any method. A `private` or `protected` method gets what it was called with on the way. When a method differs only on objects that the class doesn't make, it counts as a match, and its line
   says "on objects as the class makes them".
-- Many classes also want arguments that are places in them, as `find(3)` of a set made for 8. A method that differs on others is tried with objects made with small whole numbers. When
-  it matches on those, with three seeds, it gets a ▓ and `"near": true` as its domain, as below.
+- A JavaScript `number` is often meant to be whole, or a place in a list or an object, as in `swap(xs, 0, 3)` or `find(3)` of a set made for 8. A TypeScript draft that differs on others, or says
+  nothing about them, is tried with whole numbers from -1000 to 1000, then from 0 to 30, and then with small ones and lists that they are places in; a method with objects made with small whole numbers. When it
+  matches on those, with three seeds, it gets a ▓ and that as its domain, as below.
 - An input that hangs or stops the original is left out, twice at most. After that the function is tried again with small numbers and short lists
   only, and its line says so. `--seed` repeats a run.
 - A Python draft that outgrows 64 bits, where Python's own numbers can't, is tried with smaller numbers. When it matches on those, with
@@ -364,7 +367,7 @@ Narrow an argument in the port's `paint.json`, for example where results would o
 ```
 
 Use `values` for exact choices, `length` for list sizes, `"whole": true` for a TypeScript `number` that must be an
-integer, `"near": true` on `this` for an object made with small whole numbers, and `tolerance` for floats. `keys`, `parts` and `fields` narrow what is inside a map, tuple or record. For a record
+integer, `"near": true` for small whole numbers, lists that they are places in and objects made with them, and `tolerance` for floats. `keys`, `parts` and `fields` narrow what is inside a map, tuple or record. For a record
 or an enum with values, `values` can also list whole ones, and the `fields` of an enum are its variants:
 `{"fields": {"Rect": {"fields": {"w": {"range": [0, 9]}}}}}`.
 

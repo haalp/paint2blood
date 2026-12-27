@@ -122,6 +122,15 @@ fn call_inner(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     code("${f.shown}(${std.text.join(given, ", ")})?")
 }
 
+/// The left side of `a && b` is done before the right one starts, also as a condition or a result.
+fn in_order(n: Node, all: Map<str, Inner>) fails { draft.Cannot } {
+    match n.k {
+        "and" | "or" => { for x in n.a { in_order(x, all)? } },
+        "if" | "while" | "return" | "not" if !n.a.is_empty() => in_order(n.a[0], all)?,
+        _ => orderly(n, n, all)?,
+    }
+}
+
 /// Within one statement, what a function inside changes may not be looked at otherwise: the order would matter.
 fn orderly(n: Node, whole: Node, all: Map<str, Inner>) fails { draft.Cannot } {
     if n.k == "block" || n.k == "def" { return }
@@ -265,7 +274,7 @@ fn hex(c: u32) -> str {
         out = "${"0123456789ABCDEF"[d.to_u64()..d.to_u64() + 1]}$out"
         rest = rest / 16
     }
-    out
+    if out.is_empty() { "0" } else { out }
 }
 
 /// An array written in place, where Blood would take it for one of a fixed size.
@@ -581,6 +590,7 @@ fn key(of: str, n: Node, mut m: Maker) -> str fails { draft.Cannot } {
 fn keyed(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     let of = if n.a.is_empty() { "" } else { n.a[0].t.clone() }
     if n.v == "map.new" { return code(if n.t.starts_with("Set<") { "Set.new()" } else { "Map.new()" }) }
+    if n.v == "map.copied" { return code("${tight(expr(n.a[0], mut m)?)}.clone()") }
     if n.v == "set.of" { return code("ecma.set_of${if numeric(n.t) { "_numbers" } else { "" }}(${array(n.a[0], mut m)?})") }
     let on = tight(expr(n.a[0], mut m)?)
     if n.v == "size" { return code("$on.len().to_f64()") }
@@ -1204,7 +1214,7 @@ fn condition(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
 }
 
 fn statement(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
-    if n.k != "block" && n.k != "def" { orderly(n, n, m.inner)? }
+    if n.k != "block" && n.k != "def" { in_order(n, m.inner)? }
     match n.k {
         "def" => {
             define(n, mut m)?
@@ -1316,11 +1326,15 @@ pub fn body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, toler
     in_place(item, tree, known, tolerant, item.f.name)?
 }
 
+/// Whether other drafts are all that calls it. In those, two arrays that may be the same one are never handed over where one changes.
+fn only_drafts(f: rules.Function) -> bool { f.local || f.inside }
+
 /// `inner` is what the functions inside are named after.
 fn in_place(item: rules.Item, tree: Node, known: Map<str, rules.Function>, tolerant: bool, inner: str) -> str fails { draft.Cannot } {
     let (takes, gives, out) = (Vec.new<str>(), Vec.new<str>(), "")
     let nothing = tree.t == "none"
     let back: Vec<str> = if nothing { [] } else { ["given"] }
+    let ours = only_drafts(item.f)
     for p in item.f.params {
         let name = prime.function_name(p.name)
         let changes = item.f.changes.contains(p.name)
@@ -1328,7 +1342,7 @@ fn in_place(item: rules.Item, tree: Node, known: Map<str, rules.Function>, toler
         gives.push("${if changes { "mut " } else { "" }}$name")
         if !changes { continue }
         if given(tree, p.name) > 0 { fail cannot("another value for ${p.name}, which also changes") }
-        for q in item.f.params { if q.name != p.name && aliases.may_share(p.kind, q.kind) { fail cannot("${p.name}, which changes and could be the same as ${q.name}") } }
+        for q in item.f.params { if !ours && q.name != p.name && aliases.may_share(p.kind, q.kind) { fail cannot("${p.name}, which changes and could be the same as ${q.name}") } }
         out.push("    let $name = $name.clone()\n")
         back.push(name)
     }
@@ -1365,7 +1379,7 @@ fn method(item: rules.Item, tree: Node, known: Map<str, rules.Function>, toleran
         for k in 0..flat.params.len() {
             let q = flat.params[k].clone()
             let apart = fields.v == "all" || (fields.v == "fields" && own && k < fields.a.len())
-            if k != i && !apart && aliases.may_share(p.kind, q.kind) { fail cannot("${p.name}, which changes and could be the same as ${q.name}") }
+            if k != i && !apart && !only_drafts(item.f) && aliases.may_share(p.kind, q.kind) { fail cannot("${p.name}, which changes and could be the same as ${q.name}") }
         }
         if !own && given(tree, p.name) > 0 { fail cannot("another value for ${p.name}, which also changes") }
         out.push("    let $name = $from${if copies(p.kind) { "" } else { ".clone()" }}\n")
@@ -1416,7 +1430,7 @@ fn with_objects(item: rules.Item, tree: Node, known: Map<str, rules.Function>, t
             flat.changes.push(x.0.clone())
             for k in 0..given.len() {
                 let safe = apart == "all" && i < fields.len() || apart == "fields" && i < fields.len() && k < fields.len()
-                if k != i && !safe && aliases.may_share(x.3, given[k].3) { fail cannot("${x.0}, which changes and could be the same as ${given[k].0}") }
+                if k != i && !safe && !only_drafts(item.f) && aliases.may_share(x.3, given[k].3) { fail cannot("${x.0}, which changes and could be the same as ${given[k].0}") }
             }
             if i >= fields.len() && draft_ts.given(tree, x.0) > 0 { fail cannot("another value for ${x.0}, which also changes") }
         }
@@ -1492,6 +1506,8 @@ fn whole_body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, tol
         for p in item.f.params { out.push(widened(p.name, p.kind, m)) }
         out.push(block(tree, mut m)?)
     }
+    // Without anything in it, it would look as if nobody had written it yet.
+    if out.is_empty() && tree.t == "none" { out = "return\n" }
     if !stops(tree) && tree.t != "none" {
         // Only a loop that never ends by itself, or a result that may be undefined.
         out.push(if item.f.returns.starts_with("Option<") { "return .None\n" } else { "fail paint.Raise { kind: \"Unreachable\" }\n" })

@@ -62,8 +62,13 @@ function declaredIn(ts, s) {
  * The project's file stays as it is, and so does the code that runs.
  */
 function withTypes(ts, sf, version) {
-  const edits = [], K = ts.SyntaxKind
+  const edits = [], K = ts.SyntaxKind, OBJECT = "Record<string, number>"
+  const named = (n, name) => ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && (name instanceof RegExp ? name.test(n.typeName.text) : n.typeName.text === name)
+  const isKey = n => ts.isTypeOperatorNode(n) && n.operator === K.KeyOfKeyword || named(n, "ObjectKeys")
   const choose = (node, chosen) => {
+    // Any object: one with any keys, and numbers in it.
+    if (node && (node.kind === K.ObjectKeyword || named(node, "Record") && node.typeArguments?.length === 2 && choose(node.typeArguments[0], chosen) && choose(node.typeArguments[1], chosen) === "number")) return OBJECT
+    if (node && isKey(node)) return "string"
     if (!node || [K.UnknownKeyword, K.AnyKeyword, K.NumberKeyword].includes(node.kind)) return "number"
     if (node.kind === K.StringKeyword) return "string"
     if (node.kind === K.BooleanKeyword) return "boolean"
@@ -92,15 +97,22 @@ function withTypes(ts, sf, version) {
       ts.forEachChild(n, look)
     }
     f.parameters.forEach(x => x.type && look(x.type))
+    if (f.type) look(f.type)
     for (const t of f.typeParameters) if (keys.has(t.name.text) && !t.constraint) chosen.set(t.name.text, "string")
     for (let i = 0; i < f.typeParameters.length; i++) // one may ask for another that comes later
       for (const t of f.typeParameters) if (!chosen.get(t.name.text)) chosen.set(t.name.text, choose(t.constraint, chosen))
     if ([...chosen.values()].includes(undefined)) continue
     const end = sf.text.indexOf(">", f.typeParameters.end) + 1, start = f.typeParameters.pos - 1
     edits.push([start, end, sf.text.slice(start, end).replace(/[^\n]/g, "")])
+    const isObject = n => chosen.get(n?.typeName?.text) === OBJECT
     const visit = n => {
-      if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && !n.typeArguments && chosen.get(n.typeName.text) && n.getStart() >= end)
-        edits.push([n.getStart(), n.end, chosen.get(n.typeName.text)])
+      const by = n.getStart() < end ? undefined : ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && !n.typeArguments ? chosen.get(n.typeName.text)
+        // What is made of such an object is one too, and T[K] is a number in it.
+        : ts.isIndexedAccessTypeNode(n) && isObject(n.objectType) ? "number"
+        : named(n, /^(Partial|Readonly|Required|Pick|Omit)$/) && isObject(n.typeArguments?.[0]) ? OBJECT
+        : (ts.isTypeOperatorNode(n) && isObject(n.type) || named(n, "ObjectKeys") && isObject(n.typeArguments?.[0])) && isKey(n) ? "string"
+        : [...chosen.values()].includes(OBJECT) && named(n, "Record") && n.typeArguments?.[1]?.kind === K.AnyKeyword ? OBJECT : undefined
+      if (by) return void edits.push([n.getStart(), n.end, by])
       ts.forEachChild(n, visit)
     }
     visit(f)
@@ -372,6 +384,8 @@ function readSignature(p, f) {
   })
   const type = checker.getSignatureFromDeclaration(f.node).getReturnType()
   if (f.method?.how === "new") return { params, returns: describeType(c, type) }
+  // One that gives nothing back can still throw.
+  if (type.flags & p.ts.TypeFlags.Void) return { params, returns: { kind: "()", shape: { is: "nothing" } } }
   const result = { ...c, result: true }, returns = type.isUnion() ? describeType(result, type, capital(f.name) + "Result")
     : describeParts(result, [type], capital(f.name) + "Result")
   return { params, returns }
@@ -640,6 +654,14 @@ function packageOf(file) {
   return parts[0].startsWith("@") ? parts.slice(0, 2).join("/") : parts[0]
 }
 
+/** Whether only the functions of its own file can call it. */
+function isLocal(p, f) {
+  const { ts, checker } = p, file = checker.getSymbolAtLocation(f.sf)
+  if (!file) return false
+  const own = checker.getSymbolAtLocation(ts.isFunctionDeclaration(f.node) ? f.node.name : f.node.parent.name)
+  return !checker.getExportsOfModule(file).some(s => s === own || s.flags & ts.SymbolFlags.Alias && checker.getAliasedSymbol(s) === own || s.valueDeclaration && s.valueDeclaration === own?.valueDeclaration)
+}
+
 function describe(p, f) {
   const { ts } = p, node = f.node
   const signature = signatureOf(p, f)
@@ -650,7 +672,7 @@ function describe(p, f) {
   const params = outside(f, signature.params).map(x => ({ name: x.name, kind: x.kind ?? "" }))
   const c = changesOf(p).get(f), back = c.names.length && !c.trouble ? { changes: outsideNames(f, c.names), gives: c.gives } : {}
   return { module: f.module, name: f.name, line: f.method?.line ?? line + 1, lines: f.method?.lines ?? f.sf.getLineAndCharacterOfPosition(f.whole.end).line - line + 1,
-    trouble, params, returns: withChanges(p, f, signature)?.kind ?? "", uses: uses(p, f), ...back, ...(f.method ? { method: true, inside: f.method.inside } : {}) }
+    trouble, params, returns: withChanges(p, f, signature)?.kind ?? "", uses: uses(p, f), ...back, ...(f.method ? { method: true, inside: f.method.inside } : isLocal(p, f) ? { local: true } : {}) }
 }
 
 function facts(src) {
@@ -720,6 +742,7 @@ function flat(shape, v) {
   const every = list => (list.includes(undefined) ? undefined : list)
   const pairs = entries => every(entries.map(([key, x]) => every([flat({ is: "leaf" }, key), flat(shape.of, x)])))
   const object = v => typeof v === "object" && v !== null && (shape.type ? [classOf(shape).prototype] : [Object.prototype, null]).includes(Object.getPrototypeOf(v))
+  if (shape.is === "nothing") return []
   if (v === null || v === undefined) return null // whether nothing is allowed here is checked later
   switch (shape.is) {
     case "maybe": return flat(shape.of, v)

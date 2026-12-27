@@ -1433,6 +1433,10 @@ function lower(p, f, tools, linked = false) {
       const like = linked && alike(checker.getTypeAtLocation(e))
       if (like) return make(e, like)
       if (isDict(of) && !e.properties.length) return node("call", "map.new", of)
+      if ((isDict(of) || !of || !t) && e.properties.length === 1 && ts.isSpreadAssignment(e.properties[0])) {
+        const x = ex(e.properties[0].expression)
+        if (isDict(x.t) && (!isDict(of) || x.t === of)) return node("call", "map.copied", x.t, [x])
+      }
       cannot("an object")
     }
     if (ts.isArrayLiteralExpression(e)) {
@@ -1792,7 +1796,7 @@ function lower(p, f, tools, linked = false) {
     }
     if (ts.isCallExpression(e) && ts.isIdentifier(strip(e.expression)) && !variables.has(symbolOf(strip(e.expression)))) {
       const target = ownFunction(strip(e.expression)), args = [...e.arguments]
-      if (target && (linked || p.changesOf(p).get(target).names.length) && !args.some(ts.isSpreadElement)) return simple(() => [node("run", "", "", [own(target, args.map(x => (nullable(x) ? maybe(x) : ex(x))), true)])])
+      if (target && !args.some(ts.isSpreadElement)) return simple(() => [node("run", "", "", [own(target, args.map(x => (nullable(x) ? maybe(x) : ex(x))), true)])])
     }
     if (ts.isCallExpression(e) && ts.isIdentifier(strip(e.expression)) && inner_functions.has(symbolOf(strip(e.expression)))) return simple(() => [node("run", "", "", [ex(e)])])
     if (ts.isDeleteExpression(e) && ts.isElementAccessExpression(strip(e.expression))) {
@@ -1894,7 +1898,7 @@ function lower(p, f, tools, linked = false) {
   const returned = checker.getSignatureFromDeclaration(f.node).getReturnType()
   const mine = p.changesOf(p).get(f)
   if (mine.trouble) cannot(`a change to its argument ${mine.trouble}`)
-  const result = (mine.names.length && (mine.silent || mine.gives) ? "none" : "") || resultKind(p, returned) || objectType(returned, signature.returns?.kind, t => plainField(t) || isVec(t)) || cannot("the type it returns")
+  const result = (mine.silent || mine.names.length && mine.gives ? "none" : "") || resultKind(p, returned) || objectType(returned, signature.returns?.kind, t => plainField(t) || isVec(t)) || cannot("the type it returns")
   gives = result
   const opened = [] // what { a, b = 1 } takes out of an argument
   const params = f.node.parameters.map((x, i) => {
