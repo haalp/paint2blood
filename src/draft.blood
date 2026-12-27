@@ -67,7 +67,7 @@ struct Maker {
 
 /// A function inside another becomes one next to it, which is handed what it used from outside: `captures`.
 /// What it changes, it is handed to change. `cached`: it is also handed the answers so far.
-/// `deep`: it leads back to itself, so it counts how deep it is.
+/// `deep`: it leads to a function that calls itself, so it counts how deep it is.
 struct Inner { deep: bool, shown: str, body: Node, returns: str, cached: bool, captures: Vec<str>, params: Vec<rules.Param>, changes: Vec<str> }
 
 fn inner_functions(n: Node, outer: str, mut found: Map<str, Inner>) {
@@ -140,10 +140,30 @@ fn leads_to(all: Map<str, Inner>, from: str, to: str, mut seen: Set<str>) -> boo
     false
 }
 
-fn work_out_changes(mut all: Map<str, Inner>) {
-    for name in [n.clone() for n in all.keys_view()] {
+/// Whether a function has one inside that calls itself.
+pub fn goes_deep(tree: Node) -> bool {
+    let all: Map<str, Inner> = Map.new()
+    inner_functions(tree, "", mut all)
+    for name in all.keys_view() {
         let seen: Set<str> = Set.new()
-        if leads_to(all, name, name, mut seen) { if all.lookup(name) is .Some(f) { all.insert(name.clone(), Inner { deep: true, ..f.clone() }) } }
+        if leads_to(all, name, name, mut seen) { return true }
+    }
+    false
+}
+
+fn work_out_changes(mut all: Map<str, Inner>, counting: Set<str>) {
+    let circles = counting.clone()
+    for name in all.keys_view() {
+        let seen: Set<str> = Set.new()
+        if leads_to(all, name, name, mut seen) { let _new = circles.insert(name.clone()) }
+    }
+    for name in [n.clone() for n in all.keys_view()] {
+        let counts = circles.contains(name)
+        for to in circles.items_view() {
+            let seen: Set<str> = Set.new()
+            if leads_to(all, name, to, mut seen) { counts = true }
+        }
+        if counts { if all.lookup(name) is .Some(f) { all.insert(name.clone(), Inner { deep: true, ..f.clone() }) } }
     }
     let names = [n.clone() for n in all.keys_view()]
     for _round in 0..names.len() + 1 {
@@ -247,10 +267,10 @@ fn call_own(n: Node, mut m: Maker) -> Code fails { Cannot } {
     if links_to(f) {
         if !f.changes.is_empty() { fail Cannot { why: "a call to ${f.name}, which changes its arguments" } }
         args.push("mut ${m.heap}")
-        if !f.circle.is_empty() { args.push(if f.circle == m.item.f.circle && !m.level.is_empty() { next_level(m) } else { "0" }) }
+        if f.counts { args.push(next_level(m)) }
         return code("${head}_linked(${std.text.join(args, ", ")})?", f.returns)
     }
-    if !f.circle.is_empty() && f.circle == m.item.f.circle && !m.level.is_empty() && (handed || f.changes.is_empty()) {
+    if f.counts && (handed || f.changes.is_empty()) {
         args.push(next_level(m))
         return code("${head}_deep(${std.text.join(args, ", ")})?", if !handed { f.returns.clone() } else if core.is_empty() { "none" } else { core })
     }
@@ -2550,10 +2570,6 @@ pub fn body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, recor
     let tree = tree_with_links(tree, linked)
     let made = rules.Item { f: function_with_links(item.f, linked), ..item.clone() }
     let out = if links_to(made.f) { linked_body(item, made, tree, known, records, digits)? } else { rough_body(made, tree, known, records, digits)? }
-    if !links_to(made.f) && uses_links(tree, known, records) {
-        if !item.f.changes.is_empty() || !item.f.circle.is_empty() { fail Cannot { why: "records that lead to each other, in this place" } }
-        out = "    let ${heap_name(tree)} = linked.empty()\n$out"
-    }
     for name in linked { out = out.replace("Link<$name>", "u64") }
     tidy(out)
 }
@@ -2580,7 +2596,7 @@ fn linked_body(item: rules.Item, made: rules.Item, tree: Node, known: Map<str, r
     }
     takes.push("mut $heap: linked.Heap")
     gives.push("mut heap")
-    if !item.f.circle.is_empty() {
+    if item.f.counts {
         takes.push("${level_name(tree)}: i64")
         gives.push("0")
     }
@@ -2591,7 +2607,7 @@ fn linked_body(item: rules.Item, made: rules.Item, tree: Node, known: Map<str, r
     else if k.shape == .Again { out.push("    let given = $call\n    linked.${links.leave(k, "heap.${links.place(k.name)}[given - 1]", "0")}\n") }
     else { out.push("    let given = $call\n    linked.${links.leave(k, "given", "0")}\n") }
     let returns = if made.f.returns.is_empty() { "" } else { " -> ${made.f.returns}" }
-    let deep = if item.f.circle.is_empty() { "" } else { too_deep(level_name(tree)) }
+    let deep = if !item.f.counts { "" } else { too_deep(level_name(tree)) }
     "$out}\n\n/// Part of $name.\npub fn ${name}_linked(${std.text.join(takes, ", ")})$returns fails { paint.Raise } {\n$deep${whole_body(made, tree, known, records, digits)?}"
 }
 
@@ -2670,11 +2686,12 @@ fn rough_body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, rec
     out
 }
 
-/// The body of a function, or of its `_in_place` part. One that leads back to itself only starts another, which counts how
+/// The body of a function, or of its `_in_place` part. One that leads to a function that calls itself only starts another, which counts how
 /// deep it is and fails where Python does, before Blood's own stack ends.
 fn deep_body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, records: Map<str, Vec<(str, str)>>, digits: Digits) -> str fails { Cannot } {
     let body = whole_body(item, tree, known, records, digits)?
-    if item.f.circle.is_empty() { return body }
+    if uses_links(tree, known, records) { body = "    let ${heap_name(tree)} = linked.empty()\n$body" }
+    if !item.f.counts { return body }
     let name = prime.function_name(item.f.name)
     let takes: Vec<str> = []
     let gives: Vec<str> = []
@@ -2701,7 +2718,9 @@ fn whole_body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, rec
             for i in 0..f.params.len() { if f.params[i].name == l.1 { f.params[i].kind = l.2.clone() } }
             inner.insert(l.0.clone(), f)
         }
-        work_out_changes(mut inner)
+        let counting: Set<str> = Set.new()
+        for name in inner.keys_view() { if inner.lookup(name) is .Some(f) { if calls_deep(f.body, known) { let _new = counting.insert(name.clone()) } } }
+        work_out_changes(mut inner, counting)
         let why = try { return attempt(item, tree, known, records, digits, floats, tree, inner, "")? } catch { Cannot { why: reason } => reason }
         if why.starts_with(LEARNED) {
             let parts = why.split("|")
@@ -2720,7 +2739,7 @@ const TURNS_FLOAT: str = " changes from int to float"
 /// `whole` is the tree of the outermost function: what happens to a list anywhere in it counts.
 /// `part_of_it` is the name of the function inside it that this is, if any.
 fn attempt(item: rules.Item, tree: Node, known: Map<str, rules.Function>, records: Map<str, Vec<(str, str)>>, digits: Digits, floats: Vec<str>, whole: Node, inner: Map<str, Inner>, part_of_it: str) -> str fails { Cannot } {
-    let deep_now = if inner.lookup(part_of_it) is .Some(f) { f.deep } else { part_of_it.is_empty() && !item.f.circle.is_empty() }
+    let deep_now = if inner.lookup(part_of_it) is .Some(f) { f.deep } else { part_of_it.is_empty() && item.f.counts }
     let heap = if uses_links(whole, known, records) || (if known.lookup(item.key) is .Some(f) { links_to(f) } else { false }) { heap_name(whole) } else { "" }
     let m = Maker { level: if deep_now { level_name(whole) } else { "" }, extra: 0, heap, part_of: part_of_it.clone(), item: item.clone(), body: tree.clone(), tree: whole.clone(), inner: inner.clone(), known: known.clone(), kinds: Map.new(), past: Map.new(), names: Map.new(), unseen: [], settling: false, lifted: [], temporaries: 0,
         digits: digits.clone(), floats: floats.clone(), flag: "", pending: "", here: tree.clone(), at: 0, looping: false, records: records.clone(), asking: "", locals: Set.new() }
@@ -2805,6 +2824,13 @@ fn write_inner(item: rules.Item, f: Inner, outside: Map<str, str>, known: Map<st
     let keys = [prime.function_name(p.name) for p in f.params]
     let key = if keys.len() == 1 { keys[0].clone() } else { "(${std.text.join(keys, ", ")})" }
     "$head${f.shown}(${std.text.join(takes, ", ")})$returns fails { paint.Raise } {\n    if ${f.shown}_known.lookup($key) is .Some(answer) { return answer.clone() }\n    let answer = ${f.shown}_anew(${std.text.join(gives, ", ")})?\n    ${f.shown}_known.insert($key, answer.clone())\n    answer\n$head${f.shown}_anew(${std.text.join(takes, ", ")})$returns fails { paint.Raise } {\n$body"
+}
+
+/// Whether it calls a function of the project that counts how deep it is.
+fn calls_deep(n: Node, known: Map<str, rules.Function>) -> bool {
+    if n.k == "own" && known.lookup(n.v) is .Some(f) { if f.counts { return true } }
+    for x in n.a { if calls_deep(x, known) { return true } }
+    false
 }
 
 /// Whether anything but the function itself calls it.

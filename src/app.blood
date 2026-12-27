@@ -792,7 +792,11 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
         let b = try { std.json.decode<draft.Body>(line)? } catch { std.json.Bad { at, expected, .. } => fail unreadable(line, tree, at, expected) }
         trees.insert(b.key.clone(), b)
     }
-    if p.language == "python" { rules.mark_circles(mut p.items) }
+    if p.language == "python" {
+        let inside: Set<str> = Set.new()
+        for key in trees.keys_view() { if trees.get_view(key) is .Some(b) { if draft.goes_deep(b.body) { let _new = inside.insert(key.clone()) } } }
+        rules.mark_depth(mut p.items, inside)
+    }
     let known: Map<str, rules.Function> = Map.new()
     let d = Drafts { bodies: Map.new(), notes: Map.new(), waiting: Set.new() }
     for i in p.items {

@@ -285,6 +285,11 @@ def flood(d: dict[int, int], n: int) -> dict[int, int]:
     return flood(d, n - 1) if n else d
 def level(level: int) -> int: return level if level < 5 else level_(level - 1)
 def level_(n: int) -> int: return level(n - 1)
+def above(n: int) -> int: return down(n) + 1
+def top(n: int) -> int: return above(n) * 2 if n > 0 else inner(n)
+def with_one_inside(n: int) -> int:
+    def go(k: int) -> int: return down(k)
+    return go(n) + n
 '''
 
 
@@ -316,8 +321,12 @@ class DraftOrder(unittest.TestCase):
             root = pathlib.Path(d)
             (root / "m.py").write_text(DEEP)
             run("prime", root / "m.py", root / "port")
-            self.assertIn("12 of 12 unwritten functions drafted", run("draft", root / "port", "--seed", 5).stdout)
-            self.assertIn("12 painted, 0 differ", run("check", root / "port", "--seed", 6).stdout)
+            # The last depth that goes well differs by one for each function in between.
+            config = json.loads((root / "port/paint.json").read_text())
+            config["domains"] = {f"m.{name}": {"n": {"range": [980, 1010]}} for name in ("down", "above", "top", "with_one_inside")}
+            (root / "port/paint.json").write_text(json.dumps(config))
+            self.assertIn("15 of 15 unwritten functions drafted", run("draft", root / "port", "--seed", 5).stdout)
+            self.assertIn("15 painted, 0 differ", run("check", root / "port", "--seed", 6).stdout)
 
     def test_numbers_that_outgrow_64_bits(self):
         with tempfile.TemporaryDirectory() as d:
