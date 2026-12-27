@@ -2005,7 +2005,12 @@ exports.trees = p => {
       let made = direct || tools.heap.has(key) ? { problem: "objects" } : attempt(f, false)
       if (made.problem && p.objects.size) {
         const again = attempt(f, true)
-        if (again.body) { tools.heap.set(key, touched(again.body)); made = again }
+        if (again.body) {
+          tools.heap.set(key, touched(again.body))
+          made = again
+          // Then others can't have it change a copy of theirs either.
+          if (direct?.problem && tools.changing.has(f)) tools.both.delete(key)
+        }
         else if (direct?.body) { made = direct; tools.both.delete(key); tools.single.add(key); tools.heap.delete(key) }
         else if (tools.changing.has(f) || /object|propert|new |missing|parameter|type it returns/.test(made.problem) || made.problem === "objects") made = again
       }
