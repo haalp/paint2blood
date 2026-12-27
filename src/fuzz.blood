@@ -347,6 +347,13 @@ fn with_hints(hints: Vec<str>, only: bool) -> std.json.Value {
     out.finish()
 }
 
+/// Small numbers and short lists, with the texts that are written in the original.
+fn small(hints: Vec<str>, most: u64, only: bool) -> std.json.Value {
+    let texts = [h.clone() for h in hints if h.starts_with("\"")]
+    let more = if texts.is_empty() { "" } else { ", \"hints\": [${std.text.join(texts, ",")}]${if only { ", \"only\": true" } else { "" }}" }
+    std.json.Value.parse("{\"range\": [0, $most], \"length\": [0, 6]$more}") ?? .Null
+}
+
 /// Up to `count` distinct argument lists. `most` is above 0 for an original that takes too long or stops on ordinary
 /// inputs: no number is larger, and lists are short.
 pub fn cases(item: rules.Item, domains: std.json.Value, count: u64, seed: u64, most: u64 = 0) -> Vec<Vec<str>> {
@@ -359,7 +366,7 @@ pub fn cases(item: rules.Item, domains: std.json.Value, count: u64, seed: u64, m
     for n in 0..count * 4 {
         if chosen.len() == count { break }
         let args: Vec<str> = []
-        let together: std.json.Value = if n > 40 && n % 3 == 0 { close(mut rng, n) } else if most > 0 { std.json.Value.parse("{\"range\": [0, $most], \"length\": [0, 6]}") ?? .Null } else { with_hints(item.f.hints, n % 4 == 1) }
+        let together: std.json.Value = if n > 40 && n % 3 == 0 { close(mut rng, n) } else if most > 0 { small(item.f.hints, most, n % 4 == 1) } else { with_hints(item.f.hints, n % 4 == 1) }
         for i in 0..item.f.params.len() {
             // Shift the edge cases per argument, so they meet each other in different pairs.
             let at = if i == 0 { n } else { (n * (i + 2) + i) % (count + 1) }

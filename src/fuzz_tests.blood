@@ -94,3 +94,14 @@ test "every variant of a union comes up, and keeps its domain" (seed: u64) {
     assert problem(kind, "{\"values\":[{\"A\":{\"f0\":1}},{\"C\":{}}]}") == ""
     assert problem(kind, "{\"values\":[{\"A\":{\"f0\":\"a\"}}]}").contains("fits no part")
 }
+
+test "small inputs keep to small numbers and use the texts of the original" (seed: u64) {
+    let of = item(["str", "i64"])
+    of.f.hints = ["\"needle\"", "900"]
+    let found = false
+    for args in cases(of, .Null, 100, seed, 20) {
+        if args[0] == "\"needle\"" { found = true }
+        assert std.num.parse_i64(args[1])? != 900
+    }
+    assert found
+}
