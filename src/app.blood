@@ -104,6 +104,20 @@ fn ready(language: str) -> Vec<str> needs { std.sys.Env } fails { Stop } {
     adapter(language)?
 }
 
+/// What to say of text that isn't the JSON it should be: where it is from, the line, and what is there.
+fn unreadable(text: str, whose: str, at: u64, expected: str) -> Stop {
+    let stop = std.num.min(at, text.len())
+    let line: u64 = 1
+    for i in 0..stop { if text.byte(i) == '\n' { line += 1 } }
+    let from = std.text.floor_char_boundary(text, if stop > 60 { stop - 60 } else { 0 })
+    let to = std.text.floor_char_boundary(text, std.num.min(text.len(), stop + 60))
+    Stop { message: "can't read $whose${if text.contains("\n") { ", line $line" } else { "" }}: expected $expected near\n${text[from..to].trim()}" }
+}
+
+fn parsed(text: str, whose: str) -> std.json.Value fails { Stop } {
+    try { std.json.Value.parse(text)? } catch { std.json.Bad { at, expected, .. } => fail unreadable(text, whose, at, expected) }
+}
+
 /// Build whatever is needed to call the originals, and set aside functions that can't be built alone.
 fn prepare(mut items: Vec<rules.Item>, language: str, root: str, scratch: str)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.json.Bad, Stop } {
@@ -116,7 +130,7 @@ fn prepare(mut items: Vec<rules.Item>, language: str, root: str, scratch: str)
     if !ran.ok { fail Stop { message: "couldn't build the original\n${ran.err.trim()}" } }
     let problems: Map<str, str> = Map.new()
     for line in ran.out.lines() {
-        let v = std.json.Value.parse(line)?
+        let v = parsed(line, "what the adapter's prepare says")?
         problems.insert((v.get("key") ?? .Null).as_str() ?? "", (v.get("problem") ?? .Null).as_str() ?? "")
     }
     rules.refuse(mut items, problems)
@@ -143,7 +157,7 @@ fn quiet_facts(src: str, language: str, types: str, scratch: str) -> rules.Facts
     }
     let ran = child.run(argv, "", scratch, 900)?
     if !ran.ok { fail Stop { message: "the adapter failed on $src\n${ran.err.trim()}" } }
-    std.json.decode(ran.out)?
+    try { std.json.decode(ran.out)? } catch { std.json.Bad { at, expected, .. } => fail unreadable(ran.out, "what the adapter's facts says", at, expected) }
 }
 
 fn paintable(items: Vec<rules.Item>) -> Vec<rules.Item> { [i.clone() for i in items if i.reason.is_empty()] }
@@ -238,7 +252,7 @@ fn stored_types(config: std.json.Value) -> str fails { Stop } {
 /// `types` is "" to go on with those the port has.
 fn start(src: str, port: str, language: str, types: str, scratch: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { std.sys.IoError, std.json.Bad, std.Malformed, Stop } {
-    let config: std.json.Value = if std.sys.Fs.exists("$port/paint.json")? { std.json.Value.parse(std.sys.Fs.read_text("$port/paint.json")?)? } else { .Null }
+    let config: std.json.Value = if std.sys.Fs.exists("$port/paint.json")? { parsed(std.sys.Fs.read_text("$port/paint.json")?, "$port/paint.json")? } else { .Null }
     let known = if types.is_empty() { stored_types(config)? } else { types.clone() }
     let found = facts(src, language, known, scratch)?
     let items = rules.judge(found, language)
@@ -364,7 +378,8 @@ fn ask_original(item: rules.Item, inputs: Vec<Vec<str>>, language: str, root: st
 
 /// The port's replies to the inputs that can be compared; the others are only marked.
 fn ask_usable(binary: str, item: rules.Item, inputs: Vec<Vec<str>>, wants: Vec<str>, scratch: str, seconds: u64) -> Vec<str>
-    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.json.Bad } {
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.json.Bad, Stop } {
+    for w in wants { parsed(w, "the original's answer for ${item.key}")? }
     let usable = [verdict.usable(item.f.returns, w)? for w in wants]
     let asked = [inputs[k].clone() for k in 0..wants.len() if usable[k]]
     if asked.is_empty() { return ask_port(binary, item, inputs, wants, scratch, seconds)? }
@@ -426,7 +441,7 @@ fn open_port(port: str) -> Project needs { std.sys.Host }
     fails { std.sys.IoError, std.json.Bad, std.Malformed, std.os.Errno, Stop } {
     let config_path = "$port/paint.json"
     if !std.sys.Fs.exists(config_path)? { fail Stop { message: "$config_path is missing; run prime first" } }
-    let config = std.json.Value.parse(std.sys.Fs.read_text(config_path)?)?
+    let config = parsed(std.sys.Fs.read_text(config_path)?, config_path)?
     let source = (config.get("source") ?? .Null).as_str() ?? ""
     if source.is_empty() { fail Stop { message: "$config_path has no source" } }
     let scratch = "$port/.blood/paint2blood"
@@ -489,6 +504,7 @@ fn compare(p: Project, o: Options, seed: u64, mut timings: str, mut speeds: Vec<
         }
         while inputs.len() > wants.len() { inputs.pop() ?? [] }
         let gots = ask_usable(binary, item, inputs, wants, p.scratch, o.timeout)?
+        for g in gots { parsed(g, "the port's answer for ${item.key}")? }
         let row = verdict.judge(item, inputs, wants, gots, p.tolerance)?
         // The answers it did give can still show a difference, but not that all is well.
         if !asked.problem.is_empty() && (row.status == .Painted || row.status == .Weak) {
@@ -751,26 +767,29 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     let go_trees: Map<str, draft_go.Body> = Map.new()
     let ts_trees: Map<str, draft_ts.Body> = Map.new()
     let rust_trees: Map<str, draft_rust.Body> = Map.new()
+    let number: u64 = 0
     for line in ran.out.lines() {
+        number += 1
+        let tree = "line $number of what the adapter's trees says"
         if p.language == "rust" {
-            let b: draft_rust.Body = std.json.decode(line)?
+            let b = try { std.json.decode<draft_rust.Body>(line)? } catch { std.json.Bad { at, expected, .. } => fail unreadable(line, tree, at, expected) }
             trees.insert(b.key.clone(), draft.Body { key: b.key.clone(), problem: b.problem.clone(), body: draft.Node { k: "", v: "", a: [] } })
             rust_trees.insert(b.key.clone(), b)
             continue
         }
         if typescript {
-            let b: draft_ts.Body = std.json.decode(line)?
+            let b = try { std.json.decode<draft_ts.Body>(line)? } catch { std.json.Bad { at, expected, .. } => fail unreadable(line, tree, at, expected) }
             trees.insert(b.key.clone(), draft.Body { key: b.key.clone(), problem: b.problem.clone(), body: draft.Node { k: "", v: "", a: [] } })
             ts_trees.insert(b.key.clone(), b)
             continue
         }
         if go {
-            let b: draft_go.Body = std.json.decode(line)?
+            let b = try { std.json.decode<draft_go.Body>(line)? } catch { std.json.Bad { at, expected, .. } => fail unreadable(line, tree, at, expected) }
             trees.insert(b.key.clone(), draft.Body { key: b.key.clone(), problem: b.problem.clone(), body: draft.Node { k: "", v: "", a: [] } })
             go_trees.insert(b.key.clone(), b)
             continue
         }
-        let b: draft.Body = std.json.decode(line)?
+        let b = try { std.json.decode<draft.Body>(line)? } catch { std.json.Bad { at, expected, .. } => fail unreadable(line, tree, at, expected) }
         trees.insert(b.key.clone(), b)
     }
     if p.language == "python" { rules.mark_circles(mut p.items) }
@@ -1012,7 +1031,7 @@ pub fn main() -> u8 {
         let problem = try { return run(std.os.args())? } catch {
             Stop { message } => message,
             std.sys.IoError { kind, path } => "$path: ${std.sys.IoKind.message(kind)}",
-            std.json.Bad { .. } => "unreadable JSON, in paint.json or from the adapter",
+            std.json.Bad { .. } => "can't read a JSON value",
             std.Malformed { .. } => "a file is not UTF-8 text",
             std.os.Errno { .. } => "no random seed available; pass --seed",
         }

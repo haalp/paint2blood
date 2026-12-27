@@ -1069,6 +1069,13 @@ pub fn hand(t: Hand) -> i64 { match t { Hand::A(n) => n, _ => 0 } }
         _, out = self.draft("empties", EMPTIES, "--seed", 5)
         self.assertIn("4 of 4 unwritten functions drafted and matching", out)
 
+    def test_what_cannot_be_read_is_named(self):
+        port, _ = self.draft("one", "pub fn one(n: i64) -> i64 { n / 2 }\n", "--seed", 5)
+        (port / "paint.json").write_text('{\n  "source": "x",\n  "seed": }\n')
+        done = run("draft", port)
+        self.assertEqual(done.returncode, 1)
+        self.assertRegex(done.stderr, r"can't read .*paint\.json, line 3: expected")
+
     def test_constants_of_f32_and_carries_of_128_bits(self):
         self.all_of("floats", FLOATS)
 
