@@ -554,6 +554,13 @@ func (m *maker) call(e *ast.CallExpr) Node {
 	if path == "fmt" && slices.ContainsFunc(e.Args, func(x ast.Expr) bool { return ownFormat(m.typeOf(x)) }) {
 		no("a value that formats itself")
 	}
+	if name := path + "." + f.Name(); name == "strconv.AppendInt" || name == "strconv.AppendUint" {
+		if m.c.info.Types[e.Args[0]].IsNil() {
+			no("append to nil")
+		}
+		text := node("call", strings.Replace(name, "Append", "Format", 1), "str", m.all(e.Args[1:])...)
+		return node("call", "append...", t, m.one(e.Args[0]), text)
+	}
 	return node("call", path+"."+f.Name(), t, m.all(e.Args)...)
 }
 

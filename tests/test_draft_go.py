@@ -178,6 +178,12 @@ func Format(n int, u uint16, ok bool) string {
 	return fmt.Sprintf("%d %x %X %08b %5d %05d %o %c %t %v %%", n, n, u, u, n, n, u, u, ok, n)
 }
 
+func Appended(n int, u uint8) string {
+	b := []byte("n")
+	b = strconv.AppendInt(b, int64(n), 10)
+	return string(append(strconv.AppendUint(b, uint64(u), 16), '.'))
+}
+
 func Based(n int) string { return strconv.FormatInt(int64(n), 36) + strconv.FormatUint(uint64(n), 2) }
 
 func Halve(n int) (int, error) {
@@ -497,6 +503,12 @@ func Rows(n int) int { // slices that share memory and change
 func grow(xs []int) int {
 	xs = append(xs, 9)
 	return len(xs)
+}
+
+func Digits(n int) int { // an append that may write into a
+	a := []byte("abc")
+	b := strconv.AppendInt(a[:1], int64(n), 10)
+	return int(a[1]) + len(b)
 }
 
 func Lent(n int) int { // an append that writes into a
