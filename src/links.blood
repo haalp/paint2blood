@@ -14,10 +14,14 @@ pub fn linked(k: kinds.Kind) -> bool {
 
 /// Whether a struct is somewhere in this, or this is one.
 pub fn holds(k: kinds.Kind) -> bool {
+    if is_any(k) { return false }
     if k.shape == .Record || k.shape == .Again || k.shape == .Box { return true }
     for p in k.parts { if holds(p) { return true } }
     false
 }
+
+/// JavaScript's values of any type are copied like a string.
+fn is_any(k: kinds.Kind) -> bool { k.name == "js.Value" }
 
 fn is_link(k: kinds.Kind) -> bool { k.shape == .Maybe && k.parts[0].shape == .Box }
 
@@ -43,6 +47,7 @@ pub fn place(name: str) -> str { prime.function_name(joined(name)) }
 
 /// The same where every struct has a place.
 pub fn placed(k: kinds.Kind) -> str {
+    if is_any(k) { return "js.Value" }
     if k.shape == .Record || k.shape == .Again || k.shape == .Box { return "u64" }
     if !holds(k) { return kinds.blood(k) }
     let inner = std.text.join([placed(p) for p in k.parts], ", ")
@@ -76,11 +81,13 @@ fn lists(at: str) -> str { if at.is_empty() { "heap" } else { "lists__" } }
 /// The same where every struct has a place. `at` is "linked." outside that file, where the lists are called
 /// `lists__`: a module of the project could be called heap.
 pub fn enter_all(k: kinds.Kind, value: str, at: str) -> str {
+    if is_any(k) { return "$value.clone()" }
     if k.shape == .Record || k.shape == .Again { return "$at${place(k.name)}_new($at${place(k.name)}_in($value, mut ${lists(at)}), mut ${lists(at)})" }
     if k.shape == .Box { return enter_all(k.parts[0], "$value.view()", at) }
     if holds(k) { "$at${title(k)}_in($value, mut ${lists(at)})" } else { "$value.clone()" }
 }
 pub fn leave_all(k: kinds.Kind, value: str, deep: str, at: str) -> str {
+    if is_any(k) { return "$value.clone()" }
     if k.shape == .Record || k.shape == .Again { return "$at${place(k.name)}_out(${lists(at)}.${place(k.name)}[$value - 1], ${lists(at)}, $deep)" }
     if k.shape == .Box { return "Box.new(${leave_all(k.parts[0], value, "$deep + 1", at)})" }
     if holds(k) { "$at${title(k)}_out($value, ${lists(at)}, $deep)" } else { "$value.clone()" }
@@ -92,6 +99,7 @@ fn into_one(whole: bool, k: kinds.Kind, value: str) -> str { if whole { enter_al
 fn out_of(whole: bool, k: kinds.Kind, value: str, deep: str) -> str { if whole { leave_all(k, value, deep, "") } else { leave(k, value, deep) } }
 
 fn collect(k: kinds.Kind, mut all: Map<str, kinds.Kind>, whole: bool) {
+    if is_any(k) { return }
     for p in k.parts { collect(p, mut all, whole) }
     if !(if whole { holds(k) } else { linked(k) }) || k.shape == .Again || k.shape == .Box { return }
     all.insert(title(k), k.clone())

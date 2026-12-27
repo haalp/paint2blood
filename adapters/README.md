@@ -44,9 +44,10 @@ A kind is a Blood type, or `""` when nothing fits. The third column is how its v
 | `Ordering{"Less", "Equal", "Greater"}` | Rust's `Ordering` | a string |
 | `()` | what a function gives that only fails or doesn't | `[]` |
 | `m.Tree{left: Option<Box<m.Tree>>}` | a type that contains itself: inside it, its name alone stands for it | like any record or union |
+| `js.Value{Undefined{}, Null{}, Flag{f0: bool}, ..}` | TypeScript's `unknown` and `any`, and unions such as `string \| string[]`, with only the variants that those have. A port has one type for all, and `Other` stands for a new `Map`, a function and the like by its name | like any union |
 | `fn(f64) -> f64{"half", "bowl"}` | a function that is handed over, by the names it has in `helpers/src/given.blood` | a string; in a result, what it gives for the pairs of five numbers |
 
-Everything from the array on comes only from Rust so far, except that Go also has `Set<T>`, from `map[T]struct{}`, and types that contain themselves.
+Everything from the array on comes only from Rust so far, except `js.Value`, `()` and functions, and that Go also has `Set<T>`, from `map[T]struct{}`, and types that contain themselves.
 
 A record is a type that is nothing but its fields: making one runs no code of the project, and every field can be set and has a kind.
 Its name has only letters, digits, `_`, `$`, `.`, `/` and `-`. What each adapter takes:
@@ -186,7 +187,7 @@ it is in changes, and `run` is a call for its effect. The first statement of a m
 changes it, and `v` says whether two fields (`fields`), or a field and an argument too (`all`), are surely never the same array. A function that changes an object under its only name sets its `field`. One that works on objects with a place in a list starts with `heap`, which has that
 `fields` in it. There a value of type `L:m.T` is such a place, `get` takes a field from it, `make` is a new object, and a call that needs the lists ends with a
 `heap` of its own: in `v` the fields that it changes, and in `reads` those whose arrays it could give back. `typescript_whole.cjs` finds the numbers that only point into
-arrays: those are `i64`, `int` works with them, and `real` makes an ordinary number of one. The kinds below are Python's.
+arrays: those are `i64`, `int` works with them, and `real` makes an ordinary number of one. A value of any type is `Any`, and a call of `any x` is one of `x` in `helpers/src/anys.blood`. The kinds below are Python's.
 
 A node is `{"k": kind, "v": text, "a": [nodes]}`. Values:
 

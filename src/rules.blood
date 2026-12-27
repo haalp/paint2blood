@@ -118,6 +118,8 @@ fn record_problem(f: Function, mut seen: Map<str, str>) -> str {
     for p in f.params { kinds.records(kinds.read(p.kind), mut found) }
     kinds.records(kinds.read(f.returns), mut found)
     for r in found {
+        // One type for all of them.
+        if r.name == "js.Value" { continue }
         let twice = shared_field(r)
         if !twice.is_empty() { return "the type ${r.name} has two fields that would both be $twice" }
         let name = kinds.record_name(r.name)

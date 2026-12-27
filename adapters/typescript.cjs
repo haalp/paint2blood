@@ -102,6 +102,11 @@ function withTypes(ts, sf, version) {
     for (let i = 0; i < f.typeParameters.length; i++) // one may ask for another that comes later
       for (const t of f.typeParameters) if (!chosen.get(t.name.text)) chosen.set(t.name.text, choose(t.constraint, chosen))
     if ([...chosen.values()].includes(undefined)) continue
+    // An argument that is all of its type, and nothing else, can be anything.
+    const spots = new Map()
+    const count = n => { if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName)) spots.set(n.typeName.text, (spots.get(n.typeName.text) ?? 0) + 1); ts.forEachChild(n, count) }
+    for (const x of [...f.parameters.map(x => x.type), f.type]) if (x) count(x)
+    for (const t of f.typeParameters) if (!t.constraint && spots.get(t.name.text) === 1 && f.parameters.some(x => x.type && named(x.type, t.name.text))) chosen.set(t.name.text, "unknown")
     const end = sf.text.indexOf(">", f.typeParameters.end) + 1, start = f.typeParameters.pos - 1
     edits.push([start, end, sf.text.slice(start, end).replace(/[^\n]/g, "")])
     const isObject = n => chosen.get(n?.typeName?.text) === OBJECT
@@ -232,6 +237,30 @@ function describeFunction(c, type) {
   }
 }
 
+/** What else a value of any type can be here: one of these, told only by what it is. */
+const OTHERS = { function: () => () => {}, symbol: () => Symbol(), Map: () => new Map(), Set: () => new Set(), WeakMap: () => new WeakMap(), WeakSet: () => new WeakSet(), Date: () => new Date(0), RegExp: () => /x/,
+  Error: () => new Error(), Promise: () => Promise.resolve(), ArrayBuffer: () => new ArrayBuffer(0), Uint8Array: () => new Uint8Array() }
+/** `unknown` and `any`, as a union in the port. */
+const ANY = { shape: { is: "any" }, kind: `js.Value{Undefined{}, Null{}, Flag{f0: bool}, Number{f0: f64}, Text{f0: str}, Items{f0: Vec<js.Value>}, Object{f0: Map<str, js.Value>}, Other{f0: str{${Object.keys(OTHERS).map(x => JSON.stringify(x)).join(", ")}}}}` }
+
+const VARIANTS = ANY.kind.slice(9, -1).split(/, (?=[A-Z][a-z]+\{)/).slice(0, 7)
+/** What a union of different types can be, such as `string | string[]`, by the names above. Nothing for any other type. */
+function mixed(p, type) {
+  const { ts, checker } = p, F = ts.TypeFlags, out = new Set()
+  // `object`, with or without null: what is in it can be anything.
+  if ([type, ...(type.types ?? [])].some(t => t.flags & F.NonPrimitive)) return new Set(VARIANTS.map(x => x.split("{")[0]))
+  if (!type.isUnion() || isKey(ts, type)) return
+  const add = t => {
+    if (t.isUnion()) return t.types.every(add)
+    const table = t.flags & F.Object && checker.getIndexInfosOfType(t)
+    const is = t.flags & F.Undefined ? "Undefined" : t.flags & F.Null ? "Null" : t.flags & F.BooleanLike ? "Flag" : t.flags & F.NumberLike ? "Number" : t.flags & F.StringLike ? "Text"
+      : checker.isArrayType(t) && add(checker.getTypeArguments(t)[0]) ? "Items" : table?.length === 1 && !checker.getPropertiesOfType(t).length && add(table[0].type) ? "Object" : undefined
+    return is && !!out.add(is)
+  }
+  const kinds = new Set(type.types.filter(t => !(t.flags & (F.Null | F.Undefined))).map(t => (t.flags & F.BooleanLike ? "b" : t.flags & F.NumberLike ? "n" : t.flags & F.StringLike ? "s" : t)))
+  return kinds.size > 1 && add(type) ? out : undefined
+}
+
 const PLAIN = /^[\w./$-]+$/
 
 /**
@@ -243,6 +272,10 @@ function describeType(c, type, name) {
   const { ts, checker } = c.p, F = ts.TypeFlags, leaf = kind => ({ kind, shape: { is: "leaf" } })
   // The key of an object, taken for a string.
   if (type.isUnion() && isKey(ts, type)) return leaf("str")
+  // Not a type that couldn't be found.
+  if (type.flags & (F.Any | F.Unknown)) return type.intrinsicName === "error" ? undefined : ANY
+  const several = mixed(c.p, type)
+  if (several) return { ...ANY, kind: `js.Value{${VARIANTS.filter(x => several.has(x.split("{")[0])).join(", ")}}` }
   const all = type.isUnion() ? type.types : [type], parts = all.filter(t => !(t.flags & (F.Null | F.Undefined)))
   if (!parts.length) return
   if (parts.length < all.length) {
@@ -715,6 +748,11 @@ function build(shape, v) {
   switch (shape.is) {
     case "again": return build(records[shape.name], v)
     case "function": return GIVEN[shape.of][v]
+    case "any": {
+      const [[is, { f0 }]] = Object.entries(v)
+      return is === "Undefined" ? undefined : is === "Null" ? null : is === "Items" ? f0.map(x => build(shape, x)) : is === "Object" ? Object.fromEntries(f0.map(([key, x]) => [key, build(shape, x)]))
+        : is === "Other" ? OTHERS[f0]() : f0
+    }
     case "maybe": return v !== null ? build(shape.of, v) : shape.undefined ? undefined : null
     case "list": return v.map(x => build(shape.of, x))
     case "tuple": return v.map((x, i) => build(shape.parts[i], x))
@@ -740,9 +778,19 @@ function told(kind, f) {
 /** The reverse of `build`, or undefined for a value that isn't of its shape. */
 function flat(shape, v) {
   const every = list => (list.includes(undefined) ? undefined : list)
-  const pairs = entries => every(entries.map(([key, x]) => every([flat({ is: "leaf" }, key), flat(shape.of, x)])))
+  const pairs = (entries, of = shape.of) => every(entries.map(([key, x]) => every([flat({ is: "leaf" }, key), flat(of, x)])))
   const object = v => typeof v === "object" && v !== null && (shape.type ? [classOf(shape).prototype] : [Object.prototype, null]).includes(Object.getPrototypeOf(v))
   if (shape.is === "nothing") return []
+  if (shape.is === "any") {
+    const as = (is, f0) => (f0 === undefined ? undefined : { [is]: { f0 } })
+    if (v === undefined || v === null) return { [v === null ? "Null" : "Undefined"]: {} }
+    if (typeof v === "object" && within.has(v)) return undefined
+    if (["boolean", "number", "string"].includes(typeof v)) return as({ boolean: "Flag", number: "Number", string: "Text" }[typeof v], flat({ is: "leaf" }, v))
+    within.add(v)
+    const items = Array.isArray(v) ? as("Items", every(Array.from(v, x => flat(shape, x)))) : object(v) && !Object.getOwnPropertySymbols(v).length ? as("Object", pairs(Object.entries(v), shape)) : undefined
+    within.delete(v)
+    return items
+  }
   if (v === null || v === undefined) return null // whether nothing is allowed here is checked later
   switch (shape.is) {
     case "maybe": return flat(shape.of, v)
@@ -884,7 +932,7 @@ function time(src, work) {
   fs.writeSync(1, JSON.stringify({ ns: best }) + "\n")
 }
 
-const trees = src => require("./typescript_trees.cjs").trees({ ...load(src), signatureOf, changesOf, declarationOf, fieldsOf, rebinds, methodOf, describeFunction, fieldType })
+const trees = src => require("./typescript_trees.cjs").trees({ ...load(src), signatureOf, changesOf, declarationOf, fieldsOf, rebinds, methodOf, describeFunction, fieldType, mixed })
 
 const commands = { facts, prepare, run, lives, time, trees }
 const [command, ...args] = process.argv.slice(2)

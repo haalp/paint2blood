@@ -217,6 +217,8 @@ pub fn shown(t: str) -> str {
         }
     }
     if t == "text" { return "Vec<u16>" }
+    if t == "Any" { return "js.Value" }
+    if t == "Proto" { return "str" }
     if t.starts_with("Vec<") { return "Vec<${shown(inside(t))}>" }
     if t.starts_with("Option<") { return "Option<${shown(inside(t))}>" }
     if numeric(t) { return t.replace("<f64", "<u64") }
@@ -638,6 +640,9 @@ fn keyed_change(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
 
 /// JavaScript's library, where Blood or a helper does exactly the same.
 fn call(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
+    // One that can throw ends with a question mark.
+    if n.v.starts_with("any of_") { return code("anys.${n.v[4..n.v.len()]}(${owned(n.a[0], mut m)?})") }
+    if n.v.starts_with("any ") { return code("anys.${n.v[4..n.v.len() - if n.v.ends_with("?") { 1 } else { 0 }]}(${args(n.a, mut m)?})${if n.v.ends_with("?") { "?" } else { "" }}") }
     if n.v == "size" || n.v.starts_with("set.") || n.v.starts_with("map.") || n.v.starts_with("dict.") { return keyed(n, mut m)? }
     if n.v == "given" && n.a[0].k == "get" {
         let held = fresh("held", mut m)
@@ -647,6 +652,7 @@ fn call(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     let of = if n.a.is_empty() { "" } else { n.a[0].t.clone() }
     let numbers = of == "Vec<f64>"
     let exact = match n.v {
+        "Object.is" => "ecma.same_value",
         "Math.floor" => "std.f64.floor",
         "Math.ceil" => "std.f64.ceil",
         "Math.trunc" => "std.f64.trunc",

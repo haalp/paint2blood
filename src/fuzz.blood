@@ -245,10 +245,13 @@ fn sample(k: kinds.Kind, mut rng: std.rand.Rng, domain: std.json.Value, n: u64) 
         .Union => {
             let known = [v.clone() for v in choices(domain) if exact(k, v)]
             if !known.is_empty() { return known[rng.below(known.len())].encode() }
+            // The others are values of a kind that says all about them, such as an empty Map.
+            let plain = (domain.get("plain") ?? .Null).as_bool() ?? false
             // Every variant once, and then any of them, each with the edge cases of what is inside. In the end one that
             // doesn't contain the type again.
             let some = [i for i in 0..k.names.len() if k.deep < DEEPEST || !kinds.holds(k, i)]
             if some.is_empty() { some = [i for i in 0..k.names.len() if kinds.ends(k, i)] }
+            if plain { some = [i for i in some if k.names[i] != "Other"] }
             if some.is_empty() { some = [i for i in 0..k.names.len()] }
             let count = some.len()
             let i = some[if n < count { n } else { rng.below(count) }]
@@ -368,11 +371,17 @@ pub fn whole_domain(item: rules.Item, items: Vec<rules.Item>, most: u64) -> (str
         if !made.contains(p.kind) { continue }
         return (if most > 0 { "" } else { "{${std.json.encode(p.name)}: {\"near\": true}}" }, "objects made with small whole numbers")
     }
+    if most == PLAIN {
+        let any = ["${std.json.encode(p.name)}: {\"plain\": true}" for p in item.f.params if p.kind.contains("js.Value")]
+        return (if any.is_empty() { "" } else { "{${std.text.join(any, ", ")}}" }, "values that aren't functions, symbols or objects of a class such as Map")
+    }
     let least = if most == WHOLE { "-$most" } else { "0" }
-    let one = if most == 0 { "{\"near\": true}" } else { "{\"range\": [$least, $most], \"whole\": true}" }
+    let one = if most == 0 { "{\"near\": true}" } else { "{\"range\": [$least, $most], \"whole\": true, \"plain\": true}" }
     let parts = ["${std.json.encode(p.name)}: $one" for p in item.f.params if (p.kind.contains("f64") || (most == 0 && p.kind.starts_with("Vec<"))) && !p.kind.starts_with("fn(")]
     (if parts.is_empty() { "" } else { "{${std.text.join(parts, ", ")}}" }, if most == 0 { "small whole numbers, with lists that they are places in" } else { "whole numbers from $least to $most" })
 }
+/// Stands for values of any type that are plain data.
+pub const PLAIN: u64 = 1
 /// The largest of ordinary numbers.
 pub const WHOLE: u64 = 1000
 

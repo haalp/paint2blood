@@ -65,7 +65,7 @@ pub fn module_namespace(module: str) -> str {
         else { out.push("_") }
     }
     let name = safe(out)
-    if name == "app" || name == "std" || name == "paint" || name == "py" || name == "golang" || name == "ecma" || name == "rust" || name == "libm" || name == "wide" || name == "linked" || name == "runes" || name == "given" { return "${name}_" }
+    if name == "app" || name == "std" || name == "paint" || name == "py" || name == "golang" || name == "ecma" || name == "rust" || name == "libm" || name == "wide" || name == "linked" || name == "runes" || name == "anys" || name == "js" || name == "given" { return "${name}_" }
     // Blood keeps files with these endings out of a build.
     if name.ends_with("_test") || name.ends_with("_tests") { return "${name}_" }
     name
@@ -140,7 +140,12 @@ fn writing(mut c: Codec, k: kinds.Kind, value: str) -> str {
     "p2b_write${codec(mut c, k)}(mut p2b_out, $value)"
 }
 
-fn codec(mut c: Codec, k: kinds.Kind) -> u64 {
+/// JavaScript's `string | number` has only those variants of a value of any type, but the port has one type for all.
+fn whole(k: kinds.Kind) -> kinds.Kind { if k.name == "js.Value" { kinds.read(ANY) } else { k.clone() } }
+const ANY: str = "js.Value{Undefined{}, Null{}, Flag{f0: bool}, Number{f0: f64}, Text{f0: str}, Items{f0: Vec<js.Value>}, Object{f0: Map<str, js.Value>}, Other{f0: str}}"
+
+fn codec(mut c: Codec, some: kinds.Kind) -> u64 {
+    let k = whole(some)
     let name = kinds.blood(k)
     let key = if k.shape == .Tuple && k.parts.len() == 1 { "($name)" } else { name.clone() }
     if c.made.lookup(key) is .Some(n) { return n }
@@ -342,7 +347,8 @@ fn shared(items: Vec<rules.Item>) -> str {
         kinds.records(kinds.read(i.f.returns), mut found)
     }
     let seen: Set<str> = Set.new()
-    for r in found {
+    for some in found {
+        let r = whole(some)
         let name = kinds.record_name(r.name)
         if !seen.insert(name.clone()) { continue }
         if r.shape == .Union {
@@ -404,7 +410,7 @@ pub fn write_port(port: str, items: Vec<rules.Item>) -> u64 needs { std.sys.Fs, 
     std.sys.write_text("$port/src/paint.blood", shared(items))?
     let text = shared(items)
     for i in items { text.push(stub(i)) }
-    let needs_ = [("wide", text.contains("wide.U128") || text.contains("wide.I128")), ("given", text.contains(": fn(") || text.contains("given."))]
+    let needs_ = [("wide", text.contains("wide.U128") || text.contains("wide.I128")), ("given", text.contains(": fn(") || text.contains("<fn(") || text.contains("given."))]
     for (name, needed) in needs_ {
         if needed { std.sys.write_text("$port/src/$name.blood", std.sys.Fs.read_text("${std.sys.Env.var("PAINT2BLOOD_HOME") ?? "."}/adapters/helpers/src/$name.blood")?)? }
     }

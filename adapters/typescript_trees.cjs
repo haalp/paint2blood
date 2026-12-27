@@ -22,10 +22,12 @@ function kind(c, type) {
   const { ts, checker, kindOfObject } = c
   const F = ts.TypeFlags
   if (type.flags & F.Number) return "f64"
+  if (type.flags & (F.Any | F.Unknown | F.NonPrimitive)) return type.intrinsicName === "error" ? "" : "Any"
   if (type.flags & F.String) return "str"
   if (type.flags & F.Boolean) return "bool"
   if (type.isUnion() && type.types.length === 3 && [F.String, F.Number, F.ESSymbol].every(flag => type.types.some(t => t.flags & flag))) return "str"
   if (type.isUnion()) {
+    if (c.mixed(c, type)) return "Any"
     const rest = type.types.filter(t => !(t.flags & (F.Null | F.Undefined)))
     if (rest.length < type.types.length) {
       const inner = kindOfParts(c, rest)
@@ -60,6 +62,7 @@ function kind(c, type) {
 function kindOfParts(c, parts) {
   const F = c.ts.TypeFlags
   if (parts.length === 1) return kind(c, parts[0])
+  if (parts.every(t => t.isStringLiteral())) return "str"
   return parts.length === 2 && parts.every(t => t.flags & F.BooleanLiteral) ? "bool" : ""
 }
 
@@ -86,6 +89,7 @@ const number = x => node("num", Object.is(x, -0) ? "-0" : String(x), "f64")
 function join(a, b) {
   if (a === b || b === "?") return a
   if (a === "?") return b
+  if (a === "Any" || b === "Any") return "Any"
   if (a === "none") return isOption(b) ? b : `Option<${b}>`
   if (b === "none") return join(b, a)
   if (isString(a) && isString(b)) return "text"
@@ -95,12 +99,13 @@ function join(a, b) {
 }
 
 /** Whether the tree can be worked out twice: it changes nothing and calls no function of the project. */
+const any = (name, t, ...a) => node("call", `any ${name}`, t, a)
 const plain = n => !["own", "inner", "each", "replace", "valued"].includes(n.k) && n.a.every(plain)
 const times = (n, name) => n.a.reduce((sum, x) => sum + times(x, name), n.k === "name" && n.v === name ? 1 : 0)
 
 const FOLDED = new Set(["floor", "ceil", "round", "trunc", "sqrt", "abs", "pow", "min", "max", "sign", "log", "log2", "log10", "exp", "sin", "cos", "tan", "cbrt"])
 const CONSTANTS = { Math, Number }
-const RESERVED = ["ecma", "runes", "std", "paint", "self"]
+const RESERVED = ["ecma", "anys", "js", "runes", "std", "paint", "self"]
 const same = name => name.toLowerCase().replaceAll("_", "")
 
 // The \p{...} that helpers/src/runes.blood has.
@@ -220,7 +225,9 @@ function lower(p, f, tools, linked = false) {
     if (s && s.flags & ts.SymbolFlags.Alias) s = checker.getAliasedSymbol(s)
     return s
   }
-  const kindAt = e => { const t = checker.getTypeAtLocation(e); return t.flags & F.Any ? "" : resultKind(p, t) }
+  // A value of any type is only one where it is declared. Elsewhere it is what was found to be in it.
+  const settledKind = t => (/\bAny\b/.test(t) ? "" : t)
+  const kindAt = e => settledKind(resultKind(p, checker.getTypeAtLocation(e)))
   const parts = e => { const t = checker.getTypeAtLocation(e); return t.isUnion() ? t.types : [t] }
   const has = (e, flag) => parts(e).some(t => t.flags & flag)
   const nullable = e => has(e, F.Null | F.Undefined)
@@ -252,6 +259,13 @@ function lower(p, f, tools, linked = false) {
   const fit = (n, t) => {
     if (n.t === t || t === "?") return n
     if (isFunction(n.t) || isFunction(t)) cannot("a function of another type")
+    if (t === "Any" && isOption(n.t)) {
+      // Whether it is null or undefined isn't known. What asks for that traps.
+      if (!plain(n) || inner(n.t) === "f64" && maybeHole(n)) cannot("a value that may be missing as one of any type")
+      return node("cond", "", "Any", [node("isnone", "", "bool", [n]), any("unclear", "Any"), wrapped(node("must", "", inner(n.t), [n]))])
+    }
+    if (t === "Any") return wrapped(n)
+    if (n.t === "Any") return any(...({ f64: ["number"], str: ["text"], text: ["text"], bool: ["flag"], "Vec<Any>": ["items"] }[t] ?? cannot(`a value of any type used as ${t}`)), t === "text" ? "str" : t, n)
     if (n.t === "f64" && t === "Option<f64>" && maybeHole(n)) return node("call", "solid", t, [node("fit", "", t, [n])])
     if (n.t === "f64" && isOption(t)) n = sure(n)
     if (n.k === "list" && isVec(t)) return node("list", "", t, n.a.map(x => (x.k === "spread" ? node("spread", "", t, [fit(x.a[0], t)]) : fit(x, inner(t)))))
@@ -263,6 +277,14 @@ function lower(p, f, tools, linked = false) {
     if (isOption(n.t) && !isOption(t)) return fit(node("must", "", inner(n.t), [n]), t)
     if (!known(n.t, t)) cannot(`${n.t || "an unknown type"} used as ${t}`)
     return node("fit", "", t, [n])
+  }
+  /** A value as one of any type. */
+  const wrapped = n => {
+    if (n.k === "none") return any(n.v === "null" ? "null" : "nothing", "Any")
+    if (n.k === "cond") return node("cond", "", "Any", [n.a[0], wrapped(n.a[1]), wrapped(n.a[2])])
+    if (n.k === "list" && n.a.every(x => x.k !== "spread")) return any("of_items", "Any", node("list", "", "Vec<Any>", n.a.map(x => fit(sure(x), "Any"))))
+    const how = { f64: "of_number", str: "of_text", text: "of_text", bool: "of_flag", "Vec<Any>": "of_items", "Vec<f64>": "of_numbers", "Vec<str>": "of_texts", "Dict<str, Any>": "of_object" }[n.t] ?? cannot(`${n.t || n.k} as a value of any type`)
+    return any(how, "Any", n.t === "text" ? fit(n, "str") : sure(n))
   }
   // A variable that holds `xs[i]` may hold undefined, although its type says number. It is kept as a NaN of
   // its own, which arithmetic and comparisons can't tell from NaN; where they could be told apart it traps.
@@ -282,6 +304,7 @@ function lower(p, f, tools, linked = false) {
   const string = n => (isOption(n.t) && isString(inner(n.t)) ? node("must", "", inner(n.t), [n]) : isString(n.t) ? n : cannot(`${n.t || n.k} as a string`))
   const num = e => {
     const n = ex(e, "num")
+    if (n.t === "Any") return any("to_number", "f64", n)
     if (n.t === "bool") return node("cond", "", "f64", [n, number(1), number(0)])
     return fit(n, "f64")
   }
@@ -323,7 +346,12 @@ function lower(p, f, tools, linked = false) {
       const found = node("call", "dict.get", `Option<${pair(on.t)[1]}>`, [on, propertyName(e.argumentExpression)])
       return mode === "maybe" ? found : must(found)
     }
+    if (on.t === "Any") {
+      const key = ex(e.argumentExpression)
+      return isString(key.t) ? any("property?", "Any", on, fit(key, "str")) : key.t === "f64" ? any("at?", "Any", on, key) : cannot("an element of any value")
+    }
     const at = num(e.argumentExpression)
+    if (on.t === "Vec<Any>") return any("item", "Any", on, at)
     if (isTuple(on.t)) return at.k === "num" && SIMPLE.includes(partsOf(on.t)[at.v]) ? node("part", at.v, partsOf(on.t)[at.v], [on]) : cannot("a tuple at a position that varies")
     if (isString(on.t)) {
       if (mode === "row" || mode === "num") mode = ""
@@ -484,6 +512,7 @@ function lower(p, f, tools, linked = false) {
       if (i + 1 < params.length && ts.isIdentifier(x.name)) stands.set(checker.getSymbolAtLocation(x.name), n)
       return n
     })
+    apartFrom(all)
     const c = p.changesOf(p).get(target)
     if (c.trouble) cannot(`a call to ${target.name}, which changes its argument`)
     for (const name of c.names) {
@@ -573,18 +602,19 @@ function lower(p, f, tools, linked = false) {
     return own(g, [...(g.method.how === "static" ? [] : [object ?? led(f.expression)]), ...passed([...e.arguments])], forEffect)
   }
 
-  const shown = n => (isString(n.t) ? n : ["f64", "bool"].includes(n.t) ? node("concat", "", "str", [n]) : cannot(`${n.t || n.k} as a string`))
+  const shown = n => (isString(n.t) ? n : n.t === "Any" ? any("to_text", "str", n) : ["f64", "bool"].includes(n.t) ? node("concat", "", "str", [n]) : cannot(`${n.t || n.k} as a string`))
   /** A string to read a number from. Half a pair is no digit and no space, whatever stands in for it. */
   const digits = n => (n.t === "text" ? node("call", "str.toWellFormed", "str", [n]) : fit(shown(n), "str"))
-  const toNumber = n => (n.t === "f64" ? n : n.t === "bool" ? node("cond", "", "f64", [n, number(1), number(0)]) :
+  const toNumber = n => (n.t === "f64" ? n : n.t === "Any" ? any("to_number", "f64", n) : n.t === "bool" ? node("cond", "", "f64", [n, number(1), number(0)]) :
     isString(n.t) ? node("call", "Number", "f64", [digits(n)]) : cannot(`Number() of ${n.t}`))
   const concat = list => {
-    const all = list.flatMap(n => (n.k === "concat" ? n.a : [n])).map(n => (["str", "text", "f64", "bool"].includes(n.t) ? n : cannot(`${n.t || n.k} in a string`)))
+    const all = list.flatMap(n => (n.k === "concat" ? n.a : [n])).map(n => (["str", "text", "f64", "bool"].includes(n.t) ? n : n.t === "Any" ? shown(n) : cannot(`${n.t || n.k} in a string`)))
     return node("concat", "", all.some(n => n.t === "text") ? "text" : "str", all)
   }
 
   const truth = n => {
     if (n.t === "bool") return n
+    if (n.t === "Any") return any("truthy", "bool", n)
     if (isObject(n.t)) return node("bool", "true", "bool")
     if (isOption(n.t) && isObject(inner(n.t))) return node("not", "", "bool", [node("isnone", "", "bool", [n])])
     if (n.t === "none") return node("bool", "false", "bool")
@@ -625,6 +655,18 @@ function lower(p, f, tools, linked = false) {
     return ex(s, "maybe")
   }
 
+  /** Two values of any type may be one object, which here would be two. Not when they come from arguments of their own. */
+  const apartFrom = all => {
+    const seen = new Set()
+    const names = (n, out) => { if (n.k === "name" && n.t === "Any") out.add(n.v); n.a.forEach(x => names(x, out)); return out }
+    const sides = all.map(n => names(n, new Set())).filter(x => x.size)
+    if (sides.length < 2) return
+    for (const side of sides) for (const x of side) {
+      const s = [...variables].find(([, v]) => v.name === x)?.[0], d = s?.valueDeclaration
+      if (seen.has(x) || !d || !ts.isParameter(d) || d.parent !== f.node) cannot("two values of any type that may be the same one")
+      seen.add(x)
+    }
+  }
   const NOTHING = e => { e = strip(e); return e.kind === K.NullKeyword ? "null" : ts.isIdentifier(e) && e.text === "undefined" ? "undefined" : "" }
   const equality = (e, strict) => {
     const l = strip(e.left), r = strip(e.right)
@@ -632,6 +674,8 @@ function lower(p, f, tools, linked = false) {
       const what = NOTHING(r) || NOTHING(l), x = NOTHING(r) ? l : r
       if (NOTHING(x)) cannot("null compared with undefined")
       const n = maybe(x)
+      if (n.t === "Any") return any(!strict ? "is_nil" : what === "null" ? "is_null" : "is_undefined", "bool", n)
+      if (n.t === "Proto") return what === "null" ? node("cmp", "==", "bool", [{ ...n, t: "str" }, node("str", "null", "str")]) : cannot("a prototype compared")
       if (n.t === "f64" && maybeHole(n)) cannot("a number compared with undefined")
       if (!isOption(n.t)) return node("bool", "false", "bool")
       if (strict && !ts.isElementAccessExpression(x)) {
@@ -646,6 +690,7 @@ function lower(p, f, tools, linked = false) {
     for (const [a, b] of [[l, r], [r, l]]) {
       if (ts.isTypeOfExpression(a) && ts.isStringLiteralLike(b)) {
         const n = sure(maybe(a.expression)), t = isOption(n.t) ? inner(n.t) : n.t
+        if (t === "Any") return any("is_type", "bool", n, node("str", b.text, "str"))
         const name = t === "f64" ? "number" : isString(t) ? "string" : t === "bool" ? "boolean" : isVec(t) ? "object" : cannot("typeof")
         if (!isOption(n.t)) return node("bool", String(name === b.text), "bool")
         if (b.text === "undefined" && !has(a.expression, F.Null)) return node("isnone", "", "bool", [n])
@@ -677,6 +722,13 @@ function lower(p, f, tools, linked = false) {
     let a = side(l, "num"), b = side(r, a.k === "at" && a.v === "num" ? "" : "num")
     if (isOption(a.t) && isOption(b.t) && !nullable(r)) b = must(b)
     if (maybeHole(a) && maybeHole(b)) a = sure(a)
+    if (a.t === "Proto" && b.t === "Proto") return node("cmp", "==", "bool", [{ ...a, t: "str" }, { ...b, t: "str" }])
+    if (a.t === "Any" || b.t === "Any") {
+      if (a.k === "name" && b.k === "name" && a.v === b.v) return node("not", "", "bool", [any("is_nan", "bool", a)])
+      if (!strict || isOption(a.t) || isOption(b.t)) cannot("values of any type compared with ==")
+      apartFrom([a, b])
+      return any("strict", "bool", fit(a, "Any"), fit(b, "Any"))
+    }
     // Which place it is, or none for both: null and undefined must not be mixed.
     if (isOption(a.t) && a.t === b.t && isObject(inner(a.t)) && (!strict || !has(l, F.Null) && !has(r, F.Null))) return node("cmp", "==", "bool", [a, b])
     if (isOption(a.t) && isOption(b.t)) cannot("two values compared that may both be missing")
@@ -851,7 +903,13 @@ function lower(p, f, tools, linked = false) {
       if (pattern.flags.includes("g")) cannot("test() with the g flag, which remembers a position")
       return node("call", "regex.test", "bool", [...pattern.nodes, units(shown(ex(args[0])))])
     }
-    const it = receiver(on)
+    if (["ArrayBuffer.isView", "Reflect.ownKeys"].includes(f.getText()) && args.length === 1) {
+      const n = maybe(args[0])
+      if (n.t === "Any") return name === "isView" ? any("instance", "bool", n, node("str", "Uint8Array", "str")) : any("own_keys?", "Vec<str>", n)
+    }
+    if (f.getText() === "Object.prototype.toString.call" && args.length === 1) { const n = maybe(args[0]); return n.t === "Any" ? any("tag", "str", n) : cannot("the property toString") }
+    const it = receiver(f.expression)
+    if (it.t === "Any" && name === "toString" && !args.length) return any("told?", "str", it)
     if (isString(it.t)) return stringMethod(it, name, args)
     if (isSet(it.t) || isMap(it.t)) return keyedMethod(it, name, args)
     if (isDict(it.t) && name === "hasOwnProperty" && args.length === 1) return node("call", "dict.has", "bool", [it, propertyName(args[0])])
@@ -879,7 +937,7 @@ function lower(p, f, tools, linked = false) {
   /** Array(n) and new Array(n), and Array(a, b). */
   const created = (e, args) => {
     const context = kindAt(e)
-    const known = context || (e.typeArguments?.length ? `Vec<${kind(p, checker.getTypeFromTypeNode(e.typeArguments[0]))}>` : "")
+    const known = context || (e.typeArguments?.length ? `Vec<${settledKind(kind(p, checker.getTypeFromTypeNode(e.typeArguments[0])))}>` : "")
     if (args.length === 0) return node("list", "", known || "Vec<?>")
     if (args.length > 1) return list(args)
     const size = num(args[0])
@@ -984,6 +1042,19 @@ function lower(p, f, tools, linked = false) {
       if (name === "pow") return node("bin", "**", "f64", all)
       return node("call", `Math.${name}`, "f64", all)
     }
+    if (on === "Object" && name === "is" && args.length === 2) {
+      const all = args.map(x => sure(ex(x)))
+      return all.every(n => n.t === "f64") ? node("call", "Object.is", "bool", all) : cannot("Object.is")
+    }
+    if (on === "Object" && args.length === 1 && ["keys", "getPrototypeOf"].includes(name)) {
+      const n = maybe(args[0])
+      if (n.t === "Any") return name === "keys" ? any("keys?", "Vec<str>", n) : any("proto?", "Proto", n)
+      if (n.t === "Proto" && name !== "keys") return any("proto_of_proto", "Proto", n)
+    }
+    if (on === "Number" && args.length === 1 && ["isInteger", "isNaN", "isFinite", "isSafeInteger"].includes(name)) {
+      const n = maybe(args[0])
+      if (n.t === "Any") return name === "isNaN" ? any("is_nan", "bool", n) : node("call", name, "bool", [any("own_number", "f64", n)])
+    }
     if (on === "Number") {
       if (["isInteger", "isNaN", "isFinite", "isSafeInteger"].includes(name) && args.length === 1) {
         const n = name === "isNaN" ? sure(ex(args[0])) : ex(args[0], "num")
@@ -997,7 +1068,7 @@ function lower(p, f, tools, linked = false) {
       if (name === "fromCodePoint" && args.length === 1) return node("call", "fromCodePoint", "text", args.map(num))
     }
     if (on === "Array") {
-      if (name === "isArray" && args.length === 1) { const n = ex(args[0]); return isOption(n.t) ? cannot("Array.isArray") : node("bool", String(isVec(n.t)), "bool") }
+      if (name === "isArray" && args.length === 1) { const n = maybe(args[0]); if (n.t === "Any") return any("is_array", "bool", n); return isOption(n.t) ? cannot("Array.isArray") : node("bool", String(isVec(n.t)), "bool") }
       if (name === "of") return list(args)
       if (name === "from" && args.length) {
         const from = strip(args[0])
@@ -1276,7 +1347,7 @@ function lower(p, f, tools, linked = false) {
     cannot(`the array method ${name} for its effect`)
   }
 
-  const kindOf = t => (t.flags & F.Any ? "" : resultKind(p, t))
+  const kindOf = t => settledKind(resultKind(p, t))
   /** The fields of the object types among the arguments, and of the result. */
   const fields = new Map()
   const tuple = (e, t) => {
@@ -1285,11 +1356,19 @@ function lower(p, f, tools, linked = false) {
     return node("tuple", "", t, e.elements.map((x, i) => fit(sure(ex(x)), parts[i])))
   }
   const ex = (e, mode = "") => {
+    const n = worked(e, mode)
+    if (n.t !== "Any" || strip(e) === e) return n
+    // `x as string`
+    const known = resultKind(p, checker.getTypeAtLocation(e))
+    return ["f64", "str", "bool", "Vec<Any>"].includes(known) ? fit(n, known) : n
+  }
+  const worked = (e, mode = "") => {
     e = strip(e)
     if (ts.isNumericLiteral(e)) return number(Number(e.text))
     if (ts.isStringLiteralLike(e)) return e.text.isWellFormed() ? node("str", e.text, "str") : cannot("half a surrogate pair")
     if (e.kind === K.TrueKeyword || e.kind === K.FalseKeyword) return node("bool", String(e.kind === K.TrueKeyword), "bool")
-    if (e.kind === K.NullKeyword) return node("none", "", "none")
+    if (e.kind === K.NullKeyword) return node("none", "null", "none")
+    if (ts.isTypeOfExpression(e)) { const n = maybe(e.expression); return n.t === "Any" ? any("type_of", "str", n) : cannot("typeof") }
     if (ts.isIdentifier(e)) {
       if (e.text === "undefined") return node("none", "", "none")
       const s = symbolOf(e), v = variables.get(s)
@@ -1300,6 +1379,11 @@ function lower(p, f, tools, linked = false) {
         const t = checker.getTypeAtLocation(e)
         // One that is missing although its type says otherwise throws only where a property is taken from it.
         if (isOption(v.type) && isObject(inner(v.type))) return n
+        // What the type says after a look at it.
+        if (v.type === "Any") {
+          const known = resultKind(p, t)
+          return mode !== "whole" && ["f64", "str", "bool", "Vec<Any>"].includes(known) ? fit(n, known) : n
+        }
         return isOption(v.type) && mode !== "maybe" && !nullable(e) && !(t.flags & (F.Any | F.Never)) ? node("must", "", inner(v.type), [n]) : n
       }
       const d = s?.valueDeclaration
@@ -1371,6 +1455,11 @@ function lower(p, f, tools, linked = false) {
         }
         return node("orelse", "", t, [fit(a, `Option<${t}>`), fit(b, t)])
       }
+      if (op === K.InstanceOfKeyword) {
+        const n = maybe(e.left), of = strip(e.right), s = ts.isIdentifier(of) && symbolOf(of)
+        if (n.t !== "Any" || !s?.valueDeclaration || !p.program.isSourceFileDefaultLibrary(s.valueDeclaration.getSourceFile()) || of.text === "Object") cannot("instanceof")
+        return any("instance", "bool", n, node("str", of.text, "str"))
+      }
       if (op === K.InKeyword) {
         const on = ex(e.right)
         // Every object also has a few properties of its own; the helper stops at those.
@@ -1380,6 +1469,7 @@ function lower(p, f, tools, linked = false) {
       if ([K.ExclamationEqualsEqualsToken, K.ExclamationEqualsToken].includes(op)) return node("not", "", "bool", [equality(e, op === K.ExclamationEqualsEqualsToken)])
       if ([K.LessThanToken, K.LessThanEqualsToken, K.GreaterThanToken, K.GreaterThanEqualsToken].includes(op)) {
         const [a, b] = [e.left, e.right].map(x => { const n = ex(x, "num"); return isOption(n.t) ? node("must", "", inner(n.t), [n]) : n })
+        if (a.t === "Any" || b.t === "Any") return node("cmp", e.operatorToken.getText(), "bool", [any("order", "f64", fit(a, "Any"), fit(b, "Any")), number(0)])
         if (isString(a.t) && isString(b.t)) return node("order", e.operatorToken.getText(), "bool", [units(a), units(b)])
         if (a.t !== "f64" || b.t !== "f64") cannot(`${a.t || a.k} ordered against ${b.t || b.k}`)
         return node("cmp", e.operatorToken.getText(), "bool", [a, b])
@@ -1415,7 +1505,9 @@ function lower(p, f, tools, linked = false) {
         if (n.k === "str") return number(n.v.length)
         if (isVec(n.t) || isString(n.t)) return node("length", "", "f64", [n])
       }
+      if (e.getText() === "Object.prototype") return node("str", "Object", "Proto")
       const n = ts.isIdentifier(on) && variables.has(symbolOf(on)) || e.name.text === "size" ? receiver(on) : node("none")
+      if (n.t === "Any") return e.questionDotToken || !["length", "nodeType", "message", "name"].includes(e.name.text) ? cannot(`the property ${e.name.text} of any value`) : any("property?", "Any", n, node("str", e.name.text, "str"))
       if (e.name.text === "size" && (isSet(n.t) || isMap(n.t))) return node("call", "size", "f64", [n])
       const read = n.t.startsWith("R:") && p.methodOf(p, e)
       if (read) return read.method.how === "get" ? own(read, [n]) : cannot("a method as a value")
@@ -1631,7 +1723,7 @@ function lower(p, f, tools, linked = false) {
     const type = checker.getSignatureFromDeclaration(g.node).getReturnType()
     g.t = type.flags & (F.Void | F.Undefined | F.Never) ? "none" : kindOf(type) || cannot("the type of a function inside")
     g.params = g.node.parameters.map(x => {
-      const t = kind(p, checker.getTypeAtLocation(x))
+      const t = settledKind(kind(p, checker.getTypeAtLocation(x)))
       if (!t || !ts.isIdentifier(x.name) || x.dotDotDotToken || x.initializer && isOption(t)) cannot("an argument of a function inside")
       return { id: x.name, t, other: x.initializer }
     })

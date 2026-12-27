@@ -208,6 +208,7 @@ arguments and written when they are the result. Where a function changes one, ke
 every object has a place in a list in the generated `src/linked.blood`, so two names for one object stay that. One that has no objects inside and only one name, such as a stack's `this`, is changed without that list. Inputs are trees: no object is in one twice. A function that takes a function is handed a few simple ones, the same on both sides.
 What it changes in an array, `Map` or `Set` that it was handed is given back after its result, as in Python.
 A generic function is taken for `number`, for `string` where it makes keys, and for `Record<string, number>` where it asks for any object.
+`unknown`, `any` and unions such as `string | string[]` are a `js.Value`, an enum of what JavaScript has. What it does with one of those is in the port's `src/anys.blood`, and anything that isn't sure traps, such as the text of a `Date`.
 Arguments that change must be of another type than the others, as both could be one array, unless only its own file can call the function.
 One that gives back a function, `add = a => b => a + b`, takes the arguments of both in its port, `add(a, b)`, when nothing is kept from one call of
 the second to the next. Properties that are put on the function given back aren't compared.
@@ -308,7 +309,7 @@ on 3, with a median of 1.3x. Run it yourself with `ports/es-toolkit/run.sh`.
 |---|---|---|---|
 | Python 3.10+ | `int`, `float`, `str`, `bool`, `list`, `dict`, `tuple`, `set`, `Sequence`, `Iterable`, optional, string `Literal`, type variables as `int` where they allow one, names for types, `NewType`, `int \| float`, dataclasses, `NamedTuple`, `TypedDict`, trees and linked lists of them | the exception's class | `python3` |
 | Go | all integers, floats, `string`, `bool`, slices, maps, `...T`, several results, structs and pointers to them, lists and trees, `map[K]struct{}` as a set, methods, generic functions | `error`, or a panic | `go` |
-| TypeScript | `number`, `string`, `boolean`, arrays, tuples, `Record`, `Map`, `Set`, object types, methods, generic functions, string unions, `null` and `undefined` | the error's class | `node` 20+ |
+| TypeScript | `number`, `string`, `boolean`, arrays, tuples, `Record`, `Map`, `Set`, object types, methods, generic functions, unions, `null` and `undefined`, `unknown` and `any` | the error's class | `node` 20+ |
 | Rust | all integers, floats, `&str`, `String`, `char`, `bool`, `Vec`, `VecDeque`, slices, arrays, tuples, ranges, maps, sets, structs, enums, `Box`, `Option`, `Result`, `Ordering` | `Err`, or a panic | `cargo` |
 
 A generic function, and in Go and Rust a generic type, is taken for one type that its constraint allows, `int` before the others in Go and Python and `number` in
@@ -343,7 +344,7 @@ Blood from another language costs extra and isn't included. For larger pieces of
   input for any method. A `private` or `protected` method gets what it was called with on the way. When a method differs only on objects that the class doesn't make, it counts as a match, and its line
   says "on objects as the class makes them".
 - A JavaScript `number` is often meant to be whole, or a place in a list or an object, as in `swap(xs, 0, 3)` or `find(3)` of a set made for 8. A TypeScript draft that differs on others, or says
-  nothing about them, is tried with whole numbers from -1000 to 1000, then from 0 to 30, and then with small ones and lists that they are places in; a method with objects made with small whole numbers. When it
+  nothing about them, is tried with whole numbers from -1000 to 1000, then from 0 to 30, and then with small ones and lists that they are places in; one that takes `unknown` with plain data, without functions, `Map`s and such; a method with objects made with small whole numbers. When it
   matches on those, with three seeds, it gets a ▓ and that as its domain, as below.
 - An input that hangs or stops the original is left out, twice at most. After that the function is tried again with small numbers and short lists
   only, and its line says so. `--seed` repeats a run.
@@ -367,7 +368,7 @@ Narrow an argument in the port's `paint.json`, for example where results would o
 ```
 
 Use `values` for exact choices, `length` for list sizes, `"whole": true` for a TypeScript `number` that must be an
-integer, `"near": true` for small whole numbers, lists that they are places in and objects made with them, and `tolerance` for floats. `keys`, `parts` and `fields` narrow what is inside a map, tuple or record. For a record
+integer, `"plain": true` for values of any type that are only data, `"near": true` for small whole numbers, lists that they are places in and objects made with them, and `tolerance` for floats. `keys`, `parts` and `fields` narrow what is inside a map, tuple or record. For a record
 or an enum with values, `values` can also list whole ones, and the `fields` of an enum are its variants:
 `{"fields": {"Rect": {"fields": {"w": {"range": [0, 9]}}}}}`.
 

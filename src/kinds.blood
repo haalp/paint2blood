@@ -208,6 +208,8 @@ const PRELUDE: [str; 9] = ["Box", "Vec", "Option", "Map", "Set", "Result", "Orde
 
 /// The Blood name of a record: `internal/geo.point` becomes `internal_geo.Point`.
 pub fn record_name(name: str) -> str {
+    // JavaScript's values of any type aren't of a module of the project.
+    if name == "js.Value" { return name.clone() }
     let dot = match std.bytes.rfind_byte(name, '.') { .Some(i) => i, .None => return name.clone() }
     let own = ""
     for i in dot + 1..name.len() {

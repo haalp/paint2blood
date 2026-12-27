@@ -1616,3 +1616,5 @@ pub fn product(a: i64, b: i64) -> i64 {
 }
 /// Math.floor(a / b) for a positive b.
 pub fn floor_of(a: i64, b: i64) -> i64 { if a >= 0 { a / b } else { -((b - 1 - a) / b) } }
+/// Object.is() of numbers, which tells -0 from 0 and takes NaN for itself.
+pub fn same_value(a: f64, b: f64) -> bool { if a != a { b != b } else { a == b && 1.0 / a == 1.0 / b } }

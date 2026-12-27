@@ -2,3 +2,16 @@ namespace paint
 
 // The same type prime writes into every port.
 pub struct Raise { kind: str }
+
+// And that of a value of any type in JavaScript.
+@derive(Eq)
+pub enum js.Value {
+    Undefined,
+    Null,
+    Flag { f0: bool },
+    Number { f0: f64 },
+    Text { f0: str },
+    Items { f0: Vec<js.Value> },
+    Object { f0: Map<str, js.Value> },
+    Other { f0: str },
+}

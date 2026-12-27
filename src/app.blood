@@ -697,10 +697,11 @@ fn copy_sources(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError
 /// Whether `draft` knows a kind: scalars, lists and options everywhere, tuples but not from TypeScript, dicts from Python and Go,
 /// records from Python, Go and Rust, choices and sets from Python and Rust, unions from Rust, boxes from all but TypeScript.
 fn familiar(k: kinds.Kind, language: str) -> bool {
+    if k.name == "js.Value" { return true }
     let known = match k.shape {
         .Scalar | .List | .Maybe => true,
         .Tuple | .Table | .Record => true,
-        .Choice => language == "rust" || (language == "python" || language == "typescript") && k.name.starts_with("fn(") == (language == "typescript"),
+        .Choice => language == "rust" || language == "typescript" || (language == "python" && !k.name.starts_with("fn(")),
         .Set => true,
         .Union => language == "rust",
         .Box | .Again => true,
@@ -774,7 +775,7 @@ fn narrow_down(tried: Project, o: Options, seed: u64, mut rows: Vec<verdict.Row>
     let kept: Map<str, str> = Map.new()
     let python = tried.language == "python"
     let doubts: Map<str, verdict.Row> = if python { Map.new() } else { doubtful(tried, o, seed, rows)? }
-    let levels: Vec<u64> = if python { [100, 20, 8] } else { [fuzz.WHOLE, 30, 0] }
+    let levels: Vec<u64> = if python { [100, 20, 8] } else { [fuzz.PLAIN, fuzz.WHOLE, 30, 0] }
     for most in levels {
         let again: Vec<rules.Item> = []
         let domains: Vec<str> = []
@@ -854,6 +855,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     if helper == "rust" { names.push("wide") }
     if helper != "rust" { names.push("linked") }
     if go || helper == "ecma" { names.push("runes") }
+    if typescript { names.push("anys") }
     for name in names {
         if std.sys.Fs.exists("$port/src/$name.blood")? && !std.sys.Fs.read_text("$port/src/$name.blood")?.starts_with(helpers.lines()[0]) {
             fail Stop { message: "draft needs the name $port/src/$name.blood for its helpers; rename yours" }
@@ -966,6 +968,11 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     let characters = false
     for i in p.items { if (d.bodies.lookup(i.key) ?? "").contains("runes.") { characters = true } }
     if characters { std.sys.write_text("$trial/src/runes.blood", runes)? }
+    // What is done with values of any type, too.
+    let anys = if typescript { std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/helpers/src/anys.blood")? } else { "" }
+    let untyped = false
+    for i in p.items { if (d.bodies.lookup(i.key) ?? "").contains("anys.") { untyped = true } }
+    if untyped { std.sys.write_text("$trial/src/anys.blood", anys)? }
     write_drafts(trial, p.items, d, true)?
     // The compiler names the functions it refuses; drop those and go on.
     let problem = build(trial)?
@@ -1027,6 +1034,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
         if !wide.is_empty() { std.sys.write_text("$port/src/wide.blood", wide)? }
         if !linked.is_empty() && linking { std.sys.write_text("$port/src/linked.blood", linked)? }
         if characters { std.sys.write_text("$port/src/runes.blood", runes)? }
+        if untyped { std.sys.write_text("$port/src/anys.blood", anys)? }
         write_drafts(port, p.items, d, false)?
         for key in [x.clone() for x in narrowed.keys_view()] { if !d.bodies.contains(key) { narrowed.remove(key) } }
         if narrowed.len() > 0 { keep_domains(port, narrowed)? }

@@ -1,0 +1,214 @@
+// Written by paint2blood draft. Edits here are overwritten.
+/// What JavaScript does with a value of any type. What a port can't do surely traps.
+namespace anys
+
+pub fn nothing() -> js.Value { js.Value.Undefined }
+/// null or undefined: which of them isn't known. What would have to know traps.
+pub fn unclear() -> js.Value { js.Value.Other { f0: "nil" } }
+fn is_unclear(v: js.Value) -> bool { if v is .Other { f0 } { f0 == "nil" } else { false } }
+pub fn null() -> js.Value { js.Value.Null }
+pub fn of_number(x: f64) -> js.Value { js.Value.Number { f0: x } }
+pub fn of_text(x: str) -> js.Value { js.Value.Text { f0: x.clone() } }
+pub fn of_flag(x: bool) -> js.Value { js.Value.Flag { f0: x } }
+pub fn of_items(xs: Vec<js.Value>) -> js.Value { js.Value.Items { f0: xs.clone() } }
+pub fn of_numbers(xs: Vec<f64>) -> js.Value { js.Value.Items { f0: [of_number(ecma.sure(x)) for x in xs] } }
+pub fn of_texts(xs: Vec<str>) -> js.Value { js.Value.Items { f0: [of_text(x) for x in xs] } }
+pub fn of_object(x: Map<str, js.Value>) -> js.Value { js.Value.Object { f0: x.clone() } }
+
+/// A value where the types say what it is.
+pub fn number(v: js.Value) -> f64 {
+    if v is .Number { f0 } { return f0 }
+    assert false
+    0.0
+}
+pub fn text(v: js.Value) -> str {
+    if v is .Text { f0 } { return f0.clone() }
+    assert false
+    ""
+}
+pub fn flag(v: js.Value) -> bool {
+    if v is .Flag { f0 } { return f0 }
+    assert false
+    false
+}
+pub fn items(v: js.Value) -> Vec<js.Value> {
+    if v is .Items { f0 } { return f0.clone() }
+    assert false
+    []
+}
+
+pub fn type_of(v: js.Value) -> str {
+    assert !is_unclear(v)
+    match v {
+        .Undefined => "undefined",
+        .Flag { .. } => "boolean",
+        .Number { .. } => "number",
+        .Text { .. } => "string",
+        .Other { f0 } => if f0 == "function" || f0 == "symbol" { f0.clone() } else { "object" },
+        _ => "object",
+    }
+}
+pub fn is_type(v: js.Value, name: str) -> bool {
+    // null is an object.
+    if is_unclear(v) && name != "undefined" && name != "object" { return false }
+    type_of(v) == name
+}
+pub fn is_undefined(v: js.Value) -> bool {
+    assert !is_unclear(v)
+    v is .Undefined
+}
+pub fn is_null(v: js.Value) -> bool {
+    assert !is_unclear(v)
+    v is .Null
+}
+pub fn is_nil(v: js.Value) -> bool { v is .Undefined || v is .Null || is_unclear(v) }
+pub fn is_array(v: js.Value) -> bool { v is .Items { .. } }
+pub fn is_nan(v: js.Value) -> bool { if v is .Number { f0 } { f0 != f0 } else { false } }
+/// A number for Number.isInteger() and the like, which take nothing else for one.
+pub fn own_number(v: js.Value) -> f64 { if v is .Number { f0 } { f0 } else { std.f64.NAN } }
+
+pub fn instance(v: js.Value, name: str) -> bool {
+    match v {
+        .Items { .. } => name == "Array",
+        .Other { f0 } => f0 == name || (f0 == "function" && name == "Function"),
+        _ => false,
+    }
+}
+/// Object.prototype.toString.call(v)
+pub fn tag(v: js.Value) -> str {
+    assert !is_unclear(v)
+    let name: str = match v {
+        .Undefined => "Undefined",
+        .Null => "Null",
+        .Flag { .. } => "Boolean",
+        .Number { .. } => "Number",
+        .Text { .. } => "String",
+        .Items { .. } => "Array",
+        .Object { .. } => "Object",
+        .Other { f0 } => if f0 == "function" { "Function" } else if f0 == "symbol" { "Symbol" } else { f0.clone() },
+    }
+    "[object $name]"
+}
+/// Object.getPrototypeOf(v), by the name of what it is the prototype of. That of an object of Object.prototype has none itself.
+pub fn proto(v: js.Value) -> str fails { paint.Raise } {
+    if is_nil(v) { fail paint.Raise { kind: "TypeError" } }
+    if v is .Object { .. } { return "Object" }
+    tag(v)
+}
+pub fn proto_of_proto(name: str) -> str { if name == "Object" { "null" } else { "Object" } }
+
+pub fn truthy(v: js.Value) -> bool {
+    match v {
+        .Undefined | .Null => false,
+        .Flag { f0 } => f0,
+        .Number { f0 } => f0 != 0.0 && f0 == f0,
+        .Text { f0 } => f0 != "",
+        _ => !is_unclear(v),
+    }
+}
+/// String(v)
+pub fn to_text(v: js.Value) -> str {
+    match v {
+        .Undefined => "undefined",
+        .Null => "null",
+        .Flag { f0 } => if f0 { "true" } else { "false" },
+        .Number { f0 } => ecma.show(f0),
+        .Text { f0 } => f0.clone(),
+        .Items { f0 } => std.text.join([if is_nil(x) { "" } else { to_text(x) } for x in f0], ","),
+        .Object { f0 } => {
+            // One with its own way to say it.
+            assert !f0.contains("toString") && !f0.contains("valueOf")
+            "[object Object]"
+        },
+        .Other { f0 } => {
+            assert f0 == "Map" || f0 == "Set" || f0 == "WeakMap" || f0 == "WeakSet" || f0 == "Promise" || f0 == "ArrayBuffer"
+            tag(v)
+        },
+    }
+}
+/// v.toString()
+pub fn told(v: js.Value) -> str fails { paint.Raise } {
+    if is_nil(v) { fail paint.Raise { kind: "TypeError" } }
+    to_text(v)
+}
+/// Number(v)
+pub fn to_number(v: js.Value) -> f64 {
+    match v {
+        .Undefined => std.f64.NAN,
+        .Null => 0.0,
+        .Flag { f0 } => if f0 { 1.0 } else { 0.0 },
+        .Number { f0 } => f0,
+        _ => ecma.number(to_text(v)),
+    }
+}
+/// a === b, where they are never the same object.
+pub fn strict(a: js.Value, b: js.Value) -> bool {
+    assert !(is_unclear(a) && is_nil(b)) && !(is_unclear(b) && is_nil(a))
+    match a {
+        .Undefined => b is .Undefined,
+        .Null => b is .Null,
+        .Flag { f0 } => if b is .Flag { f0: y } { f0 == y } else { false },
+        .Number { f0 } => if b is .Number { f0: y } { f0 == y } else { false },
+        .Text { f0 } => if b is .Text { f0: y } { f0 == y } else { false },
+        _ => false,
+    }
+}
+fn plain(v: js.Value) -> js.Value { if v is .Items { .. } || v is .Object { .. } || v is .Other { .. } { of_text(to_text(v)) } else { v.clone() } }
+/// How two values are ordered: below, at or above 0, or NaN when they aren't.
+pub fn order(a: js.Value, b: js.Value) -> f64 {
+    let x = plain(a)
+    let y = plain(b)
+    if x is .Text { f0 } { if y is .Text { f0: other } { return ecma.order(ecma.units(f0), ecma.units(other)) } }
+    let (n, m) = (to_number(x), to_number(y))
+    if n < m { -1.0 } else if n > m { 1.0 } else if n == m { 0.0 } else { std.f64.NAN }
+}
+
+/// Names that a value has without its own: which one it gets isn't known here.
+const SHARED: [str; 12] = ["constructor", "toString", "valueOf", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable", "toLocaleString", "__proto__", "splice", "push", "map", "size"]
+/// v[name]
+pub fn property(v: js.Value, name: str) -> js.Value fails { paint.Raise } {
+    if is_nil(v) { fail paint.Raise { kind: "TypeError" } }
+    if v is .Object { f0 } { if f0.lookup(name) is .Some(x) { return x.clone() } }
+    for x in SHARED { assert x != name }
+    match v {
+        .Text { f0 } => if name == "length" { return of_number(ecma.length(f0)) },
+        .Items { f0 } => if name == "length" { return of_number(f0.len().to_f64()) },
+        .Other { f0 } => {
+            if name == "length" && (f0 == "function" || f0 == "Uint8Array") { return of_number(0.0) }
+            assert name == "length" || name == "nodeType"
+        },
+        _ => {},
+    }
+    // Other names are a method's in some of these.
+    assert v is .Object { .. } || v is .Flag { .. } || v is .Number { .. } || name == "length" || name == "nodeType" || name == "message"
+    js.Value.Undefined
+}
+/// xs[i], which is undefined where there is none.
+pub fn item(xs: Vec<js.Value>, i: f64) -> js.Value { ecma.maybe(xs, i) ?? js.Value.Undefined }
+/// v[i]
+pub fn at(v: js.Value, i: f64) -> js.Value fails { paint.Raise } {
+    if v is .Items { f0 } { return item(f0, i) }
+    assert !(v is .Text { .. })
+    property(v, ecma.show(i))?
+}
+/// Object.keys(v)
+pub fn keys(v: js.Value) -> Vec<str> fails { paint.Raise } {
+    match v {
+        .Undefined | .Null => fail paint.Raise { kind: "TypeError" },
+        .Object { f0 } => ecma.object_keys(f0),
+        .Items { f0 } => ["$i" for i in 0..f0.len()],
+        .Text { f0 } => ["$i" for i in 0..ecma.units(f0).len()],
+        _ => [],
+    }
+}
+/// Reflect.ownKeys(v), which has no symbols here.
+pub fn own_keys(v: js.Value) -> Vec<str> fails { paint.Raise } {
+    let out = keys(v)?
+    match v {
+        .Items { .. } => out.push("length"),
+        .Object { .. } => {},
+        .Other { .. } => { assert false },
+        _ => fail paint.Raise { kind: "TypeError" },
+    }
+    out
+}

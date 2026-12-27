@@ -271,7 +271,7 @@ export function lowest<T extends number>(xs: readonly T[], or: T): T {
 
 # What a constraint leaves open is refused.
 CLOSED = '''
-export function field<T extends object>(x: T): number { return Object.keys(x).length }
+export function first<T extends { id: number }>(x: T): number { return x.id }
 export function read<T, K extends keyof T>(x: T, key: K): T[K] { return x[key] }
 '''
 
@@ -548,6 +548,34 @@ export function perfect(n: number): boolean { let s = 0; for (let i = 1; i < n; 
 export function later(xs: number[], from: number): number[] { const out = xs.slice(); out[from] = 1; return out }
 '''
 
+# Values of any type, and those of a few.
+UNKNOWN = r'''
+export function isNil(x: unknown): x is null | undefined { return x == null }
+export function isNull(x: any): boolean { return x === null }
+export function which(x: unknown): string { switch (typeof x) { case "string": return "text " + x.length; case "number": return x > 3 ? "big" : "small"; case "object": return Array.isArray(x) ? "list of " + x.length : x === null ? "null" : "object"; default: return typeof x } }
+export function toNumber(x: any): number { if (typeof x === "symbol" || typeof x === "function") return NaN; return Number(x) }
+export function same(a: unknown, b: unknown): boolean { return a === b || (Number.isNaN(a) && Number.isNaN(b)) }
+export function less(a: any, b: any): boolean { return a < b }
+export function joined(x: any): string { if (x == null) return ""; if (Array.isArray(x)) { let out = ""; for (let i = 0; i < x.length; i++) out += (i ? ";" : "") + joined(x[i]); return out } return `${x}` }
+export function keys(x: any): string[] { return x ? Object.keys(x) : [] }
+export function plain(x: unknown): boolean { return Object.prototype.toString.call(x) === "[object Object]" && Object.getPrototypeOf(x) === Object.prototype }
+export function isMap(x: unknown): x is Map<unknown, unknown> { return x instanceof Map }
+export function either(x: string | number | string[]): string { return typeof x === "number" ? "n" + (x + 1) : typeof x === "string" ? x.toUpperCase() : String(x.length) }
+export function first(x: any[]): any { return x[0] }
+export function wrap(x?: string): unknown { return x === undefined ? null : [x, x.length] }
+export function given(s: string | null | undefined): string { return joined(s) }
+export function safe(x: any): boolean { return Number.isSafeInteger(x) && (x as number) >= 0 }
+export function order(a: number, dir: "asc" | "desc"): number { return dir === "asc" ? a : -a }
+export function any<T>(x: T): boolean { return x !== undefined }
+export function one(x: any): boolean { const y = x; return x === y } // may be the same object
+export function set(x: any): void { x.done = true } // changes what it was given
+export function told(s: string | null | undefined): string { return which(s) } // null or undefined
+export class Bag { items: unknown[] = []; last: { of: unknown; more?: Bag } | null = null; put(x: unknown): number { this.items.push(x); return this.items.length } has(x: unknown): boolean { return this.items.some(y => typeof y === typeof x) } }
+export function fill(b: Bag, x: unknown): Bag { b.put(x); return b }
+export interface Row { id: number; what: unknown; next: Row | null }
+export function tail(r: Row): Row { while (r.next) r = r.next; r.id++; return r }
+'''
+
 # A class that extends one of another file gets its methods with what they need from there.
 FAR = {
     "shapes.ts": '''
@@ -811,8 +839,8 @@ class DraftTypeScript(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             pathlib.Path(d, "closed.ts").write_text(CLOSED)
             out = run("scan", d).stdout
-            self.assertIn("closed.field: is generic", out)
-            self.assertIn("closed.read: is generic", out)
+            self.assertIn("closed.first: is generic", out)
+            self.assertIn("closed.read: return type is missing or unsupported", out)
 
     def test_functions_that_give_back_a_function(self):
         port, out = self.draft("both", BOTH, "--seed", 5)
@@ -932,6 +960,22 @@ class DraftTypeScript(unittest.TestCase):
         text = (port / "src/any.blood").read_text()
         self.assertIn("pub fn check(xs: Vec<f64>) -> () fails", text)
         self.assertIn("pub fn keep(obj: Map<str, f64>, keys: Vec<str>) -> Map<str, f64>", text)
+
+    def test_values_of_any_type(self):
+        port, out = self.draft("un", UNKNOWN, "--seed", 5)
+        for name in ["isNil", "isNull", "which", "same", "keys", "plain", "isMap", "either", "given", "safe", "order", "any", "Bag_put", "Bag_has", "fill", "tail"]:
+            with self.subTest(name):
+                self.assertRegex(out, rf"█ un\.{name} +drafted")
+        for name in ["toNumber", "less", "joined", "first"]:
+            with self.subTest(name):
+                self.assertRegex(out, rf"[█▓] un\.{name} +drafted")
+        self.assertRegex(out, r"▓ un\.joined +drafted, only for values that aren't functions, symbols or objects of a class such as Map")
+        self.assertRegex(out, r"░ un\.one +can't translate two values of any type that may be the same one")
+        self.assertRegex(out, r"░ un\.told +translated, but it differs: told\(null\)")
+        self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+        text = (port / "src/un.blood").read_text()
+        self.assertIn("pub fn is_nil(x: js.Value) -> bool", text)
+        self.assertIn("pub fn either(x: js.Value) -> str", text)
 
     def test_whole_numbers_and_places(self):
         port, out = self.draft("whole", WHOLE, "--seed", 5)
