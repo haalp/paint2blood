@@ -55,13 +55,15 @@ class Types:
         for _ in range(9):
             if name in among.get(module, {}):
                 return module, name
-            if name not in self.homes.get(module, {}):
+            if name not in self.homes.get(module, {}) or name in self.homes[module].outside:
                 return None
             module, name = self.homes[module][name]
 
     def module(self, module, node):
         """The module of the project that `node` names inside `module`, as in `shapes` or `kit.shapes`, or None."""
         text = ast.unparse(node) if isinstance(node, (ast.Name, ast.Attribute)) else ""
+        if text in self.homes[module].outside:
+            return None
         origin, name = self.homes[module].get(text, ("", ""))
         found = ".".join(filter(None, [origin, name]))
         return found if found in self.homes else None
@@ -1510,13 +1512,15 @@ def modules(src, skipped, paths=None):
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in MUTATORS or isinstance(n, ast.Subscript) and isinstance(n.ctx, (ast.Store, ast.Del)):
                 constants.pop(owner(n.func.value if isinstance(n, ast.Call) else n), None)
         package = module.split(".") if parts[-1] == "__init__" and len(parts) > 1 else list(parts[:-1])
-        homes, whole = {}, package_of(root)[1]
+        homes, whole = Homes(), package_of(root)[1]
         for name, (origin, own) in names.items():
             # A module of the project may say its full name, which starts above ROOT.
             if whole and origin.startswith(whole):
                 origin = origin[len(whole):]
             elif whole and origin + "." == whole and own:
                 origin, own = own, ""  # a module of ROOT itself
+            elif whole and origin.partition(".")[0] in sys.stdlib_module_names:
+                homes.outside.add(name)
             level = len(origin) - len(origin.lstrip("."))
             above = package[:len(package) - level + 1] if level else []
             homes[name] = (".".join([*above, *filter(None, [origin[level:]])]), own)
@@ -1567,6 +1571,14 @@ def facts(src, observed=None):
                           "returns": combined(returns, key, changes), "either": types.either,
                           "uses": uses(node, {p["name"]: p["kind"] for p in params}, imports, variables, functions, module, types, changes)})
     json.dump({"root": str(root_of(src)), "functions": found, "skipped": skipped}, sys.stdout)
+
+class Homes(dict):
+    """What each imported name is. Those in `outside` are Python's own, also when a folder of the project has that name."""
+
+    def __init__(self):
+        super().__init__()
+        self.outside = set()
+
 
 def package_of(root):
     """The folder that Python looks for the modules of ROOT in, and what their names start with there."""

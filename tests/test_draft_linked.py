@@ -254,11 +254,16 @@ class DraftLinked(unittest.TestCase):
             for folder in (root, root / "tree"):
                 (folder / "__init__.py").write_text("")
             (root / "tree/node.py").write_text("class Node:\n    def __init__(self, x: int) -> None:\n        self.val = x\n        self.next: 'Node | None' = None\n")
-            (root / "size.py").write_text("from algos.tree.node import Node\nfrom algos import more\n\ndef size(n: Node | None) -> int:\n    return 0 if n is None else more.one(1) + size(n.next)\n"
+            (root / "size.py").write_text("import math\nfrom algos.tree.node import Node\nfrom algos import more\n\ndef size(n: Node | None) -> int:\n    return 0 if n is None else more.one(1) + size(n.next)\n"
+                                          "\ndef common(a: int, b: int) -> int:\n    return math.gcd(a, b)\n"
                                           "\ndef made(x: int) -> Node:\n    return Node(x)\n")
+            # A folder with the name of one of Python's own modules is another one.
+            (root / "math").mkdir()
+            (root / "math/__init__.py").write_text("from algos.math.gcd import gcd\n")
+            (root / "math/gcd.py").write_text("def gcd(a: int, b: int) -> int:\n    raise ValueError(a)\n")
             (root / "more.py").write_text("def one(x: int) -> int:\n    return x\n")
             run("prime", root, root.parent / "port")
-            self.assertIn("3 of 3 unwritten functions drafted", run("draft", root.parent / "port", "--seed", 5).stdout)
+            self.assertIn("4 of 5 unwritten functions drafted and matching the original, 1 drafted but not checked", run("draft", root.parent / "port", "--seed", 5).stdout)
 
     def test_linked(self):
         with tempfile.TemporaryDirectory() as d:
