@@ -195,10 +195,10 @@ impl Project {
                 i => { short.locals.clear(); short.visit_item_mut(i) }
             }
         }
-        for (at, i) in file.items.iter().enumerate() {
+        for i in &file.items {
             if let Item::Struct(ItemStruct { ident, .. }) | Item::Enum(ItemEnum { ident, .. }) | Item::Type(ItemType { ident, .. }) = i { if !tests(i) { out.types.insert(ident.to_string(), i.clone()); } }
             let Item::Impl(i) = i else { continue };
-            if !is_test(&i.attrs) { self.own(m, i, self.given.values().any(|all| all.contains(&(m, at))), &mut out) }
+            if !is_test(&i.attrs) { self.own(m, i, &mut out) }
         }
         let mut left = short.found;
         let mut known = HashSet::new();
@@ -211,6 +211,13 @@ impl Project {
             words(i.to_token_stream(), &mut known);
             left.extend(self.named(m, i.to_token_stream()));
         }
+        for (_, to) in self.uses[m].iter().filter(|(name, _)| name == "*") {
+            for (n, of) in self.given.keys() {
+                let whole: Vec<String> = to.iter().chain([of]).cloned().collect();
+                if *n != m && self.find_from(m, &whole, 0).is_some_and(|x| x.0 == *n && x.2 == whole.len()) { known.insert(of.clone()); left.push((*n, of.clone())) }
+            }
+        }
+        left.sort();
         let mut brought: Vec<(usize, String)> = vec![];
         let mut done: HashSet<(usize, usize, String)> = HashSet::new();
         loop {
@@ -277,12 +284,12 @@ impl Project {
             && i.items.iter().any(|x| matches!(x, ImplItem::Fn(f) if f.sig.ident == *method))))
     }
 
-    /// One of the file's own implementations, for the copy of the original. `ours`: of a trait of the project.
-    fn own(&self, m: usize, i: &ItemImpl, ours: bool, out: &mut Linked) {
+    /// One of the file's own implementations, for the copy of the original.
+    fn own(&self, m: usize, i: &ItemImpl, out: &mut Linked) {
         let mut i = i.clone();
         NoDocs.visit_item_impl_mut(&mut i);
         let of = type_name(match &*i.self_ty { Type::Reference(r) => &*r.elem, t => t });
-        if plain::is_operator(&i) || ours { out.impls.push(i.to_token_stream().to_string()); }
+        if i.trait_.is_some() { out.impls.push(i.to_token_stream().to_string()); }
         if plain::is_operator(&i) { return }
         given(&mut i);
         let hidden = i.trait_.is_some();

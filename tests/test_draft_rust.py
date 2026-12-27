@@ -877,11 +877,20 @@ impl std::fmt::Debug for Mark {
 pub fn step(n: i64) -> i64 { n.wrapping_mul(LIMIT) }
 pub fn number(s: &str) -> Result<i64> { s.trim().parse::<i64>() }
 """,
-    "tone.rs": """#[derive(Debug, Clone, Copy, PartialEq)]
+    "tone.rs": """use std::hash::{Hash, Hasher};
+pub trait Mix { const SHARE: i64; fn mixed(self) -> i64; }
+impl Mix for i64 { const SHARE: i64 = 7; fn mixed(self) -> i64 { self.wrapping_mul(Self::SHARE) } }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shade { pub deep: i64 }
+impl Hash for Shade { fn hash<H: Hasher>(&self, state: &mut H) { self.deep.hash(state) } }
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Paint { pub shade: Shade }
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Tone { Dark, Light, Grey }
 """,
     "both.rs": """use crate::tone::Tone::{self, Light as Lit, *};
 use super::left;
+use super::tone::*;
 use super::right::{self, Mark};
 
 pub const LIMIT: i64 = 3;
@@ -889,6 +898,8 @@ pub const LIMIT: i64 = 3;
 pub fn step(n: i64) -> i64 { left::step(n).wrapping_add(right::step(n)).wrapping_add(LIMIT) }
 pub fn limits() -> i64 { left::LIMIT * 1000 + right::LIMIT + LIMIT }
 pub fn seen(m: Mark, n: &left::Mark) -> String { format!("{:?} {} {}", m, n.at, vec![right::LIMIT; 2].len()) }
+pub fn mixing(n: i64) -> i64 { n.mixed().wrapping_add(<i64 as Mix>::SHARE) }
+pub fn deeper(p: &Paint) -> i64 { p.shade.deep.mixed() }
 pub fn start(by: i64) -> left::Mark { left::Mark::START.moved(by) }
 pub fn bright(t: Tone) -> i64 { match t { Dark => 0, Light => 2, Grey => 1 } }
 pub fn read(s: &str) -> Result<i64, String> { right::number(s).map_err(|_| "no number".to_string()) }
@@ -1076,8 +1087,8 @@ pub fn hand(t: Hand) -> i64 { match t { Hand::A(n) => n, _ => 0 } }
             crate.mkdir()
             for name, text in NAMES.items():
                 (crate / name).write_text(text)
-            self.assertIn("Wrote 12 stubs", run("prime", crate, port).stdout)
-            self.assertIn("12 of 12 unwritten functions drafted and matching", run("draft", port, "--seed", 5).stdout)
+            self.assertIn("Wrote 14 stubs", run("prime", crate, port).stdout)
+            self.assertIn("14 of 14 unwritten functions drafted and matching", run("draft", port, "--seed", 5).stdout)
             text = (port / "src/both.blood").read_text()
             self.assertIn("left.step(n)?.wrapping_add(right.step(n)?).wrapping_add(limit)", text)
             self.assertIn("((limit_left * 1000) + limit_right) + limit", text)

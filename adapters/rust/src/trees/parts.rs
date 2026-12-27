@@ -288,10 +288,11 @@ impl<'b> Walk<'b> {
         let gives = match &f.sig.output { ReturnType::Type(_, t) => self.ty(t)?, _ => Unit };
         let own = format!("{}_{key}", self.root);
         if !self.parts.borrow().iter().any(|p| p.key == key) {
+            let before = self.parts.borrow().len();
             self.parts.borrow_mut().push(Part { key: key.clone(), tree: Value::Null });
-            let mut w = self.another();
-            let tree = w.whole(&f, None);
-            if tree.is_err() { self.parts.borrow_mut().retain(|p| p.key != key) }
+            let tree = self.another().whole(&f, None);
+            // What it needed itself goes with it when it can't be drafted.
+            if tree.is_err() || takes.iter().any(|t| self.text(t).is_err()) { self.parts.borrow_mut().truncate(before) }
             let tree = tree?;
             let named: Vec<Value> = f.sig.inputs.iter().zip(&takes).enumerate().map(|(i, (p, t))| {
                 let FnArg::Typed(p) = p else { unreachable!() };
