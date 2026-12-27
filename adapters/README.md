@@ -157,7 +157,8 @@ what it can't translate surely. It calls the helpers in `helpers/src/py.blood`, 
 The Go adapter's trees also have `gives`, the type of the result alone, and `changes`, the arguments it gives back. Its nodes have `t`, the Blood type of the expression, and go through `src/draft_go.blood` with the helpers in
 `helpers/src/golang.blood`. TypeScript's have it too, with `text` for a string that may hold half of a surrogate pair and `none`
 for null or undefined; they go through `src/draft_ts.blood`, with the helpers in `helpers/src/ecma.blood`. `Set<f64>`, `Map<f64, V>`
-and `Dict<str, V>`, an object with any keys, are types of its own too, and `R:` stands before the name of an object type. The kinds below are Python's.
+and `Dict<str, V>`, an object with any keys, are types of its own too, and `R:` stands before the name of an object type. `lend` is around an argument that the `own`
+it is in changes, and `run` is a call for its effect. The kinds below are Python's.
 
 A node is `{"k": kind, "v": text, "a": [nodes]}`. Values:
 

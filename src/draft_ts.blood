@@ -61,7 +61,7 @@ fn names_in(n: Node, mut out: Vec<Node>) {
 
 /// Whether anything in `n` gives `name`, or something in it, another value.
 fn changes(n: Node, name: str) -> bool {
-    let to: Vec<Node> = if n.k == "set" || n.k == "do" || n.k == "take" { [n.a[0].clone()] } else if n.k == "sets" { [n.a[i].clone() for i in 0..n.a.len() / 2] } else { [] }
+    let to: Vec<Node> = if n.k == "set" || n.k == "do" || n.k == "take" || n.k == "lend" { [n.a[0].clone()] } else if n.k == "sets" { [n.a[i].clone() for i in 0..n.a.len() / 2] } else { [] }
     for t in to { if root(t) == name { return true } }
     for x in n.a { if changes(x, name) { return true } }
     false
@@ -119,8 +119,21 @@ fn call_inner(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
 /// Within one statement, what a function inside changes may not be looked at otherwise: the order would matter.
 fn orderly(n: Node, whole: Node, all: Map<str, Inner>) fails { draft.Cannot } {
     if n.k == "block" || n.k == "def" { return }
+    // The arguments of a call are worked out before it, but nothing else in the statement surely is.
+    if n.k == "own" { for x in n.a { if x.k == "lend" {
+        let twice = false
+        for y in n.a { if y.k == "lend" && looks(y, root(x)) > 0 { if twice { fail cannot("${root(x)} handed over twice") }
+            twice = true } }
+        if looks(whole, root(x)) > looks(n, root(x)) { fail cannot("${root(x)} used in a statement that hands it over to be changed") }
+    } } }
     if n.k == "inner" { if all.lookup(n.v) is .Some(f) { for c in f.changes { if own_mentions(whole, c) { fail cannot("$c used in a statement that calls ${n.v}, which changes it") } } } }
     for x in n.a { orderly(x, whole, all)? }
+}
+fn looks(n: Node, name: str) -> u64 {
+    if n.k == "block" || n.k == "def" { return 0 }
+    let count: u64 = if n.k == "name" && n.v == name { 1 } else { 0 }
+    for x in n.a { count += looks(x, name) }
+    count
 }
 fn own_mentions(n: Node, name: str) -> bool {
     if n.k == "block" || n.k == "def" { return false }
@@ -646,6 +659,7 @@ fn call(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         "array.indexOf" => if numbers { "ecma.index_of_number" } else { "ecma.index_of" },
         "array.lastIndexOf" => if numbers { "ecma.last_index_of_number" } else { "ecma.last_index_of" },
         "array.toReversed" => "ecma.backward",
+        "array.has" => "ecma.has_place",
         "array.flat" => "ecma.flat",
         _ => "",
     }
@@ -878,8 +892,21 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         "call" => call(n, mut m)?,
         "own" => {
             let .Some(f) = m.known.lookup(n.v) else { fail cannot("a call to ${n.v}") }
-            code("${prime.module_namespace(f.module)}.${prime.function_name(f.name)}(${args(n.a, mut m)?})?")
+            let (before, given) = ("", Vec.new<str>())
+            for x in n.a {
+                let c = array(x, mut m)?
+                let ahead = false
+                if x.k != "lend" { for y in n.a { if y.k == "lend" && mentions(x, root(y)) { ahead = true } } }
+                if ahead {
+                    let held = fresh("given", mut m)
+                    before.push("let $held: ${shown(x.t)} = ${owned(x, mut m)?}\n")
+                    given.push(held)
+                } else { given.push(c) }
+            }
+            let call = "${prime.module_namespace(f.module)}.${prime.function_name(f.name)}${if lends(n) { "_in_place" } else { "" }}(${std.text.join(given, ", ")})?"
+            code(if before.is_empty() { call } else { "{\n$before$call\n}" })
         },
+        "lend" => code("mut ${place(n.a[0], mut m)?}"),
         "inner" => call_inner(n, mut m)?,
         "each" => each(n, mut m)?,
         "replace" => replace(n, mut m)?,
@@ -915,13 +942,18 @@ pub fn mentions(n: Node, name: str) -> bool { times(n, name) > 0 }
 /// The variable an element belongs to.
 pub fn root(n: Node) -> str {
     if n.k == "name" { return n.v.clone() }
-    if n.k == "at" { root(n.a[0]) } else { "" }
+    if n.k == "at" || n.k == "lend" { root(n.a[0]) } else { "" }
+}
+
+fn lends(n: Node) -> bool {
+    for x in n.a { if x.k == "lend" { return true } }
+    false
 }
 
 /// Whether numbers could be missing in an array: one made by its size, set past its end, or from elsewhere.
 fn gaps(n: Node) -> bool {
     if n.k == "call" && n.v == "holes" { return true }
-    if n.k == "own" && n.t.contains("Vec<f64>") { return true }
+    if n.k == "own" && (n.t.contains("Vec<f64>") || lends(n)) { return true }
     if (n.k == "set" || n.k == "sets") && n.a[0].k == "at" { return true }
     for x in n.a { if gaps(x) { return true } }
     false
@@ -1015,6 +1047,7 @@ fn action(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
             "ecma.front(mut $on, ${list(Node { k: "list", v: "", t: n.a[0].t.clone(), a: more }, mut m)?.t})\n"
         },
         "pop" | "shift" => "let ${fresh("gone", mut m)} = ecma.${if n.v == "pop" { "last" } else { "first" }}(mut $on)\n",
+        "drop" => "ecma.drop_place(mut $on, ${expr(more[0], mut m)?.t})\n",
         "reverse" => "$on.reverse()\n",
         "fill" => {
             let at = fresh("at", mut m)
@@ -1056,7 +1089,7 @@ fn condition(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
 }
 
 fn statement(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
-    if m.inner.len() > 0 && n.k != "block" && n.k != "def" { orderly(n, n, m.inner)? }
+    if n.k != "block" && n.k != "def" { orderly(n, n, m.inner)? }
     match n.k {
         "def" => {
             define(n, mut m)?
@@ -1141,9 +1174,34 @@ fn indented(text: str) -> str {
     out
 }
 
-/// The body of a Blood function, indented, without its braces.
+/// The body of a Blood function, indented, without its braces. One that changes arguments works on them in place in a
+/// function next to it, which other drafts call without a copy, and gives them back itself.
 pub fn body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, tolerant: bool) -> str fails { draft.Cannot } {
-    aliases.check(tree, item.f.params)?
+    if item.f.changes.is_empty() { return whole_body(item, tree, known, tolerant)? }
+    let (takes, gives, out) = (Vec.new<str>(), Vec.new<str>(), "")
+    let nothing = tree.t == "none"
+    let back: Vec<str> = if nothing { [] } else { ["given"] }
+    for p in item.f.params {
+        let name = prime.function_name(p.name)
+        let changes = item.f.changes.contains(p.name)
+        takes.push("${if changes { "mut " } else { "" }}$name: ${kinds.blood(kinds.read(p.kind))}")
+        gives.push("${if changes { "mut " } else { "" }}$name")
+        if !changes { continue }
+        if given(tree, p.name) > 0 { fail cannot("another value for ${p.name}, which also changes") }
+        for q in item.f.params { if q.name != p.name && aliases.may_share(p.kind, q.kind) { fail cannot("${p.name}, which changes and could be the same as ${q.name}") } }
+        out.push("    let $name = $name.clone()\n")
+        back.push(name)
+    }
+    let name = prime.function_name(item.f.name)
+    out.push("    ${if nothing { "" } else { "let given = " }}${name}_in_place(${std.text.join(gives, ", ")})?\n")
+    out.push("    ${if back.len() == 1 { back[0].clone() } else { "(${std.text.join(back, ", ")})" }}\n}\n\n/// Part of $name.\n")
+    out.push("pub fn ${name}_in_place(${std.text.join(takes, ", ")})${if nothing { "" } else { " -> ${shown(tree.t)}" }} fails { paint.Raise } {\n")
+    out.push(whole_body(item, tree, known, tolerant)?)
+    out
+}
+
+fn whole_body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, tolerant: bool) -> str fails { draft.Cannot } {
+    aliases.check(tree, [p.clone() for p in item.f.params if !item.f.changes.contains(p.name)])?
     let steady: Map<str, u64> = Map.new()
     for p in item.f.params { if p.kind == "str" && given(tree, p.name) == 0 { steady.insert(p.name.clone(), 0) } }
     kept(tree, tree, mut steady)
@@ -1161,7 +1219,7 @@ pub fn body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, toler
         for p in item.f.params { out.push(widened(p.name, p.kind, m)) }
         out.push(block(tree, mut m)?)
     }
-    if !stops(tree) {
+    if !stops(tree) && tree.t != "none" {
         // Only a loop that never ends by itself, or a result that may be undefined.
         out.push(if item.f.returns.starts_with("Option<") { "return .None\n" } else { "fail paint.Raise { kind: \"Unreachable\" }\n" })
     }

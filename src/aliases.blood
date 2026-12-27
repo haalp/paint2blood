@@ -37,6 +37,9 @@ fn core(t: str) -> str {
     if inner.is_empty() { if t == "text" { "str" } else { t.clone() } } else { core(inner) }
 }
 
+/// Whether an argument of one type could be, or be in, one of the other.
+pub fn may_share(a: str, b: str) -> bool { depth(a) > 0 && depth(b) > 0 && core(a) == core(b) }
+
 fn deeper(all: Vec<Source>) -> Vec<Source> { [Source { name: s.name.clone(), up: s.up + 1, down: s.down, from: if s.from > 0 { s.from - 1 } else { 0 } } for s in all] }
 fn wrapped(all: Vec<Source>) -> Vec<Source> { [Source { name: s.name.clone(), up: s.up, down: s.down + 1, from: s.from + 1 } for s in all] }
 fn copied(all: Vec<Source>) -> Vec<Source> { [Source { name: s.name.clone(), up: s.up, down: s.down, from: std.num.max(s.from, 1) } for s in all] }
@@ -52,6 +55,7 @@ fn sources(n: draft_ts.Node) -> Vec<Source> {
         for x in n.a { for s in (if x.k == "spread" { copied(sources(x.a[0])) } else { wrapped(sources(x)) }) { out.push(s.clone()) } }
         return out
     }
+    if n.k == "lend" { return sources(n.a[0]) }
     if n.k == "take" { return deeper(sources(n.a[0])) }
     if n.k == "call" || n.k == "sortby" || n.k == "own" {
         for x in n.a {
@@ -113,7 +117,7 @@ fn store(to: draft_ts.Node, value: draft_ts.Node, whole: draft_ts.Node, mut s: S
 
 /// Whether anything inside changes one of these variables' arrays.
 fn changes(n: draft_ts.Node, name: str) -> bool {
-    let to: Vec<draft_ts.Node> = if n.k == "set" || n.k == "do" || n.k == "take" { [n.a[0].clone()] } else if n.k == "sets" { [n.a[i].clone() for i in 0..n.a.len() / 2] } else { [] }
+    let to: Vec<draft_ts.Node> = if n.k == "set" || n.k == "do" || n.k == "take" || n.k == "lend" { [n.a[0].clone()] } else if n.k == "sets" { [n.a[i].clone() for i in 0..n.a.len() / 2] } else { [] }
     for t in to { if draft_ts.root(t) == name { return true } }
     for x in n.a { if changes(x, name) { return true } }
     false
@@ -141,6 +145,7 @@ fn over(xs: draft_ts.Node, inner: draft_ts.Node, s: Seen) fails { draft.Cannot }
 /// Arrays that expressions change or hand to a callback.
 fn inside(n: draft_ts.Node, mut s: Seen) fails { draft.Cannot } {
     if n.k == "take" { s.changed.push("${draft_ts.root(n.a[0])}:${level(n.a[0])}") }
+    if n.k == "lend" { for k in 0..depth(n.t) { s.changed.push("${draft_ts.root(n)}:$k") } }
     if n.k == "inner" { if s.inner.lookup(n.v) is .Some(f) { for i in 0..n.a.len() { keep(f.a[i + 1].v, 0, n.a[i], n, mut s) } } }
     if n.k == "call" && n.v == "filled" && depth(n.a[1].t) > 0 { fail cannot("fill() with an array") }
     if n.k == "each" {

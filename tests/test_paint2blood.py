@@ -650,8 +650,8 @@ class Scan(unittest.TestCase):
                             "export function set(a: number[]): number { ({ x: a[0] } = { x: 3 }); return a[0] }\n"
                             "export function fine(a: number, b: number): number { [a, b] = [b, a]; return a - b }\n")
             out = run("scan", path).stdout
-        self.assertIn("· a.swap: changes its argument a", out)
-        self.assertIn("· a.set: changes its argument a", out)
+        self.assertIn("░ a.swap(Vec<f64>) -> Vec<f64>\n", out)  # it gives back the array itself
+        self.assertIn("░ a.set(Vec<f64>) -> (f64, Vec<f64>)", out)
         self.assertIn("░ a.fine(f64, f64) -> f64", out)
 
     @unittest.skipUnless(shutil.which("go"), "needs go")

@@ -403,7 +403,8 @@ function lower(p, f, tools) {
     if (args.length < types.length || !args.slice(types.length).every(plain)) cannot("a call to a function with other arguments than it takes")
     return node("call", "given", gives, [node("name", v.name, v.type), ...types.map((t, i) => fit(args[i], t))])
   }
-  const own = (target, args) => {
+  /** `e`: whether it is called for what it does. */
+  const own = (target, args, e = false) => {
     const params = target.node.parameters
     if (params.at(-1)?.dotDotDotToken) {
       const t = kind(p, checker.getTypeAtLocation(params.at(-1))), first = params.length - 1
@@ -423,8 +424,16 @@ function lower(p, f, tools) {
       if (i + 1 < params.length && ts.isIdentifier(x.name)) stands.set(checker.getSymbolAtLocation(x.name), n)
       return n
     })
+    const c = p.changesOf(p).get(target)
+    if (c.trouble) cannot(`a call to ${target.name}, which changes its argument`)
+    for (const name of c.names) {
+      const i = params.findIndex(x => ts.isIdentifier(x.name) && x.name.text === name)
+      if (!args[i] || all[i].k !== "name") cannot(`a call to ${target.name}, which changes what has no name here`)
+      all[i] = node("lend", "", all[i].t, [all[i]])
+    }
     for (const x of params) stands.delete(checker.getSymbolAtLocation(x.name))
-    const t = resultKind(p, checker.getSignatureFromDeclaration(target.node).getReturnType())
+    const t = c.silent || c.gives ? "none" : resultKind(p, checker.getSignatureFromDeclaration(target.node).getReturnType())
+    if (t === "none" && !e) cannot(`a call to ${target.name} for its value`)
     return node("own", `${target.module}.${target.name}`, t || cannot(`a call to ${target.name}`), all)
   }
 
@@ -842,6 +851,7 @@ function lower(p, f, tools) {
     }
     if (on === "Object" && args.length) {
       const n = ex(args[0])
+      if (n.t === "Vec<f64>" && name === "hasOwn" && args.length === 2) return node("call", "array.has", "bool", [n, num(args[1])])
       if (isDict(n.t) && ["keys", "values"].includes(name) && args.length === 1) return itemsOf(n, name)
       if (isDict(n.t) && name === "hasOwn" && args.length === 2) return node("call", "dict.has", "bool", [n, propertyName(args[1])])
     }
@@ -1361,6 +1371,7 @@ function lower(p, f, tools) {
       if (within) return [node("return", "", "", [sure(n)])]
       tools.holey.add(`${f.module}.${f.name}`)
     }
+    if (gives === "none" && !within && mine.gives) return [node("return")]
     if (gives === "none") cannot("a value from a function inside that gives none")
     return [node("return", "", "", [fit(n, gives)])]
   }
@@ -1544,9 +1555,14 @@ function lower(p, f, tools) {
         })
       }
     }
+    if (ts.isCallExpression(e) && ts.isIdentifier(strip(e.expression)) && !variables.has(symbolOf(strip(e.expression)))) {
+      const target = ownFunction(strip(e.expression)), args = [...e.arguments]
+      if (target && p.changesOf(p).get(target).names.length && !args.some(ts.isSpreadElement)) return simple(() => [node("run", "", "", [own(target, args.map(x => (nullable(x) ? maybe(x) : ex(x))), true)])])
+    }
     if (ts.isCallExpression(e) && ts.isIdentifier(strip(e.expression)) && inner_functions.has(symbolOf(strip(e.expression)))) return simple(() => [node("run", "", "", [ex(e)])])
     if (ts.isDeleteExpression(e) && ts.isElementAccessExpression(strip(e.expression))) {
       const at = strip(e.expression), on = receiver(at.expression)
+      if (on.t === "Vec<f64>") return simple(() => { rooted(on); return [node("do", "drop", "", [on, num(at.argumentExpression)])] })
       if (isDict(on.t)) return simple(() => keyedChange(on, "delete", [at.argumentExpression]))
     }
     cannot("an expression whose value isn't used")
@@ -1601,7 +1617,9 @@ function lower(p, f, tools) {
   const handed = described => (described?.startsWith("fn(") ? described.slice(0, described.indexOf("{")) : "")
   const plainField = t => SIMPLE.includes(isOption(t) ? inner(t) : t)
   const returned = checker.getSignatureFromDeclaration(f.node).getReturnType()
-  const result = resultKind(p, returned) || objectType(returned, signature.returns?.kind, t => plainField(t) || isVec(t)) || cannot("the type it returns")
+  const mine = p.changesOf(p).get(f)
+  if (mine.trouble) cannot(`a change to its argument ${mine.trouble}`)
+  const result = (mine.names.length && (mine.silent || mine.gives) ? "none" : "") || resultKind(p, returned) || objectType(returned, signature.returns?.kind, t => plainField(t) || isVec(t)) || cannot("the type it returns")
   gives = result
   const opened = [] // what { a, b = 1 } takes out of an argument
   const params = f.node.parameters.map((x, i) => {
@@ -1642,7 +1660,7 @@ function lower(p, f, tools) {
       const writes = (n, name) => (n.k === "set" || n.k === "do" ? n.a.slice(0, 1) : n.k === "sets" ? n.a.slice(0, n.a.length / 2) : n.k === "take" ? n.a : [])
         .some(x => { while (x.k === "at") x = x.a[0]; return x.v === name }) || n.a.some(x => writes(x, name))
       const tree = node("block", "", "", out)
-      const starts = params.filter(x => x.v.type !== x.t || writes(tree, x.v.name)).map(x => node("let", x.v.name, x.v.type, [fit(node("name", x.v.name, x.t), x.v.type)]))
+      const starts = params.filter(x => x.v.type !== x.t || (writes(tree, x.v.name) && !mine.names.includes(x.v.name))).map(x => node("let", x.v.name, x.v.type, [fit(node("name", x.v.name, x.t), x.v.type)]))
       const unclear = n => n.t.includes("?") || n.a.some(unclear)
       if (unclear(tree)) cannot("a value whose type isn't clear")
       return node("block", "", result, [...starts, ...start, ...out])

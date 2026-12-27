@@ -294,10 +294,70 @@ function signatureOf(p, f) {
   return { params, returns }
 }
 
-const MUTATORS = new Set(["push", "pop", "shift", "unshift", "splice", "sort", "reverse", "fill", "copyWithin", "set", "delete", "clear"])
+/**
+ * What a function changes of what it is handed, for each function: `names` are its arguments, in order, and `gives` the one that is also
+ * its result. `trouble` when only the original can tell what happened.
+ */
+function changesOf(p) {
+  if (p.changes) return p.changes
+  const { ts, checker } = p, found = new Map(p.functions.map(f => [f, new Set(uses(p, f, true).filter(u => u.what === "mutates").map(u => u.name))]))
+  const strip = e => { while (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAsExpression(e)) e = e.expression; return e }
+  const target = e => {
+    let s = checker.getSymbolAtLocation(e)
+    if (s && s.flags & ts.SymbolFlags.Alias) s = checker.getAliasedSymbol(s)
+    const d = s?.valueDeclaration
+    return d && p.functions.find(g => g.whole === d || g.node === d || (ts.isVariableDeclaration(d) && g.node === d.initializer))
+  }
+  // What a call hands on is changed as well.
+  for (let more = true; more;) {
+    more = false
+    for (const f of p.functions) {
+      const own = new Set(f.node.parameters.filter(x => ts.isIdentifier(x.name)).map(x => checker.getSymbolAtLocation(x.name)))
+      const visit = n => {
+        const g = ts.isCallExpression(n) && ts.isIdentifier(strip(n.expression)) ? target(strip(n.expression)) : undefined
+        if (g) n.arguments.forEach((a, i) => {
+          a = strip(a)
+          while (ts.isElementAccessExpression(a) || ts.isPropertyAccessExpression(a)) a = strip(a.expression)
+          const x = g.node.parameters[i]
+          if (ts.isIdentifier(a) && own.has(checker.getSymbolAtLocation(a)) && x && ts.isIdentifier(x.name) && found.get(g).has(x.name.text) && !found.get(f).has(a.text)) { found.get(f).add(a.text); more = true }
+        })
+        ts.forEachChild(n, visit)
+      }
+      visit(f.node.body)
+    }
+  }
+  p.changes = new Map()
+  for (const f of p.functions) {
+    const { params, returns } = signatureOf(p, f)
+    const names = params.filter(x => found.get(f).has(x.name)).map(x => x.name), given = []
+    const look = n => {
+      if (ts.isReturnStatement(n) && n.expression) given.push(strip(n.expression))
+      if (!ts.isFunctionLike(n)) ts.forEachChild(n, look)
+    }
+    if (ts.isBlock(f.node.body)) ts.forEachChild(f.node.body, look)
+    else given.push(strip(f.node.body))
+    const itself = given.map(e => (ts.isIdentifier(e) && names.includes(e.text) ? e.text : ""))
+    const gives = itself.length && itself.every(x => x && x === itself[0]) ? itself[0] : ""
+    const known = params.every(x => !names.includes(x.name) || /^(Vec|Map|Set)</.test(x.kind ?? "")) && [...found.get(f)].every(x => names.includes(x))
+    const type = checker.getSignatureFromDeclaration(f.node).getReturnType(), silent = !!(type.flags & (ts.TypeFlags.Void | ts.TypeFlags.Undefined))
+    const bad = names.length > 0 && (!known || (!gives && itself.some(Boolean)) || (!silent && !gives && !returns?.kind))
+    p.changes.set(f, { names, gives, silent, trouble: bad ? names[0] : "" })
+  }
+  return p.changes
+}
+
+/** A result with what the function changed after it. */
+function withChanges(p, f, signature) {
+  const c = changesOf(p).get(f)
+  if (!c.names.length || c.trouble) return signature.returns
+  const all = [...(c.silent || c.gives ? [] : [signature.returns]), ...c.names.map(name => signature.params.find(x => x.name === name))]
+  return all.length === 1 ? all[0] : { kind: `(${all.map(x => x.kind).join(", ")})`, shape: { is: "tuple", parts: all.map(x => x.shape) } }
+}
+
+const MUTATORS = new Set(["add", "push", "pop", "shift", "unshift", "splice", "sort", "reverse", "fill", "copyWithin", "set", "delete", "clear"])
 
 /** What a body touches outside itself, in reading order. */
-function uses(p, f) {
+function uses(p, f, all = false) {
   const { ts, checker } = p, out = []
   const note = (what, name = "", origin = "") => out.push({ what, name, origin })
   const symbolOf = id => {
@@ -327,7 +387,10 @@ function uses(p, f) {
     if (inside(d)) {
       let from = d // a name taken out of an argument with { } or [ ] still shares its contents
       while (ts.isBindingElement(from)) from = from.parent.parent
-      if (deep && ts.isParameter(from) && from.parent === f.node) note("mutates", e.text)
+      if (deep && ts.isParameter(from) && from.parent === f.node) {
+        const c = all ? undefined : changesOf(p).get(f)
+        if (!c || c.trouble || !c.names.includes(e.text)) note("mutates", e.text)
+      }
     }
     else note("outer")
   }
@@ -394,8 +457,9 @@ function describe(p, f) {
   if (node.asteriskToken || node.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword)) trouble = "is a generator or coroutine"
   const line = f.sf.getLineAndCharacterOfPosition(f.whole.getStart()).line
   const params = signature.params.map(x => ({ name: x.name, kind: x.kind ?? "" }))
+  const c = changesOf(p).get(f), back = c.names.length && !c.trouble ? { changes: c.names, gives: c.gives } : {}
   return { module: f.module, name: f.name, line: line + 1, lines: f.sf.getLineAndCharacterOfPosition(f.whole.end).line - line + 1,
-    trouble, params, returns: signature.returns?.kind ?? "", uses: uses(p, f) }
+    trouble, params, returns: withChanges(p, f, signature)?.kind ?? "", uses: uses(p, f), ...back }
 }
 
 function facts(src) {
@@ -414,8 +478,8 @@ function prepare(src, work) {
     const module = moduleOf(p.root, file)
     const mine = p.functions.filter(f => f.module === module && wanted.has(f.module + "." + f.name))
     for (const f of mine) {
-      const { params, returns } = signatureOf(p, f)
-      shapes[f.module + "." + f.name] = { rest: !!f.node.parameters.at(-1)?.dotDotDotToken, names: params.map(x => x.name), params: params.map(x => x.shape), returns: returns.shape }
+      const signature = signatureOf(p, f), { params } = signature, returns = withChanges(p, f, signature), c = changesOf(p).get(f)
+      shapes[f.module + "." + f.name] = { changes: c.trouble ? [] : c.names, own: !c.silent && !c.gives, rest: !!f.node.parameters.at(-1)?.dotDotDotToken, names: params.map(x => x.name), params: params.map(x => x.shape), returns: returns.shape }
     }
     const text = ts.transpileModule(fs.readFileSync(file, "utf8"), { fileName: file, compilerOptions: { module: ts.ModuleKind.CommonJS,
       target: ts.ScriptTarget.ES2022, esModuleInterop: true, jsx: ts.JsxEmit.ReactJSX } }).outputText
@@ -497,10 +561,11 @@ function run(src, work) {
     try {
       const f = open(r), args = f.build(r.args), text = (a, i) => JSON.stringify(flat(f.params[i], a)), before = args.map(text)
       check = () => {
-        const at = args.findIndex((a, i) => text(a, i) !== before[i])
+        const at = args.findIndex((a, i) => !f.changes.includes(f.names[i]) && text(a, i) !== before[i])
         if (at >= 0) reply = { changes: f.names[at] }
       }
-      const value = flat(f.returns, f.call(...args))
+      const given = f.call(...args), changed = f.changes.map(name => args[f.names.indexOf(name)])
+      const value = flat(f.returns, !changed.length ? given : f.own || changed.length > 1 ? [...(f.own ? [given] : []), ...changed] : changed[0])
       reply = value === undefined ? { skip: "not JSON" } : { ok: value }
     } catch (error) { reply = { error: error?.constructor?.name ?? "thrown" } }
     check()
@@ -510,10 +575,12 @@ function run(src, work) {
 
 function time(src, work) {
   const open = opener(src, work), requests = fs.readFileSync(0, "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l))
-  const { call, build } = open(requests[0]), inputs = requests.map(r => build(r.args)), kept = new Array(inputs.length)
+  const { call, build, changes } = open(requests[0])
+  let inputs = requests.map(r => build(r.args)), kept = new Array(inputs.length)
   let best = Infinity
   const began = process.hrtime.bigint()
   for (let i = 0; i < 5 || process.hrtime.bigint() - began < 200_000_000n; i++) {
+    if (changes.length) inputs = requests.map(r => build(r.args))
     const t = process.hrtime.bigint()
     for (let k = 0; k < inputs.length; k++) kept[k] = call(...inputs[k])
     best = Math.min(best, Number(process.hrtime.bigint() - t) / inputs.length)
@@ -521,7 +588,7 @@ function time(src, work) {
   fs.writeSync(1, JSON.stringify({ ns: best }) + "\n")
 }
 
-const trees = src => require("./typescript_trees.cjs").trees({ ...load(src), signatureOf })
+const trees = src => require("./typescript_trees.cjs").trees({ ...load(src), signatureOf, changesOf })
 
 const commands = { facts, prepare, run, time, trees }
 const [command, ...args] = process.argv.slice(2)

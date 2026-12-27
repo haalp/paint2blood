@@ -385,7 +385,7 @@ class Types(unittest.TestCase):
             "color": ['if c == "Red" { n } else { 0.0 - n }'],
         }}, {
             "extra": "too few inputs", "hidden_change": "can't be painted +changes its argument p", "sets_field": "changes its argument p",
-            "taken": "changes its argument xs", "sets_key": "changes its argument m", "nested": "missing or unsupported type",
+            "taken": "changes its argument xs", "sets_key": "not written", "nested": "missing or unsupported type",
             "thing": "missing or unsupported type", "named": "missing or unsupported type",
         })
 

@@ -100,6 +100,19 @@ pub fn put_number(mut xs: Vec<f64>, i: f64, x: f64) {
     }
 }
 
+/// Object.hasOwn(xs, i): whether something was put there. A value that only may be undefined traps.
+pub fn has_place(xs: Vec<f64>, i: f64) -> bool {
+    let at = spot(i, xs.len())
+    if at == xs.len() { return false }
+    let _there = sure(xs[at])
+    true
+}
+/// delete xs[i]
+pub fn drop_place(mut xs: Vec<f64>, i: f64) {
+    let at = spot(i, xs.len())
+    if at < xs.len() { xs[at] = hole() }
+}
+
 /// A size given to Array().
 fn size(n: f64) -> u64 fails { paint.Raise } {
     if !(n >= 0.0 && n <= 4_294_967_295.0 && n == std.f64.floor(n)) { fail error("RangeError") }

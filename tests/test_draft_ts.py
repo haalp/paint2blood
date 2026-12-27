@@ -219,6 +219,15 @@ export function bestBy(xs: number[], f: (x: number) => number): number | undefin
 export function chunkedBy(xs: number[], f: (x: number) => unknown): number[][] { const out: number[][] = []; let last: unknown; for (const x of xs) { const k = f(x); if (k !== last) out.push([x]); else out[out.length - 1].push(x); last = k } return out }
 export function overMap(m: Map<string, number>, s: Set<string>, f: (v: number, k: string) => boolean): Set<string> { const out = new Set<string>(); for (const [k, v] of m) if (f(v, k)) out.add(k); for (const x of s) out.delete(x); return out }
 export function halvesBy(xs: number[], f: (x: number) => boolean): [number[], number[]] { const a: number[] = [], b: number[] = []; for (const x of xs) if (f(x)) a.push(x); else b.push(x); return [a, b] }
+export function filledIn(xs: number[], v: number, from = 0): number[] { for (let i = Math.max(0, Math.trunc(from)); i < xs.length; i++) xs[i] = v; return xs }
+export function takenOut(xs: number[], f: (x: number) => boolean): number[] { const out: number[] = []; let k = 0; for (let i = 0; i < xs.length; i++) { if (f(xs[i])) { out.push(xs[i]); continue } if (!Object.hasOwn(xs, i)) { delete xs[k++]; continue } xs[k++] = xs[i] } xs.length = k; return out }
+export function sortIt(xs: number[]): void { split(xs, 0, xs.length - 1) }
+function split(xs: number[], from: number, to: number): void { if (from >= to) return; const p = xs[to]; let i = from; for (let j = from; j < to; j++) { if (xs[j] < p) { exchange(xs, i, j); i++ } } exchange(xs, i, to); split(xs, from, i - 1); split(xs, i + 1, to) }
+export function exchange(xs: number[], i: number, j: number) { if (i < 0 || j < 0 || i >= xs.length || j >= xs.length || !Number.isInteger(i) || !Number.isInteger(j)) return; const t = xs[i]; xs[i] = xs[j]; xs[j] = t }
+export function tidy(xs: number[]): string { const ys = xs.slice(); sortIt(ys); exchange(ys, 0, 0); return ys.length + "a" }
+export function addWord(m: Map<string, number>, w: string): number { m.set(w, (m.get(w) ?? 0) + 1); return m.size }
+export function spreadOut(g: number[][], v: number): void { for (let i = 0; i < g.length; i++) { g[i].push(v); if (g[i].length > 3) g[i] = [v] } }
+export function turned(xs: string[]): string[] { xs.reverse(); xs.push("end"); return xs }
 const BLACK: [number, number] = [0, 1]
 export function shade(n: number): [number, number] { return n > 3 ? BLACK : [n, -0] }
 '''
@@ -349,6 +358,13 @@ export function pushed(n: number): number { // arrays that may be the same one a
   const a = o["a"]
   o["a"].push(1)
   return a.length
+}
+export function poured(xs: number[], ys: number[]): void { for (const y of ys) xs.push(y) } // xs, which changes and could be the same as ys
+export function renewed(xs: number[]): number { xs.push(1); xs = []; xs.push(2); return xs.length } // another value for xs, which also changes
+const grow = (xs: number[]): number => xs.push(1)
+export function counting(n: number): number { // all used in a statement that hands it over to be changed
+  const all = [n]
+  return all.length + grow(all)
 }
 export function lent(n: number): number { // an array from a function inside
   const xs = [1, n], all = () => xs, ys = all()
