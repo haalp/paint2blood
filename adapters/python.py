@@ -337,26 +337,30 @@ def apart(kind, name):
 
 
 def plain_fields(node):
-    """The arguments of a class's __init__ as fields, when all it does is keep each under its own name and set others to a
-    constant; or []. Those others are marked as `fixed`."""
+    """The fields of a class whose __init__ only keeps each argument, as `given`, and sets others to a constant; or []."""
     made = [n for n in node.body if isinstance(n, ast.FunctionDef) and n.name == "__init__"]
     if len(made) != 1 or made[0].decorator_list or any(isinstance(n, (ast.Assign, ast.AnnAssign)) for n in node.body):
         return []
     a, body = made[0].args, [n for n in made[0].body if not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant))]
-    kept, fixed = set(), []
+    kept, fixed, names = {}, [], [x.arg for x in a.args[1:]]
     for n in body:
         to = n.target if isinstance(n, ast.AnnAssign) else n.targets[0] if isinstance(n, ast.Assign) and len(n.targets) == 1 else None
         if isinstance(n, ast.AnnAssign) and isinstance(n.value, ast.Constant) and isinstance(to, ast.Attribute) and ast.unparse(to.value) == a.args[0].arg:
             fixed.append(ast.AnnAssign(ast.Name(to.attr, ast.Store()), n.annotation, n.value, 1))
-            fixed[-1].fixed = True
+            fixed[-1].given = None
             continue
-        if not isinstance(to, ast.Attribute) or ast.unparse(to.value) != a.args[0].arg or not isinstance(n.value, ast.Name) or n.value.id != to.attr:
+        if not isinstance(to, ast.Attribute) or ast.unparse(to.value) != a.args[0].arg or not isinstance(n.value, ast.Name) or n.value.id in kept \
+                or to.attr != n.value.id and to.attr in names:
             return []
-        kept.add(to.attr)
-    if len({x.target.id for x in fixed} | kept) != len(fixed) + len(kept) or a.posonlyargs or a.kwonlyargs or a.vararg or a.kwarg or kept != {x.arg for x in a.args[1:]} or not all(x.annotation for x in a.args[1:]):
+        kept[n.value.id] = to.attr
+    if len({x.target.id for x in fixed} | set(kept.values())) != len(fixed) + len(kept) or a.posonlyargs or a.kwonlyargs or a.vararg or a.kwarg or set(kept) != set(names) \
+            or not all(x.annotation for x in a.args[1:]):
         return []
     values = [None] * (len(a.args) - len(a.defaults)) + a.defaults
-    return [ast.AnnAssign(ast.Name(x.arg, ast.Store()), x.annotation, value, 1) for x, value in list(zip(a.args, values))[1:]] + fixed
+    out = [ast.AnnAssign(ast.Name(kept[x.arg], ast.Store()), x.annotation, value, 1) for x, value in list(zip(a.args, values))[1:]]
+    for name, x in zip(names, out):
+        x.given = name
+    return out + fixed
 
 
 class Known:
@@ -548,7 +552,7 @@ def build(k, v):
             return fields
         try:
             return made(**fields)
-        except TypeError:  # some are set to a constant when it is made
+        except TypeError:  # its arguments aren't its fields
             new = object.__new__(made)
             for name, x in fields.items():
                 setattr(new, name, x)
@@ -659,6 +663,9 @@ BINARY = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/", ast.FloorDiv:
 COMPARE = {ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">=",
            ast.In: "in", ast.NotIn: "not in", ast.Is: "is", ast.IsNot: "is not"}
 
+
+# The functions of heapq, with how many arguments a draft knows them.
+HEAPS = {("heappush", 2), ("heappop", 1), ("heapify", 1), ("heapreplace", 2), ("heappushpop", 2)}
 
 UNKNOWN = {ast.FunctionDef: "a function inside it", ast.Dict: "a dict", ast.DictComp: "a dict", ast.SetComp: "a set", ast.Try: "try",
            ast.Lambda: "a lambda", ast.NamedExpr: ":=", ast.Delete: "del", ast.With: "with", ast.Match: "match"}
@@ -844,14 +851,14 @@ class Trees:
             return None
         node = self.types.classes[found[0]][found[1]]
         fields = [x for x in plain_fields(node) or node.body if isinstance(x, ast.AnnAssign) and not (isinstance(x.annotation, ast.Subscript) and "ClassVar" in ast.unparse(x.annotation.value))]
-        names = [x.target.id for x in fields if not hasattr(x, "fixed")]
-        given = dict(zip(names, n.args))
-        if len(n.args) > len(names) or any(isinstance(x, ast.Starred) for x in n.args) or any(k not in names or k in given for k in named):
+        names = [getattr(x, "given", x.target.id) for x in fields]
+        given = dict(zip(filter(None, names), n.args))
+        if len(n.args) > len([x for x in names if x]) or any(isinstance(x, ast.Starred) for x in n.args) or any(k not in names or k in given for k in named):
             self.no(n, "the arguments of a call to " + ast.unparse(n.func))
         given.update(named)
         values = []
         for x in fields:
-            value = given.get(x.target.id)
+            value = given.get(getattr(x, "given", x.target.id))
             if value is None and (isinstance(x.value, ast.Constant) or isinstance(x.value, ast.UnaryOp) and isinstance(x.value.operand, ast.Constant)):
                 value = x.value
             if value is None:
@@ -912,7 +919,7 @@ class Trees:
         return ast.GeneratorExp(ast.Name(name, ast.Load()) if keep else body, [ast.comprehension(ast.Name(name, ast.Store()), over, [body] if keep else [], 0)])
 
     def listed(self, n, named):
-        """A call to itertools, map() or filter(), or zip(*rows), or None for any other."""
+        """A call to itertools, heapq or bisect, map() or filter(), or zip(*rows), or None for any other."""
         known = n.func.id if isinstance(n.func, ast.Name) and n.func.id not in {*self.local, *self.functions, *self.names} else ""
         stars = [isinstance(x, ast.Starred) for x in n.args]
         if known == "zip" and stars == [True] and not named:
@@ -920,10 +927,21 @@ class Trees:
         if known in ("map", "filter") and len(n.args) == 2 and not any(stars) and not named:
             made = self.applied(*n.args, known == "filter")
             return made and self.expr(made)
-        name = self.member(n.func, "itertools")
+        home, name = next(((x, self.member(n.func, x)) for x in ("itertools", "heapq", "bisect") if self.member(n.func, x)), ("", None))
         if isinstance(n.func, ast.Attribute) and self.member(n.func.value, "itertools") == "chain" and n.func.attr == "from_iterable" and len(n.args) == 1:
             return tree("call", "itertools.joined", self.expr(n.args[0]))
         if not name:
+            return None
+        args = None if any(stars) or named else [self.expr(x) for x in n.args]
+        if home == "heapq" and args and (name, len(args)) in HEAPS:
+            return tree("method", name, *args)
+        if home == "heapq" and args and name in ("nlargest", "nsmallest") and len(args) == 2:
+            order = tree("call", "sorted", args[1])
+            return tree("slice", "", order if name == "nsmallest" else tree("reversed", "", order), tree("none"), tree("call", "max", args[0], tree("int", "0")))
+        if home == "bisect" and args and len(args) == 2:
+            at = tree("call", "bisect_left" if name.endswith("_left") else "bisect_right", *args)
+            return tree("method", "insert", args[0], at, args[1]) if name.startswith("insort") and isinstance(n.args[1], (ast.Name, ast.Constant)) else at if name.startswith("bisect") else None
+        if home != "itertools":
             return None
         if name in ("product", "chain") and stars == [True] and not named:
             return tree("call", "itertools.joined" if name == "chain" else "itertools.product", self.expr(n.args[0].value))
@@ -1033,7 +1051,7 @@ class Trees:
             if not isinstance(n.slice, ast.Slice):
                 if isinstance(n.value, ast.Name) and n.value.id in self.defaults:
                     if n.value.id not in self.counters:
-                        self.no(n, "reading a defaultdict, which adds the key")
+                        return tree("method", "missing", self.expr(n.value), self.expr(n.slice), self.expr(self.defaults[n.value.id]))
                     return self.lookup(n)
                 return tree("index", "", self.expr(n.value), self.expr(n.slice))
             s, whole = n.slice, tree("none")
@@ -1492,8 +1510,13 @@ def modules(src, skipped, paths=None):
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in MUTATORS or isinstance(n, ast.Subscript) and isinstance(n.ctx, (ast.Store, ast.Del)):
                 constants.pop(owner(n.func.value if isinstance(n, ast.Call) else n), None)
         package = module.split(".") if parts[-1] == "__init__" and len(parts) > 1 else list(parts[:-1])
-        homes = {}
+        homes, whole = {}, package_of(root)[1]
         for name, (origin, own) in names.items():
+            # A module of the project may say its full name, which starts above ROOT.
+            if whole and origin.startswith(whole):
+                origin = origin[len(whole):]
+            elif whole and origin + "." == whole and own:
+                origin, own = own, ""  # a module of ROOT itself
             level = len(origin) - len(origin.lstrip("."))
             above = package[:len(package) - level + 1] if level else []
             homes[name] = (".".join([*above, *filter(None, [origin[level:]])]), own)
@@ -1545,13 +1568,18 @@ def facts(src, observed=None):
                           "uses": uses(node, {p["name"]: p["kind"] for p in params}, imports, variables, functions, module, types, changes)})
     json.dump({"root": str(root_of(src)), "functions": found, "skipped": skipped}, sys.stdout)
 
-def find_modules(root):
-    """Make the project importable, also when ROOT is itself inside packages that import each other by full name."""
-    global PACKAGE
+def package_of(root):
+    """The folder that Python looks for the modules of ROOT in, and what their names start with there."""
     above = pathlib.Path(root)
     while (above / "__init__.py").exists():
         above = above.parent
-    PACKAGE = "".join(part + "." for part in pathlib.Path(root).relative_to(above).parts)
+    return above, "".join(part + "." for part in pathlib.Path(root).relative_to(above).parts)
+
+
+def find_modules(root):
+    """Make the project importable, also when ROOT is itself inside packages that import each other by full name."""
+    global PACKAGE
+    above, PACKAGE = package_of(root)
     # A folder called `math` in a package must not hide Python's own, so ROOT comes last then.
     sys.path.insert(0, str(above))
     if PACKAGE:

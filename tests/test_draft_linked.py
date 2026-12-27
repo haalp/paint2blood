@@ -246,6 +246,20 @@ def run(*args):
 
 
 class DraftLinked(unittest.TestCase):
+    def test_names_from_above(self):
+        """A package whose files import each other by its full name, although only a folder of it is ported."""
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d) / "algos"
+            (root / "tree").mkdir(parents=True)
+            for folder in (root, root / "tree"):
+                (folder / "__init__.py").write_text("")
+            (root / "tree/node.py").write_text("class Node:\n    def __init__(self, x: int) -> None:\n        self.val = x\n        self.next: 'Node | None' = None\n")
+            (root / "size.py").write_text("from algos.tree.node import Node\nfrom algos import more\n\ndef size(n: Node | None) -> int:\n    return 0 if n is None else more.one(1) + size(n.next)\n"
+                                          "\ndef made(x: int) -> Node:\n    return Node(x)\n")
+            (root / "more.py").write_text("def one(x: int) -> int:\n    return x\n")
+            run("prime", root, root.parent / "port")
+            self.assertIn("3 of 3 unwritten functions drafted", run("draft", root.parent / "port", "--seed", 5).stdout)
+
     def test_linked(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)

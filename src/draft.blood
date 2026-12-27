@@ -491,7 +491,7 @@ fn learn(mut m: Maker, target: Node, kind: str) {
 /// Names whose list the value may share, rather than copy.
 fn roots(n: Node) -> Vec<str> {
     if n.k == "name" { return [n.v.clone()] }
-    if n.k == "index" || n.k == "field" { return roots(n.a[0]) }
+    if n.k == "index" || n.k == "field" || n.k == "method" && n.v == "missing" { return roots(n.a[0]) }
     let out: Vec<str> = []
     if n.k == "or" || n.k == "and" || n.k == "if" || n.k == "list" || n.k == "record" || n.k == "table" { for x in n.a { for r in roots(x) { out.push(r.clone()) } } }
     if n.k == "comp" || n.k == "comps" {
@@ -501,7 +501,7 @@ fn roots(n: Node) -> Vec<str> {
     out
 }
 
-const CHANGERS: [str; 13] = ["append", "extend", "insert", "pop", "sort", "reverse", "remove", "update", "setdefault", "clear", "add", "discard", "popitem"]
+const CHANGERS: [str; 19] = ["missing", "heappush", "heappop", "heapify", "heapreplace", "heappushpop", "append", "extend", "insert", "pop", "sort", "reverse", "remove", "update", "setdefault", "clear", "add", "discard", "popitem"]
 
 /// Whether the list called `name` is changed in place. `inner`: only changes to the lists inside it count.
 fn mutated(n: Node, name: str, inner: bool) -> bool {
@@ -576,7 +576,22 @@ fn changes(n: Node, name: str) -> u64 {
 }
 
 /// Methods that keep their last argument.
-fn keeps(name: str) -> bool { name == "append" || name == "extend" || name == "insert" || name == "add" || name == "update" || name == "setdefault" }
+fn keeps(name: str) -> bool { name == "append" || name == "extend" || name == "insert" || name == "add" || name == "update" || name == "setdefault" || name == "missing" || (name.starts_with("heap") && name != "heappop" && name != "heapify") }
+
+/// Methods that change a list or dict and give a value.
+fn takes_out(n: Node) -> bool {
+    if n.k == "method" { for name in ["pop", "heappop", "heapreplace", "heappushpop", "missing"] { if name == n.v { return true } } }
+    false
+}
+
+/// Types that pylists.blood knows an order for.
+fn has_order(kind: str) -> bool {
+    if number(kind) || kind == "str" || kind == "bool" { return true }
+    if kind.starts_with("Vec<") { return has_order(inside(kind, "Vec")) }
+    let all = parts_of(kind, "(")
+    for p in all { if !has_order(p) { return false } }
+    all.len() == 2 || all.len() == 3
+}
 
 /// Changing a list inside another is safe only when nothing else can hold that inner list.
 fn deep(m: Maker, name: str, tree: Node) fails { Cannot } {
@@ -599,7 +614,7 @@ fn fresh(m: Maker, n: Node) -> bool {
     let copy = n.k == "slice" || n.k == "reversed" || (n.k == "method" && n.v == "copy") || (n.k == "call" && (n.v == "list" || n.v == "sorted") && n.a.len() == 1)
     if copy && n.a[0].k == "name" { return flat_name(m, n.a[0]) }
     if n.k == "name" || n.k == "index" || n.k == "field" || copy || n.k == "own" || n.k == "inner" || n.k == "or" || n.k == "and" || n.k == "if" { return false }
-    if n.k == "method" { for x in ["get", "values", "items", "pop", "setdefault"] { if x == n.v { return false } } }
+    if n.k == "method" { for x in ["get", "values", "items", "pop", "setdefault", "missing", "heappop", "heapreplace", "heappushpop"] { if x == n.v { return false } } }
     if n.k == "lazy" { return fresh(m, n.a[0]) }
     if n.k == "comp" || n.k == "comps" { return fresh(m, n.a[0]) || plain_value(n.a[0]) }
     if n.k == "call" { return n.v == "range" || n.v == "Counter" || n.a.is_empty() }
@@ -698,6 +713,20 @@ fn compare(n: Node, mut m: Maker) -> Code fails { Cannot } {
         if !a.kind.starts_with("Option<") { return after(a, if none { "false" } else { "true" }, "bool", mut m) }
         return code("${tight(a)}.${if none { "is_none" } else { "is_some" }}()", "bool")
     }
+    if (op == "in" || op == "not in") && b.kind.starts_with("Option<") && b.kind != "Option<?>" {
+        // There is nothing in None, which is found out after what is looked for is known.
+        let held = sure(b)?
+        m.temporaries += 1
+        let (looked, within) = ("looked_${m.temporaries}", "within_${m.temporaries}")
+        m.kinds.insert(" $looked", a.kind.clone())
+        m.names.insert(" $looked", looked.clone())
+        m.kinds.insert(" $within", held.kind.clone())
+        m.names.insert(" $within", within.clone())
+        let found = compare(Node { a: [Node { k: "name", v: " $looked", a: [] }, Node { k: "name", v: " $within", a: [] }], ..n.clone() }, mut m)?
+        m.kinds.remove(" $looked")
+        m.kinds.remove(" $within")
+        return code("{\nlet $looked = ${owned(a)}\nlet $within: ${held.kind} = ${held.t}\n${found.t}\n}", "bool")
+    }
     if (op == "in" || op == "not in") && risky(a.t) && risky(b.t) {
         // Python works out what it looks for first.
         m.temporaries += 1
@@ -728,6 +757,10 @@ fn compare(n: Node, mut m: Maker) -> Code fails { Cannot } {
             return code("${if op == "in" { "" } else { "!" }}${if of == "i64" { "py.has_int" } else if of == "f64" { "py.has_float" } else { "py.has" }}(${b.t}, ${a.t})", "bool")
         }
         return code("${if op == "in" { "" } else { "!" }}${tight(b)}.contains(${a.t})", "bool")
+    }
+    if (op == "==" || op == "!=") && a.kind == b.kind && !a.kind.contains("?") && !a.kind.contains(".") {
+        if is_set(a.kind) { return code("${if op == "==" { "" } else { "!" }}(${tight(a)}.len() == ${tight(b)}.len() && Set.is_subset(${a.t}, ${b.t}))", "bool") }
+        if is_table(a.kind) { return code("${if op == "==" { "" } else { "!" }}pylists.same_table(${a.t}, ${b.t})", "bool") }
     }
     if (op == "==" || op == "!=") && (is_table(a.kind) || is_set(a.kind) || a.kind.contains("Link<")) { fail wrong(op, a) }
     if op == "==" || op == "!=" {
@@ -1088,7 +1121,11 @@ fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
         if name == "min" && x.kind == "Vec<f64>" { return code("py.smallest_float(${x.t})?", "f64") }
         if (name == "sorted by" || name == "reversed by" || name == "max by" || name == "min by") && is_tuple(of) {
             let pair = parts_of(of, "(")
-            if !hashes(pair[0]) && pair[0] != "bool" { fail Cannot { why: "a key of type ${pair[0]}" } }
+            if !hashes(pair[0]) && pair[0] != "bool" {
+                if !has_order(pair[0]) { fail Cannot { why: "a key of type ${pair[0]}" } }
+                if name.ends_with("ed by") { return code("pylists.sorted_by(${x.t}, ${name == "reversed by"})", "Vec<${pair[1]}>") }
+                return code("pylists.${name[0..3]}_by(${x.t})?", pair[1])
+            }
             if name.ends_with("ed by") { return code("py.sorted_by(${x.t}, ${name == "reversed by"})", "Vec<${pair[1]}>") }
             return code("py.${name[0..3]}_by(${x.t})?", pair[1])
         }
@@ -1098,9 +1135,15 @@ fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
         }
         if name == "sorted" && hashes(of) { return code("py.sorted(${x.t})", x.kind) }
         if name == "sorted" && x.kind == "str" { return code("py.sorted(py.chars(${x.t}))", "Vec<str>") }
+        if name == "sorted" && has_order(of) { return code("pylists.sorted(${x.t})", x.kind) }
+        if (name == "max" || name == "min") && has_order(of) { return code("pylists.${if name == "max" { "largest" } else { "smallest" }}(${x.t})?", of) }
+        if name == "reversed" && x.kind == "str" { return code("py.reversed(py.chars(${x.t}))", "Vec<str>") }
         if name == "reversed" && !of.is_empty() { return code("py.reversed(${x.t})", x.kind) }
         if name == "list" && !of.is_empty() { return code(owned(x), x.kind) }
         if name == "list" && x.kind == "str" { return code("py.chars(${x.t})", "Vec<str>") }
+    }
+    if name.starts_with("bisect_") && count == 2 && has_order(inside(a[0].kind, "Vec")) {
+        return code("pylists.bisect(${a[0].t}, ${fit(a[1], inside(a[0].kind, "Vec"))?.t}, ${name == "bisect_left"})", "i64")
     }
     if name == "range" && count <= 3 {
         let r = [fit(sure(x)?, "i64")?.t.clone() for x in a]
@@ -1245,8 +1288,24 @@ fn store(target: Node, value: Code, depth: u64, mut m: Maker) -> str fails { Can
 
 /// `xs.pop()`, which both changes the list and gives a value.
 fn popped(n: Node, depth: u64, mut out: str, mut m: Maker) -> Option<Code> fails { Cannot } {
-    if n.k != "method" || n.v != "pop" || n.a.len() > 3 { return .None }
+    if !takes_out(n) || n.v == "pop" && n.a.len() > 3 { return .None }
     let on = place(n.a[0], depth, mut out, mut m)?
+    if n.v == "missing" {
+        let other = expr(n.a[2], "", mut m)?
+        let pair = parts_of(on.kind, "Map<")
+        if pair.len() < 2 && !other.kind.contains("?") {
+            pair = [expr(n.a[1], "", mut m)?.kind.clone(), other.kind.clone()]
+            if hashes(pair[0]) { learn(mut m, n.a[0], "Map<${pair[0]}, ${pair[1]}>") }
+        }
+        if pair.len() < 2 || pair[1].contains("?") || !hashes(pair[0]) { fail wrong("reading a key it adds", on) }
+        return .Some(code("pylists.kept(mut ${on.t}, ${owned(expr(n.a[1], pair[0], mut m)?)}, ${owned(fit(other, pair[1])?)})", pair[1]))
+    }
+    if n.v != "pop" {
+        let of = inside(on.kind, "Vec")
+        if !has_order(of) { fail wrong("a heap", on) }
+        let more = if n.a.len() > 1 { ", ${owned(expr(n.a[1], of, mut m)?)}" } else { "" }
+        return .Some(code("pylists.${n.v}(mut ${on.t}$more)?", of))
+    }
     if is_table(on.kind) && !on.kind.contains("?") && n.a.len() > 1 {
         let pair = draft_rust.inside(on.kind)
         let key = expr(n.a[1], pair[0], mut m)?
@@ -1261,6 +1320,22 @@ fn popped(n: Node, depth: u64, mut out: str, mut m: Maker) -> Option<Code> fails
     .Some(code("py.take${if copies(of) { "_number" } else { "" }}(mut ${on.t}, $at)?", of))
 }
 
+/// The start of a mark for something that may be done once only, and is written in one place.
+const ONCE: str = "@once "
+
+fn once_each(text: str) -> str fails { Cannot } {
+    let parts = text.split(ONCE)
+    let out = parts[0].clone()
+    let seen: Vec<str> = []
+    for i in 1..parts.len() {
+        let end = parts[i].find("@") ?? 0
+        if seen.contains(parts[i][0..end]) { fail Cannot { why: "a value that is taken out, where it is needed twice" } }
+        seen.push(parts[i][0..end].clone())
+        out.push(parts[i][end + 1..parts[i].len()])
+    }
+    out
+}
+
 /// `value ?? other`, with `other` worked out first where that can fail, as Python does.
 fn eagerly(value: str, other: str, kind: str, mut m: Maker) -> Code {
     if !risky(other) { return loose("$value ?? $other", kind) }
@@ -1270,6 +1345,14 @@ fn eagerly(value: str, other: str, kind: str, mut m: Maker) -> Code {
 }
 
 fn method(n: Node, mut m: Maker) -> Code fails { Cannot } {
+    if takes_out(n) {
+        // Inside something larger. `attempt` sees to it that it is there only once.
+        let before = ""
+        if popped(n, 1, mut before, mut m)? is .Some(c) {
+            m.temporaries += 1
+            return code("$ONCE${m.temporaries}@${if before.is_empty() { c.t.clone() } else { "{\n$before${c.t}\n}" }}", c.kind)
+        }
+    }
     let on = sure(expr(row(n.a[0]), "", mut m)?)?
     if on.kind == "Map<?>" && n.v == "get" && n.a.len() == 3 {
         // What it gives without the key says what it holds.
@@ -1308,6 +1391,7 @@ fn method(n: Node, mut m: Maker) -> Code fails { Cannot } {
         if count == 1 && n.v == "join" && a[0].kind == "Vec<str>" { return code("py.joined(${on.t}, ${a[0].t})", "str") }
         if count == 1 && n.v == "join" && a[0].kind == "str" { return code("py.joined(${on.t}, py.chars(${a[0].t}))", "str") }
     }
+    if on.kind == "f64" && n.v == "is_integer" && count == 0 { return code("pylists.is_whole(${on.t})", "bool") }
     if on.kind == "str" && count == 1 && a[0].kind == "i64" {
         if n.v == "zfill" { return code("py.wide(${on.t}, ${a[0].t}, \"0\")", "str") }
         if n.v == "ljust" { return code("py.wide(${on.t}, ${a[0].t}, \"<\")", "str") }
@@ -1841,10 +1925,14 @@ fn returned(n: Node, name: str, core: str) -> str {
 fn appended(n: Node, name: str, mut m: Maker) -> str {
     let on = !n.a.is_empty() && n.a[0].k == "name" && n.a[0].v == name
     let kind = try {
-        if on && n.k == "method" && (n.v == "append" || n.v == "add") && n.a.len() == 2 { "${if n.v == "add" { "Set" } else { "Vec" }}<${expr(n.a[1], "", mut m)?.kind}>" }
+        if on && n.k == "method" && (n.v == "append" || n.v == "add" || n.v == "heappush") && n.a.len() == 2 { "${if n.v == "add" { "Set" } else { "Vec" }}<${expr(n.a[1], "", mut m)?.kind}>" }
         else if on && n.k == "set" && (m.kinds.lookup(name) ?? "") == "Option<?>" && n.a[1].k != "none" {
             let to = expr(n.a[1], "", mut m)?.kind
             maybe(to)
+        }
+        else if n.k == "method" && (n.v == "append" || n.v == "add") && n.a.len() == 2 && n.a[0].k == "method" && n.a[0].v == "setdefault" && n.a[0].a[0].k == "name" && n.a[0].a[0].v == name {
+            // d.setdefault(k, []).append(x), or the same with a defaultdict.
+            "Map<${expr(n.a[0].a[1], "", mut m)?.kind}, ${if n.v == "add" { "Set" } else { "Vec" }}<${expr(n.a[1], "", mut m)?.kind}>>"
         }
         else if on && n.k == "put" { "Map<${expr(n.a[1], "", mut m)?.kind}, ${expr(n.a[2], "", mut m)?.kind}>" } else { "" }
     } catch { Cannot { .. } => "" }
@@ -1919,11 +2007,11 @@ fn first_pop(n: Node) -> Option<u64> {
             let c = n.a[0].clone()
             if c.k != "method" || c.a.len() < 2 || c.a[0].k != "name" { return .None }
             for i in 1..c.a.len() - 1 { if !plain_value(c.a[i]) { return .None } }
-            return if c.a[c.a.len() - 1].k == "method" && c.a[c.a.len() - 1].v == "pop" { .Some(c.a.len() - 1) } else { .None }
+            return if takes_out(c.a[c.a.len() - 1]) { .Some(c.a.len() - 1) } else { .None }
         },
         _ => return .None,
     }
-    if n.a[at].k == "method" && n.a[at].v == "pop" { .Some(at) } else { .None }
+    if takes_out(n.a[at]) { .Some(at) } else { .None }
 }
 
 /// A call to a function inside this one that changes an argument, where that is a value of its own such as `[]`: the same
@@ -2256,6 +2344,12 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
                     return "$out${gap}py.insert${if copies(of) { "_number" } else { "" }}(mut ${target.t}, ${at.t}, ${owned(x)})?\n"
                 }
                 if c.v == "sort" && c.a.len() == 1 && (of == "i64" || of == "str") { return "$out$gap${target.t}.sort()\n" }
+                if c.v == "sort" && c.a.len() == 1 && has_order(of) { return "$out$gap${target.t} = pylists.sorted(${target.t})\n" }
+                if c.v == "heapify" && has_order(of) { return "$out${gap}pylists.heapify(mut ${target.t})\n" }
+                if c.v == "heappush" && has_order(of) {
+                    alone(c.a[1], of, m)?
+                    return "$out${gap}pylists.heappush(mut ${target.t}, ${owned(expr(c.a[1], of, mut m)?)})\n"
+                }
                 if c.v == "reverse" && c.a.len() == 1 { return "$out$gap${target.t} = py.reversed(${target.t})\n" }
             }
             fail Cannot { why: "a call used for its effect" }
@@ -2631,6 +2725,7 @@ fn attempt(item: rules.Item, tree: Node, known: Map<str, rules.Function>, record
             out = out.replace("@$name@", kind)
         }
     }
+    out = once_each(out)?
     if !part_of_it.is_empty() { return out }
     for name in inner.keys_view() {
         let .Some(f) = inner.lookup(name) else { continue }

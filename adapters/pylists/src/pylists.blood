@@ -175,3 +175,172 @@ pub fn real(a: f64, b: f64) -> f64 fails { paint.Raise } {
     if a < 0.0 && b != std.f64.floor(b) { fail paint.Raise { kind: if b * std.f64.log2(-a) >= 1024.0 { "OverflowError" } else { "TypeError" } } }
     a
 }
+
+/// What < and == say of numbers, texts, tuples and lists in Python, which compares the first parts that differ.
+pub trait Below {
+    fn same(a: Self, b: Self) -> bool
+    fn below(a: Self, b: Self) -> bool
+}
+impl Below for i64 {
+    fn same(a: i64, b: i64) -> bool { a == b }
+    fn below(a: i64, b: i64) -> bool { a < b }
+}
+impl Below for f64 {
+    fn same(a: f64, b: f64) -> bool { a == b }
+    fn below(a: f64, b: f64) -> bool { a < b }
+}
+impl Below for str {
+    fn same(a: str, b: str) -> bool { a == b }
+    fn below(a: str, b: str) -> bool { a < b }
+}
+impl<A: Below, B: Below> Below for (A, B) {
+    fn same(a: (A, B), b: (A, B)) -> bool { a.0.same(b.0) && a.1.same(b.1) }
+    fn below(a: (A, B), b: (A, B)) -> bool { if a.0.same(b.0) { a.1.below(b.1) } else { a.0.below(b.0) } }
+}
+impl<A: Below> Below for Vec<A> {
+    fn same(a: Vec<A>, b: Vec<A>) -> bool {
+        if a.len() != b.len() { return false }
+        for i in 0..a.len() { if !a[i].same(b[i]) { return false } }
+        true
+    }
+    fn below(a: Vec<A>, b: Vec<A>) -> bool {
+        for i in 0..std.num.min(a.len(), b.len()) { if !a[i].same(b[i]) { return a[i].below(b[i]) } }
+        a.len() < b.len()
+    }
+}
+impl Below for bool {
+    fn same(a: bool, b: bool) -> bool { a == b }
+    fn below(a: bool, b: bool) -> bool { !a && b }
+}
+impl<A: Below, B: Below, C: Below> Below for (A, B, C) {
+    fn same(a: (A, B, C), b: (A, B, C)) -> bool { a.0.same(b.0) && a.1.same(b.1) && a.2.same(b.2) }
+    fn below(a: (A, B, C), b: (A, B, C)) -> bool { if !a.0.same(b.0) { a.0.below(b.0) } else if a.1.same(b.1) { a.2.below(b.2) } else { a.1.below(b.1) } }
+}
+
+/// sorted(), for what Blood has no order for itself. Values of one rank stay as they were. A NaN has no place in an order: this stops there.
+pub fn sorted<T: Below + Clone>(xs: Vec<T>) -> Vec<T> {
+    for x in xs { assert x.same(x) }
+    let now = xs.clone()
+    let size: u64 = 1
+    while size < now.len() {
+        let next: Vec<T> = []
+        let from: u64 = 0
+        while from < now.len() {
+            let (middle, end) = (std.num.min(from + size, now.len()), std.num.min(from + 2 * size, now.len()))
+            let (i, j) = (from, middle)
+            while i < middle || j < end {
+                if j == end || i < middle && !now[j].below(now[i]) {
+                    next.push(now[i].clone())
+                    i += 1
+                } else {
+                    next.push(now[j].clone())
+                    j += 1
+                }
+            }
+            from = end
+        }
+        now = next
+        size *= 2
+    }
+    now
+}
+
+/// Values with their keys, in the order of the keys. Values with the same key stay as they were, also backwards.
+pub fn sorted_by<K: Below + Clone, T: Clone>(pairs: Vec<(K, T)>, backwards: bool) -> Vec<T> {
+    let keys = [(pairs[i].0.clone(), if backwards { -i.to_i64() } else { i.to_i64() }) for i in 0..pairs.len()]
+    let order = [k.1 for k in sorted(keys)]
+    let out = [pairs[(if i < 0 { -i } else { i }).to_u64()].1.clone() for i in order]
+    if backwards { out.reverse() }
+    out
+}
+
+/// The place of the first of the largest, or of the smallest.
+fn foremost<T: Below>(xs: Vec<T>, largest: bool) -> u64 fails { paint.Raise } {
+    if xs.is_empty() { fail paint.Raise { kind: "ValueError" } }
+    let best: u64 = 0
+    for i in 1..xs.len() { if if largest { xs[best].below(xs[i]) } else { xs[i].below(xs[best]) } { best = i } }
+    best
+}
+pub fn largest<T: Below + Clone>(xs: Vec<T>) -> T fails { paint.Raise } { xs[foremost(xs, true)?].clone() }
+pub fn smallest<T: Below + Clone>(xs: Vec<T>) -> T fails { paint.Raise } { xs[foremost(xs, false)?].clone() }
+pub fn max_by<K: Below + Clone, T: Clone>(pairs: Vec<(K, T)>) -> T fails { paint.Raise } { pairs[foremost([p.0.clone() for p in pairs], true)?].1.clone() }
+pub fn min_by<K: Below + Clone, T: Clone>(pairs: Vec<(K, T)>) -> T fails { paint.Raise } { pairs[foremost([p.0.clone() for p in pairs], false)?].1.clone() }
+
+/// bisect(), or bisect_left() with `left`.
+pub fn bisect<T: Below>(xs: Vec<T>, x: T, left: bool) -> i64 {
+    let (from, to) = (0u64, xs.len())
+    while from < to {
+        let middle = (from + to) / 2
+        if if left { xs[middle].below(x) } else { !x.below(xs[middle]) } { from = middle + 1 } else { to = middle }
+    }
+    from.to_i64()
+}
+
+/// Python's heapq, step by step, so that the list is in the same order after each call.
+fn sift_down<T: Below + Clone>(mut heap: Vec<T>, start: u64, from: u64) {
+    let at = from
+    let x = heap[at].clone()
+    while at > start {
+        let above = (at - 1) / 2
+        if !x.below(heap[above]) { break }
+        heap[at] = heap[above].clone()
+        at = above
+    }
+    heap[at] = x
+}
+
+fn sift_up<T: Below + Clone>(mut heap: Vec<T>, start: u64) {
+    let at = start
+    let x = heap[at].clone()
+    let child = 2 * at + 1
+    while child < heap.len() {
+        if child + 1 < heap.len() && !heap[child].below(heap[child + 1]) { child += 1 }
+        heap[at] = heap[child].clone()
+        at = child
+        child = 2 * at + 1
+    }
+    heap[at] = x
+    sift_down(mut heap, start, at)
+}
+
+pub fn heappush<T: Below + Clone>(mut heap: Vec<T>, move x: T) {
+    heap.push(x)
+    sift_down(mut heap, 0, heap.len() - 1)
+}
+
+pub fn heappop<T: Below + Clone>(mut heap: Vec<T>) -> T fails { paint.Raise } {
+    let last = heap.pop() ?? fail paint.Raise { kind: "IndexError" }
+    if heap.is_empty() { return last }
+    heapreplace(mut heap, last)?
+}
+
+pub fn heapreplace<T: Below + Clone>(mut heap: Vec<T>, move x: T) -> T fails { paint.Raise } {
+    if heap.is_empty() { fail paint.Raise { kind: "IndexError" } }
+    let least = heap[0].clone()
+    heap[0] = x
+    sift_up(mut heap, 0)
+    least
+}
+
+pub fn heappushpop<T: Below + Clone>(mut heap: Vec<T>, move x: T) -> T fails { paint.Raise } {
+    if heap.is_empty() || !heap[0].below(x) { return x }
+    heapreplace(mut heap, x)?
+}
+
+pub fn heapify<T: Below + Clone>(mut heap: Vec<T>) { for i in 0..heap.len() / 2 { sift_up(mut heap, heap.len() / 2 - 1 - i) } }
+
+/// What a defaultdict has for a key, which it adds when it isn't there.
+pub fn kept<K: Clone + std.Eq + std.Hash, V: Clone>(mut m: Map<K, V>, key: K, other: V) -> V {
+    if m.lookup(key) is .Some(found) { return found.clone() }
+    m.insert(key.clone(), other.clone())
+    other.clone()
+}
+
+pub fn same_table<K: Clone + std.Eq + std.Hash, V: Clone + std.Eq>(a: Map<K, V>, b: Map<K, V>) -> bool {
+    if a.len() != b.len() { return false }
+    for key in a.keys_view() { if a.lookup(key) != b.lookup(key) { return false } }
+    true
+}
+
+/// x.is_integer().
+pub fn is_whole(x: f64) -> bool { std.f64.is_finite(x) && std.f64.floor(x) == x }
