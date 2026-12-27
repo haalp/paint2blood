@@ -8,7 +8,7 @@ FINE = '''import bisect
 import heapq
 import math
 from collections import defaultdict
-from itertools import count
+from itertools import count, product
 from heapq import heapify, heappop, heappush
 
 def merged(xs: list[int]) -> int:
@@ -119,6 +119,23 @@ def first_over(n: int) -> int:
             continue
         if i * i > n:
             return i
+
+def rows_of_bits(n: int) -> int:
+    best = 0
+    for row in product(range(2), repeat=abs(n) % 21):
+        best = max(best, sum(row))
+        if best > 2:
+            break
+    return best
+
+def pairs(xs: list[int], ys: list[int]) -> list[int]:
+    out = []
+    for x, y in product(xs, ys):
+        if x == 0:
+            continue
+        xs = [y]
+        out.append(x * 3 - y)
+    return out + xs
 
 def turned(rows: list[list[int]]) -> list[list[int]]:
     rows[:] = [list(x) for x in zip(*rows)]

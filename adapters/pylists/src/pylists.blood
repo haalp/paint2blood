@@ -67,6 +67,32 @@ pub fn power<T: Clone>(xs: Vec<T>, n: i64) -> Vec<Vec<T>> fails { paint.Raise } 
     product([xs.clone() for _i in 0..n])
 }
 
+/// The same lists `n` times, for a loop over product(xs, repeat=n) that makes one row at a time.
+pub fn copies<T: Clone>(xs: Vec<T>, n: i64) -> Vec<Vec<T>> fails { paint.Raise } {
+    if n < 0 { fail paint.Raise { kind: "ValueError" } }
+    [xs.clone() for _i in 0..n]
+}
+
+/// How many rows product(*lists) has, and the one at `i`.
+pub fn rows<T>(lists: Vec<Vec<T>>) -> u64 {
+    for xs in lists { if xs.is_empty() { return 0 } }
+    let out: u64 = 1
+    for xs in lists { out *= xs.len() }
+    out
+}
+pub fn row_at<T: Clone>(lists: Vec<Vec<T>>, i: u64) -> Vec<T> {
+    let step: u64 = 1
+    for k in 1..lists.len() { step *= lists[k].len() }
+    let left = i
+    let out: Vec<T> = Vec.with_capacity(lists.len())
+    for k in 0..lists.len() {
+        out.push(lists[k][left / step].clone())
+        left %= step
+        if k + 1 < lists.len() { step /= lists[k + 1].len() }
+    }
+    out
+}
+
 pub fn pairwise<T: Clone>(xs: Vec<T>) -> Vec<(T, T)> {
     let out: Vec<(T, T)> = []
     for i in 1..xs.len() { out.push((xs[i - 1].clone(), xs[i].clone())) }

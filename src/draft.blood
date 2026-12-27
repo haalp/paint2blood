@@ -2428,6 +2428,14 @@ fn through(target: Node, inner: Node, depth: u64, mut m: Maker) -> str fails { C
 
 fn names_from(n: Node, from: u64) -> Vec<str> { [n.a[i].v.clone() for i in from..n.a.len() if n.a[i].k == "name"] }
 
+/// The start of a loop. Rows of product() are made one at a time, as there can be very many.
+fn loop_head(step: str, range: str, of: str, id: u64, gap: str) -> str {
+    let bare = range.strip_suffix(".clone()") ?? range
+    let lists = if bare.starts_with("pylists.product(") { bare[16..bare.len() - 1].clone() } else if bare.starts_with("pylists.power(") { "pylists.copies(${bare[14..bare.len()]}" } else { "" }
+    if lists.is_empty() { return "${gap}for $step in $range {\n" }
+    "${gap}let lists_$id: Vec<$of> = $lists\n${gap}for row_$id in 0..pylists.rows(lists_$id) {\n$gap    let $step = pylists.row_at(lists_$id, row_$id)\n"
+}
+
 fn for_loop(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
     let gap = pad(depth)
     let over = n.a[0].clone()
@@ -2460,7 +2468,7 @@ fn for_loop(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
             if item.is_empty() || item.starts_with("Vec<") { fail Cannot { why: "a loop over several names" } }
             inner.push("$gap    py.expect(step_$id, ${names.len()})?\n")
             for i in 0..names.len() { inner.push(assign(names[i], Code { t: "step_$id[$i]", kind: item.clone(), place: true, loose: false }, "", depth + 1, mut m)?) }
-            return "$out${gap}for step_$id in $range${if rebound { ".clone()" } else { "" }} {\n$inner${part(n.a[1], depth + 1, true, mut m)?}$gap}\n"
+            return "$out${loop_head("step_$id", if rebound { "$range.clone()" } else { range }, of, id, gap)}$inner${part(n.a[1], depth + 1, true, mut m)?}$gap}\n"
         }
         let size = ""
         if counted { inner.push(assign(names[0], if over.a.len() == 2 { loose("at_$id.to_i64() + ${tight(expr(over.a[1], "i64", mut m)?)}", "i64") } else { code("at_$id.to_i64()", "i64") }, "", depth + 1, mut m)?) }
@@ -2481,10 +2489,10 @@ fn for_loop(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
     let step = if name == "_" { "_step" } else if private { prime.function_name(name) } else { "step_$id" }
     if rebound && !ranged { range = "$range.clone()" }
     if private || name == "_" {
-        m.kinds.insert(name.clone(), of)
+        m.kinds.insert(name.clone(), of.clone())
         m.names.insert(name.clone(), step.clone())
-    } else { inner.push(assign(name, Code { t: step.clone(), kind: of, place: true, loose: false }, "", depth + 1, mut m)?) }
-    let text = "${gap}for $step in $range {\n$inner${part(n.a[1], depth + 1, true, mut m)?}$gap}\n"
+    } else { inner.push(assign(name, Code { t: step.clone(), kind: of.clone(), place: true, loose: false }, "", depth + 1, mut m)?) }
+    let text = "${loop_head(step, range, of, id, gap)}$inner${part(n.a[1], depth + 1, true, mut m)?}$gap}\n"
     if private { if m.kinds.remove(name) is .Some(of) { m.past.insert(name.clone(), of) } }
     text
 }
