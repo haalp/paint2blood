@@ -240,6 +240,16 @@ pub fn again<F>(f: F, x: f64) -> f64 where F: Fn(f64) -> f64 { f(f(x)) }
 pub fn down(f: impl Fn(&[f64]) -> Vec<f64>, x: &mut Vec<f64>) -> &mut Vec<f64> { let g = f(x); for (a, b) in x.iter_mut().zip(g.iter()) { *a -= b / 4.0; } x }
 pub fn most<T: Eq, I: IntoIterator<Item = T>>(it: I) -> usize { let mut n = 0; let mut last = None; for x in it { let x = Some(x); if x == last { n += 1; } last = x; } n }
 pub fn picked(xs: &[i64], better: fn(&i64, &i64) -> bool) -> Option<i64> { let mut out = *xs.first()?; for x in xs { if better(x, &out) { out = *x; } } Some(out) }
+pub fn sided<T: Ord>(xs: &[T], up: bool) -> usize { let better: fn(&T, &T) -> Ordering = if up { |a, b| a.cmp(b) } else { |a, b| b.cmp(a) }; let mut k = 0; for i in 1..xs.len() { if better(&xs[i], &xs[k]) == Ordering::Greater { k = i; } } k }
+pub fn counted<T: Into<u64> + From<u8> + std::ops::AddAssign + Copy>(xs: &[T]) -> T { let mut t = T::from(1); for x in xs { if (*x).into() as usize % 3 == 0 { t += T::from(2); } } t }
+pub fn alike(a: &str, b: &str) -> bool { let s: HashSet<char> = a.chars().collect(); let t: HashSet<char> = b.chars().collect(); s == t || s.is_subset(&t) || s.difference(&t).count() + s.intersection(&t).count() == 1 }
+pub fn spare(a: &BTreeSet<i32>, b: &BTreeSet<i32>) -> Vec<i32> { a.union(b).cloned().chain(a.symmetric_difference(b).copied()).collect() }
+pub fn mirrored(s: &str) -> bool { let mut c = s.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()); while let (Some(a), Some(b)) = (c.next(), c.next_back()) { if a != b { return false; } } true }
+fn or_else<T: Copy>(x: Option<T>, y: T) -> T { match x { Some(v) => v, None => y } }
+pub fn elses(a: Option<bool>, b: Option<f64>, s: Option<char>) -> (bool, f64, char) { (or_else(a, true), or_else(b, 0.5), or_else(s, 'x')) }
+pub struct Grid { cells: [[u8; 3]; 2], at: (usize, usize) }
+impl Grid { const STEPS: [(usize, usize); 2] = [(0, 1), (1, 0)]; pub fn walk(&self) -> u32 { let mut n = 0; for (a, b) in Self::STEPS { n += self.cells[(self.at.0 + a) % 2][(self.at.1 + b) % 3] as u32; } n + Grid::STEPS.len() as u32 } }
+pub fn bits_of(x: f64, n: usize) -> (f64, f64, usize) { (x.abs().log2(), (x.abs() + 0.1).log10(), (2.0 * n as f64).log2() as usize) }
 '''
 
 # Integers of 128 bits.
@@ -322,6 +332,15 @@ pub struct Counter { last: Option<i64>, n: u32 }
 impl Counter { pub fn step(&mut self, by: i64) -> Option<i64> { if let Some(x) = &mut self.last { *x = x.wrapping_add(by); self.n = 3; } self.last } }
 pub struct Leaves { one: Box<i32>, tail: Option<Box<Leaves>> }
 impl Leaves { pub fn sum(&self) -> i64 { *self.one as i64 + match self.tail.as_deref() { Some(t) => t.sum(), None => 0 } } }
+
+fn put(root: Option<Box<Node<i32>>>, v: i32) -> Box<Node<i32>> {
+    match root {
+        None => Box::new(Node::new(v)),
+        Some(mut n) => { if v <= n.value { n.left = Some(put(n.left.take(), v)); } else { n.right = Some(put(n.right.take(), v)); } n.height += 1; n }
+    }
+}
+pub fn grown(xs: &[i32]) -> Option<Box<Node<i32>>> { let mut t = None; for x in xs { t = Some(put(t.take(), *x % 9)); } t }
+pub fn second(mut n: Box<Node<i32>>, by: i32) -> i32 { n.value = n.value / 2 + by % 3; push(&mut n.left, by); n.left.map_or(0, |l| l.value % 7) + n.value }
 '''
 
 # Heaps, searches, functions in values, and loops over hash tables that do the same in every order.
@@ -372,6 +391,9 @@ pub fn flags(a: bool, b: bool, xs: &[bool]) -> bool { (a ^ true) & b | xs[0] }
 #[derive(Clone)]
 pub struct Moves { all: Vec<u8>, side: u8 }
 pub fn moved(m: &mut Option<Moves>, x: u8) -> usize { if m.is_none() { *m = Some(Moves { all: vec![x], side: 1 }); return 0; } let own = m.as_mut().unwrap(); if own.side > 100 { own.all.clear(); return 1; } own.all.push(x); own.side += 1; own.all.len() }
+pub fn paired(a: &mut Vec<i32>, b: &[i32]) -> Vec<i32> { let mut v = vec![0; a.len()]; for ((x, y), z) in a.iter_mut().zip(v.iter_mut()).zip(b.iter()) { *y = *x ^ z; *x = *y / 2; } v }
+pub fn replaced(m: &mut BTreeMap<i32, i32>, k: i32, v: i32) -> i32 { match m.insert(k % 5, v) { Some(old) => old / 2, None => m.len() as i32 } }
+pub fn nearest(xs: &[i32], x: i32) -> usize { let mut v = xs.to_vec(); v.push(x); v.sort(); v.binary_search(&x).unwrap() }
 '''
 
 REFUSED = r'''

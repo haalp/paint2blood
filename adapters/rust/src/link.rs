@@ -15,7 +15,7 @@ pub struct Linked {
     pub own: usize,
 }
 
-pub struct Project { files: Vec<Source>, places: HashMap<Vec<String>, usize>, uses: Vec<Vec<(String, Vec<String>)>> }
+pub struct Project { files: Vec<Source>, places: HashMap<Vec<String>, usize>, uses: Vec<Vec<(String, Vec<String>)>>, paths: Vec<Vec<String>>, defined: Vec<HashMap<String, usize>> }
 
 fn defined(i: &Item) -> Option<String> {
     Some(match i {
@@ -49,14 +49,22 @@ impl Project {
             for i in &f.file.items { if let Item::Use(u) = i { imports(&u.tree, "", &mut found) } }
             uses.push(found.into_iter().map(|(name, path)| (name, path.split("::").map(String::from).collect())).collect());
         }
-        Project { files, places, uses }
+        let mut paths = vec![vec![]; files.len()];
+        for (p, n) in &places { paths[*n] = p.clone() }
+        // The first of each name counts.
+        let defined = files.iter().map(|f| {
+            let mut all = HashMap::new();
+            for (k, i) in f.file.items.iter().enumerate().filter(|(_, i)| !tests(i)) { if let Some(name) = defined(i) { all.entry(name).or_insert(k); } }
+            all
+        }).collect();
+        Project { files, places, uses, paths, defined }
     }
 
     pub fn names(&self) -> &[Source] { &self.files }
 
-    fn path_of(&self, m: usize) -> Vec<String> { self.places.iter().find(|(_, n)| **n == m).map(|(p, _)| p.clone()).unwrap_or_default() }
+    fn path_of(&self, m: usize) -> Vec<String> { self.paths[m].clone() }
 
-    fn has(&self, m: usize, name: &str) -> bool { self.files[m].file.items.iter().any(|i| !tests(i) && defined(i).as_deref() == Some(name)) }
+    fn has(&self, m: usize, name: &str) -> bool { self.defined[m].contains_key(name) }
 
     /// The item of the project that a path in file `m` leads to, and how much of the path that takes.
     fn find(&self, m: usize, path: &[String], depth: usize) -> Option<(usize, String, usize)> {
@@ -154,8 +162,9 @@ impl Project {
         loop {
             while let Some((n, name)) = left.pop() {
                 if n == m || out.homes.contains_key(&name) || self.has(m, &name) || brought.len() > 200 { continue }
-                let Some(item) = self.files[n].file.items.iter().find(|i| !tests(i) && defined(i).as_deref() == Some(&name)) else { continue };
+                let Some(item) = self.defined[n].get(&name).map(|k| &self.files[n].file.items[*k]) else { continue };
                 let item = self.take(n, item.clone(), &mut left, &mut known);
+                self.library(m, n, &item, &mut file.items);
                 if let Item::Fn(f) = &item { out.extras.push(f.to_token_stream().to_string()) }
                 file.items.push(item);
                 out.homes.insert(name.clone(), self.files[n].name.clone());
@@ -175,6 +184,7 @@ impl Project {
                     });
                     if !part.items.iter().any(|x| matches!(x, ImplItem::Fn(_))) { continue }
                     let Item::Impl(part) = self.take(n, Item::Impl(part), &mut left, &mut known) else { continue };
+                    self.library(m, n, &Item::Impl(part.clone()), &mut file.items);
                     let mut text = part.clone();
                     if !operator { text.trait_ = None; text.items.retain(|x| !matches!(x, ImplItem::Type(_))) }
                     out.extras.push(text.to_token_stream().to_string());
@@ -184,6 +194,17 @@ impl Project {
             if left.is_empty() { break }
         }
         out
+    }
+
+    /// Brings what an item of file `n` uses of the standard library along to file `m`.
+    fn library(&self, m: usize, n: usize, item: &Item, out: &mut Vec<Item>) {
+        let mut all = HashSet::new();
+        words(item.to_token_stream(), &mut all);
+        for (name, to) in &self.uses[n] {
+            if !all.contains(name) || !is_std(&to[0]) || self.uses[m].iter().any(|(n, _)| n == name) || self.has(m, name) { continue }
+            let Ok(new) = parse_str::<Item>(&format!("use {} as {name};", to.join("::"))) else { continue };
+            if !out.contains(&new) { out.push(new) }
+        }
     }
 
     /// A copy of an item of file `n` with short paths; what it names goes to `left`.
@@ -207,7 +228,7 @@ impl VisitMut for Short<'_> {
         let parts: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
         let Some((n, name, used)) = self.project.find(self.m, &parts, 0) else { return };
         if used == 1 && parts[0] == name { return }
-        if self.project.files[n].file.items.iter().any(|i| matches!(i, Item::Fn(_)) && defined(i).as_ref() == Some(&name)) && used < parts.len() { return }
+        if self.project.defined[n].get(&name).is_some_and(|k| matches!(self.project.files[n].file.items[*k], Item::Fn(_))) && used < parts.len() { return }
         let mut last = p.segments[used - 1].clone();
         last.ident = Ident::new(&name, p.segments[used - 1].ident.span());
         p.segments = std::iter::once(last).chain(p.segments.iter().skip(used).cloned()).collect();

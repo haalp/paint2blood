@@ -952,8 +952,12 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
         let mut names: Vec<&String> = s.data.keys().filter(|n| others.contains(*n) || used.iter().any(|(_, u)| u.contains(*n))).collect();
         names.sort();
         for name in names {
+            // One that only a constant needs can be left out with it.
+            let key = format!("#{}.type {name}", m.name);
+            if dropped.contains(&key) { continue }
             let start = out.lines().count() + 1;
             out += &copied(m.written(name, &s.data[name]));
+            if !used.iter().any(|(_, u)| u.contains(name)) { places.push((key, start, out.lines().count())) }
             let from = glue.lines().count() + 1;
             glue += &encoding(&s.data[name], &ns, &s);
             for (k, _) in used.iter().filter(|(_, u)| u.contains(name)) {
@@ -1040,7 +1044,11 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
     (out + &glue + include_str!("runtime.rs"), places)
 }
 
-fn rustc(file: &Path, out: &Path, src: &str, release: bool) -> std::result::Result<(), Vec<(usize, String)>> {
+/// How much of the compiler to run: only look for errors, which is much faster, or build with or without checks for overflow.
+#[derive(PartialEq)]
+enum Build { Look, Checked, Release }
+
+fn rustc(file: &Path, out: &Path, src: &str, how: Build) -> std::result::Result<(), Vec<(usize, String)>> {
     let mut cmd = Command::new("rustc");
     let mut features: Vec<String> = cfg::Build::of(Path::new(src)).features.into_iter().collect();
     features.sort();
@@ -1048,7 +1056,8 @@ fn rustc(file: &Path, out: &Path, src: &str, release: bool) -> std::result::Resu
     cmd.args(["--edition", &edition(src), "--error-format=json", "-A", "warnings", "-o"]).arg(out).arg(file);
     // Blood builds for x86-64-v3 by default, so Rust gets the same instructions.
     let cpu = if cfg!(target_arch = "x86_64") { "target-cpu=x86-64-v3" } else { "target-cpu=native" };
-    if release { cmd.args(["-C", "opt-level=3", "-C", "codegen-units=1", "-C", cpu]); } else { cmd.args(["-C", "opt-level=1", "-C", "overflow-checks=on", "--cfg", "p2b_checked"]); }
+    if how == Build::Look { cmd.arg("--emit=metadata"); }
+    if how == Build::Release { cmd.args(["-C", "opt-level=3", "-C", "codegen-units=1", "-C", cpu]); } else { cmd.args(["-C", "opt-level=1", "-C", "overflow-checks=on", "--cfg", "p2b_checked"]); }
     let done = cmd.output().unwrap_or_else(|e| fail(format!("rustc: {e}")));
     if done.status.success() {
         return Ok(());
@@ -1111,7 +1120,9 @@ fn prepare(src: &str, work: &str) {
     loop {
         let (text, places) = assemble(&modules, &wanted, &dropped);
         std::fs::write(&file, &text).unwrap_or_else(|e| fail(e));
-        let Err(errors) = rustc(&file, &Path::new(work).join("original"), src, false) else { break };
+        // The last one is looked at again as a whole, as some errors only show when it is built.
+        let looked = rustc(&file, &Path::new(work).join("original.meta"), src, Build::Look);
+        let Err(errors) = looked.and_then(|_| rustc(&file, &Path::new(work).join("original"), src, Build::Checked)) else { break };
         let before = (wanted.len(), dropped.len());
         let mut first = String::new();
         for (line, message) in errors {
@@ -1143,7 +1154,7 @@ fn prepare(src: &str, work: &str) {
 fn run(src: &str, work: &str, timing: bool) {
     let release = Path::new(work).join("original-release");
     if timing && !release.exists() {
-        if let Err(e) = rustc(&Path::new(work).join("original.rs"), &release, src, true) { fail(format!("{e:?}")) }
+        if let Err(e) = rustc(&Path::new(work).join("original.rs"), &release, src, Build::Release) { fail(format!("{e:?}")) }
     }
     let mut cmd = Command::new(Path::new(work).join(if timing { "original-release" } else { "original" }));
     if timing { cmd.arg("time"); }

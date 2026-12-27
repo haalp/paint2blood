@@ -853,7 +853,7 @@ pub fn plain(file: &mut File, text: &str, linked: &mut link::Linked) -> Plain {
         own_reference(f);
         let at = changed(f);
         let named = f.sig.inputs.iter().all(|a| matches!(a, FnArg::Typed(a) if matches!(&*a.pat, Pat::Ident(_))));
-        if !at.is_empty() && named && !matches!(&f.sig.output, ReturnType::Type(_, t) if has_reference(t)) {
+        if !at.is_empty() && named && !matches!(&f.sig.output, ReturnType::Type(_, t) if has_reference(ok_type(t).unwrap_or(t))) {
             all.insert(f.sig.ident.to_string(), (at, matches!(f.sig.output, ReturnType::Type(..))));
         }
     }
