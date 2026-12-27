@@ -1,0 +1,351 @@
+// Methods and pointers: how a method becomes a function, and what a function changes through the pointers it is given.
+package main
+
+import (
+	"fmt"
+	"go/ast"
+	"go/types"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// receiver is the name of the type a method belongs to, and whether that type is generic.
+func receiver(d *ast.FuncDecl) (string, bool) {
+	switch t := pointed(d.Recv.List[0].Type).(type) {
+	case *ast.Ident:
+		return t.Name, false
+	case *ast.IndexExpr:
+		return t.X.(*ast.Ident).Name, true
+	case *ast.IndexListExpr:
+		return t.X.(*ast.Ident).Name, true
+	}
+	return "", true
+}
+
+// pointed is the type a pointer points to, or the type itself.
+func pointed(e ast.Expr) ast.Expr {
+	e = ast.Unparen(e)
+	if t, ok := e.(*ast.StarExpr); ok {
+		return ast.Unparen(t.X)
+	}
+	return e
+}
+
+func isPointer(e ast.Expr) bool { return pointed(e) != ast.Unparen(e) }
+
+// called is the name a function gets: the method Len of Stack is Stack_Len.
+func called(d *ast.FuncDecl) string {
+	if d.Recv == nil {
+		return d.Name.Name
+	}
+	of, _ := receiver(d)
+	return of + "_" + d.Name.Name
+}
+
+type input struct {
+	name string
+	kind ast.Expr
+}
+
+// inputs lists what a function takes. A method takes what it is called on first, as `this`.
+func inputs(d *ast.FuncDecl) []input {
+	out, taken := []input{}, map[string]bool{}
+	add := func(name string, t ast.Expr) {
+		if name == "" || name == "_" {
+			name = "arg" + strconv.Itoa(len(out))
+		}
+		out = append(out, input{name, t})
+		taken[name] = true
+	}
+	if d.Recv != nil {
+		add("this", d.Recv.List[0].Type)
+	}
+	for _, field := range d.Type.Params.List {
+		if len(field.Names) == 0 {
+			add("", field.Type)
+		}
+		for _, n := range field.Names {
+			add(n.Name, field.Type)
+		}
+	}
+	if d.Recv != nil && slices.ContainsFunc(out[1:], func(x input) bool { return x.name == "this" }) {
+		out[0].name = "receiver"
+		for taken[out[0].name] {
+			out[0].name += "_"
+		}
+	}
+	return out
+}
+
+// effects is what a function does besides working out its result.
+type effects struct {
+	uses []Use
+	// The inputs whose value it changes through their pointer. It gives those back.
+	through map[int]bool
+	// Its inputs that it hands on as a pointer: to which function, and as which input there.
+	handed []handed
+}
+type handed struct {
+	from int
+	to   *ast.FuncDecl
+	as   int
+}
+
+// effectsOf finds out what every function does, once.
+func (p *project) effectsOf(d *ast.FuncDecl) *effects {
+	if p.done == nil {
+		p.done = map[*ast.FuncDecl]*effects{}
+		c := p.check()
+		p.each(func(k *pkg, f *ast.File, d *ast.FuncDecl) { p.done[d] = p.look(c, k, f, d) })
+		p.each(func(k *pkg, f *ast.File, d *ast.FuncDecl) { p.splice(k, d, map[*ast.FuncDecl]bool{}) })
+		for more := true; more; {
+			more = false
+			for _, e := range p.done {
+				for _, h := range e.handed {
+					if to := p.done[h.to]; to != nil && to.through[h.as] && !e.through[h.from] {
+						e.through[h.from], more = true, true
+					}
+				}
+			}
+		}
+	}
+	return p.done[d]
+}
+
+// changed lists the inputs that a function gives back, in order.
+func (p *project) changed(d *ast.FuncDecl) []int {
+	out := []int{}
+	for i := range p.effectsOf(d).through {
+		out = append(out, i)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// A method that can't be painted for its types alone doesn't stand in the way of what calls it. What it uses counts there.
+const inside = "method"
+
+func (p *project) splice(k *pkg, d *ast.FuncDecl, open map[*ast.FuncDecl]bool) []Use {
+	e := p.done[d]
+	if open[d] || e == nil {
+		return nil
+	}
+	open[d] = true
+	out := []Use{}
+	for _, u := range e.uses {
+		if u.What != inside {
+			out = append(out, u)
+			continue
+		}
+		at := p.methods[u.Name]
+		if at.home.fits(p, at.file, at.d) {
+			out = append(out, Use{"function", called(at.d), at.home.from(k)})
+			continue
+		}
+		for _, v := range p.splice(at.home, at.d, open) {
+			if v.What == "function" && v.Origin == "" {
+				v.Origin = at.home.from(k)
+			} else if v.What == "mutates" {
+				continue // what it was called on may be the caller's own; running it tells
+			}
+			if !slices.Contains(out, v) {
+				out = append(out, v)
+			}
+		}
+	}
+	delete(open, d)
+	if len(open) == 0 {
+		e.uses = out
+	}
+	return out
+}
+
+// from is how another package's functions say where this one's are.
+func (k *pkg) from(other *pkg) string {
+	if k == other {
+		return ""
+	}
+	return k.module
+}
+
+type method struct {
+	home *pkg
+	file *ast.File
+	d    *ast.FuncDecl
+}
+
+// fits: every type in the signature has a kind.
+func (k *pkg) fits(p *project, f *ast.File, d *ast.FuncDecl) bool {
+	params, returns, trouble := p.signature(k, f, d, []int{0})
+	return trouble == "" && returns != "" && !slices.ContainsFunc(params, func(x Param) bool { return x.Kind == "" })
+}
+
+// signature describes what a function takes and gives; `changed` are the inputs it gives back.
+func (p *project) signature(k *pkg, f *ast.File, d *ast.FuncDecl, changed []int) (params []Param, returns, trouble string) {
+	p.at = k
+	if d.Type.TypeParams != nil {
+		trouble = "is generic"
+	}
+	if d.Recv != nil {
+		if of, generic := receiver(d); generic {
+			trouble = "is a method of the generic type " + of
+		}
+	}
+	params = []Param{}
+	why := func(e ast.Expr) {
+		if trouble == "" {
+			trouble = p.lacking(k, f, pointed(e))
+		}
+	}
+	for _, x := range inputs(d) {
+		kind := p.kind(k, f, pointed(x.kind))
+		if kind == "" {
+			why(x.kind)
+		}
+		params = append(params, Param{x.name, kind})
+	}
+	kinds := []string{}
+	of, fails := results(d)
+	for _, t := range of {
+		kind := p.kind(k, f, pointed(t))
+		if kind == "" {
+			why(t)
+		} else if isPointer(t) {
+			kind = "Option<" + kind + ">"
+		}
+		kinds = append(kinds, kind)
+	}
+	for _, i := range changed {
+		kinds = append(kinds, params[i].Kind)
+	}
+	switch {
+	case len(kinds) == 1:
+		returns = kinds[0]
+	case slices.Contains(kinds, ""):
+	case len(kinds) > 1 || fails:
+		returns = "(" + strings.Join(kinds, ", ") + ")"
+	}
+	return
+}
+
+// lacking names the field that keeps a struct from having a kind.
+func (p *project) lacking(k *pkg, f *ast.File, e ast.Expr) string {
+	if x, ok := e.(*ast.SelectorExpr); ok {
+		id, ok := x.X.(*ast.Ident)
+		if !ok || p.imported(importsOf(f)[id.Name]) == nil {
+			return ""
+		}
+		k, e = p.imported(importsOf(f)[id.Name]), x.Sel
+	}
+	id, ok := e.(*ast.Ident)
+	if !ok || k.types[id.Name] == nil {
+		return ""
+	}
+	s := k.types[id.Name]
+	t, ok := s.spec.Type.(*ast.StructType)
+	if !ok || s.spec.TypeParams != nil {
+		return ""
+	}
+	for _, x := range fieldsOf(t) {
+		if k != p.at && !ast.IsExported(x.name) {
+			return fmt.Sprintf("uses %s, whose field %s is only for its own package", id.Name, x.name)
+		}
+		if p.kind(k, s.file, x.kind, s.spec) == "" {
+			return fmt.Sprintf("uses %s, whose field %s has an unsupported type", id.Name, x.name)
+		}
+	}
+	return ""
+}
+
+// fieldsOf lists a struct's fields; an embedded one has the name of its type.
+func fieldsOf(t *ast.StructType) []input {
+	out := []input{}
+	for _, field := range t.Fields.List {
+		for _, n := range field.Names {
+			out = append(out, input{n.Name, field.Type})
+		}
+		if len(field.Names) == 0 {
+			name := ""
+			switch t := field.Type.(type) {
+			case *ast.Ident:
+				name = t.Name
+			case *ast.SelectorExpr:
+				name = t.Sel.Name
+			}
+			out = append(out, input{name, field.Type})
+		}
+	}
+	return out
+}
+
+// noteMethod notes a method of the project that is called or used as a value.
+func (p *project) noteMethod(c *checker, n *ast.SelectorExpr, note func(what, name, origin string)) {
+	g, ok := c.info.Uses[n.Sel].(*types.Func)
+	if !ok || g.Type().(*types.Signature).Recv() == nil {
+		return
+	}
+	if d := c.bodies[g.Origin()]; d != nil {
+		at := p.homes[d]
+		key := at.home.dir + " " + called(d)
+		p.methods[key] = at
+		note(inside, key, "")
+	}
+}
+
+// handsOn notes the inputs that a call hands on as pointers.
+func handsOn(c *checker, e *ast.CallExpr, mine func(ast.Expr) int, note func(handed)) {
+	fun := ast.Unparen(e.Fun)
+	args := e.Args
+	id, ok := fun.(*ast.Ident)
+	s, selected := fun.(*ast.SelectorExpr)
+	if selected {
+		id, ok = s.Sel, true
+	}
+	if !ok {
+		return
+	}
+	g, ok := c.info.Uses[id].(*types.Func)
+	if !ok || c.bodies[g.Origin()] == nil {
+		return
+	}
+	d := c.bodies[g.Origin()]
+	if d.Recv != nil && selected {
+		args = append([]ast.Expr{s.X}, args...)
+	}
+	for i, x := range inputs(d) {
+		if i < len(args) && isPointer(x.kind) {
+			if from := mine(args[i]); from >= 0 {
+				note(handed{from, d, i})
+			}
+		}
+	}
+}
+
+// setters lets the generated file reach the fields that only their own package can.
+func (p *project) setters(k *pkg) string {
+	p.at = k
+	cases := ""
+	names := []string{}
+	for name := range k.types {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		s := k.types[name]
+		t, ok := s.spec.Type.(*ast.StructType)
+		if !ok || s.spec.Assign.IsValid() || p.named(k, s, nil) == "" {
+			continue
+		}
+		fields := []string{}
+		for _, x := range fieldsOf(t) {
+			fields = append(fields, "&x."+x.name)
+		}
+		cases += fmt.Sprintf("\tcase *%s:\n\t\treturn []any{%s}\n", name, strings.Join(fields, ", "))
+	}
+	if cases != "" {
+		cases = "\tswitch x := x.(type) {\n" + cases + "\t}\n"
+	}
+	return "\n// __p2bFields has a pointer to each field of a struct of this package, also of those that reflection can't set.\n" +
+		"func __p2bFields(x any) []any {\n" + cases + "\treturn nil\n}\n"
+}

@@ -90,7 +90,7 @@ fn adapter(language: str) -> Vec<str> needs { std.sys.Env } fails { Stop } {
     let dir = "${env_or("PAINT2BLOOD_HOME", ".")}/adapters"
     match language {
         "python" => [env_or("PYTHON", "python3"), "$dir/python.py"],
-        "go" => ["go", "run", "$dir/go/main.go", "$dir/go/trees.go"],
+        "go" => ["go", "run", "$dir/go/main.go", "$dir/go/methods.go", "$dir/go/trees.go"],
         "typescript" => ["node", "$dir/typescript.cjs"],
         "rust" => ["cargo", "run", "-q", "--release", "--manifest-path", "$dir/rust/Cargo.toml", "--target-dir",
             "${env_or("PAINT2BLOOD_CACHE", "/tmp/paint2blood")}/rust", "--"],

@@ -13,6 +13,7 @@ import (
 	"go/build"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -86,7 +87,7 @@ func (p *project) kind(k *pkg, f *ast.File, e ast.Expr, open ...*ast.TypeSpec) s
 	return ""
 }
 
-// named is the kind of a type the project declares: a struct with only exported fields, or what else it stands for.
+// named is the kind of a type the project declares: a struct whose fields all have one, or what else it stands for.
 func (p *project) named(k *pkg, s *declared, open []*ast.TypeSpec) string {
 	if s.spec.TypeParams != nil || slices.Contains(open, s.spec) {
 		return ""
@@ -97,17 +98,13 @@ func (p *project) named(k *pkg, s *declared, open []*ast.TypeSpec) string {
 		return p.kind(k, s.file, s.spec.Type, open...)
 	}
 	fields := []string{}
-	for _, field := range t.Fields.List {
-		inner := p.kind(k, s.file, field.Type, open...)
-		if inner == "" || len(field.Names) == 0 {
+	for _, x := range fieldsOf(t) {
+		inner := p.kind(k, s.file, x.kind, open...)
+		// Only its own package can set a field that isn't exported.
+		if inner == "" || k != p.at && !ast.IsExported(x.name) || x.name == "_" || !plainName.MatchString(x.name) {
 			return ""
 		}
-		for _, n := range field.Names {
-			if !n.IsExported() || !plainName.MatchString(n.Name) {
-				return ""
-			}
-			fields = append(fields, n.Name+": "+inner)
-		}
+		fields = append(fields, x.name+": "+inner)
 	}
 	name := k.module + "." + s.spec.Name.Name
 	if len(fields) == 0 || !plainName.MatchString(name) {
@@ -142,6 +139,8 @@ func importsOf(f *ast.File) map[string]string {
 // spell writes a type for the generated file, which imports each package under a name of its own.
 func spell(f *ast.File, e ast.Expr, imports map[string]string) string {
 	switch t := e.(type) {
+	case *ast.StarExpr:
+		return "*" + spell(f, t.X, imports)
 	case *ast.SelectorExpr:
 		path := importsOf(f)[t.X.(*ast.Ident).Name]
 		if imports[path] == "" {
@@ -170,7 +169,7 @@ func results(d *ast.FuncDecl) ([]ast.Expr, bool) {
 			}
 		}
 	}
-	if len(out) > 1 && isError(out[len(out)-1]) {
+	if len(out) > 0 && isError(out[len(out)-1]) {
 		return out[:len(out)-1], true
 	}
 	return out, false
@@ -201,6 +200,11 @@ type project struct {
 	fset       *token.FileSet
 	pkgs       []*pkg
 	skipped    []string
+	at         *pkg // the package whose functions are described: only it sees its own fields
+	homes      map[*ast.FuncDecl]method
+	methods    map[string]method // those that something uses, by place and name
+	done       map[*ast.FuncDecl]*effects
+	checked    *checker
 }
 
 func findRoot(dir string) (string, string) {
@@ -275,6 +279,7 @@ func load(src string) *project {
 	if err != nil {
 		fail(err)
 	}
+	slices.SortFunc(p.pkgs, func(a, b *pkg) int { return strings.Compare(a.dir, b.dir) })
 	for _, k := range p.pkgs {
 		for _, f := range k.files {
 			for _, d := range f.Decls {
@@ -305,8 +310,10 @@ func load(src string) *project {
 	for _, k := range p.pkgs {
 		k.findErrors()
 	}
+	p.homes, p.methods = map[*ast.FuncDecl]method{}, map[string]method{}
 	p.each(func(k *pkg, f *ast.File, d *ast.FuncDecl) {
-		if d.Type.TypeParams != nil {
+		p.homes[d] = method{k, f, d}
+		if d.Type.TypeParams != nil && d.Recv == nil {
 			p.choose(k, f, d)
 		}
 	})
@@ -557,13 +564,24 @@ func nested(dir string) bool {
 	return err == nil
 }
 
-// uses lists what a body touches outside itself, in reading order.
-func (p *project) uses(k *pkg, f *ast.File, d *ast.FuncDecl) []Use {
+// look lists what a body touches outside itself, in reading order, and what it changes through pointers.
+func (p *project) look(c *checker, k *pkg, f *ast.File, d *ast.FuncDecl) *effects {
+	found := &effects{uses: []Use{}, through: map[int]bool{}}
 	imports := importsOf(f)
-	local, params := map[string]bool{}, map[string]bool{}
-	for _, field := range d.Type.Params.List {
+	local, params := map[string]bool{}, map[string]int{}
+	given := inputs(d)
+	of := []*ast.Field{}
+	if d.Recv != nil {
+		of = append(of, d.Recv.List...)
+	}
+	i := 0
+	for _, field := range append(of, d.Type.Params.List...) {
 		for _, n := range field.Names {
-			params[n.Name], local[n.Name] = true, true
+			params[n.Name], local[n.Name] = i, true
+			i++
+		}
+		if len(field.Names) == 0 {
+			i++
 		}
 	}
 	ast.Inspect(d, func(n ast.Node) bool {
@@ -597,11 +615,10 @@ func (p *project) uses(k *pkg, f *ast.File, d *ast.FuncDecl) []Use {
 		}
 		return true
 	})
-	out := []Use{}
-	note := func(what, name, origin string) { out = append(out, Use{what, name, origin}) }
+	note := func(what, name, origin string) { found.uses = append(found.uses, Use{what, name, origin}) }
 	// written reports an assignment to e: to an element of an argument, or to a package variable.
 	written := func(e ast.Expr) {
-		deep := false
+		deep, whole := false, e
 		for {
 			switch t := e.(type) {
 			case *ast.IndexExpr:
@@ -620,13 +637,44 @@ func (p *project) uses(k *pkg, f *ast.File, d *ast.FuncDecl) []Use {
 				e = t.X
 				continue
 			case *ast.Ident:
-				if deep && params[t.Name] {
-					note("mutates", t.Name, "")
+				if i, ok := params[t.Name]; ok {
+					if e != whole && isPointer(given[i].kind) {
+						found.through[i] = true
+					} else if deep {
+						note("mutates", given[i].name, "")
+					}
 				} else if !local[t.Name] && k.vars[t.Name] {
 					note("outer", "", "")
 				}
 			}
 			return
+		}
+	}
+	// mine is the input that is a pointer and that e points into, or -1.
+	mine := func(e ast.Expr) int {
+		for {
+			switch t := e.(type) {
+			case *ast.UnaryExpr:
+				e = t.X
+				continue
+			case *ast.ParenExpr:
+				e = t.X
+				continue
+			case *ast.SelectorExpr:
+				e = t.X
+				continue
+			case *ast.StarExpr:
+				e = t.X
+				continue
+			case *ast.IndexExpr:
+				e = t.X
+				continue
+			case *ast.Ident:
+				if i, ok := params[t.Name]; ok && isPointer(given[i].kind) {
+					return i
+				}
+			}
+			return -1
 		}
 	}
 	var visit func(n ast.Node) bool
@@ -647,6 +695,7 @@ func (p *project) uses(k *pkg, f *ast.File, d *ast.FuncDecl) []Use {
 		case *ast.IncDecStmt:
 			written(n.X)
 		case *ast.CallExpr:
+			handsOn(c, n, mine, func(h handed) { found.handed = append(found.handed, h) })
 			target := ""
 			switch fun := n.Fun.(type) {
 			case *ast.Ident:
@@ -671,12 +720,17 @@ func (p *project) uses(k *pkg, f *ast.File, d *ast.FuncDecl) []Use {
 				if path == "unsafe" {
 					note("unsafe", "", "")
 				} else if path == p.path || strings.HasPrefix(path, p.path+"/") {
-					note("function", n.Sel.Name, strings.TrimPrefix(strings.TrimPrefix(path, p.path), "/"))
+					origin := strings.TrimPrefix(strings.TrimPrefix(path, p.path), "/")
+					if of := p.imported(path); of != nil {
+						origin = of.from(k)
+					}
+					note("function", n.Sel.Name, origin)
 				} else {
 					note("module", n.Sel.Name, path)
 				}
 				return false
 			}
+			p.noteMethod(c, n, note)
 			ast.Inspect(n.X, visit) // the selected name itself isn't a reference
 			return false
 		case *ast.KeyValueExpr:
@@ -704,16 +758,25 @@ func (p *project) uses(k *pkg, f *ast.File, d *ast.FuncDecl) []Use {
 		return true
 	}
 	ast.Inspect(d.Body, visit)
-	return out
+	return found
 }
 
 func (p *project) each(do func(k *pkg, f *ast.File, d *ast.FuncDecl)) {
 	for _, k := range p.pkgs {
+		taken := maps.Clone(k.functions)
 		for _, f := range k.files {
 			for _, decl := range f.Decls {
-				if d, ok := decl.(*ast.FuncDecl); ok && d.Recv == nil && d.Body != nil && d.Name.Name != "init" && d.Name.Name != "main" && d.Name.Name != "_" {
-					do(k, f, d)
+				d, ok := decl.(*ast.FuncDecl)
+				if !ok || d.Body == nil || d.Name.Name == "_" || d.Recv == nil && (d.Name.Name == "init" || d.Name.Name == "main") {
+					continue
 				}
+				if d.Recv != nil {
+					if taken[called(d)] {
+						continue // a function has that name already
+					}
+					taken[called(d)] = true
+				}
+				do(k, f, d)
 			}
 		}
 	}
@@ -724,33 +787,8 @@ func facts(src string) {
 	found := []Function{}
 	p.each(func(k *pkg, f *ast.File, d *ast.FuncDecl) {
 		start, end := p.fset.Position(d.Pos()).Line, p.fset.Position(d.End()).Line
-		fn := Function{Module: k.module, Name: d.Name.Name, Line: start, Lines: end - start + 1, Params: []Param{}, Uses: p.uses(k, f, d)}
-		if d.Type.TypeParams != nil {
-			fn.Trouble = "is generic"
-		}
-		for i, field := range d.Type.Params.List {
-			names := field.Names
-			if len(names) == 0 {
-				names = []*ast.Ident{{Name: "arg" + strconv.Itoa(i)}}
-			}
-			for _, n := range names {
-				name := n.Name
-				if name == "_" {
-					name = "arg" + strconv.Itoa(len(fn.Params))
-				}
-				fn.Params = append(fn.Params, Param{name, p.kind(k, f, field.Type)})
-			}
-		}
-		kinds := []string{}
-		types, _ := results(d)
-		for _, t := range types {
-			kinds = append(kinds, p.kind(k, f, t))
-		}
-		if len(kinds) == 1 {
-			fn.Returns = kinds[0]
-		} else if len(kinds) > 1 && !slices.Contains(kinds, "") {
-			fn.Returns = "(" + strings.Join(kinds, ", ") + ")"
-		}
+		fn := Function{Module: k.module, Name: called(d), Line: start, Lines: end - start + 1, Uses: p.effectsOf(d).uses}
+		fn.Params, fn.Returns, fn.Trouble = p.signature(k, f, d, p.changed(d))
 		found = append(found, fn)
 	})
 	if p.skipped == nil {
@@ -775,8 +813,13 @@ func __p2bDecode(raw []byte, v __reflect.Value) error {
 		if err := __json.Unmarshal(raw, &fields); err != nil {
 			return err
 		}
+		own := __p2bFields(v.Addr().Interface())
 		for i := 0; i < v.NumField(); i++ {
-			if err := __p2bDecode(fields[v.Type().Field(i).Name], v.Field(i)); err != nil {
+			field := v.Field(i)
+			if own != nil {
+				field = __reflect.ValueOf(own[i]).Elem()
+			}
+			if err := __p2bDecode(fields[v.Type().Field(i).Name], field); err != nil {
 				return err
 			}
 		}
@@ -842,6 +885,11 @@ func __p2bEncode(v __reflect.Value) (string, bool) {
 	}
 	var leaf any
 	switch v.Kind() {
+	case __reflect.Pointer:
+		if v.IsNil() {
+			return "null", true
+		}
+		return __p2bEncode(v.Elem())
 	case __reflect.Slice:
 		text, ok := list(v.Len(), func(i int) (string, bool) { return __p2bEncode(v.Index(i)) })
 		return "[" + text + "]", ok
@@ -967,9 +1015,11 @@ func TestMain(__m *__testing.M) {
 }
 
 // __p2bLoop repeats a pass over all inputs for 200 ms and returns the best pass, in ns per call.
-func __p2bLoop(calls int, pass func()) float64 {
+// What comes before a pass, which is not timed, makes the inputs new when the function changes them.
+func __p2bLoop(calls int, before, pass func()) float64 {
 	best, began := 1e300, __time.Now()
 	for i := 0; i < 5 || __time.Since(began) < 200*__time.Millisecond; i++ {
+		before()
 		t := __time.Now()
 		pass()
 		if took := float64(__time.Since(t).Nanoseconds()) / float64(calls); took < best { // no min() before Go 1.21
@@ -1007,53 +1057,67 @@ func prepare(root, work string) {
 		var calls, times strings.Builder
 		imports := map[string]string{}
 		n := 0
-		for _, f := range k.files {
-			for _, decl := range f.Decls {
-				d, ok := decl.(*ast.FuncDecl)
-				if !ok || d.Recv != nil || !wanted[k.module+"."+d.Name.Name] {
-					continue
+		p.each(func(of *pkg, f *ast.File, d *ast.FuncDecl) {
+			if of != k || !wanted[k.module+"."+called(d)] {
+				return
+			}
+			n++
+			var args, sent, names, watched, fields, loads, lets []string
+			changed := p.changed(d)
+			for i, x := range inputs(d) {
+				t, by := spell(f, pointed(x.kind), imports), ""
+				if isPointer(x.kind) {
+					by = "&"
 				}
-				n++
-				var types, names []string
-				for _, field := range d.Type.Params.List {
-					for i := range max(1, len(field.Names)) {
-						types = append(types, spell(f, field.Type, imports))
-						names = append(names, "_")
-						if len(field.Names) > 0 {
-							names[len(names)-1] = field.Names[i].Name
-						}
-					}
+				args = append(args, fmt.Sprintf("%s__p2bA%d", by, i))
+				sent = append(sent, fmt.Sprintf("%sx.a%d", by, i))
+				fields = append(fields, fmt.Sprintf("a%d %s", i, t))
+				loads = append(loads, fmt.Sprintf("__p2bArg[%s](r.Args, %d)", t, i))
+				lets = append(lets, fmt.Sprintf("\t\t__p2bA%d := %s\n", i, loads[i]))
+				if !slices.Contains(changed, i) {
+					names, watched = append(names, x.name), append(watched, args[i])
 				}
-				args, fields, loads, lets, sent := []string{}, []string{}, []string{}, []string{}, []string{}
-				original, spread := d.Name.Name+k.chosen[d], ""
+			}
+			call := func(args []string) string {
+				name := d.Name.Name + k.chosen[d]
+				if d.Recv != nil {
+					name, args = strings.TrimPrefix(args[0], "&")+"."+name, args[1:]
+				}
+				spread := ""
 				if list := d.Type.Params.List; len(list) > 0 {
 					if _, ok := list[len(list)-1].Type.(*ast.Ellipsis); ok {
 						spread = "..."
 					}
 				}
-				for i, t := range types {
-					args = append(args, fmt.Sprintf("__p2bA%d", i))
-					fields = append(fields, fmt.Sprintf("a%d %s", i, t))
-					loads = append(loads, fmt.Sprintf("__p2bArg[%s](r.Args, %d)", t, i))
-					lets = append(lets, fmt.Sprintf("\t\t__p2bA%d := %s\n", i, loads[i]))
-					sent = append(sent, fmt.Sprintf("x.a%d", i))
-				}
-				returned, fails := results(d)
-				var values, outputs, kept []string
-				for i, t := range returned {
-					values = append(values, fmt.Sprintf("__p2bV%d", i))
-					outputs = append(outputs, fmt.Sprintf("r%d %s", i, spell(f, t, imports)))
-					kept = append(kept, fmt.Sprintf("kept[i].r%d", i))
-				}
-				given, failure := strings.Join(args, ", "), "nil"
-				taken := strings.Join(values, ", ")
-				if fails {
-					taken, failure = taken+", __p2bErr", "__p2bErr"
-					kept = append(kept, "_")
-				}
-				fmt.Fprintf(&calls, "\tcase %q:\n%s\t\treturn __p2bWatch(%q, func() string {\n\t\t\t%s := %s(%s)\n\t\t\treturn __p2bReply(%s, %s)\n\t\t}, %s)\n",
-					d.Name.Name, strings.Join(lets, ""), strings.Join(names, " "), taken, original, given+spread, failure, strings.Join(values, ", "), given)
-				fmt.Fprintf(&times, `	case %q:
+				return name + "(" + strings.Join(args, ", ") + spread + ")"
+			}
+			returned, fails := results(d)
+			var values, outputs, kept []string
+			for i, t := range returned {
+				values = append(values, fmt.Sprintf("__p2bV%d", i))
+				outputs = append(outputs, fmt.Sprintf("r%d %s", i, spell(f, t, imports)))
+				kept = append(kept, fmt.Sprintf("kept[i].r%d", i))
+			}
+			taken, failure := values, "nil"
+			if fails {
+				taken, failure = append(slices.Clone(values), "__p2bErr"), "__p2bErr"
+				kept = append(kept, "_")
+			}
+			into, keep := "", ""
+			if len(taken) > 0 {
+				into, keep = strings.Join(taken, ", ")+" := ", strings.Join(kept, ", ")+" = "
+			}
+			gives, again := append([]string{failure}, values...), ""
+			for _, i := range changed {
+				gives = append(gives, args[i])
+				again += fmt.Sprintf("\t\t\t\tinputs[i].a%d = %s\n", i, loads[i])
+			}
+			if again != "" {
+				again = "\t\t\tfor i, r := range batch {\n" + again + "\t\t\t}\n"
+			}
+			fmt.Fprintf(&calls, "\tcase %q:\n%s\t\treturn __p2bWatch(%q, func() string {\n\t\t\t%s%s\n\t\t\treturn __p2bReply(%s)\n\t\t}, %s)\n",
+				called(d), strings.Join(lets, ""), strings.Join(names, " "), into, call(args), strings.Join(gives, ", "), strings.Join(watched, ", "))
+			fmt.Fprintf(&times, `	case %q:
 		type input struct{ %s }
 		type output struct{ %s }
 		inputs := []input{}
@@ -1062,16 +1126,17 @@ func prepare(root, work string) {
 			inputs = append(inputs, input{%s})
 		}
 		kept := make([]output, len(inputs))
+		_ = kept
 		return __p2bLoop(len(inputs), func() {
+%s		}, func() {
 			for i := range inputs {
 				x := &inputs[i]
 				_ = x
-				%s = %s(%s)
+				%s%s
 			}
 		})
-`, d.Name.Name, strings.Join(fields, "; "), strings.Join(outputs, "; "), strings.Join(loads, ", "), strings.Join(kept, ", "), original, strings.Join(sent, ", ")+spread)
-			}
-		}
+`, called(d), strings.Join(fields, "; "), strings.Join(outputs, "; "), strings.Join(loads, ", "), again, keep, call(sent))
+		})
 		if n == 0 {
 			continue
 		}
@@ -1095,7 +1160,7 @@ import (
 	__time "time"
 	__utf8 "unicode/utf8"
 ` + extra.String() + `)
-` + harness + "\nfunc __p2bCall(r __p2bRequest) string {\n\tswitch r.Name {\n" + calls.String() + "\t}\n\treturn \"{\\\"skip\\\":\\\"unknown\\\"}\"\n}\n" +
+` + harness + p.setters(k) + "\nfunc __p2bCall(r __p2bRequest) string {\n\tswitch r.Name {\n" + calls.String() + "\t}\n\treturn \"{\\\"skip\\\":\\\"unknown\\\"}\"\n}\n" +
 			"\nfunc __p2bTime(batch []__p2bRequest) float64 {\n\tswitch batch[0].Name {\n" + times.String() + "\t}\n\treturn 0\n}\n"
 		file := binary(work, k.module) + ".go"
 		check(os.WriteFile(file, []byte(code), 0o644))

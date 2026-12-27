@@ -12,7 +12,6 @@ import (
 	"go/types"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -1038,6 +1037,9 @@ func (m *maker) body(d *ast.FuncDecl) (made Node, problem string) {
 		no("a function without a known type")
 	}
 	signature := f.Type().(*types.Signature)
+	if signature.Recv() != nil {
+		no("a method")
+	}
 	for i := range signature.Params().Len() {
 		v := signature.Params().At(i)
 		m.names[v] = v.Name()
@@ -1063,16 +1065,14 @@ func (m *maker) body(d *ast.FuncDecl) (made Node, problem string) {
 	return made, ""
 }
 
-func trees(src string) {
-	p := load(src)
+// check finds the types of the whole project, once.
+func (p *project) check() *checker {
+	if p.checked != nil {
+		return p.checked
+	}
 	c := &checker{p: p, std: importer.Default(), done: map[string]*types.Package{},
 		bodies: map[*types.Func]*ast.FuncDecl{}, growing: map[*types.Func]bool{}, info: &types.Info{
-			Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}}
-	reserved := []string{"golang", "std", "paint", "app"}
-	for _, k := range p.pkgs {
-		reserved = append(reserved, squeeze(k.module))
-	}
-	sort.Slice(p.pkgs, func(i, j int) bool { return p.pkgs[i].dir < p.pkgs[j].dir })
+			Types: map[ast.Expr]types.TypeAndValue{}, Selections: map[*ast.SelectorExpr]*types.Selection{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}}
 	for _, k := range p.pkgs {
 		rel, _ := filepath.Rel(p.root, k.dir)
 		path := p.path
@@ -1086,6 +1086,17 @@ func trees(src string) {
 			c.bodies[o] = d
 		}
 	})
+	p.checked = c
+	return c
+}
+
+func trees(src string) {
+	p := load(src)
+	c := p.check()
+	reserved := []string{"golang", "std", "paint", "app"}
+	for _, k := range p.pkgs {
+		reserved = append(reserved, squeeze(k.module))
+	}
 	out := json.NewEncoder(os.Stdout)
 	out.SetEscapeHTML(false)
 	p.each(func(k *pkg, f *ast.File, d *ast.FuncDecl) {
@@ -1094,6 +1105,6 @@ func trees(src string) {
 			m.taken[name] = true
 		}
 		made, problem := m.body(d)
-		out.Encode(map[string]any{"key": k.module + "." + d.Name.Name, "problem": problem, "body": made})
+		out.Encode(map[string]any{"key": k.module + "." + called(d), "problem": problem, "body": made})
 	})
 }
