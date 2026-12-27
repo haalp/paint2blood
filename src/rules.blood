@@ -27,6 +27,8 @@ pub struct Function {
     pub gives: str = "",
     /// Some of its floats may be whole numbers too, as in `int | float`. Running it shows whether it treats them the same.
     pub either: bool = false,
+    /// In the original it is in a class.
+    pub method: bool = false,
     /// Whether it leads to a function that calls itself, so that it matters how deep it is. No adapter says this.
     pub counts: bool = false,
 }

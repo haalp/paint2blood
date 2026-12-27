@@ -1699,7 +1699,7 @@ def facts(src, observed=None):
             found.append({"module": module, "name": name, "line": node.lineno, "trouble": trouble,
                           "lines": node.end_lineno - node.lineno + 1, "params": params,
                           "changes": changes.names[key], "gives": changes.gives[key],
-                          "returns": combined(returns, key, changes), "either": types.either,
+                          "returns": combined(returns, key, changes), "either": types.either, "method": hasattr(node, "method"),
                           "uses": uses(node, {p["name"]: p["kind"] for p in params}, imports, variables, functions, module, types, changes)})
     json.dump({"root": str(root_of(src)), "functions": found, "skipped": skipped}, sys.stdout)
 

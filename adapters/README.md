@@ -22,6 +22,7 @@ reason) and `functions`. Each function has:
 | `changes` | arguments that the function changes and a port gives back. They come after its own result in `returns`, as a tuple when there are several values. Leave it out when there are none |
 | `gives` | the one of `changes` that is the result itself, which is then in `returns` only once |
 | `either` | true when some float of the signature may be a whole number too, as in Python's `int \| float`. `run` then checks that it makes no difference |
+| `method` | true for a method of a class, as Python's `wire` only replaces functions |
 
 A kind is a Blood type, or `""` when nothing fits. The third column is how its values are written in requests and replies:
 

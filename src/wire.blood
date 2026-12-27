@@ -325,6 +325,7 @@ fn wire(port: str, names: Vec<str>, o: Options, w: WireOptions, temporary: str) 
             let kinds_ = [q.kind.clone() for q in i.f.params]
             kinds_.push(i.f.returns.clone())
             for kind in kinds_ {
+                if why.is_empty() && i.f.method { why = "wire doesn't replace methods yet" }
                 if why.is_empty() && !kinds.plain(kinds.read(kind)) { why = "wire doesn't pass the type ${kinds.blood(kinds.read(kind))} yet" }
             }
             if why.is_empty() && deep.contains("${prime.module_namespace(i.f.module)}.${prime.function_name(i.f.name)}") {

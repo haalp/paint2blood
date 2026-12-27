@@ -308,6 +308,15 @@ class DraftClasses(unittest.TestCase):
         self.assertIn(f"{len(found)} of {len(found)} unwritten functions drafted and matching", out)
         self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
 
+    def test_wire_leaves_methods_alone(self):
+        code = "class Place:\n    def {0}(self, n: int) -> int:\n        return sum(i % 7 for i in range(abs(n) * 9))\n\ndef {0}(n: int) -> int:\n    return sum(i % 7 for i in range(abs(n) * 9))\n".format("slow")
+        (self.root / "lib/m.py").write_text(code)
+        run("prime", self.root / "lib", self.root / "port")
+        run("draft", self.root / "port", "--seed", 5)
+        out = run("wire", self.root / "port", "--seed", 5)
+        self.assertRegex(out.stdout, r"m\.Place_slow +wire doesn't replace methods yet", out.stderr)
+        self.assertRegex(out.stdout, r"█ m\.slow ")
+
     def test_what_is_left_out(self):
         self.assertEqual(self.facts(LEFT_OUT), {})
 

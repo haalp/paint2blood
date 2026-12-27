@@ -292,7 +292,7 @@ errors keep their messages and large numbers stay exact. If a source file change
 Calling into Blood costs up to a few microseconds, so short functions lose and are left alone. Of the drafted functions in the Python
 table above, `wire` found 23 worth it in `maths` (1.1x to 25.1x), 7 in `dynamic_programming` (1.4x to 22.4x) and 2 in `strings` (1.2x).
 The doctests of the wired files gave the same result as before. Recursive ports, tuples,
-maps, records and functions that change an argument aren't wired yet, and neither are Go, TypeScript and Rust.
+maps, records, methods and functions that change an argument aren't wired yet, and neither are Go, TypeScript and Rust.
 
 ## A real library
 
