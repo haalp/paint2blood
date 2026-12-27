@@ -1018,6 +1018,43 @@ pub fn inside(t: Tone) -> bool { use super::tone::Tone::Grey as Mid; use super::
 }
 
 
+# A type whose variants name one generic type of another file.
+PICS = {
+    "lib.rs": r"""pub mod buffer; pub mod color; pub mod dynamic;
+""",
+    "color.rs": r"""pub trait Pixel { type Part: Copy; const PARTS: u8; }
+macro_rules! colors { {$( $(#[$doc:meta])* pub struct $n:ident<T: $($b:ident)*>([T; $k:expr]) = $s:literal; )*} => { $( $(#[$doc])* #[derive(PartialEq, Eq, Clone, Debug, Copy, Hash)] #[repr(transparent)] #[allow(missing_docs)] pub struct $n<T>(pub [T; $k]); impl<T: $($b+)*> Pixel for $n<T> { type Part = T; const PARTS: u8 = $k; } )* } }
+colors! {
+    /// Grey.
+    pub struct Luma<T: Copy>([T; 1]) = "Y";
+    /// Three.
+    pub struct Rgb<T: Copy>([T; 3]) = "RGB";
+}
+""",
+    "buffer.rs": r"""use std::marker::PhantomData;
+use crate::color::{Luma, Pixel, Rgb};
+#[derive(Hash, PartialEq, Eq, Debug)]
+pub struct Buffer<P: Pixel, C> { width: u32, height: u32, _phantom: PhantomData<P>, data: C }
+impl<P, C> Buffer<P, C> where P: Pixel { pub fn width(&self) -> u32 { self.width } }
+impl<P, C> Clone for Buffer<P, C> where P: Pixel, C: Clone { fn clone(&self) -> Buffer<P, C> { Buffer { data: self.data.clone(), width: self.width, height: self.height, _phantom: PhantomData } } }
+pub type GreyImage = Buffer<Luma<u8>, Vec<u8>>;
+pub(crate) type Grey16Image = Buffer<Luma<u16>, Vec<u16>>;
+pub(crate) type Rgb32FImage = Buffer<Rgb<f32>, Vec<f32>>;
+""",
+    "dynamic.rs": r"""use crate::buffer::{Grey16Image, GreyImage, Rgb32FImage};
+#[derive(Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Dynamic { L8(GreyImage), L16(Grey16Image), F(Rgb32FImage) }
+macro_rules! dynamic_map { ($dynimage: expr, $image: pat => $action: expr) => ({ use Dynamic::*; match $dynimage { L8($image) => L8($action), L16($image) => L16($action), F($image) => F($action) } }); ($dynimage: expr, $image:pat_param, $action: expr) => ( match $dynimage { Dynamic::L8($image) => $action, Dynamic::L16($image) => $action, Dynamic::F($image) => $action } ); }
+impl Clone for Dynamic { fn clone(&self) -> Self { dynamic_map!(*self, ref p => p.clone()) } }
+impl Dynamic {
+    pub fn width(&self) -> u32 { dynamic_map!(*self, ref p, { p.width() }) }
+    pub fn as_grey(&self) -> Option<&GreyImage> { match *self { Dynamic::L8(ref p) => Some(p), _ => None } }
+}
+""",
+}
+
+
 def run(*args):
     return subprocess.run([str(ROOT / "paint2blood"), *map(str, args)], capture_output=True, text=True)
 
@@ -1126,20 +1163,22 @@ class DraftRust(unittest.TestCase):
             path.write_text(text.replace(right, wrong, 1))
             self.assertRegex(run("check", port, "--seed", 6).stdout, r"unions\.\w+ +differs")
 
-    def test_enums_without_a_kind(self):
+    def test_a_clone_that_changes_the_value(self):
         source = """
-pub enum Lent { Text(&'static str) }
+#[derive(Debug, PartialEq)]
+pub struct Odd { pub n: i64, pub copies: i64 }
+impl Clone for Odd { fn clone(&self) -> Self { Odd { n: self.n, copies: self.copies.wrapping_add(1) } } }
 pub enum Hand { A(i64), B }
 impl Clone for Hand { fn clone(&self) -> Self { Hand::B } }
-pub fn lent(t: Lent) -> usize { match t { Lent::Text(s) => s.len() } }
+pub fn same(t: Odd) -> i64 { t.copies }
+pub fn twice(t: &Odd) -> Odd { t.clone() }
 pub fn hand(t: Hand) -> i64 { match t { Hand::A(n) => n, _ => 0 } }
 """
-        with tempfile.TemporaryDirectory() as d:
-            path = pathlib.Path(d, "odd.rs")
-            path.write_text(source)
-            out = run("scan", path).stdout
-        self.assertIn("odd.hand: argument t has a missing or unsupported type", out)
-        self.assertIn("░ odd.lent(odd.Lent) -> u64", out)
+        _, out = self.draft("odd", source, "--seed", 5)
+        # The originals get what is asked, and a copy that isn't one is found out.
+        self.assertRegex(out, r"█ odd\.same +drafted")
+        self.assertRegex(out, r"█ odd\.hand +drafted")
+        self.assertRegex(out, r"░ odd\.twice +translated, but it differs")
 
     def test_files_that_use_each_other(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1216,6 +1255,15 @@ pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_al
 
     def test_some_of_lists_in_lists_and_lists_of_a_size(self):
         self.all_of("flat", FLAT)
+
+    def test_other_names_for_forms_of_a_generic_type(self):
+        with tempfile.TemporaryDirectory() as d:
+            crate, port = pathlib.Path(d, "crate"), pathlib.Path(d, "port")
+            crate.mkdir()
+            for name, text in PICS.items():
+                (crate / name).write_text(text)
+            self.assertIn("Wrote 3 stubs", run("prime", crate, port).stdout)
+            self.assertIn("3 of 3 unwritten functions drafted and matching", run("draft", port, "--seed", 5).stdout)
 
     def test_results_without_fields(self):
         # Two of these always give the same but for how many there are.

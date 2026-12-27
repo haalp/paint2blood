@@ -586,16 +586,6 @@ fn is_test(attrs: &[Attribute]) -> bool {
 /// How a type with lifetimes is written where its values are read: what those refer to is never freed.
 fn lasting(m: &Module) -> impl Iterator<Item = (String, String)> + '_ { m.lifetimes.iter().map(|(name, n)| (name.clone(), format!("{name}::<{}>", vec!["'static"; *n].join(", ")))) }
 
-/// Whether a Clone that is written by hand does what a derived one does: `Self { a: self.a, b: self.b.clone() }`.
-fn clones_all(i: &ItemImpl) -> bool {
-    let Some(f) = i.items.iter().find_map(|x| match x { ImplItem::Fn(f) if f.sig.ident == "clone" => Some(f), _ => None }) else { return false };
-    let [Stmt::Expr(Expr::Struct(s), None)] = &f.block.stmts[..] else { return false };
-    s.rest.is_none() && s.fields.iter().all(|f| {
-        let (Member::Named(name), text) = (&f.member, f.expr.to_token_stream().to_string()) else { return false };
-        [format!("self . {name}"), format!("self . {name} . clone ()"), "PhantomData".into()].contains(&text)
-    })
-}
-
 fn scope(m: &Module) -> Scope {
     let (module, file) = (m.name.as_str(), &m.file);
     let mut s = Scope { imports: HashMap::new(), functions: HashSet::new(), constants: HashSet::new(), statics: HashSet::new(), types: HashSet::new(),
@@ -639,14 +629,6 @@ fn scope(m: &Module) -> Scope {
             }
         }
     }
-    // What is passed is cloned, so a Clone that is written by hand has to give the same again.
-    for item in &file.items {
-        let Item::Impl(i) = item else { continue };
-        if i.trait_.as_ref().is_some_and(|(_, t, _)| t.segments.last().unwrap().ident == "Clone") && !clones_all(i) {
-            let of = type_name(&i.self_ty);
-            s.data.retain(|n, _| *n != of && m.made.get(n).is_none_or(|x| x.of != of));
-        }
-    }
     for name in s.data.keys() {
         if let Item::Struct(_) | Item::Enum(_) = &s.data[name] {
             // Everything it leads to.
@@ -686,6 +668,8 @@ fn scope(m: &Module) -> Scope {
     s.data = data;
     for item in &file.items {
         let Item::Impl(i) = item else { continue };
+        // A clone is taken for a copy; one that isn't shows in what it gives.
+        if i.trait_.as_ref().is_some_and(|(_, t, _)| t.segments.last().is_some_and(|s| s.ident == "Clone")) { continue }
         // What is only there for some of a generic type is told apart when it is called.
         if s.data.contains_key(&type_name(&i.self_ty)) && !i.generics.params.iter().any(|g| matches!(g, GenericParam::Type(_))) {
             s.methods.extend(i.items.iter().filter_map(|x| if let ImplItem::Fn(f) = x { Some(f.sig.ident.to_string()) } else { None }));
@@ -1200,6 +1184,8 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
                 let FnArg::Typed(a) = a else { continue };
                 let t = owned(&a.ty, s, &ns);
                 let p = passing(&a.ty, &format!("(&a{i})"), true).unwrap();
+                // Nothing else has it, so the function gets it as it was read: a Clone that is written by hand can do anything.
+                let p = if p == format!("(&a{i}).clone()") { format!("a{i}") } else { p };
                 let q = passing(&a.ty, &format!("(&x.{i})"), true).unwrap();
                 decode.push(format!("<{t} as p2b::Arg>::arg(r.at({i}))"));
                 types.push(t);
@@ -1220,7 +1206,7 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
             };
             // What a value with lifetimes refers to has to stay.
             let stays = |i: usize| !m.lifetimes.is_empty() && !m.changes.get(&name).is_some_and(|c| c.at.contains(&i));
-            let lets: String = decode.iter().enumerate().map(|(i, d)| if stays(i) { format!("let a{i}: &'static {} = Box::leak(Box::new({d})); ", types[i]) } else { format!("let mut a{i} = {d}; ") }).collect();
+            let lets: String = decode.iter().enumerate().map(|(i, d)| if stays(i) && pass[i] != format!("a{i}") { format!("let a{i}: &'static {} = Box::leak(Box::new({d})); ", types[i]) } else { format!("let mut a{i} = {d}; ") }).collect();
             let pass: Vec<String> = pass.into_iter().enumerate().map(|(i, p)| if stays(i) { p.replace(&format!("(&a{i})"), &format!("a{i}")) } else { p }).collect();
             let gives = Place { module: &m.name, scope: s };
             let list = m.changes.get(&name).is_none() && matches!(&f.sig.output, ReturnType::Type(_, t) if ok_type(t).is_none() && gives.kind(t, &[]).is_empty() && !gives.given(t).is_empty());
