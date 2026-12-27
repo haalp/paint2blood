@@ -208,6 +208,9 @@ class Plain(Base):
     def put(self, x: int) -> None:
         self.room.append(x)
 
+def written(xs: list[int | None], word: str | None) -> str:
+    return " ".join(str(x) for x in xs) + f"/{word}/{xs[0]}"
+
 def filled(xs: list[int]) -> int:
     lane = Lane("a", 4)
     for x in xs:

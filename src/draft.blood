@@ -1115,6 +1115,15 @@ fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
     }
     let whole_of: Vec<str> = ["sum", "max", "min", "sorted", "list", "set", "dict", "len", "Counter", "max_length", "min_length", "itertools.columns", "itertools.combinations", "itertools.permutations", "itertools.power", "itertools.joined"]
     let a = many([if x.k == "lazy" && (whole_of.contains(name) || name.ends_with(" by")) { x.a[0].clone() } else { row(x) } for x in n.a], "", mut m)?
+    if name == "str" && count == 1 && a[0].kind.starts_with("Option<") && !a[0].kind.contains("?") {
+        m.temporaries += 1
+        let held = "held_${m.temporaries}"
+        m.kinds.insert(" $held", inside(a[0].kind, "Option"))
+        m.names.insert(" $held", held.clone())
+        let shown = call(Node { a: [Node { k: "name", v: " $held", a: [] }], ..n.clone() }, mut m)?
+        m.kinds.remove(" $held")
+        return code("(if ${a[0].t} is .Some($held) { ${shown.t} } else { \"None\" })", "str")
+    }
     if count >= 1 { a[0] = sure(a[0])? }
     if count == 0 && name == "set" { return code("Set.new()", "Set<?>") }
     if count == 0 && name == "dict" { return code("Map.new()", "Map<?>") }
