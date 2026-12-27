@@ -10,6 +10,6 @@
   "license": "MIT",
   "author": "haalp",
   "bin": { "paint2blood": "paint2blood" },
-  "files": ["paint2blood", "package.blood", "src", "!src/*_tests.blood", "adapters/*.*", "adapters/go", "adapters/helpers/package.blood", "adapters/helpers/src", "adapters/rust/src", "adapters/rust/Cargo.*", "skills"],
+  "files": ["paint2blood", "package.blood", "src", "!src/*_tests.blood", "adapters/*.*", "adapters/go", "adapters/helpers/package.blood", "adapters/helpers/src", "adapters/pylists", "adapters/rust/src", "adapters/rust/Cargo.*", "skills"],
   "os": ["darwin", "linux"]
 }

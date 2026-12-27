@@ -230,7 +230,9 @@ Types are worked out from the source, so a function that leaves one unclear is l
 In Python, `draft` also reads dataclasses, `NamedTuple` and `TypedDict`, and a function may use the functions, records and simple
 constants of another module of the project. A function that changes a list, dict or set it was given gives that back, after its result if it
 has one: `def drop(xs: list[int]) -> int` is `drop(xs: Vec<i64>) -> (i64, Vec<i64>)`, and `bubble_sort(xs)` that ends with `return xs` gives the list once. It is
-left out when two arguments could be the same list, or when the result only sometimes is the argument. When it raises, only the exception is compared.
+left out when two arguments could be the same list, or when the result only sometimes is the argument. When it raises, only the exception is compared. Methods and properties of a record that don't change it are functions with its type in
+front, as in Rust: `Point.norm` is `point_norm(this: Point)`. A class counts as a record when its `__init__` only keeps its arguments under their own names. Draft also knows
+`combinations`, `permutations`, `product`, `chain`, `accumulate` and `pairwise`, as whole lists.
 What `draft` leaves out gets a stub, and `check` compares it like the rest.
 
 ## Use it from a coding agent

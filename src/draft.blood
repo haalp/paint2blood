@@ -324,6 +324,12 @@ fn fit(c: Code, want: str) -> Code fails { Cannot } {
     }
     if c.kind.starts_with("Option<") { return fit(code("py.some(${c.t})?", inside(c.kind, "Option")), want)? }
     if (want.starts_with("Vec<") && c.kind == "Vec<?>") || (is_table(want) && c.kind == "Map<?>") || (is_set(want) && c.kind == "Set<?>") { return Code { kind: want.clone(), ..c.clone() } }
+    // The rows of itertools are tuples in Python.
+    let row = parts_of(inside(want, "Vec"), "(")
+    if c.t.starts_with("pylists.") && !row.is_empty() && c.kind == "Vec<Vec<${row[0]}>>" {
+        for x in row { if x != row[0] { fail Cannot { why: "a value of type ${c.kind} where $want is needed" } } }
+        return code("[(${std.text.join(["row[$i].clone()" for i in 0..row.len()], ", ")}) for row in ${c.t}]", want)
+    }
     fail Cannot { why: "a value of type ${c.kind} where $want is needed" }
 }
 
@@ -772,6 +778,42 @@ fn close(l: Loops, mut m: Maker) {
     }
 }
 
+/// Anything that can be gone over as a list, or .None for a set or a value of no clear type.
+fn as_list(c: Code) -> Option<Code> {
+    if c.kind.contains("?") || is_set(c.kind) { return .None }
+    if c.kind == "str" { return .Some(code("py.chars(${c.t})", "Vec<str>")) }
+    if is_table(c.kind) { return .Some(code("${tight(c)}.keys()", "Vec<${draft_rust.inside(c.kind)[0]}>")) }
+    if c.kind.starts_with("Vec<") { .Some(c.clone()) } else { .None }
+}
+
+/// zip() and enumerate() as lists of pairs, and what itertools has, from pylists.blood.
+fn listed(name: str, a: Vec<Code>) -> Option<Code> {
+    let xs: Vec<Code> = []
+    for i in 0..a.len() {
+        if i > 0 && name != "zip" { break }
+        let .Some(x) = as_list(a[i]) else { return .None }
+        xs.push(x)
+    }
+    if xs.is_empty() { return .None }
+    let of = [inside(x.kind, "Vec") for x in xs]
+    let x = xs[0].clone()
+    if name == "zip" && (xs.len() == 2 || xs.len() == 3) {
+        return .Some(code("pylists.${if xs.len() == 2 { "pairs" } else { "triples" }}(${std.text.join([x.t.clone() for x in xs], ", ")})", "Vec<(${std.text.join(of, ", ")})>"))
+    }
+    let count = a.len()
+    if count == 2 && a[1].kind != "i64" { return .None }
+    if name == "enumerate" { return .Some(code("pylists.counted(${x.t}, ${if count == 2 { a[1].t.clone() } else { "0" }})", "Vec<(i64, ${of[0]})>")) }
+    if name == "itertools.pairwise" { return .Some(code("pylists.pairwise(${x.t})", "Vec<(${of[0]}, ${of[0]})>")) }
+    if name == "itertools.accumulate" && (of[0] == "i64" || of[0] == "f64") { return .Some(code("pylists.sums${if of[0] == "f64" { "_float" } else { "" }}(${x.t})", x.kind)) }
+    for known in ["combinations", "permutations", "power"] {
+        if name == "itertools.$known" && count == 2 { return .Some(code("pylists.$known(${x.t}, ${a[1].t})?", "Vec<${x.kind}>")) }
+    }
+    if !of[0].starts_with("Vec<") { return .None }
+    for known in ["columns", "product"] { if name == "itertools.$known" { return .Some(code("pylists.$known(${x.t})", x.kind)) } }
+    if name == "itertools.joined" { return .Some(code("pylists.joined(${x.t})", of[0])) }
+    .None
+}
+
 /// any(), all() and next() of a generator, and `x in` one: they stop at the first item that decides.
 fn first_of(n: Node, mut m: Maker) -> Code fails { Cannot } {
     let c = n.a[0].a[0].clone()
@@ -837,12 +879,16 @@ fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
         if of.kind == "str" { return code("py.distinct(py.chars(${of.t})).len().to_i64()", "i64") }
         if of.kind == "Vec<i64>" || of.kind == "Vec<str>" || of.kind == "Vec<bool>" { return code("py.distinct(${of.t}).len().to_i64()", "i64") }
     }
-    let whole_of: Vec<str> = ["sum", "max", "min", "sorted", "list", "set", "dict", "len", "Counter", "max_length", "min_length"]
+    let whole_of: Vec<str> = ["sum", "max", "min", "sorted", "list", "set", "dict", "len", "Counter", "max_length", "min_length", "itertools.columns", "itertools.combinations", "itertools.permutations", "itertools.power", "itertools.joined"]
     let a = many([if x.k == "lazy" && (whole_of.contains(name) || name.ends_with(" by")) { x.a[0].clone() } else { row(x) } for x in n.a], "", mut m)?
     if count >= 1 { a[0] = sure(a[0])? }
     if count == 0 && name == "set" { return code("Set.new()", "Set<?>") }
     if count == 0 && name == "dict" { return code("Map.new()", "Map<?>") }
     if count == 0 && name == "list" { return code("[]", "Vec<?>") }
+    if name == "zip" || name == "enumerate" || name.starts_with("itertools.") {
+        if listed(name, a) is .Some(c) { return c }
+        fail Cannot { why: "$name() with these arguments" }
+    }
     if name == "len" && count == 1 && n.a[0].k != "list" && is_tuple(a[0].kind) { return after(a[0], "${parts_of(a[0].kind, "(").len()}", "i64", mut m) }
     if name.starts_with("math.") { return maths(name[5..name.len()], a, m.digits)? }
     if count == 1 {
@@ -1478,9 +1524,20 @@ fn condition(n: Node, mut m: Maker) -> str fails { Cannot } { yes(n, mut m)?.t }
 /// Several names over zip() or enumerate() in a comprehension: each name becomes a look into its list.
 fn together(n: Node, names: Vec<str>, step: str, mut m: Maker) -> str fails { Cannot } {
     let counted = n.k == "call" && n.v == "enumerate" && names.len() == 2 && n.a.len() >= 1
-    if !counted && !(n.k == "call" && n.v == "zip" && n.a.len() == names.len()) {
+    let named = true
+    for i in 0..n.a.len() { if n.a[i].k != "name" && !(counted && i > 0) { named = false } }
+    if !named || !counted && !(n.k == "call" && n.v == "zip" && n.a.len() == names.len()) {
         let (range, of) = walk(n, mut m)?
         let all = parts(of, m)
+        let item = inside(of, "Vec")
+        // Rows of a size that is written, such as combinations(xs, 2).
+        if all.is_empty() && !item.is_empty() && range.starts_with("pylists.") && range.ends_with(", ${names.len()})?") {
+            for i in 0..names.len() {
+                m.kinds.insert(names[i].clone(), item.clone())
+                m.names.insert(names[i].clone(), "$step[$i]")
+            }
+            return range
+        }
         if all.len() != names.len() { fail Cannot { why: "a comprehension over several names" } }
         for i in 0..names.len() {
             m.kinds.insert(names[i].clone(), all[i].1.clone())
@@ -1492,7 +1549,6 @@ fn together(n: Node, names: Vec<str>, step: str, mut m: Maker) -> str fails { Ca
     let lists: Vec<Code> = []
     for i in 0..n.a.len() {
         if counted && i > 0 { continue }
-        if n.a[i].k != "name" { fail Cannot { why: "${n.v}() in a comprehension over something without a name" } }
         let c = sure(expr(n.a[i], "", mut m)?)?
         let of = inside(c.kind, "Vec")
         if c.kind != "str" && (of.is_empty() || of == "?") { fail wrong(n.v, c) }

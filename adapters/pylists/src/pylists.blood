@@ -1,0 +1,110 @@
+// Written by paint2blood draft. Edits here are overwritten.
+/// Python's itertools for drafts, as lists. `draft` copies this next to py.blood where a draft uses it.
+namespace pylists
+
+/// zip(*rows): the first of every row, then the second of every row, as far as the shortest goes.
+pub fn columns<T: Clone>(rows: [Vec<T>]) -> Vec<Vec<T>> {
+    let out: Vec<Vec<T>> = []
+    if rows.is_empty() { return out }
+    let size = rows[0].len()
+    for r in rows { size = std.num.min(size, r.len()) }
+    for i in 0..size { out.push([r[i].clone() for r in rows]) }
+    out
+}
+
+/// Every choice of `k` places out of `n`, in order. With `each_order` all orders of them, as permutations() has.
+fn choices(n: u64, k: u64, each_order: bool) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    let now: Vec<u64> = []
+    let used = Vec.filled(n, false)
+    let next: u64 = 0
+    loop {
+        if now.len() == k { out.push(now.clone()) }
+        if now.len() < k {
+            while next < n && used[next] { next += 1 }
+            if next < n {
+                used[next] = true
+                now.push(next)
+                next = if each_order { 0 } else { next + 1 }
+                continue
+            }
+        }
+        let last = now.pop() ?? return out
+        used[last] = false
+        next = last + 1
+    }
+}
+
+fn picked<T: Clone>(xs: Vec<T>, k: i64, each_order: bool) -> Vec<Vec<T>> fails { paint.Raise } {
+    if k < 0 { fail paint.Raise { kind: "ValueError" } }
+    if k.to_u64() > xs.len() { return [] }
+    [[xs[i].clone() for i in c] for c in choices(xs.len(), k.to_u64(), each_order)]
+}
+
+pub fn combinations<T: Clone>(xs: Vec<T>, k: i64) -> Vec<Vec<T>> fails { paint.Raise } { picked(xs, k, false)? }
+pub fn permutations<T: Clone>(xs: Vec<T>, k: i64) -> Vec<Vec<T>> fails { paint.Raise } { picked(xs, k, true)? }
+
+/// product(*lists): one from each, the last changing fastest.
+pub fn product<T: Clone>(lists: [Vec<T>]) -> Vec<Vec<T>> {
+    let out: Vec<Vec<T>> = [[]]
+    for xs in lists {
+        let more: Vec<Vec<T>> = []
+        for row in out {
+            for x in xs {
+                let longer = row.clone()
+                longer.push(x.clone())
+                more.push(longer)
+            }
+        }
+        out = more
+    }
+    out
+}
+
+/// product(xs, repeat=n)
+pub fn power<T: Clone>(xs: Vec<T>, n: i64) -> Vec<Vec<T>> fails { paint.Raise } {
+    if n < 0 { fail paint.Raise { kind: "ValueError" } }
+    product([xs.clone() for _i in 0..n])
+}
+
+pub fn pairwise<T: Clone>(xs: Vec<T>) -> Vec<(T, T)> {
+    let out: Vec<(T, T)> = []
+    for i in 1..xs.len() { out.push((xs[i - 1].clone(), xs[i].clone())) }
+    out
+}
+
+pub fn joined<T: Clone>(lists: [Vec<T>]) -> Vec<T> {
+    let out: Vec<T> = []
+    for xs in lists { for x in xs { out.push(x.clone()) } }
+    out
+}
+
+pub fn sums(xs: Vec<i64>) -> Vec<i64> {
+    let total: i64 = 0
+    let out: Vec<i64> = []
+    for i in 0..xs.len() {
+        total += xs[i]
+        out.push(total)
+    }
+    out
+}
+
+pub fn sums_float(xs: Vec<f64>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..xs.len() { out.push(if i == 0 { xs[0] } else { out[i - 1] + xs[i] }) }
+    out
+}
+
+/// zip(a, b) as a list of pairs.
+pub fn pairs<A: Clone, B: Clone>(a: Vec<A>, b: Vec<B>) -> Vec<(A, B)> {
+    [(a[i].clone(), b[i].clone()) for i in 0..std.num.min(a.len(), b.len())]
+}
+
+pub fn triples<A: Clone, B: Clone, C: Clone>(a: Vec<A>, b: Vec<B>, c: Vec<C>) -> Vec<(A, B, C)> {
+    [(a[i].clone(), b[i].clone(), c[i].clone()) for i in 0..std.num.min(std.num.min(a.len(), b.len()), c.len())]
+}
+
+/// enumerate(xs, from)
+pub fn counted<T: Clone>(xs: Vec<T>, from: i64) -> Vec<(i64, T)> {
+    [(i.to_i64() + from, xs[i].clone()) for i in 0..xs.len()]
+}

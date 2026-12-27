@@ -1,0 +1,4 @@
+namespace paint
+
+// The same type prime writes into every port.
+pub struct Raise { kind: str }

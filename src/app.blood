@@ -667,8 +667,11 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     let with_libm = helper == "py" || helper == "rust"
     let wide = if helper == "rust" { std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/helpers/src/wide.blood")? } else { "" }
     let libm = if with_libm { std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/helpers/src/libm.blood")? } else { "" }
+    // Python's itertools, only where a draft uses them.
+    let lists = if helper == "py" { std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/pylists/src/pylists.blood")? } else { "" }
     let names: Vec<str> = [helper.clone()]
     if with_libm { names.push("libm") }
+    if !lists.is_empty() { names.push("pylists") }
     if helper == "rust" { names.push("wide") }
     for name in names {
         if std.sys.Fs.exists("$port/src/$name.blood")? && !std.sys.Fs.read_text("$port/src/$name.blood")?.starts_with(helpers.lines()[0]) {
@@ -757,6 +760,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     }
     std.sys.write_text("$trial/src/$helper.blood", helpers)?
     if with_libm { std.sys.write_text("$trial/src/libm.blood", libm)? }
+    if !lists.is_empty() { std.sys.write_text("$trial/src/pylists.blood", lists)? }
     if !wide.is_empty() { std.sys.write_text("$trial/src/wide.blood", wide)? }
     write_drafts(trial, p.items, d, true)?
     // The compiler names the functions it refuses; drop those and go on.
@@ -811,6 +815,9 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     if d.bodies.len() > 0 {
         std.sys.write_text("$port/src/$helper.blood", helpers)?
         if with_libm { std.sys.write_text("$port/src/libm.blood", libm)? }
+        let listed = false
+        for key in d.bodies.keys_view() { if (d.bodies.lookup(key) ?? "").contains("pylists.") { listed = true } }
+        if listed { std.sys.write_text("$port/src/pylists.blood", lists)? }
         if !wide.is_empty() { std.sys.write_text("$port/src/wide.blood", wide)? }
         write_drafts(port, p.items, d, false)?
     }
