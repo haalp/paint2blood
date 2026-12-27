@@ -29,6 +29,8 @@ pub struct Function {
     pub either: bool = false,
     /// In the original it is in a class.
     pub method: bool = false,
+    /// Only the class itself calls it: it is private, or the one that `super` calls.
+    pub inside: bool = false,
     /// Whether it leads to a function that calls itself, so that it matters how deep it is. No adapter says this.
     pub counts: bool = false,
 }

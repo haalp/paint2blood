@@ -459,6 +459,27 @@ export function through(x: { xs: number[] }): number { const c = x.xs; c.push(1)
 '''
 
 # What is inherited works on an object of the class itself, with that class's methods.
+# Methods that count on what the others leave behind, or that a place given to them is there.
+MADE = r'''
+export class Heap<T> {
+  private items: T[] = []
+  constructor(private before: (a: T, b: T) => boolean) {}
+  private right(child: number, parent: number): boolean { return this.before(this.items[parent], this.items[child]) }
+  protected swap(a: number, b: number): void { [this.items[a], this.items[b]] = [this.items[b], this.items[a]] }
+  private up(at: number = this.items.length - 1): void {
+    while (at > 0) { const parent = Math.floor((at - 1) / 2); if (this.right(at, parent)) break; this.swap(parent, at); at = parent }
+  }
+  push(x: T): void { this.items.push(x); this.up() }
+  size(): number { return this.items.length }
+}
+export class Groups {
+  private head: number[]
+  constructor(n: number) { this.head = Array.from({ length: n }, (_, i) => i) }
+  find(x: number): number { if (this.head[x] !== x) this.head[x] = this.find(this.head[x]); return this.head[x] }
+  join(a: number, b: number): void { this.head[this.find(a)] = this.find(b) }
+}
+'''
+
 # Objects that change in a copy of the function's own, and those that have another name somewhere.
 PLACES = r'''
 export class Stack { private xs: number[] = []; private n = 0; constructor(private limit = 5) {}
@@ -782,7 +803,7 @@ class DraftTypeScript(unittest.TestCase):
 
     def test_objects_that_change_where_they_are(self):
         port, out = self.draft("places", PLACES, "--seed", 5)
-        self.assertIn("22 of 30 unwritten functions drafted and matching the original, 1 drafted but not checked", out)
+        self.assertIn("23 of 30 unwritten functions drafted and matching the original, 0 drafted but not checked", out)
         for name, why in [("given", "arrays that may be the same one and change: b.xs, c"), ("rows2", "arrays that may be the same one and change: b.g, b.xs"), ("calls", "L:places.Box.n used and changed in one statement")]:
             with self.subTest(name):
                 self.assertRegex(out, rf"░ places\.{name} +can't translate {why}")
@@ -792,6 +813,22 @@ class DraftTypeScript(unittest.TestCase):
         self.assertIn("    let given_1__: f64 = ecma.num(this.xs, 0.0) + x\n        places.stack_push_in_place(mut this, given_1__)?", text)
         # Both names could be of one object here.
         self.assertIn("pub fn other_linked(b: u64, c: u64, mut lists__: linked.Heap)", text)
+
+    def test_objects_as_their_class_makes_them(self):
+        port, out = self.draft("made", MADE, "--seed", 5)
+        for name in ["Heap_right", "Heap_swap", "Heap_up"]:
+            with self.subTest(name):
+                self.assertRegex(out, rf"█ made\.{name} +drafted, .* on objects as the class makes them")
+        self.assertRegex(out, r"█ made\.Heap_size +drafted, 300 inputs, \d+ distinct results\n")
+        self.assertRegex(out, r"▓ made\.Groups_join +drafted, only for objects made with small whole numbers")
+        self.assertEqual(json.loads((port / "paint.json").read_text())["domains"]["made.Groups_join"], {"this": {"near": True}})
+        for seed in [6, 7]:
+            done = run("check", port, "--all", "--seed", seed)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        # A method that is wrong for such an object is still told from one that is right.
+        source = port / "src/made.blood"
+        source.write_text(source.read_text().replace("(at - 1.0) / 2.0", "(at - 1.0) / 3.0"))
+        self.assertRegex(run("check", port, "--seed", 6).stdout, r"✗ made\.Heap_push +differs")
 
     def test_classes_that_extend_another(self):
         port, out = self.draft("ext", EXTENDS, "--seed", 5)

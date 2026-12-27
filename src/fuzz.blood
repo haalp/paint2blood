@@ -262,6 +262,7 @@ fn sample(k: kinds.Kind, mut rng: std.rand.Rng, domain: std.json.Value, n: u64) 
     // A domain around a tuple or record may hold values for its other parts too.
     let values = [v.clone() for v in choices(domain) if verdict.fits_kind(k, v)]
     if k.shape == .Choice && values.is_empty() {
+        if near(domain) && k.names.contains("place") { return "\"place\"" }
         return std.json.encode(k.names[if n < k.names.len() { n } else { rng.below(k.names.len()) }].clone())
     }
     if values.len() > 0 {
@@ -353,6 +354,185 @@ fn small(hints: Vec<str>, most: u64, only: bool) -> std.json.Value {
     let texts = [h.clone() for h in hints if h.starts_with("\"")]
     let more = if texts.is_empty() { "" } else { ", \"hints\": [${std.text.join(texts, ",")}]${if only { ", \"only\": true" } else { "" }}" }
     std.json.Value.parse("{\"range\": [0, $most], \"length\": [0, 6]$more}") ?? .Null
+}
+
+/// Whether only small whole numbers are wanted, which are places in what a constructor made.
+fn near(domain: std.json.Value) -> bool { (domain.get("near") ?? .Null).as_bool() ?? false }
+
+/// The domain for objects made with small whole numbers, as `paint.json` writes it, or "" when no argument is of a class.
+pub fn near_domain(item: rules.Item, items: Vec<rules.Item>) -> str {
+    let made = made_kinds(item, items)
+    for p in item.f.params { if made.contains(p.kind) { return "{${std.json.encode(p.name)}: {\"near\": true}}" } }
+    ""
+}
+
+/// Whether the domain of an argument asks for objects that were made with small whole numbers.
+pub fn wants_near(item: rules.Item, domains: std.json.Value) -> bool {
+    for p in item.f.params { if near(domains.get(p.name) ?? .Null) { return true } }
+    false
+}
+
+/// What a class can do: make an object of the kind, or change one.
+struct Class { makers: Vec<rules.Item>, steps: Vec<rules.Item> }
+
+fn is_maker(f: rules.Function, kind: str) -> bool {
+    if !f.method || f.inside || f.returns != kind || !f.changes.is_empty() { return false }
+    for p in f.params { if p.kind == kind { return false } }
+    true
+}
+
+fn class_of(items: Vec<rules.Item>, kind: str) -> Class {
+    let c = Class { makers: [], steps: [] }
+    for i in items {
+        if !i.reason.is_empty() || !i.f.method || i.f.inside { continue }
+        if is_maker(i.f, kind) {
+            c.makers.push(i.clone())
+            continue
+        }
+        if i.f.params.is_empty() || i.f.params[0].kind != kind || !i.f.changes.contains(i.f.params[0].name) { continue }
+        // An object of a class as an argument would again have to be one that the class makes.
+        let others: Vec<kinds.Kind> = []
+        for k in 1..i.f.params.len() { kinds.records(kinds.read(i.f.params[k].kind), mut others) }
+        let plain = true
+        for o in others { for m in items { if m.f.method && m.f.returns.starts_with("${o.name}{") { plain = false } } }
+        if plain { c.steps.push(i.clone()) }
+    }
+    c
+}
+
+/// The kinds among the arguments whose objects a class makes.
+pub fn made_kinds(item: rules.Item, items: Vec<rules.Item>) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in item.f.params {
+        if out.contains(p.kind) || kinds.read(p.kind).shape != .Record { continue }
+        for i in items { if i.reason.is_empty() && is_maker(i.f, p.kind) {
+            out.push(p.kind.clone())
+            break
+        } }
+    }
+    out
+}
+
+fn call_text(item: rules.Item, args: Vec<str>) -> str { "{\"module\":${std.json.encode(item.f.module)},\"name\":${std.json.encode(item.f.name)},\"args\":[${std.text.join(args, ", ")}]}" }
+
+/// Domains for the arguments of a constructor and of the methods after it. Every other object gets numbers that are places in it.
+fn around(mut rng: std.rand.Rng, small: bool) -> (std.json.Value, std.json.Value) {
+    let size = if small { between(mut rng, 5, 8) } else { between(mut rng, 1, 8) }
+    let least: u64 = if small { 5 } else { size }
+    let most = if small { 4 } else { size - 1 }
+    let more = if small { ", \"near\": true" } else { "" }
+    (std.json.Value.parse("{\"range\": [$least, $size], \"whole\": true, \"length\": [0, $size]$more}") ?? .Null,
+        std.json.Value.parse("{\"range\": [0, $most], \"whole\": true, \"length\": [0, $size]$more}") ?? .Null)
+}
+
+fn arguments(item: rules.Item, from: u64, mut rng: std.rand.Rng, domain: std.json.Value, domains: std.json.Value) -> Vec<str> {
+    let own = domains.get(item.key) ?? .Null
+    let out: Vec<str> = []
+    for i in from..item.f.params.len() {
+        let at = PAST + rng.below(40)
+        let with = if domain.is_null() { with_hints(item.f.hints, false) } else { domain.clone() }
+        out.push(sample(kinds.read(item.f.params[i].kind), mut rng, own.get(item.f.params[i].name) ?? with, at))
+    }
+    out
+}
+
+/// What to do with a class to get objects of a kind that a program could have: a constructor, then up to 12 of the methods
+/// that change the object. Each is a line for the adapter's `lives`; the methods that only the class calls are watched.
+pub fn lives(items: Vec<rules.Item>, kind: str, domains: std.json.Value, seed: u64, small: bool) -> Vec<str> {
+    let c = class_of(items, kind)
+    if c.makers.is_empty() { return [] }
+    let own = seed
+    for b in std.bytes.of_str(kind) { own = std.rand.splitmix_mix(own ^ b.to_u64()) }
+    let rng = std.rand.seeded(own)
+    let busy = [s.clone() for s in c.steps if s.f.params.len() > 1]
+    let watched = ["{\"module\":${std.json.encode(i.f.module)},\"name\":${std.json.encode(i.f.name)}}" for i in items if i.reason.is_empty() && i.f.inside && !i.f.params.is_empty() && i.f.params[0].kind == kind]
+    let out: Vec<str> = []
+    for n in 0..LIVES {
+        let (first, later) = if small || n % 2 == 0 { around(mut rng, small) } else { (std.json.Value.Null, std.json.Value.Null) }
+        let maker = c.makers[rng.below(c.makers.len())].clone()
+        let made = call_text(maker, arguments(maker, 0, mut rng, first, domains))
+        let then: Vec<str> = []
+        if !c.steps.is_empty() {
+            for _i in 0..n % 13 {
+                // Mostly those that take something: they fill it.
+                let step = if !busy.is_empty() && rng.below(3) > 0 { busy[rng.below(busy.len())].clone() } else { c.steps[rng.below(c.steps.len())].clone() }
+                then.push(call_text(step, arguments(step, 1, mut rng, later, domains)))
+            }
+        }
+        out.push("{\"make\":$made,\"then\":[${std.text.join(then, ",")}],\"watch\":[${std.text.join(watched, ",")}]}")
+    }
+    out
+}
+const LIVES: u64 = 208
+
+/// The objects that `lives` made, those of them that are as the constructor left them, and the arguments that methods got which only the class calls, as JSON.
+pub struct Lived { pub states: Vec<str>, pub new: Vec<str>, pub calls: Map<str, Vec<Vec<str>>> }
+
+/// What the adapter said about each line of `lives`.
+pub fn lived(items: Vec<rules.Item>, kind: str, replies: Vec<str>) -> Lived fails { std.json.Bad } {
+    let out = Lived { states: [], new: [], calls: Map.new() }
+    let k = kinds.read(kind)
+    let seen: Set<str> = Set.new()
+    for r in replies {
+        let v = std.json.Value.parse(r)?
+        let states = v.get("states") ?? .Null
+        for i in 0..states.len() {
+            let s = states.at(i) ?? .Null
+            if !exact(k, s) || !seen.insert(s.encode()) { continue }
+            out.states.push(s.encode())
+            if i == 0 { out.new.push(s.encode()) }
+        }
+        for i in items {
+            let all = (v.get("calls") ?? .Null).get(i.key) ?? .Null
+            if all.len() == 0 { continue }
+            let found = out.calls.lookup(i.key) ?? []
+            for n in 0..all.len() {
+                let args = all.at(n) ?? .Null
+                let good = args.len() == i.f.params.len()
+                for a in 0..i.f.params.len() { if good && !exact(kinds.read(i.f.params[a].kind), args.at(a) ?? .Null) { good = false } }
+                if good && seen.insert("${i.key} ${args.encode()}") { found.push([(args.at(a) ?? .Null).encode() for a in 0..args.len()]) }
+            }
+            out.calls.insert(i.key.clone(), found)
+        }
+    }
+    out
+}
+
+/// Up to `count` distinct argument lists with objects that their class made. One that only the class calls gets what it was called with.
+pub fn reached(item: rules.Item, made: Map<str, Lived>, domains: std.json.Value, count: u64, seed: u64, small: bool) -> Vec<Vec<str>> {
+    let own = seed
+    for b in std.bytes.of_str(item.key) { own = std.rand.splitmix_mix(own ^ b.to_u64()) }
+    let rng = std.rand.seeded(own)
+    let out: Vec<Vec<str>> = []
+    if item.f.inside {
+        if made.lookup(item.f.params[0].kind) is .Some(l) { out = l.calls.lookup(item.key) ?? [] }
+        // Any of them, not only those of the first objects.
+        for i in 0..out.len() {
+            let k = i + rng.below(out.len() - i)
+            let held = out[i].clone()
+            out[i] = out[k].clone()
+            out[k] = held
+        }
+        return [out[i].clone() for i in 0..std.num.min(count, out.len())]
+    }
+    let seen: Set<str> = Set.new()
+    let mine = domains.get(item.key) ?? .Null
+    for n in 0..count * 4 {
+        if out.len() == count { break }
+        let (_, close) = if small || n % 2 == 0 { around(mut rng, small) } else { (std.json.Value.Null, with_hints(item.f.hints, false)) }
+        let args: Vec<str> = []
+        for p in item.f.params {
+            let at = PAST + rng.below(40)
+            if made.lookup(p.kind) is .Some(l) {
+                if l.states.is_empty() { return [] }
+                // An empty one is only one of many, but it matters.
+                let from = if n % 8 == 0 && !l.new.is_empty() { l.new.view_of() } else { l.states.view_of() }
+                args.push(from[rng.below(from.len())].clone())
+            } else { args.push(sample(kinds.read(p.kind), mut rng, mine.get(p.name) ?? close, at)) }
+        }
+        if seen.insert(std.text.join(args, ", ")) { out.push(args) }
+    }
+    out
 }
 
 /// Up to `count` distinct argument lists. `most` is above 0 for an original that takes too long or stops on ordinary

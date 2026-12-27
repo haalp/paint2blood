@@ -29,6 +29,10 @@ function namesOf(ts, sf, all) {
 function unclass(ts, sf, used) {
   const K = ts.SyntaxKind, edits = [], methods = new Map(), known = new Map(), left = []
   const strip = e => { while (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAsExpression(e)) e = e.expression; return e }
+  const hidden = m => !!(has(m, K.PrivateKeyword) || has(m, K.ProtectedKeyword)) // only called from inside the class
+  /** What it takes for an argument that isn't given: the source of a function of the arguments before it, for the original's `this`. */
+  const defaults = m => m.parameters.map((x, i) => x.initializer
+    ? ts.transpile(`(function (${m.parameters.slice(0, i).map(y => y.name.getText(sf)).join(", ")}) { return ${x.initializer.getText(sf)} })`, { target: ts.ScriptTarget.ES2022 }) : null)
   const has = (n, kind) => n.modifiers?.some(m => m.kind === kind)
   const flat = text => text.replace(/\s*\n\s*/g, " ")
   const lines = (from, to) => sf.text.slice(from, to).replace(/[^\n]/g, "")
@@ -162,7 +166,7 @@ function unclass(ts, sf, used) {
       if (!m.body || !(isNewOne || ts.isMethodDeclaration(m) || ts.isGetAccessor(m)) || !isNewOne && !ts.isIdentifier(m.name)) { cut(m.getStart(sf), m.end); continue }
       const called = `${name}_${isNewOne ? "new" : m.name.text}`, types = [...generic, ...(m.typeParameters ?? []).map(t => t.getText(sf))]
       const open = m.parameters.pos, start = has(m, K.AsyncKeyword) ? "async " : ""
-      methods.set(called, { how: isNewOne ? "new" : still ? "static" : ts.isGetAccessor(m) ? "get" : "method", member: isNewOne ? "" : m.name.text, type: name, fields: fields.map(f => f.name), whole, apart, chained: !isNewOne && !still && !!chained(m) })
+      methods.set(called, { how: isNewOne ? "new" : still ? "static" : ts.isGetAccessor(m) ? "get" : "method", member: isNewOne ? "" : m.name.text, type: name, inside: hidden(m), defaults: defaults(m), fields: fields.map(f => f.name), whole, apart, chained: !isNewOne && !still && !!chained(m) })
       cut(m.getStart(sf), open, `${start}function ${m.asteriskToken ? "*" : ""}${called}${types.length ? `<${types.map(flat).join(", ")}>` : ""}(${isNewOne || still ? "" : listed + (m.parameters.length ? ", " : "")}`)
       for (const x of m.parameters) if (x.modifiers?.length) cut(x.getStart(sf), x.name.getStart(sf))
       if (methods.get(called).chained) {
@@ -204,7 +208,7 @@ function unclass(ts, sf, used) {
         let text = sf.text.slice(m.getStart(sf), m.end)
         for (const [from, to, by] of own.sort((x, y) => y[0] - x[0])) text = text.slice(0, from - m.getStart(sf)) + by + text.slice(to - m.getStart(sf))
         copies.push(text)
-        methods.set(called, { how: above ? "super" : ts.isGetAccessor(m) ? "get" : "method", member: m.name.text, type: name, base: b.name.text, fields: fields.map(f => f.name), whole: true, apart: "",
+        methods.set(called, { how: above ? "super" : ts.isGetAccessor(m) ? "get" : "method", member: m.name.text, type: name, inside: above || hidden(m), defaults: defaults(m), base: b.name.text, fields: fields.map(f => f.name), whole: true, apart: "",
           chained: !!chained(m), line: at(m.getStart(sf)), lines: at(m.end) - at(m.getStart(sf)) + 1 })
       }
     }

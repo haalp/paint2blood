@@ -212,7 +212,7 @@ the second to the next. Properties that are put on the function given back aren'
 Regular expressions may have the flags `g`, `i`, `m`, `s` and `u`, `\p{...}` for letters, numbers, punctuation, symbols and emoji, and look ahead, but not back.
 A method of a class is a function `Stack_push(this, x)` that gives `this` back when it changes it, and `new Stack(n)` is `Stack_new(n)`. A class that extends one of the
 same file also gets the methods of that one which it uses. `private` fields are filled in
-like any others, also with values that the class itself never has. Classes with `#` names are left out, and so are `try`, `normalize` and
+like any others, but half of the objects are ones that the class made ([how](#how-it-checks)). Classes with `#` names are left out, and so are `try`, `normalize` and
 arrays shared under two names.
 
 In Rust, functions and methods:
@@ -336,6 +336,12 @@ Blood from another language costs extra and isn't included. For larger pieces of
 - `check` runs the current original each time, so a change there shows up as a difference.
 - Inputs come from the types: edge cases first, then random values with a new seed every run. A third of those fit each other: lists of
   one length, and numbers that are places in them. For Rust, some are made from the texts and numbers in the original's own source.
+- A method of a class would mostly get objects that the class never has, such as a heap out of order. So in TypeScript every other input starts from one that the
+  original makes itself: its constructor is called, and then up to 12 of its methods that change it, picked at random, with random arguments. The object after each step is an
+  input for any method. A `private` or `protected` method gets what it was called with on the way. When a method differs only on objects that the class doesn't make, it counts as a match, and its line
+  says "on objects as the class makes them".
+- Many classes also want arguments that are places in them, as `find(3)` of a set made for 8. A method that differs on others is tried with objects made with small whole numbers. When
+  it matches on those, with three seeds, it gets a ▓ and `"near": true` as its domain, as below.
 - An input that hangs or stops the original is left out, twice at most. After that the function is tried again with small numbers and short lists
   only, and its line says so. `--seed` repeats a run.
 - A Python draft that outgrows 64 bits, where Python's own numbers can't, is tried with smaller numbers. When it matches on those, with
@@ -358,7 +364,7 @@ Narrow an argument in the port's `paint.json`, for example where results would o
 ```
 
 Use `values` for exact choices, `length` for list sizes, `"whole": true` for a TypeScript `number` that must be an
-integer, and `tolerance` for floats. `keys`, `parts` and `fields` narrow what is inside a map, tuple or record. For a record
+integer, `"near": true` on `this` for an object made with small whole numbers, and `tolerance` for floats. `keys`, `parts` and `fields` narrow what is inside a map, tuple or record. For a record
 or an enum with values, `values` can also list whole ones, and the `fields` of an enum are its variants:
 `{"fields": {"Rect": {"fields": {"w": {"range": [0, 9]}}}}}`.
 

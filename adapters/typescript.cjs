@@ -171,7 +171,7 @@ function load(src) {
  * can't tell that such a function in a field doesn't give back its argument.
  */
 const GIVEN = {
-  "fn(f64) -> f64": { half: x => x / 2, bowl: x => x * x - 2, down: x => 3 - x, tens: x => Math.floor(x / 10) },
+  "fn(f64) -> f64": { half: x => x / 2, bowl: x => x * x - 2, down: x => 3 - x, tens: x => Math.floor(x / 10), place: x => x >= 0 && x < 5 ? Math.floor(x) : 0 },
   "fn(f64) -> str": { size: x => x < 0 ? "b" : x < 10 ? "10" : "2", part: x => Math.floor(x) === x ? "whole" : "part" },
   "fn(f64) -> bool": { above: x => x > 3, whole: x => Math.floor(x) === x, below: x => x < 20 },
   "fn(str) -> f64": { length: x => x.length, marked: x => x.includes("a") ? 1 : -1 },
@@ -650,7 +650,7 @@ function describe(p, f) {
   const params = outside(f, signature.params).map(x => ({ name: x.name, kind: x.kind ?? "" }))
   const c = changesOf(p).get(f), back = c.names.length && !c.trouble ? { changes: outsideNames(f, c.names), gives: c.gives } : {}
   return { module: f.module, name: f.name, line: f.method?.line ?? line + 1, lines: f.method?.lines ?? f.sf.getLineAndCharacterOfPosition(f.whole.end).line - line + 1,
-    trouble, params, returns: withChanges(p, f, signature)?.kind ?? "", uses: uses(p, f), ...back }
+    trouble, params, returns: withChanges(p, f, signature)?.kind ?? "", uses: uses(p, f), ...back, ...(f.method ? { method: true, inside: f.method.inside } : {}) }
 }
 
 function facts(src) {
@@ -685,6 +685,8 @@ function prepare(src, work) {
 /** What `opener` finds: the shapes of the project's types by name, and its classes. */
 let records, classOf
 const within = new Set()
+/** Whether functions are written by the names that they have in `GIVEN`, as in a request. */
+let named = false
 
 /** The JavaScript value for a decoded one: maps come as lists of pairs, and null can mean undefined. */
 function build(shape, v) {
@@ -722,7 +724,7 @@ function flat(shape, v) {
   switch (shape.is) {
     case "maybe": return flat(shape.of, v)
     case "again": return flat(records[shape.name], v)
-    case "function": return typeof v === "function" ? told(shape.of, v) : undefined
+    case "function": return typeof v !== "function" ? undefined : named ? Object.keys(GIVEN[shape.of]).find(x => GIVEN[shape.of][x] === v) : told(shape.of, v)
     case "list": return Array.isArray(v) ? every(Array.from(v, x => flat(shape.of, x))) : undefined
     case "tuple": return Array.isArray(v) && v.length === shape.parts.length ? every(shape.parts.map((s, i) => flat(s, v[i]))) : undefined
     case "dict": return object(v) ? pairs(Object.entries(v)) : undefined
@@ -764,7 +766,9 @@ function opener(src, work) {
       const first = args.slice(0, split.at)
       return original(...(split.rest ? [...first.slice(0, -1), ...first.at(-1)] : first))(...args.slice(split.at))
     }
-    return { call: shape.rest ? (...args) => call(...args.slice(0, -1), ...args.at(-1)) : call, ...shape, build: args => args.map((a, i) => build(shape.params[i], a)) }
+    // Where a method is, for one that is watched.
+    const from = made && { of: made.prototype, on: how === "super" ? held[base].prototype : made.prototype }
+    return { from, call: shape.rest ? (...args) => call(...args.slice(0, -1), ...args.at(-1)) : call, ...shape, build: args => args.map((a, i) => build(shape.params[i], a)) }
   }
 }
 
@@ -790,6 +794,56 @@ function run(src, work) {
   }
 }
 
+/** A state that is longer as text than this says no more than a short one. */
+const LONG = 5000
+
+/** Objects as the program makes them: a constructor, then methods. What the object is after each, and what the watched methods were called with. */
+function lives(src, work) {
+  const open = opener(src, work), put = value => (value === undefined ? undefined : JSON.stringify(value))
+  let calls = {}
+  named = true
+  console.log = console.info = console.debug = console.error
+  const watched = new Set()
+  const watch = r => {
+    const { from, params, rest, method: { member, defaults } } = open(r), key = r.module + "." + r.name
+    if (watched.has(key)) return
+    watched.add(key)
+    let on = from.on
+    while (on && !Object.hasOwn(on, member)) on = Object.getPrototypeOf(on)
+    const old = on && Object.getOwnPropertyDescriptor(on, member).value
+    if (typeof old !== "function") return
+    on[member] = function (...args) {
+      if (Object.getPrototypeOf(this) === from.of && (calls[key] ??= []).length < 40) {
+        const all = [this, ...args]
+        if (rest) all.splice(params.length - 1, Infinity, all.slice(params.length - 1))
+        try {
+          for (let i = 1; i < params.length; i++) if (all[i] === undefined && defaults[i - 1]) all[i] = (0, eval)(defaults[i - 1]).apply(this, all.slice(1, i))
+          const texts = params.map((shape, i) => put(flat(shape, all[i])))
+          if (!texts.includes(undefined) && texts[0].length < LONG) calls[key].push(texts)
+        } catch {} // a default that needs more than its class
+      }
+      return old.apply(this, args)
+    }
+  }
+  for (const line of fs.readFileSync(0, "utf8").split("\n")) {
+    if (!line) continue
+    const r = JSON.parse(line), states = []
+    calls = {}
+    r.watch.forEach(watch)
+    try {
+      const f = open(r.make), it = f.call(...f.build(r.make.args)), add = () => { const text = put(flat(f.returns, it)); if (text?.length < LONG) states.push(text) }
+      add()
+      for (const x of r.then) {
+        const step = open(x)
+        // One that fails may have changed something before it did.
+        try { step.call(it, ...x.args.map((a, i) => build(step.params[i + 1], a))) } catch {}
+        add()
+      }
+    } catch {} // no object, no states
+    fs.writeSync(1, `{"states":[${states.join(",")}],"calls":{${Object.entries(calls).map(([key, all]) => `${JSON.stringify(key)}:[${all.map(x => `[${x.join(",")}]`).join(",")}]`).join(",")}}}\n`)
+  }
+}
+
 function time(src, work) {
   const open = opener(src, work), requests = fs.readFileSync(0, "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l))
   const { call, build, changes } = open(requests[0])
@@ -807,7 +861,7 @@ function time(src, work) {
 
 const trees = src => require("./typescript_trees.cjs").trees({ ...load(src), signatureOf, changesOf, declarationOf, fieldsOf, rebinds, methodOf, describeFunction, fieldType })
 
-const commands = { facts, prepare, run, time, trees }
+const commands = { facts, prepare, run, lives, time, trees }
 const [command, ...args] = process.argv.slice(2)
-if (!Object.hasOwn(commands, command)) fail("usage: facts SRC | prepare SRC WORK | run SRC WORK | time SRC WORK | trees SRC")
+if (!Object.hasOwn(commands, command)) fail("usage: facts SRC | prepare SRC WORK | run SRC WORK | lives SRC WORK | time SRC WORK | trees SRC")
 commands[command](...args)

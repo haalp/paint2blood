@@ -23,6 +23,7 @@ reason) and `functions`. Each function has:
 | `gives` | the one of `changes` that is the result itself, which is then in `returns` only once |
 | `either` | true when some float of the signature may be a whole number too, as in Python's `int \| float`. `run` then checks that it makes no difference |
 | `method` | true for a method of a class, as Python's `wire` only replaces functions |
+| `inside` | true for a method that only its class calls, such as a private one |
 
 A kind is a Blood type, or `""` when nothing fits. The third column is how its values are written in requests and replies:
 
@@ -98,6 +99,18 @@ For each line `{"module": .., "name": .., "args": [..]}` on stdin, call the func
 The order of a map's keys isn't compared, in any language, but a port gets the keys in the same order as the original, except that JavaScript
 puts keys that look like whole numbers first, and Go and Rust's `HashMap` have no fixed order. Two results that differ only
 in that order count as one result.
+
+## `lives ROOT WORK`
+
+Make objects as a program would, so that methods are tried on states that their class can reach. Only the TypeScript adapter has it so far; `src/fuzz.blood` writes
+the lines from what `facts` said, for any language: `make` is a `method` that returns the kind and takes none of it, `then` are methods that have the object first and in `changes`.
+For each line `{"make": CALL, "then": [CALL, ..], "watch": [{"module", "name"}, ..]}`, where a call is a request of `run` and those in `then` leave out the object itself:
+
+- call `make`, then each of `then` on what it gave. One that fails is no reason to stop
+- print `{"states": [..], "calls": {"module.name": [[args], ..]}}`: the object after `make` and after each of `then`, and the arguments, with the object first, of the calls that
+  the methods in `watch` got on the way, as they were before the call. An argument that wasn't given is there as its default
+
+Values are written as in requests, a function by its name. Leave out what can't be, and an object of more than 5000 bytes.
 
 ## `time ROOT WORK`
 

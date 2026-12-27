@@ -37,6 +37,7 @@ fn units(x: str) -> f64 {
     n.to_f64()
 }
 pub fn f64_f64_tens(x: f64) -> f64 { std.f64.floor(x / 10.0) }
+pub fn f64_f64_place(x: f64) -> f64 { if x >= 0.0 && x < 5.0 { std.f64.floor(x) } else { 0.0 } }
 pub fn f64_str_size(x: f64) -> str { if x < 0.0 { "b" } else if x < 10.0 { "10" } else { "2" } }
 pub fn f64_str_part(x: f64) -> str { if std.f64.floor(x) == x { "whole" } else { "part" } }
 pub fn f64_bool_above(x: f64) -> bool { x > 3.0 }

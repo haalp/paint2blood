@@ -66,6 +66,54 @@ fn problem(kind: str, domain: str) -> str {
     domain_problem(kinds.read(kind), std.json.Value.parse(domain) catch { std.json.Bad { .. } => .Null })
 }
 
+const BAG: str = "m.Bag{xs: Vec<f64>}"
+
+fn method(name: str, params: Vec<str>, returns: str) -> rules.Item {
+    let i = item(params)
+    i.key = "m.$name"
+    i.f.name = name.clone()
+    i.f.returns = returns.clone()
+    i.f.method = true
+    if !params.is_empty() && params[0] == BAG && returns == BAG { i.f.changes = [BAG] }
+    i
+}
+
+test "objects are made with a constructor and the methods that change them" (seed: u64) {
+    let inside = method("Bag_shift", [BAG, "f64"], BAG)
+    inside.f.inside = true
+    let items: Vec<rules.Item> = [method("Bag_new", ["f64"], BAG), method("Bag_add", [BAG, "f64"], BAG), method("Bag_size", [BAG], "f64"), inside]
+    let longest: u64 = 0
+    for line in lives(items, BAG, .Null, seed, true) {
+        let v = std.json.Value.parse(line)?
+        assert ((v.get("make") ?? .Null).get("name") ?? .Null).encode() == "\"Bag_new\""
+        let then = v.get("then") ?? .Null
+        for i in 0..then.len() {
+            assert ((then.at(i) ?? .Null).get("name") ?? .Null).encode() == "\"Bag_add\""
+            let n = (((then.at(i) ?? .Null).get("args") ?? .Null).at(0) ?? .Null).as_f64() ?? -1.0
+            assert n >= 0.0 && n <= 4.0 && std.f64.floor(n) == n
+        }
+        longest = std.num.max(longest, then.len())
+        assert (v.get("watch") ?? .Null).encode() == "[{\"module\":\"m\",\"name\":\"Bag_shift\"}]"
+    }
+    assert longest == 12
+    let alone: Vec<rules.Item> = [method("Bag_add", [BAG, "f64"], BAG)]
+    assert lives(alone, BAG, .Null, seed, true).is_empty()
+}
+
+test "methods get the objects, and private ones what they were called with" (seed: u64) {
+    let inside = method("Bag_shift", [BAG, "f64"], BAG)
+    inside.f.inside = true
+    let add = method("Bag_add", [BAG, "f64"], BAG)
+    // null fits no f64.
+    let reply = "{\"states\":[{\"xs\":[]},{\"xs\":[1]},{\"xs\":[null]}],\"calls\":{\"m.Bag_shift\":[[{\"xs\":[2]},0],[{\"xs\":[2]},0],[{\"xs\":[2]},null]]}}"
+    let made: Map<str, Lived> = Map.new()
+    made.insert(BAG.clone(), lived([inside.clone(), add.clone()], BAG, [reply, "{}"])?)
+    assert reached(inside, made, .Null, 50, seed, false) == [["{\"xs\":[2]}", "0"]]
+    let all = reached(add, made, .Null, 50, seed, false)
+    assert all.len() == 50
+    for args in all { assert args[0] == "{\"xs\":[]}" || args[0] == "{\"xs\":[1]}" }
+}
+
 test "a domain that names nothing is refused" {
     assert problem("m.P{x: i64}", "{\"fields\":{\"x\":{\"range\":[0,1]}}}") == ""
     assert problem("m.P{x: i64}", "{\"fields\":{\"y\":{}}}") == "m.P has no field y"

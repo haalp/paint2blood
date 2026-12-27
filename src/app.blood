@@ -435,6 +435,8 @@ pub fn pad(text: str, width: u64) -> str {
 struct Project {
     port: str, scratch: str, language: str, origin: str, root: str,
     items: Vec<rules.Item>, domains: std.json.Value, tolerance: f64, types: str,
+    /// Also those that aren't compared: they make the objects for others.
+    all: Vec<rules.Item>,
 }
 
 fn open_port(port: str) -> Project needs { std.sys.Host }
@@ -457,7 +459,7 @@ fn open_port(port: str) -> Project needs { std.sys.Host }
     check_domains(domains, ready)?
     let tolerance = (config.get("tolerance") ?? .Null).as_f64() ?? 0.0
     prime.write_port(port, ready)?
-    Project { port: port.clone(), scratch, language, origin, root: found.root.clone(), items, domains, tolerance, types: stored_types(config)? }
+    Project { port: port.clone(), scratch, language, origin, root: found.root.clone(), all: items.clone(), items, domains, tolerance, types: stored_types(config)? }
 }
 
 /// Build the port; what the compiler said, or "" when it worked.
@@ -473,22 +475,83 @@ fn build(port: str) -> str needs { std.sys.Host } fails { std.sys.IoError, Stop 
     if std.sys.Fs.exists(binary)? { "" } else { "${built.stdout}${built.stderr}." }
 }
 
+/// Objects that a class makes itself, asked for once for each kind.
+fn live(p: Project, item: rules.Item, seed: u64, small: bool, mut known: Map<str, fuzz.Lived>) -> Map<str, fuzz.Lived> needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError, std.json.Bad, Stop } {
+    let out: Map<str, fuzz.Lived> = Map.new()
+    if p.language != "typescript" { return out }  // the only adapter with `lives` so far
+    for kind in fuzz.made_kinds(item, p.all) {
+        let key = "$small $kind"
+        if !known.contains(key) {
+            let lines = fuzz.lives(p.all, kind, p.domains, seed, small)
+            let argv = ready(p.language)?
+            for a in ["lives", p.root.clone(), "${p.scratch}/original"] { argv.push(a.clone()) }
+            let replies: Vec<str> = []
+            let stops: u64 = 0
+            // One that hangs is left out, and says nothing.
+            while replies.len() < lines.len() && stops < 4 {
+                let left = [lines[k].clone() for k in replies.len()..lines.len()]
+                let ran = child.run(argv, "${std.text.join(left, "\n")}\n", p.scratch, 3)?
+                let end = match std.bytes.rfind_byte(ran.out, '\n') { .Some(at) => at + 1, .None => 0 }
+                for line in ran.out[0..end].lines() { replies.push(line.clone()) }
+                if replies.len() < lines.len() {
+                    stops += 1
+                    replies.push("{}")
+                }
+            }
+            known.insert(key.clone(), fuzz.lived(p.all, kind, replies)?)
+        }
+        if known.lookup(key) is .Some(l) { out.insert(kind.clone(), l) }
+    }
+    out
+}
+
+/// What came of one set of inputs. `problem` is why the original stopped early, if it did.
+struct Tried { row: verdict.Row, inputs: Vec<Vec<str>>, wants: Vec<str>, gots: Vec<str>, problem: str }
+
+fn attempt(p: Project, o: Options, binary: str, item: rules.Item, given: Vec<Vec<str>>, asked: Asked) -> Tried needs { std.sys.Host }
+    fails { std.sys.IoError, std.json.Bad, Stop } {
+    let wants = asked.replies.clone()
+    if wants.is_empty() { return Tried { row: verdict.Row { key: item.key.clone(), lines: item.f.lines, status: .Weak, detail: asked.problem.clone() }, inputs: [], wants, gots: [], problem: asked.problem.clone() } }
+    let inputs = [given[k].clone() for k in 0..std.num.min(given.len(), wants.len())]
+    let gots = ask_usable(binary, item, inputs, wants, p.scratch, o.timeout)?
+    for g in gots { parsed(g, "the port's answer for ${item.key}")? }
+    let row = verdict.judge(item, inputs, wants, gots, p.tolerance)?
+    // The answers it did give can still show a difference, but not that all is well.
+    if !asked.problem.is_empty() && (row.status == .Painted || row.status == .Weak) {
+        row.status = .Weak
+        row.detail = asked.problem.clone()
+    }
+    Tried { row, inputs, wants, gots, problem: asked.problem.clone() }
+}
+
+/// Fewer than this many different inputs with objects that a class makes say too little.
+const ENOUGH: u64 = 16
+
 /// Run every built function against its original.
 fn compare(p: Project, o: Options, seed: u64, mut timings: str, mut speeds: Vec<f64>) -> Vec<verdict.Row> needs { std.sys.Host }
     fails { std.sys.IoError, std.json.Bad, Stop } {
     let binary = "${p.port}/painted"
     let rows: Vec<verdict.Row> = []
+    let lives: Map<str, fuzz.Lived> = Map.new()
     for item in p.items {
         if !item.reason.is_empty() {
             rows.push(verdict.Row { key: item.key.clone(), lines: item.f.lines, status: .No, detail: item.reason.clone() })
             continue
         }
+        let near = fuzz.wants_near(item, p.domains.get(item.key) ?? .Null)
+        let made = live(p, item, seed, near, mut lives)?
+        let own: Vec<Vec<str>> = if made.is_empty() { [] } else { fuzz.reached(item, made, p.domains, o.cases, seed, near) }
         let inputs = fuzz.cases(item, p.domains.get(item.key) ?? .Null, o.cases, seed)
+        let enough = own.len() >= ENOUGH || (own.len() > 0 && own.len() >= o.cases)
+        // Half of the inputs have any values in the fields, and half are objects that the class makes.
+        if near && !own.is_empty() { inputs = own.clone() }
+        else if enough { for k in 0..inputs.len() { if k % 2 == 1 && k / 2 < own.len() { inputs[k] = own[k / 2].clone() } } }
         let asked = ask_original(item, inputs, p.language, p.root, p.scratch, o.timeout, 2, 1)?
         let small = false
         // Many of these grow fast with their input, or fail on lists that don't fit together: small ones may do.
         for most in [20u64, 8] {
-            if asked.problem.is_empty() || item.f.params.is_empty() { break }
+            if asked.problem.is_empty() || item.f.params.is_empty() || enough { break }
             let fewer = fuzz.cases(item, p.domains.get(item.key) ?? .Null, o.cases, seed, most)
             let again = ask_original(item, fewer, p.language, p.root, p.scratch, std.num.min(o.timeout, 3), 4, 40)?
             if again.problem.is_empty() {
@@ -497,20 +560,23 @@ fn compare(p: Project, o: Options, seed: u64, mut timings: str, mut speeds: Vec<
                 small = true
             }
         }
-        let wants = asked.replies.clone()
-        if wants.is_empty() {
-            rows.push(verdict.Row { key: item.key.clone(), lines: item.f.lines, status: .Weak, detail: asked.problem.clone() })
-            continue
+        let tried = attempt(p, o, binary, item, inputs, asked)?
+        // What an object that the class never makes leads to is no fault of the port.
+        if enough && !near && (tried.row.status == .Wrong || tried.row.status == .Weak) {
+            let again = attempt(p, o, binary, item, own, ask_original(item, own, p.language, p.root, p.scratch, o.timeout, 2, 1)?)?
+            if again.row.status == .Painted { again.row.detail.push(OWN) }
+            if again.row.status == .Painted || again.row.status == .Wrong { tried = again }
         }
-        while inputs.len() > wants.len() { inputs.pop() ?? [] }
-        let gots = ask_usable(binary, item, inputs, wants, p.scratch, o.timeout)?
-        for g in gots { parsed(g, "the port's answer for ${item.key}")? }
-        let row = verdict.judge(item, inputs, wants, gots, p.tolerance)?
-        // The answers it did give can still show a difference, but not that all is well.
-        if !asked.problem.is_empty() && (row.status == .Painted || row.status == .Weak) {
-            row.status = .Weak
-            row.detail = asked.problem.clone()
+        // Too few of its own calls to say that it's right, and only others that it's wrong for.
+        if item.f.inside && !enough && !near && own.len() > 0 && tried.row.status == .Wrong {
+            let again = attempt(p, o, binary, item, own, ask_original(item, own, p.language, p.root, p.scratch, o.timeout, 2, 1)?)?
+            if again.row.status == .Painted || again.row.status == .Weak {
+                again.row.status = .Weak
+                again.row.detail = "only ${own.len()} calls from its class"
+            }
+            tried = again
         }
+        let Tried { row, inputs, wants, gots, .. } = tried
         if small && row.status == .Painted { row.detail.push(", with small numbers and short lists") }
         if o.bench && row.status == .Painted {
             // Only calls that return: raising costs very different amounts in different languages.
@@ -685,18 +751,38 @@ fn narrow(f: rules.Function, most: u64) -> str {
     if parts.is_empty() { "" } else { "{${std.text.join(parts, ", ")}}" }
 }
 
-/// Compare the drafts that outgrow 64 bits again on smaller numbers. Those that then match, also on two more rounds of inputs,
+/// What a row says when a method was only right for objects that its class makes.
+const OWN: str = ", on objects as the class makes them"
+
+/// Those that more of such objects show a difference for after all, or that have too few to be sure of that.
+fn doubtful(tried: Project, o: Options, seed: u64, rows: Vec<verdict.Row>) -> Map<str, verdict.Row> needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, Stop } {
+    let out: Map<str, verdict.Row> = Map.new()
+    let only = [r.key.clone() for r in rows if r.detail.ends_with(OWN)]
+    if only.is_empty() { return out }
+    let some = Project { items: [i.clone() for i in tried.items if only.contains(i.key)], ..tried.clone() }
+    let timings = ""
+    let speeds: Vec<f64> = []
+    for r in rows { if only.contains(r.key) && (std.num.parse_u64(r.detail.split(" ")[0]) catch { _ => 0 }) < 100 { out.insert(r.key.clone(), r.clone()) } }
+    for more in [seed + 1, seed + 2, seed + 3, seed + 4] { for r in compare(some, o, more, mut timings, mut speeds)? { if r.status != .Painted { out.insert(r.key.clone(), r.clone()) } } }
+    out
+}
+
+/// Compare the drafts that outgrow 64 bits again on smaller numbers, and TypeScript's methods on objects made with small whole
+/// numbers, which are places in them. Those that then match, also on two more rounds of inputs,
 /// keep that as their domain.
 fn narrow_down(tried: Project, o: Options, seed: u64, mut rows: Vec<verdict.Row>) -> Map<str, str> needs { std.sys.Host }
     fails { std.sys.IoError, std.json.Bad, Stop } {
     let kept: Map<str, str> = Map.new()
-    for most in [100u64, 20, 8] {
+    let python = tried.language == "python"
+    let doubts: Map<str, verdict.Row> = if python { Map.new() } else { doubtful(tried, o, seed, rows)? }
+    let levels: Vec<u64> = if python { [100, 20, 8] } else { [0] }
+    for most in levels {
         let again: Vec<rules.Item> = []
         let domains: Vec<str> = []
         for i in tried.items {
             let outgrown = false
-            for r in rows { if r.key == i.key && r.status == .Wrong && r.detail.contains("integer_overflow") { outgrown = true } }
-            let domain = narrow(i.f, most)
+            for r in rows { if r.key == i.key && (if python { r.status == .Wrong && r.detail.contains("integer_overflow") } else { r.status == .Wrong || r.status == .Weak || doubts.contains(r.key) }) { outgrown = true } }
+            let domain = if python { narrow(i.f, most) } else { fuzz.near_domain(i, tried.all) }
             if !outgrown || domain.is_empty() || !(tried.domains.get(i.key) ?? .Null).is_null() { continue }
             again.push(i.clone())
             domains.push("${std.json.encode(i.key)}: $domain")
@@ -717,11 +803,12 @@ fn narrow_down(tried: Project, o: Options, seed: u64, mut rows: Vec<verdict.Row>
             for k in 0..rows.len() {
                 if rows[k].key != made.key { continue }
                 rows[k] = made.clone()
-                rows[k].detail = "only for numbers from -$most to $most, as larger ones outgrow 64 bits: ${made.detail}"
+                rows[k].detail = if !python { "only for objects made with small whole numbers: ${made.detail}" } else { "only for numbers from -$most to $most, as larger ones outgrow 64 bits: ${made.detail}" }
             }
             kept.insert(made.key.clone(), (smaller.domains.get(made.key) ?? .Null).encode())
         }
     }
+    for k in 0..rows.len() { if doubts.lookup(rows[k].key) is .Some(r) { if !kept.contains(r.key) { rows[k] = r.clone() } } }
     kept
 }
 
@@ -911,7 +998,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     let speeds: Vec<f64> = []
     let tried = Project { port: trial.clone(), items: [i.clone() for i in p.items if d.bodies.contains(i.key)], ..p }
     let rows = compare(tried, o, seed, mut timings, mut speeds)?
-    let narrowed: Map<str, str> = if tried.language == "python" { narrow_down(tried, o, seed, mut rows)? } else { Map.new() }
+    let narrowed: Map<str, str> = if tried.language == "python" || tried.language == "typescript" { narrow_down(tried, o, seed, mut rows)? } else { Map.new() }
     let checked: u64 = 0
     let unchecked: u64 = 0
     let within: u64 = 0
