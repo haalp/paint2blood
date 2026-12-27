@@ -210,8 +210,8 @@ What it changes in an array, `Map` or `Set` that it was handed is given back aft
 One that gives back a function, `add = a => b => a + b`, takes the arguments of both in its port, `add(a, b)`, when nothing is kept from one call of
 the second to the next. Properties that are put on the function given back aren't compared.
 Regular expressions may have the flags `g`, `i`, `m`, `s` and `u`, `\p{...}` for letters, numbers, punctuation, symbols and emoji, and look ahead, but not back.
-A method of a class is a function `Stack_push(this, x)` that gives `this` back when it changes it, and `new Stack(n)` is `Stack_new(n)`. A class that extends one of the
-same file also gets the methods of that one which it uses. `private` fields are filled in
+A method of a class is a function `Stack_push(this, x)` that gives `this` back when it changes it, and `new Stack(n)` is `Stack_new(n)`. A class that extends another one of
+the project also gets the methods of that one which it uses. When they are from another file, what they name there has to be exported. `private` fields are filled in
 like any others, but half of the objects are ones that the class made ([how](#how-it-checks)). Classes with `#` names are left out, and so are `try`, `normalize` and
 arrays shared under two names.
 

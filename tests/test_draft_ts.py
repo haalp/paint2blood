@@ -520,6 +520,58 @@ export function make(n: number): string { const s = new Square(n); s.grow(1); re
 '''
 
 # Variables that point into arrays are whole numbers in a port, where they surely are.
+# A class that extends one of another file gets its methods with what they need from there.
+FAR = {
+    "shapes.ts": '''
+import { clamp, type Range } from "./deep/tools"
+const hidden = (n: number): number => n + 1
+export const LIMIT = 50
+export abstract class Shape {
+  protected name = "shape"
+  constructor(protected size: number) {}
+  area(): number { return this.size }
+  label(): string { return this.name + ":" + this.area() }
+  grow(by: number): void { this.size = clamp(this.size + by, { low: 0, high: LIMIT }) }
+  within(r: Range): boolean { return this.size >= r.low && this.size <= r.high }
+  odd(): number { return hidden(this.size) }
+  get big(): boolean { return this.area() > 10 }
+}
+''',
+    "deep/tools.ts": '''
+export interface Range { low: number; high: number }
+export function clamp(n: number, r: Range): number { return n < r.low ? r.low : n > r.high ? r.high : n }
+''',
+    "deep/index.ts": '''
+export { Shape as Base } from "../shapes"
+''',
+    "square.ts": '''
+import { Base } from "./deep/index"
+export class Square extends Base {
+  private turns: number
+  constructor(size: number, turns = 1) { super(size); this.name = "square"; this.turns = turns }
+  area(): number { return this.size * this.size }
+  turn(): number { this.turns++; this.grow(this.turns); return this.area() }
+  both(): string { return this.label() + "/" + super.area() }
+  large(): boolean { return this.big }
+  strange(): number { return this.odd() }
+}
+''',
+    "cube.ts": '''
+import { Square } from "./square"
+const STEP = 3
+export class Cube extends Square { side = 2; volume(): number { return this.area() * this.side } grow(by: number): void { super.grow(by * 2); this.side = by } }
+export class Tile extends Square { twice(): number { return this.turn() + super.area() } }
+export class Other extends Error { code = 1; what(): number { return this.code } }
+export function use(t: Tile, n: number): number { const s = new Square(n); return t.twice() + s.turn() + STEP }
+''',
+    "low.ts": '''
+import { Square } from "./square"
+// LIMIT is something else here than where grow() is from.
+const LIMIT = 3
+export class Low extends Square { grown(): number { this.grow(1); return this.size + LIMIT } }
+''',
+}
+
 COUNTERS = r'''
 export function bubble(xs: number[]): number[] { for (let i = 0; i < xs.length; i++) for (let j = 0; j < xs.length - 1 - i; j++) if (xs[j] > xs[j + 1]) [xs[j], xs[j + 1]] = [xs[j + 1], xs[j]]; return xs }
 export function search(xs: number[], x: number): number { let lo = 0, hi = xs.length - 1; while (lo <= hi) { const mid = Math.floor((lo + hi) / 2); if (xs[mid] === x) return mid; if (xs[mid] < x) lo = mid + 1; else hi = mid - 1 } return -1 }
@@ -838,6 +890,24 @@ class DraftTypeScript(unittest.TestCase):
         text = (port / "src/ext.blood").read_text()
         for line in ["// ext.Cube_volume, line 5 of the original", "// ext.Square_label, line 2 of the original", "pub fn cube_shape_grow(this: Cube, by: f64) -> Cube"]:
             self.assertIn(line, text)
+
+    def test_classes_that_extend_one_of_another_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in FAR.items():
+                (pathlib.Path(d) / "far" / name).parent.mkdir(parents=True, exist_ok=True)
+                (pathlib.Path(d) / "far" / name).write_text(text)
+            port = pathlib.Path(d) / "port"
+            run("prime", pathlib.Path(d) / "far", port)
+            out = run("draft", port, "--seed", 5).stdout
+            for name in ["square.Square_new", "square.Square_label", "square.Square_grow", "square.Square_both", "square.Square_turn", "square.Square_large", "cube.Cube_grow", "cube.Cube_volume", "cube.Tile_twice", "cube.use"]:
+                with self.subTest(name):
+                    self.assertRegex(out, rf"█ {re.escape(name)} +drafted")
+            for name, why in [("cube.Other_what", "extends one that isn't in the project"), ("low.Low_grown", "")]:
+                self.assertRegex(run("scan", pathlib.Path(d) / "far").stdout + out, rf"[·░] {re.escape(name)}.*{why}")
+            # hidden() isn't exported.
+            self.assertRegex(out, r"░ square\.Square_strange ")
+            self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+            self.assertIn("high: 50.0", (port / "src/square.blood").read_text())
 
     def test_counters(self):
         port, out = self.draft("count", COUNTERS, "--seed", 5)

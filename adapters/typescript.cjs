@@ -141,7 +141,7 @@ function load(src) {
     if (!given.has(path.resolve(name))) return sf
     // As it stands when it can't be read any more after a change.
     const changed = (from, to) => { const next = ts.createSourceFile(name, to, version, true); return next.parseDiagnostics.length ? from : next }
-    const loose = unclass(ts, sf, used), free = loose.methods.size ? changed(sf, loose.text) : sf
+    const loose = unclass(ts, sf, used, parsed), free = loose.methods.size ? changed(sf, loose.text) : sf
     classes.set(path.resolve(name), free === sf ? { ...loose, methods: new Map() } : loose)
     // Not methods: a function that one gives back sees what happens to its object later.
     const one = uncurry(ts, free, (ts, s) => declaredIn(ts, s).filter(([x]) => !loose.methods.has(x)), parsed), flat = one.split.size ? changed(free, one.text) : free
@@ -676,7 +676,7 @@ function prepare(src, work) {
       target: ts.ScriptTarget.ES2022, esModuleInterop: true, jsx: ts.JsxEmit.ReactJSX } }).outputText
     const to = path.join(out, module + ".js")
     fs.mkdirSync(path.dirname(to), { recursive: true })
-    fs.writeFileSync(to, `${text}\nexports.__paint2blood = { ${[...new Set([...mine.flatMap(f => (f.method ? [f.method.type, ...(f.method.base ? [f.method.base] : [])] : [f.name])), ...Object.values(p.shapes).filter(x => x.type && x.module === module).map(x => x.type)])].join(", ")} };\n`)
+    fs.writeFileSync(to, `${text}\nexports.__paint2blood = { ${[...new Set([...mine.flatMap(f => (f.method ? [f.method.type] : [f.name])), ...Object.values(p.shapes).filter(x => x.type && x.module === module).map(x => x.type)])].join(", ")} };\n`)
   }
   fs.writeFileSync(path.join(out, "package.json"), '{"type":"commonjs"}\n')
   fs.writeFileSync(path.join(work, "shapes.json"), JSON.stringify({ functions: shapes, records: p.shapes }))
@@ -758,16 +758,18 @@ function opener(src, work) {
   records = all
   classOf = shape => shape.made ?? Object.defineProperty(shape, "made", { value: require(path.join(out, shape.module + ".js")).__paint2blood[shape.type] }).made
   return r => {
-    const shape = shapes[r.module + "." + r.name], split = shape.split, { how, member, type, base } = shape.method ?? {}
+    const shape = shapes[r.module + "." + r.name], split = shape.split, { how, member, type, up = 0 } = shape.method ?? {}
     const held = require(path.join(out, r.module + ".js")).__paint2blood, made = held[type]
+    let on = made?.prototype
+    for (let i = 0; i < up; i++) on = Object.getPrototypeOf(on)
     const original = !how ? held[r.name] : how === "new" ? (...args) => new made(...args) : how === "static" ? (...args) => made[member](...args)
-      : how === "super" ? (it, ...args) => held[base].prototype[member].call(it, ...args) : how === "get" ? it => it[member] : (it, ...args) => it[member](...args)
+      : how === "super" ? (it, ...args) => on[member].call(it, ...args) : how === "get" ? it => it[member] : (it, ...args) => it[member](...args)
     const call = !split ? original : (...args) => {
       const first = args.slice(0, split.at)
       return original(...(split.rest ? [...first.slice(0, -1), ...first.at(-1)] : first))(...args.slice(split.at))
     }
     // Where a method is, for one that is watched.
-    const from = made && { of: made.prototype, on: how === "super" ? held[base].prototype : made.prototype }
+    const from = made && { of: made.prototype, on }
     return { from, call: shape.rest ? (...args) => call(...args.slice(0, -1), ...args.at(-1)) : call, ...shape, build: args => args.map((a, i) => build(shape.params[i], a)) }
   }
 }
