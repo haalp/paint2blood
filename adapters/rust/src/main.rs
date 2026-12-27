@@ -533,6 +533,7 @@ struct Scope {
     homes: HashMap<String, String>, // what isn't from this file, as `file.name`
     sizes: HashMap<String, u64>, // the constants that can be the length of an array
     rounds: HashSet<String>, // the types that contain themselves
+    indexes: HashMap<String, String>, // what a list can be indexed with, and the method that gives the number
     unseen: HashSet<String>, // the names of fields that are left out, and of their types
     odd: HashSet<String>, // the types whose Clone is written by hand, and those with one of them inside
     held: HashSet<String>, // those of them with an iterator that is cloned to see what is left of it
@@ -609,7 +610,7 @@ fn clones_all(i: &ItemImpl) -> bool {
 fn scope(m: &Module) -> Scope {
     let (module, file) = (m.name.as_str(), &m.file);
     let mut s = Scope { imports: HashMap::new(), functions: HashSet::new(), constants: HashSet::new(), statics: HashSet::new(), types: HashSet::new(),
-        data: HashMap::new(), idle: HashSet::new(), traits: HashSet::new(), methods: HashSet::new(), homes: m.linked.homes.clone(), sizes: HashMap::new(), rounds: HashSet::new(), unseen: HashSet::new(), odd: HashSet::new(), held: HashSet::new(),
+        data: HashMap::new(), idle: HashSet::new(), traits: HashSet::new(), methods: HashSet::new(), homes: m.linked.homes.clone(), indexes: m.linked.indexes.clone(), sizes: HashMap::new(), rounds: HashSet::new(), unseen: HashSet::new(), odd: HashSet::new(), held: HashSet::new(),
         made: m.made.iter().map(|(n, x)| { let args = &x.args; (n.clone(), format!("{}::<{}>", x.of, quote::quote!(#(#args),*))) }).chain(lasting(m)).collect() };
     // One can be made from others that come later.
     loop {

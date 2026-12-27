@@ -111,6 +111,79 @@ fn member(i: &TraitItem) -> Option<String> {
 }
 
 impl<'b> Walk<'b> {
+    /// What a derived order looks at, from the first to the last.
+    fn order_keys(&mut self, x: Node, out: &mut Vec<Node>) -> Out<()> {
+        fn still(n: &Node) -> bool { matches!(n.k, "name" | "int") || (matches!(n.k, "field" | "index" | "unbox") && n.a.iter().all(still)) }
+        match self.see(&x.t) {
+            Record(of) => {
+                // An order that is written by hand would be a function of its own.
+                if !still(&x) || !derives(&self.scope.data[&of], "PartialOrd") { return no("an order of this type") }
+                for (name, t) in self.fields(&of) { let t = self.ty(&t)?; self.order_keys(node("field", name, t, vec![x.clone()]), out)? }
+            }
+            Bool | Char | Str => out.push(x),
+            t if is_whole(&t) => out.push(x),
+            _ => return no("an order of this type"),
+        }
+        Ok(())
+    }
+
+    pub fn ordered(&mut self, x: Node) -> Out<Node> {
+        let mut all = vec![];
+        self.order_keys(x, &mut all)?;
+        Ok(match all.len() { 0 => return no("an order of this type"), 1 => all.remove(0), _ => node("tuple", "", Tuple(all.iter().map(|x| x.t.clone()).collect()), all) })
+    }
+
+    /// `size_of::<T>()`.
+    pub fn bytes_of(&self, f: &Expr) -> Option<Node> {
+        let Expr::Path(p) = f else { return None };
+        let PathArguments::AngleBracketed(a) = &p.path.segments.last().filter(|s| s.ident == "size_of")?.arguments else { return None };
+        let GenericArgument::Type(t) = a.args.first()? else { return None };
+        Some(node("int", self.layout(t, 0)?.0.to_string(), size(), vec![]))
+    }
+
+    /// The size of a type, what it is aligned to, and how many values around it an Option can use, up to a hundred; on 64 bits, for the types where the compiler has no choice.
+    fn layout(&self, t: &Type, depth: usize) -> Option<(u64, u64, u64)> {
+        if depth > 20 { return None }
+        let deeper = |t: &Type| self.layout(t, depth + 1);
+        let round = |n: u64, to: u64| n.div_ceil(to) * to;
+        // Fields go from the largest alignment to the smallest, which leaves room only at the end.
+        let together = |all: Vec<(u64, u64, u64)>| { let to = all.iter().map(|x| x.1).max().unwrap_or(1); (round(all.iter().map(|x| x.0).sum(), to), to, all.iter().map(|x| x.2).max().unwrap_or(0)) };
+        let unsized_ = |t: &Type| match t { Type::Slice(_) => Some(true), Type::Path(p) if p.path.is_ident("str") => Some(true), Type::TraitObject(_) => None, _ => Some(false) };
+        match t {
+            Type::Paren(p) => deeper(&p.elem),
+            Type::Group(p) => deeper(&p.elem),
+            Type::Tuple(t) => Some(together(t.elems.iter().map(deeper).collect::<Option<_>>()?)),
+            Type::Array(a) => { let (n, x) = (self.scope.size(&a.len)?, deeper(&a.elem)?); Some((n * x.0, x.1, if n > 0 { x.2 } else { 0 })) }
+            Type::Reference(r) => Some((if unsized_(&r.elem)? { 16 } else { 8 }, 8, 1)),
+            Type::Path(p) if p.qself.is_none() => {
+                let last = p.path.segments.last()?;
+                let name = last.ident.to_string();
+                let first = match &last.arguments { PathArguments::AngleBracketed(a) => a.args.iter().find_map(|a| if let GenericArgument::Type(t) = a { Some(t) } else { None }), _ => None };
+                match self.item(&name) {
+                    Some(Item::Type(t)) if t.generics.params.is_empty() => return deeper(&t.ty),
+                    Some(Item::Struct(s)) if s.generics.params.iter().all(|g| matches!(g, GenericParam::Lifetime(_))) => {
+                        if s.attrs.iter().any(|a| a.path().is_ident("repr") && !a.meta.to_token_stream().to_string().contains("transparent")) { return None }
+                        return Some(together(s.fields.iter().map(|f| deeper(&f.ty)).collect::<Option<_>>()?));
+                    }
+                    Some(Item::Enum(e)) if (2..=150).contains(&e.variants.len()) && e.variants.iter().all(|v| v.fields.is_empty() && v.discriminant.is_none()) && !e.attrs.iter().any(|a| a.path().is_ident("repr")) => return Some((1, 1, 100)),
+                    Some(_) => return None,
+                    None => {}
+                }
+                if self.scope.types.contains(&name) { return None }
+                Some(match (name.as_str(), first) {
+                    ("bool", _) => (1, 1, 100),
+                    ("char", _) => (4, 4, 100),
+                    ("PhantomData", _) => (0, 1, 0),
+                    ("Vec" | "String", _) => (24, 8, 100),
+                    ("Box" | "Rc" | "Arc", Some(t)) => (if unsized_(t)? { 16 } else { 8 }, 8, 1),
+                    ("Option", Some(t)) => { let x = deeper(t)?; if x.2 > 0 { (x.0, x.1, x.2 - 1) } else { (round(x.0 + x.1, x.1), x.1, 100) } }
+                    (n, _) => { let n = width(n)?; (n, n, 0) }
+                })
+            }
+            _ => None,
+        }
+    }
+
     pub fn item(&self, name: &str) -> Option<Item> {
         self.scope.data.get(name).cloned().or_else(|| self.special.borrow().iter().find(|s| s.name == name).map(|s| s.item.clone()))
     }

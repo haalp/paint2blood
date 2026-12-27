@@ -882,7 +882,7 @@ impl Walk<'_> {
                     let Item::Enum(e) = &self.scope.data[&of] else { unreachable!() };
                     let (mut n, mut a) = (0i64, vec![x.clone()]);
                     for v in &e.variants {
-                        if let Some((_, e)) = &v.discriminant { n = e.to_token_stream().to_string().replace([' ', '_'], "").parse().map_err(|_| "a variant with this number")? }
+                        if let Some((_, e)) = &v.discriminant { n = match self.scope.size(e) { Some(n) => n as i64, None => e.to_token_stream().to_string().replace([' ', '_'], "").parse().map_err(|_| "a variant with this number")? } }
                         let one = node("plit", "", Unit, vec![node("str", v.ident.to_string(), x.t.clone(), vec![])]);
                         a.push(node("arm", "", Unit, vec![one, node("none", "", Unit, vec![]), node("int", n.to_string(), to.clone(), vec![])]));
                         n += 1;
@@ -993,7 +993,13 @@ impl Walk<'_> {
                 let on = self.expr(&i.expr)?;
                 if let Expr::Range(r) = &*i.index { return self.slice(on, r) }
                 match self.see(&on.t) {
-                    List(x) => { let at = self.typed(&i.index, &size())?; Ok(node("index", "", *x, vec![on, at])) }
+                    List(x) => {
+                        let mut at = self.expr(&i.index)?;
+                        // `impl Index<StateID> for Vec<T>`.
+                        if let Record(of) = self.see(&at.t) { if let Some(m) = self.scope.indexes.get(&of) { let (m, e) = (Ident::new(m, Span::call_site()), &i.index); at = self.expr(&parse_quote!((#e).#m()))? } }
+                        self.same(&at.t, &size())?;
+                        Ok(node("index", "", *x, vec![on, at]))
+                    }
                     Map(_, k, v) => { let at = self.typed(&i.index, &k)?; Ok(node("index", "", *v, vec![on, at])) }
                     // `impl Index for Grid`.
                     Record(of) if self.scope.functions.contains(&format!("{of}_index")) => self.own(&format!("{of}_index"), &[&*i.expr, &*i.index]),
@@ -1100,7 +1106,7 @@ impl Walk<'_> {
             return Ok(node("variant", v.ident.to_string(), of, a));
         }
         let of = self.data(&s.path)?;
-        let mut a = vec![];
+        let (mut a, mut before) = (vec![], None);
         for f in &s.fields {
             let name = member_name(&f.member);
             if let Some(Item::Struct(s)) = self.item(&of) { if s.fields.iter().enumerate().any(|(i, f)| field_name(i, f) == name && hollow(f)) && Self::quiet(&f.expr) { continue } }
@@ -1108,8 +1114,17 @@ impl Walk<'_> {
             a.push(node("with", name.to_string(), Unit, vec![self.typed(&f.expr, &t)?]));
         }
         if let Some(rest) = &s.rest {
-            let whole = self.typed(rest, &Record(of.clone()))?;
-            if !matches!(whole.k, "name" | "field" | "record") { return no("a struct with the rest of a value that is worked out") }
+            let mut whole = self.typed(rest, &Record(of.clone()))?;
+            if !matches!(whole.k, "name" | "field" | "record") {
+                // It is worked out before the fields, so those can't be anything that it changes.
+                let mut inside = HashSet::new();
+                link::words(rest.to_token_stream(), &mut inside);
+                let apart = |e: &Expr| match e { Expr::Lit(_) => true, Expr::Path(p) => p.path.get_ident().is_some_and(|i| !inside.contains(&i.to_string())), _ => false };
+                if !s.fields.iter().all(|f| apart(&f.expr)) { return no("a struct with the rest of a value that is worked out") }
+                let name = self.unique("rest");
+                before = Some(node("let", "", Unit, vec![node("pbind", name.clone(), whole.t.clone(), vec![]), whole.clone()]));
+                whole = node("name", name, whole.t, vec![]);
+            }
             for (name, t) in self.fields(&of) {
                 if a.iter().any(|x| x.v == name) { continue }
                 let t = self.ty(&t)?;
@@ -1117,7 +1132,8 @@ impl Walk<'_> {
                 a.push(node("with", name.to_string(), Unit, vec![x]));
             }
         }
-        Ok(node("record", "", Record(of), a))
+        let made = node("record", "", Record(of.clone()), a);
+        Ok(match before { Some(b) => node("block", "value", Record(of), vec![b, made]), None => made })
     }
 
     /// As `default`, for a type as it is written: an array has as many as it says.
@@ -1263,7 +1279,10 @@ impl Walk<'_> {
             return match self.see(&x.t) {
                 Fault | Iter(_) | Range(_) | Heap(_) => no("a comparison of this type"),
                 Set(..) | Map(..) if op != "==" && op != "!=" => no("a comparison of this type"),
-                Record(_) | Choice(_) | Union(_) if op.len() == 1 || op.starts_with(['<', '>']) => no("an order of this type"),
+                Record(_) | Choice(_) | Union(_) if op.len() == 1 || op.starts_with(['<', '>']) => {
+                    let (x, y) = (self.ordered(x)?, self.ordered(y)?);
+                    Ok(node("cmp", op, Bool, vec![x, y]))
+                }
                 _ => Ok(node("cmp", op, Bool, vec![x, y])),
             };
         }
@@ -1865,7 +1884,12 @@ impl Walk<'_> {
         let all = parts.join("::");
         let unknown = || no(format!("a call to {all}"));
         if of == "mem" {
-            let unref = |e: &Expr| match e { Expr::Reference(r) if r.mutability.is_some() => Some((*r.expr).clone()), _ => None };
+            let handed = self.handed.clone();
+            let unref = |e: &Expr| match e {
+                Expr::Reference(r) if r.mutability.is_some() => Some((*r.expr).clone()),
+                Expr::Path(p) if p.path.get_ident().is_some_and(|i| handed.contains(&i.to_string())) => Some(e.clone()),
+                _ => None,
+            };
             return match (name.as_str(), &args[..]) {
                 ("swap", [a, b]) => {
                     let (Some(a), Some(b)) = (unref(a), unref(b)) else { return unknown() };
@@ -1879,7 +1903,7 @@ impl Walk<'_> {
                     let x = self.typed(x, &a.t.clone())?;
                     Ok(node("replace", "", a.t.clone(), vec![a, x]))
                 }
-                ("size_of", []) => match size_of(&c.func).and_then(|t| width(&t)) { Some(n) => Ok(node("int", n.to_string(), size(), vec![])), None => unknown() },
+                ("size_of", []) => match size_of(&c.func).and_then(|t| width(&t)) { Some(n) => Ok(node("int", n.to_string(), size(), vec![])), None => self.bytes_of(&c.func).ok_or(format!("a call to {all}")) },
                 ("take", [a]) => { let Some(a) = unref(a) else { return unknown() }; let a = self.target(&a)?; Ok(node("take", "", a.t.clone(), vec![a])) }
                 _ => unknown(),
             };
@@ -1916,7 +1940,7 @@ impl Walk<'_> {
             return match name.as_str() { "new" => Ok(node("call", "above_zero", Maybe(Box::new(t)), vec![x])), "new_unchecked" => Ok(x), _ => unknown() };
         }
         if of == "mem" || full.last().is_some_and(|l| l == "size_of") {
-            if let Some(n) = size_of(&c.func).and_then(|t| width(&t)) { return Ok(node("int", n.to_string(), size(), vec![])) }
+            if let Some(n) = self.bytes_of(&c.func) { return Ok(n) }
         }
         // The container's own type arguments, as in Vec::<u8>::new.
         let said = {
@@ -1974,7 +1998,11 @@ impl Walk<'_> {
                 if matches!(self.see(&x.t), Var(_)) { return no("from() of a value whose type isn't clear") }
                 return Ok(node("cast", "", t, vec![x]));
             }
-            ("try_from", [x]) => { let x = self.expr(x)?; return self.fitted(x, &t) }
+            ("try_from", [x]) => {
+                let x = self.expr(x)?;
+                if t == Char && self.see(&x.t) == Num("u8") { return Ok(node("some", "", Outcome(boxed(&Char)), vec![node("cast", "", Char, vec![x])])) }
+                return self.fitted(x, &t);
+            }
             ("from_u32", [x]) if t == Char => { let x = self.typed(x, &Num("u32"))?; return Ok(node("call", "char::from_u32", Maybe(Box::new(Char)), vec![x])) }
             ("from_digit", [x, r]) if t == Char => { let x = self.typed(x, &Num("u32"))?; let r = self.typed(r, &Num("u32"))?; return Ok(node("call", "char::from_digit", Maybe(Box::new(Char)), vec![x, r])) }
             ("from_str_radix", [s, r]) if is_whole(&t) => { let s = self.typed(s, &Str)?; let r = self.typed(r, &Num("u32"))?; return Ok(node("call", "from_str_radix", Outcome(Box::new(t)), vec![s, r])) }
@@ -2044,6 +2072,7 @@ impl Walk<'_> {
                 return self.expr(&parse_quote!(#r.drain(..(#n).min(#r.len()))));
             }
         }
+        if name == "finish" && args.is_empty() { if let Some(e) = built(&m.receiver) { return self.expr(&e) } }
         if let ("eq" | "ne", [x]) = (name.as_str(), &args[..]) {
             let (on, x) = (&m.receiver, match x { Expr::Reference(r) => &*r.expr, x => *x });
             return self.expr(&if name == "eq" { parse_quote!((#on == #x)) } else { parse_quote!((#on != #x)) });
@@ -2500,6 +2529,10 @@ impl Walk<'_> {
                 Ok(node("method", "binary_search_by", Search, vec![on, f]))
             }
             ("binary_search_by", [f]) => { let f = self.closure(f, &[x], Some(&Order))?; Ok(node("method", name, Search, vec![on, f])) }
+            ("binary_search_by_key", [k, Expr::Closure(f)]) if f.inputs.len() == 1 && Self::quiet(k) => {
+                let (p, e) = (&f.inputs[0], &f.body);
+                self.on_list(on, x, "binary_search_by", &[&parse_quote!(|#p| (#e).cmp(#k))], m, simple)
+            }
             ("partition_point", [f]) => { let f = self.closure(f, &[x], Some(&Bool))?; Ok(node("method", name, size(), vec![on, f])) }
             ("split_off", [_]) => {
                 self.changeable(&on)?;
@@ -2697,6 +2730,28 @@ fn body(m: &Module, s: &Scope, f: &ItemFn) -> Out<(Value, Vec<Value>)> {
     let mut parts = w.types()?;
     parts.extend(w.parts.borrow().iter().map(|p| p.tree.clone()));
     Ok((tree, parts))
+}
+
+/// `f.debug_struct("Range").field("start", &a)`, which `finish()` ends, as a `write!`.
+fn built(on: &Expr) -> Option<Expr> {
+    let (mut on, mut fields) = (on, vec![]);
+    while let Expr::MethodCall(m) = on { if m.method != "field" { break } fields.push(m); on = &m.receiver }
+    let Expr::MethodCall(m) = on else { return None };
+    fields.reverse();
+    let text = |e: &Expr| match e { Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) => Some(s.value().replace('{', "{{").replace('}', "}}")), _ => None };
+    let (f, of) = (&m.receiver, m.args.first().and_then(text)?);
+    let named = match m.method.to_string().as_str() { "debug_struct" => true, "debug_tuple" => false, _ => return None };
+    let (mut all, mut values) = (vec![], vec![]);
+    for x in fields {
+        match (named, x.args.iter().collect::<Vec<_>>()[..].as_ref()) {
+            (true, [name, v]) => { all.push(format!("{}: {{:?}}", text(name)?)); values.push((*v).clone()) }
+            (false, [v]) => { all.push("{:?}".into()); values.push((*v).clone()) }
+            _ => return None,
+        }
+    }
+    let all = all.join(", ");
+    let whole = if values.is_empty() { of } else if named { format!("{of} {{{{ {all} }}}}") } else { format!("{of}({all})") };
+    Some(parse_quote!(write!(#f, #whole, #(#values),*)))
 }
 
 /// `it.any(f)` and the like as a loop that asks `it` for one after the other, as it goes on from there afterwards.

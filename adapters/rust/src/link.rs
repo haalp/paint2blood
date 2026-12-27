@@ -20,11 +20,13 @@ pub struct Linked {
     pub impls: Vec<String>,
     /// Functions of the file whose paths were shortened, by where they start.
     pub sources: HashMap<usize, String>,
+    /// The types that a list can be indexed with, and the method that gives the number.
+    pub indexes: HashMap<String, String>,
     /// How many of the items are the file's own.
     pub own: usize,
 }
 
-pub struct Project { guests: HashSet<String>, files: Vec<Source>, places: HashMap<Vec<String>, usize>, uses: Vec<Vec<(String, Vec<String>)>>, paths: Vec<Vec<String>>, defined: Vec<HashMap<String, usize>>, first: HashMap<String, usize>, given: HashMap<(usize, String), Vec<(usize, usize)>> }
+pub struct Project { guests: HashSet<String>, files: Vec<Source>, places: HashMap<Vec<String>, usize>, uses: Vec<Vec<(String, Vec<String>)>>, paths: Vec<Vec<String>>, defined: Vec<HashMap<String, usize>>, first: HashMap<String, usize>, given: HashMap<(usize, String), Vec<(usize, usize)>>, indexes: HashMap<(usize, String), String> }
 
 fn number(name: &str) -> bool { width(name).is_some() }
 
@@ -73,7 +75,7 @@ impl Project {
         let mut first = HashMap::new();
         for (n, d) in defined.iter().enumerate() { for name in d.keys() { first.entry(name.clone()).or_insert(n); } }
         let guests = files.iter().map(|f| f.krate.clone()).filter(|k| !k.is_empty()).collect();
-        let mut out = Project { guests, files, places, uses, paths, defined, first, given: HashMap::new() };
+        let mut out = Project { guests, files, places, uses, paths, defined, first, given: HashMap::new(), indexes: HashMap::new() };
         let mut given: HashMap<(usize, String), Vec<(usize, usize)>> = HashMap::new();
         for (n, f) in out.files.iter().enumerate() {
             for (k, i) in f.file.items.iter().enumerate() {
@@ -84,6 +86,9 @@ impl Project {
             }
         }
         out.given = given;
+        let all = out.files.iter().enumerate().flat_map(|(n, f)| f.file.items.iter().filter_map(move |i| if let Item::Impl(i) = i { Some((n, i)) } else { None }));
+        let found: Vec<_> = all.filter_map(|(n, i)| { let (of, by) = indexed(i)?; let (n, name, 1) = out.find(n, &[of], 0)? else { return None }; Some(((n, name), by)) }).collect();
+        out.indexes = found.into_iter().collect();
         out
     }
 
@@ -239,7 +244,7 @@ impl Project {
 
     /// Adds to `file`, the parsed copy of file `m`, what it uses from the others, and `also`.
     pub fn link(&self, m: usize, file: &mut File, also: &[(usize, String)]) -> Linked {
-        let mut out = Linked { homes: HashMap::new(), brought: vec![], files: HashSet::new(), types: HashMap::new(), methods: vec![], impls: vec![], sources: HashMap::new(), own: file.items.len() };
+        let mut out = Linked { homes: HashMap::new(), brought: vec![], files: HashSet::new(), types: HashMap::new(), methods: vec![], impls: vec![], sources: HashMap::new(), indexes: HashMap::new(), own: file.items.len() };
         let mut short = Short { project: self, m, to: m, changed: false, found: vec![], locals: HashSet::new(), opened: vec![] };
         for i in file.items.iter_mut().filter(|i| !tests(i)) {
             match i {
@@ -288,6 +293,7 @@ impl Project {
                 if *n != m && self.find_from(m, &whole, 0).is_some_and(|x| x.0 == *n && x.2 == whole.len()) { known.insert(of.clone()); left.push((*n, of.clone())) }
             }
         }
+        for of in self.defined[m].keys() { if let Some(by) = self.indexes.get(&(m, of.clone())) { out.indexes.insert(of.clone(), by.clone()); } }
         left.sort();
         let mut brought: Vec<(usize, String)> = vec![];
         let mut done: HashSet<(usize, usize, String)> = HashSet::new();
@@ -300,6 +306,7 @@ impl Project {
                 self.library(m, n, &item, &mut file.items);
                 file.items.push(item);
                 out.brought.push((own.clone(), n, name.clone()));
+                if let Some(by) = self.indexes.get(&(n, name.clone())) { known.insert(by.clone()); out.indexes.insert(own.clone(), by.clone()); }
                 out.homes.insert(own, format!("{}.{name}", self.files[n].name));
                 brought.push((n, name));
             }
@@ -405,6 +412,21 @@ impl Project {
 fn given(i: &mut ItemImpl) {
     let all = i.items.iter().filter_map(|x| match x { ImplItem::Type(t) => Some((t.ident.to_string(), t.ty.clone())), _ => None }).collect();
     Given(all).visit_item_impl_mut(i);
+}
+
+/// For `impl<T> Index<StateID> for Vec<T>` that does `&self[index.as_usize()]`: `StateID` and `as_usize`.
+fn indexed(i: &ItemImpl) -> Option<(String, String)> {
+    let last = i.trait_.as_ref()?.1.segments.last().filter(|s| s.ident == "Index")?;
+    let list = matches!(&*i.self_ty, Type::Slice(_)) || type_name(&i.self_ty) == "Vec";
+    let (PathArguments::AngleBracketed(a), true) = (&last.arguments, list && !is_test(&i.attrs)) else { return None };
+    let GenericArgument::Type(Type::Path(of)) = a.args.first()? else { return None };
+    let f = i.items.iter().find_map(|x| if let ImplItem::Fn(f) = x { Some(f) } else { None })?;
+    let (FnArg::Typed(PatType { pat, .. }), [Stmt::Expr(Expr::Reference(r), None)]) = (f.sig.inputs.last()?, &f.block.stmts[..]) else { return None };
+    let Expr::Index(x) = &*r.expr else { return None };
+    let Expr::MethodCall(by) = &*x.index else { return None };
+    let same = |e: &Expr, name: &str| matches!(e, Expr::Path(p) if p.path.is_ident(name));
+    let Pat::Ident(p) = &**pat else { return None };
+    (same(&x.expr, "self") && same(&by.receiver, &p.ident.to_string()) && by.args.is_empty()).then(|| Some((of.path.get_ident()?.to_string(), by.method.to_string())))?
 }
 
 struct NoDocs;

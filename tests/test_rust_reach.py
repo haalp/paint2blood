@@ -229,6 +229,76 @@ impl CharClass { pub fn size(&self) -> usize { self.set.len() * 2 } }
 """,
 }
 
+# Ids that lists are indexed with, sizes, texts for debugging, derived orders and values that take the place of others.
+IDS = {"Cargo.toml": MANIFEST, "src/ids.rs": r'''#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, PartialOrd, Ord)]
+pub struct Id(u32);
+
+impl Id {
+    pub const SIZE: usize = core::mem::size_of::<Id>();
+    pub fn as_usize(&self) -> usize { self.0 as usize }
+}
+
+impl<T> core::ops::Index<Id> for [T] { type Output = T; fn index(&self, index: Id) -> &T { &self[index.as_usize()] } }
+impl<T> core::ops::Index<Id> for Vec<T> { type Output = T; fn index(&self, index: Id) -> &T { &self[index.as_usize()] } }
+impl<T> core::ops::IndexMut<Id> for Vec<T> { fn index_mut(&mut self, index: Id) -> &mut T { &mut self[index.as_usize()] } }
+''', "src/lib.rs": r'''use std::fmt;
+use std::mem::size_of;
+use crate::ids::Id;
+pub mod ids;
+
+/// A set of ids that can be cleared at once.
+#[derive(Clone, Debug)]
+pub struct Sparse { dense: Vec<Id>, sparse: Vec<Id>, len: usize }
+
+impl Sparse {
+    pub fn has(&self, id: Id) -> bool { let at = self.sparse[id]; at.as_usize() < self.len && self.dense[at] == id }
+    pub fn put(&mut self, id: Id, at: Id) { self.sparse[id] = at; self.dense[at] = id; }
+    pub fn room(&self) -> usize { self.dense.len() * size_of::<Id>() + size_of::<Self>() + size_of::<Kept>() + size_of::<Option<Id>>() + size_of::<Option<Kept>>() }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Kept { some: bool, name: Option<String>, at: u32, small: u16, other: Option<u8> }
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Span { start: u32, end: u32 }
+
+impl fmt::Debug for Span {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("Span").field("start", &self.start).field("end", &self.end).finish() }
+}
+
+pub struct Named { of: u32, at: Span }
+
+impl fmt::Debug for Named {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_tuple("Named").field(&self.of).field(&self.at).finish() }
+}
+
+impl Span {
+    pub fn moved(&self, by: u32) -> Span { Span { start: self.start.wrapping_add(by), end: self.end.wrapping_add(by) } }
+    pub fn from(&self, start: u32) -> Span { Span { start, ..self.moved(1) } }
+}
+
+pub fn in_order(all: &[Span]) -> bool { all.windows(2).all(|w| w[0] < w[1]) }
+pub fn later(a: &Span, b: &Span) -> bool { a >= b }
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Saver { Nothing, Saved(u32), Waiting { at: u32, text: String } }
+
+impl Saver {
+    pub fn take(&mut self) -> Option<(u32, String)> {
+        match core::mem::replace(self, Saver::Nothing) { Saver::Nothing | Saver::Saved(_) => None, Saver::Waiting { at, text } => Some((at, text)) }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look { Start = 1 << 0, End = 1 << 1, Word = 1 << 6 }
+
+impl Look { pub fn bits(self) -> u16 { self as u16 } }
+
+pub fn letter(b: u8) -> char { char::try_from(b).unwrap() }
+
+pub fn place(all: &[(u8, u32)], b: u8) -> (bool, usize) { match all.binary_search_by_key(&b, |t| t.0) { Ok(at) => (true, at), Err(at) => (false, at) } }
+'''}
+
 GOING_PORT = {
     "turns": "Turns { i: i.clone(), j: j.clone(), second: false }",
     "largest": "if it.is_empty() { return .None }\n    let most = it[0]\n    for x in it { if x > most { most = x } }\n    .Some(most)",
@@ -296,10 +366,14 @@ class RustReach(unittest.TestCase):
             done = run("draft", root / "port", "--seed", 5)
             self.assertIn("2 of 2 unwritten functions drafted and matching the original", done.stdout, done.stdout + done.stderr)
 
-    def test_a_generic_type_that_others_use(self):
+    def test_a_generic_type_that_others_use(self): self.all_drafted(APART)
+
+    def test_ids_sizes_and_orders(self): self.all_drafted(IDS)
+
+    def all_drafted(self, files):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
-            for path, text in APART.items():
+            for path, text in files.items():
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
                 (root / path).write_text(text)
             said = run("scan", root / "src").stdout
