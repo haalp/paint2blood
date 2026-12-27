@@ -1046,7 +1046,8 @@ fn plain(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
             let of = c.kind.clone()
             if of.contains("?") || of.starts_with("Option<") { fail Cannot { why: "isinstance on a value of type $of" } }
             let name = if of == "i64" { " int " } else if of == "f64" { " float " } else if of == "bool" { " bool int " }
-                else if of == "str" { " str " } else { " list " }
+                else if of == "str" { " str " }
+                else if is_table(of) { " dict " } else if is_set(of) { " set " } else if is_tuple(of) { " tuple " } else { " list " }
             let yes = false
             for t in std.text.split_whitespace(n.v) { if name.contains(" $t ") { yes = true } }
             code(if yes { "true" } else { "false" }, "bool")

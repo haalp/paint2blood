@@ -124,7 +124,7 @@ $ paint2blood types TheAlgorithms/other --doctests
 · greedy.build_menu                 name: list[str], value: list[int], weight: list[int]; the result was a list with a value of class Things inside; from 1 call
 · sdes.function                     it wasn't called
 ...
-Learned the types of 8 of 12 functions that lack some. 17 of 49 functions can be painted with them, 11 without.
+Learned the types of 9 of 14 functions that lack some. 18 of 49 functions can be painted with them, 12 without.
 ```
 
 ```sh
@@ -135,9 +135,9 @@ paint2blood prime src/mylib blood/ --types types.json        # scan takes --type
 Your files stay as they are, and an annotation in the source always wins. A type counts only when every value that was seen fits it. When whole
 numbers and floats both came in, the function is called again with floats only, and has to give equal results. An empty list says
 nothing about its items. It looks at the first 200 calls of a function and at 100 items of a long list, so a rarer type can be missed; `types.json` is
-plain text, and you can correct it. In 10 folders of TheAlgorithms/Python, 131 functions lack
-some types. The doctests made 29 more functions paintable, and `draft` matched 20 of them.
-Most of that project is annotated already, and code that passes objects, functions or iterators around gains little.
+plain text, and you can correct it. A bare `list`, `dict[str, Any]` and the like count as missing too, and what is learned has to go with them.
+In 10 folders of TheAlgorithms/Python, 225 functions lack some of their types. The doctests made 64 more functions paintable, and `draft`
+matched 37 of the functions it learned types for. Code that passes objects, functions or iterators around gains little.
 
 `prime` turns `func ParsePort(s string) (int, error)` into this, and you fill it in:
 
@@ -260,7 +260,7 @@ on 3, with a median of 1.3x. Run it yourself with `ports/es-toolkit/run.sh`.
 
 | From | Types | A failure is | Needs |
 |---|---|---|---|
-| Python 3.10+ | `int`, `float`, `str`, `bool`, `list`, `dict`, `tuple`, optional, string `Literal`, dataclasses, `NamedTuple`, `TypedDict` | the exception's class | `python3` |
+| Python 3.10+ | `int`, `float`, `str`, `bool`, `list`, `dict`, `tuple`, `set`, `Sequence`, `Iterable`, optional, string `Literal`, type variables, dataclasses, `NamedTuple`, `TypedDict` | the exception's class | `python3` |
 | Go | all integers, floats, `string`, `bool`, slices, maps, `...T`, several results, structs with exported fields, generic functions | `error`, or a panic | `go` |
 | TypeScript | `number`, `string`, `boolean`, arrays, tuples, `Record`, `Map`, object types, string unions, `null` and `undefined` | the error's class | `node` 20+ |
 | Rust | all integers but 128-bit, floats, `&str`, `String`, `char`, `bool`, `Vec`, slices, tuples, `HashMap`, `BTreeMap`, structs, enums, `Option`, `Result` | `Err`, or a panic | `cargo` |
@@ -274,8 +274,8 @@ How much of a real project that covers, from `scan`:
 | [mergeone](https://github.com/haalp/mergeone) gateway | Go | 65 of 276 |
 | [rust-anything](https://github.com/erkamyaman/rust-anything) | Rust | 1,425 of 8,137 |
 
-A generic function is taken for one type that its constraint allows, `int` before the others in Go and `number` in TypeScript:
-`Max[T cmp.Ordered](xs []T)` is `max(xs: Vec<i64>)`, and `head<T>(xs: T[])` is `head(xs: Vec<f64>)`. Classes with behavior and functions with side effects are left out, and `scan`
+A generic function is taken for one type that its constraint allows, `int` before the others in Go and Python and `number` in
+TypeScript: `Max[T cmp.Ordered](xs []T)` is `max(xs: Vec<i64>)`, and `head<T>(xs: T[])` is `head(xs: Vec<f64>)`. Classes with behavior and functions with side effects are left out, and `scan`
 says so for each one.
 
 ## Is it faster?

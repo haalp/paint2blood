@@ -16,33 +16,19 @@ observe SRC [SCRIPT ARG...]   run a script, or else the doctests under SRC, and 
 import ast, builtins, copy, dis, importlib, importlib.util, inspect, itertools, json, math, os, pathlib, re, signal, string, sys, time
 
 SCALARS = {"int": "i64", "float": "f64", "str": "str", "bool": "bool"}
-MUTATORS = {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse", "update", "setdefault", "popitem"}
+MUTATORS = {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse", "update", "setdefault", "popitem", "add", "discard"}
 # A wired project calls Blood. Everything here is about the originals, so its marks do nothing in this process.
 os.environ["PAINT2BLOOD"] = "off"
 SKIP_DIRS = {"tests", "test", "venv", "node_modules", "build", "dist"}
 
 
-def kind(node):
-    """The Blood type for an annotation, or "" when there is none."""
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        try:
-            node = ast.parse(node.value, mode="eval").body
-        except SyntaxError:
-            return ""
-    if isinstance(node, ast.Name):
-        return SCALARS.get(node.id, "")
-    if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
-        inner = kind(node.slice)
-        if inner and node.value.id in ("list", "List"):
-            return f"Vec<{inner}>"
-        if inner and node.value.id == "Optional":
-            return f"Option<{inner}>"
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
-        for one, other in ((node.left, node.right), (node.right, node.left)):
-            if isinstance(other, ast.Constant) and other.value is None:
-                inner = kind(one)
-                return f"Option<{inner}>" if inner else ""
-    return ""
+# What may be inside a value whose annotation only says this much, by how it looks to `meet`.
+BARE = {"list": ("list",), "dict": ("dict",), "tuple": ("tuple",), "set": ("set",), "MutableSequence": ("list",), "Sequence": ("list", "tuple", "str"),
+        "Collection": ("list", "tuple", "str", "dict", "set"), "Iterable": ("list", "tuple", "str", "dict", "set")}
+HEADS = {"list": "Vec", "dict": "Map", "tuple": "()", "set": "Set", "MutableSequence": "Vec", "Sequence": "Vec", "Collection": "Vec", "Iterable": "Vec"}
+TYPING = ("typing", "typing_extensions")
+# A protocol that asks for nothing else is one that int has.
+COMPARING = {"__lt__", "__le__", "__gt__", "__ge__", "__eq__", "__ne__", "__hash__"}
 
 
 # What digits() gets with glibc's functions, on a processor with fused multiplications.
@@ -58,6 +44,7 @@ class Types:
         self.classes = {module: classes for module, *_, classes, _ in project}
         self.functions = {module: functions for module, _, functions, *_ in project}
         self.constants = {module: constants for module, _, _, _, constants, *_ in project}
+        self.variables = {}  # of the function being described: its own type variables, and why one can't be an int, or ""
         self.open = []  # the classes being described: one that contains itself has no kind
 
     def home(self, module, name, among=None):
@@ -92,43 +79,143 @@ class Types:
         return isinstance(node, ast.Name) and homes.get(node.id) in [(o, name) for o in origins]
 
     def kind(self, module, node):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            try:
-                node = ast.parse(node.value, mode="eval").body
-            except SyntaxError:
-                return ""
+        node = written(node)
         if self.find(module, node, self.classes):
             return self.record(*self.find(module, node, self.classes))
+        if self.variable(module, node) == "":
+            return "i64"
+        if isinstance(node, ast.Name):
+            return SCALARS.get(node.id, "")
+        if isinstance(node, ast.Subscript) and self.named(module, node.value, "Literal"):
+            items = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
+            texts = [x.value for x in items if isinstance(x, ast.Constant) and type(x.value) is str]
+            return "str{" + ", ".join(json.dumps(t) for t in texts) + "}" if len(texts) == len(items) else ""
+        name, items = self.container(module, node)
+        return self.built(name, [self.kind(module, x) for x in items or []])
+
+    def named(self, module, node, name):
+        return isinstance(node, ast.Name) and node.id == name or self.comes_from(module, node, TYPING, name)
+
+    def container(self, module, node):
+        """An annotation such as `Dict[str, int]` or `X | None` as its plain name and what is inside, None when it doesn't
+        say; ("", None) for any other."""
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
             for one, other in ((node.left, node.right), (node.right, node.left)):
                 if isinstance(other, ast.Constant) and other.value is None:
-                    return self.maybe(self.kind(module, one))
-        if not isinstance(node, ast.Subscript):
-            return kind(node)
-        typing = ("typing", "typing_extensions")
-        def named(*names):
-            return any(isinstance(node.value, ast.Name) and node.value.id == n or self.comes_from(module, node.value, typing, n) for n in names)
-        items = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
-        if named("Literal"):
-            texts = [x.value for x in items if isinstance(x, ast.Constant) and type(x.value) is str]
-            return "str{" + ", ".join(json.dumps(t) for t in texts) + "}" if len(texts) == len(items) else ""
-        inner = [self.kind(module, x) for x in items]
-        if not all(inner):
+                    return "Optional", [one]
+        inside = isinstance(node, ast.Subscript)
+        base = node.value if inside else node
+        items = (node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]) if inside else None
+        if inside and self.named(module, base, "Optional"):
+            return "Optional", items
+        for name in BARE:
+            if name[0].isupper():
+                found = self.comes_from(module, base, (*TYPING, "collections.abc"), name)
+            else:
+                found = self.named(module, base, name) or self.named(module, base, name.capitalize())
+            if found:
+                return name, items
+        return "", None
+
+    def built(self, name, inner):
+        """The kind of a container, from the kinds inside it."""
+        if not inner or not all(inner):
             return ""
-        if named("list", "List") and len(inner) == 1:
-            return f"Vec<{inner[0]}>"
-        if named("Optional") and len(inner) == 1:
-            return self.maybe(inner[0])
-        if named("dict", "Dict") and len(inner) == 2 and inner[0] in ("str", "i64"):
-            return f"Map<{inner[0]}, {inner[1]}>"
-        if named("tuple", "Tuple") and len(inner) > 1:
-            return f"({', '.join(inner)})"
+        if name == "Optional":
+            return self.maybe(inner[0]) if len(inner) == 1 else ""
+        head = HEADS.get(name)
+        if head == "()":
+            return f"({', '.join(inner)})" if len(inner) > 1 else ""
+        # Keys and members have to be the same after a way there and back.
+        if len(inner) != (2 if head == "Map" else 1) or head in ("Map", "Set") and inner[0] not in ("str", "i64"):
+            return ""
+        return f"{head}<{', '.join(inner)}>"
+
+    def enter(self, module, node):
+        """Know the type variables of a function, as in `def f[T: Comparable](xs: list[T])`, until the next one."""
+        self.variables = {}
+        for x in getattr(node, "type_params", []):
+            bound = getattr(x, "bound", None)
+            single = type(x).__name__ == "TypeVar"
+            limits = bound.elts if isinstance(bound, ast.Tuple) else []
+            self.variables[x.name] = self.stands(module, None if limits else bound, limits) if single else "it isn't a single type"
+
+    def variable(self, module, node):
+        """For a type variable, why it can't be an int, or "" when it can. None for anything else."""
+        if isinstance(node, ast.Name) and node.id in self.variables:
+            return self.variables[node.id]
+        found = self.find(module, node, self.constants)
+        value = found and self.constants[found[0]][found[1]]
+        if isinstance(value, ast.Call) and self.comes_from(found[0], value.func, TYPING, "TypeVar"):
+            bound = [k.value for k in value.keywords if k.arg == "bound"]
+            return self.stands(found[0], bound[0] if bound else None, value.args[1:])
+
+    def refused(self, module, node):
+        """What is wrong with the type variables in a function's signature, or ""."""
+        for kept in filter(None, map(written, [*(x.annotation for x in node.args.posonlyargs + node.args.args), node.returns])):
+            for x in ast.walk(kept):
+                why = self.variable(module, x) if isinstance(x, (ast.Name, ast.Attribute)) else ""
+                if why:
+                    return f"its type variable {ast.unparse(x)} can't be an int: {why}"
         return ""
 
+    def stands(self, module, bound, limits):
+        """Why a type variable with this bound, or limited to these types, can't be an int, or ""."""
+        if limits:
+            fits = any(isinstance(x, ast.Name) and x.id == "int" for x in map(written, limits))
+            return "" if fits else f"it is one of {', '.join(ast.unparse(x) for x in limits)}"
+        return "" if bound is None or self.above_int(module, bound) else f"its bound is {ast.unparse(written(bound))}"
+
+    def above_int(self, module, node):
+        """Whether an int is fine where this is asked for."""
+        node = written(node)
+        found = self.find(module, node, self.classes)
+        if found:
+            made = self.classes[found[0]][found[1]]
+            asked = [getattr(n, "name", "?") for n in made.body if not isinstance(n, (ast.Pass, ast.Expr))]
+            return len(made.bases) == 1 and self.comes_from(found[0], made.bases[0], TYPING, "Protocol") and set(asked) <= COMPARING
+        if isinstance(node, ast.BinOp):
+            return self.above_int(module, node.left) or self.above_int(module, node.right)
+        return isinstance(node, ast.Name) and node.id in ("int", "float", "object") \
+            or any(self.comes_from(module, node, (*TYPING, "collections.abc"), n) for n in ("Any", "Hashable"))
+
+    def anything(self, module, node):
+        return self.comes_from(module, node, TYPING, "Any")
+
+    def lacks(self, module, node):
+        """Whether an annotation is missing, or leaves open what is inside: `list`, or `dict[str, Any]`."""
+        node = written(node)
+        if node is None or self.anything(module, node):
+            return True
+        if self.kind(module, node):
+            return False
+        name, items = self.container(module, node)
+        if not name or items is None:
+            return bool(name)
+        return all(self.kind(module, x) or self.lacks(module, x) for x in items)
+
+    def filled(self, module, node, seen):
+        """The kind of an annotation, with an observed one for what it leaves open; "" when that isn't allowed there."""
+        node, seen = written(node), written(seen)
+        known = self.kind(module, node)
+        if known or seen is None:
+            return known
+        if node is None or self.anything(module, node):
+            return self.kind(module, seen)
+        name, items = self.container(module, node)
+        given, inner = self.container(module, seen)
+        if name == "Optional":
+            return self.maybe(self.filled(module, items[0], inner[0] if given == name else seen))
+        if name and items is None:
+            return self.kind(module, seen) if (given or getattr(seen, "id", "")) in BARE[name] else ""
+        if not name or HEADS.get(given) != HEADS[name] or len(inner) != len(items):
+            return ""
+        return self.built(name, [self.filled(module, a, b) for a, b in zip(items, inner)])
+
     def place(self, module, function, name, node):
-        """The kind of an argument, or of the result when `name` is "return": as annotated, and otherwise as observed."""
-        found = node or ast.Constant(self.observed.get(f"{module}.{function}", {}).get(name))
-        return self.kind(module, found)
+        """The kind of an argument, or of the result when `name` is "return": as annotated, and as observed for what that leaves out."""
+        text = self.observed.get(f"{module}.{function}", {}).get(name)
+        return self.filled(module, node, text and ast.Constant(text))
 
     def maybe(self, inner):
         return f"Option<{inner}>" if inner and not inner.startswith("Option<") else ""
@@ -146,7 +233,10 @@ class Types:
         methods = {n.name for n in node.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
         if not (data or based) or node.keywords or any(m.startswith(("__init", "__new", "__post_init", "__set", "__get", "__del")) for m in methods):
             return ""
+        if getattr(node, "type_params", []):
+            return ""
         fields = []
+        before, self.variables = self.variables, {}
         self.open.append(key)
         for n in node.body:
             if not isinstance(n, ast.AnnAssign):
@@ -160,7 +250,18 @@ class Types:
                 break
             fields.append(f"{n.target.id}: {inner}")
         self.open.pop()
+        self.variables = before
         return f"{module}.{name}{{{', '.join(fields)}}}" if fields else ""
+
+
+def written(node):
+    """An annotation, also when it is written as a string. None for one that can't be read."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        try:
+            return written(ast.parse(node.value, mode="eval").body)
+        except SyntaxError:
+            return None
+    return node
 
 
 def shape(text):
@@ -216,6 +317,8 @@ def build(k, v):
     """The Python value for a decoded one: maps come as pairs, tuples as lists, records as objects."""
     if k[0] == "Vec":
         return [build(k[1], x) for x in v]
+    if k[0] == "Set":
+        return {build(k[1], x) for x in v}
     if k[0] == "Option":
         return None if v is None else build(k[1], v)
     if k[0] == "Map":
@@ -234,6 +337,8 @@ def flat(k, v):
         return None if v is None else flat(k[1], v)
     if k[0] == "Vec" and isinstance(v, (list, tuple)):
         return [flat(k[1], x) for x in v]
+    if k[0] == "Set" and isinstance(v, (set, frozenset)):
+        return sorted((flat(k[1], x) for x in v), key=json.dumps)
     if k[0] == "Map" and isinstance(v, dict):
         return [[flat(k[1], a), flat(k[2], b)] for a, b in v.items()]
     if k[0] == "()" and isinstance(v, tuple) and len(v) == len(k) - 1:
@@ -245,7 +350,7 @@ def flat(k, v):
                 return {name: flat(p, v[name]) for name, p in k[2]}
         elif type(v) is made and set(getattr(v, "__dict__", names)) == set(names):
             return {name: flat(p, getattr(v, name)) for name, p in k[2]}
-    if k[0] in ("Vec", "Map", "()", "{}") or isinstance(v, (list, tuple, dict)):
+    if k[0] in ("Vec", "Set", "Map", "()", "{}") or isinstance(v, (list, tuple, dict, set, frozenset)):
         raise ValueError(v)
     return v
 
@@ -283,6 +388,10 @@ def uses(node, params, imports, variables, functions, module, types):
         if types.find(module, n, types.constants):
             note("constant", ast.unparse(n))
             return True
+    # Annotations do nothing when the function is called.
+    for n in ast.walk(node):
+        for kept in (getattr(n, "annotation", None), getattr(n, "returns", None), *getattr(n, "type_params", [])):
+            seen |= {id(x) for x in ast.walk(kept)} if kept else set()
     for n in ast.walk(node):
         if id(n) in seen:
             continue
@@ -298,7 +407,7 @@ def uses(node, params, imports, variables, functions, module, types):
         elif isinstance(n, (ast.Subscript, ast.Attribute)) and isinstance(n.ctx, (ast.Store, ast.Del)) and owner(n) in params:
             note("mutates", owner(n))
         elif isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name) \
-                and re.match(r"(Option<)?(Vec<|Map<|[^<(]*{)", params.get(n.target.id, "")):
+                and re.match(r"(Option<)?(Vec<|Map<|Set<|[^<(]*{)", params.get(n.target.id, "")):
             note("mutates", n.target.id)
         elif isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Load) and owner(n) not in local and project(n):
             seen |= {id(x) for x in ast.walk(n)}
@@ -825,6 +934,7 @@ def trees(src):
     types = Types(project)
     for module, _, functions, _, constants, names, classes, _ in project:
         for name, node in functions.items():
+            types.enter(module, node)
             maker = Trees(module, names, functions, constants, classes, node, types)
             try:
                 reply = {"key": f"{module}.{name}", "problem": "", "body": maker.block(node.body)}
@@ -879,7 +989,7 @@ def modules(src, skipped, paths=None):
                 values = {x.id: value for x, value in pairs} or ({x: n.value for x in stored} if len(stored) == 1 else {})
                 for x in stored:
                     constants.pop(x, None)
-                    if x not in variables and x.isupper() and not isinstance(n, ast.AugAssign) and values.get(x):
+                    if x not in variables and (x.isupper() or isinstance(n.value, ast.Call) and ast.unparse(n.value.func).endswith("TypeVar")) and not isinstance(n, ast.AugAssign) and values.get(x):
                         constants[x] = values[x]
                 variables |= stored
         package = module.split(".") if parts[-1] == "__init__" and len(parts) > 1 else list(parts[:-1])
@@ -903,6 +1013,7 @@ def facts(src, observed=None):
     for module, imports, functions, variables, *_ in project:
         for name, node in functions.items():
             a = node.args
+            types.enter(module, node)
             trouble = ""
             if isinstance(node, ast.AsyncFunctionDef):
                 trouble = "is a generator or coroutine"
@@ -910,6 +1021,8 @@ def facts(src, observed=None):
                 trouble = "has a decorator"
             elif a.vararg or a.kwarg or a.kwonlyargs:
                 trouble = "uses *args, **kwargs or keyword-only arguments"
+            else:
+                trouble = types.refused(module, node)
             params = [{"name": x.arg, "kind": types.place(module, name, x.arg, x.annotation)} for x in a.posonlyargs + a.args]
             found.append({"module": module, "name": name, "line": node.lineno, "trouble": trouble,
                           "lines": node.end_lineno - node.lineno + 1, "params": params,
@@ -1192,7 +1305,7 @@ def keep(v, room, depth=0):
         if len(v) > ROOM:
             room.append("part")
         return v[:ROOM]
-    if made not in (list, tuple, dict) or depth > 8 or made is tuple and len(v) > ITEMS:
+    if made not in (list, tuple, dict, set) or depth > 8 or made is tuple and len(v) > ITEMS:
         room.append("part")
         return Odd(made.__name__)
     if room[0] < 0 and made is not tuple:
@@ -1204,17 +1317,20 @@ def keep(v, room, depth=0):
         room.append("part")
     if made is dict:
         return {k if type(k) in (int, str) else Odd(type(k).__name__): keep(x, room, depth + 1) for k, x in itertools.islice(v.items(), ITEMS)}
+    if made is set:
+        return {keep(x, room, depth + 1) for x in itertools.islice(v, ITEMS)}
     return [keep(v[i * (len(v) - 1) // (ITEMS - 1)] if len(v) > ITEMS else v[i], room, depth + 1) for i in range(min(len(v), ITEMS))]
 
 
 class Watched:
-    """A function that lacks annotations: all its arguments, and its calls."""
+    """A function that lacks annotations, or what is inside them: all its arguments, and its calls."""
 
-    def __init__(self, module, name, node):
+    def __init__(self, module, name, node, types):
         self.module, self.name, self.key = module, name, f"{module}.{name}"
         self.args = {x.arg: x.annotation for x in node.args.posonlyargs + node.args.args}
-        self.returns = node.returns
-        self.missing = [x for x, annotation in [*self.args.items(), ("return", node.returns)] if not annotation]
+        self.node = node
+        types.enter(module, node)
+        self.missing = [x for x, annotation in [*self.args.items(), ("return", node.returns)] if types.lacks(module, annotation)]
         self.calls, self.open, self.ends, self.done, self.code, self.globals = [], {}, 0, False, None, None
 
 
@@ -1327,8 +1443,11 @@ def meet(values, mixed):
         out = f"tuple[{', '.join(within('tuple', column, mixed) for column in zip(*real))}]"
     elif not any(real):
         raise Unclear(f"only an empty {names[0]}")
-    elif names[0] == "list":
-        out = f"list[{within('list', [x for v in real for x in v], mixed)}]"
+    elif names[0] in ("list", "set"):
+        inner = within(names[0], [x for v in real for x in v], mixed)
+        if names[0] == "set" and inner not in ("int", "str"):
+            raise Unclear(f"a set of {inner}")
+        out = f"{names[0]}[{inner}]"
     else:
         keys = within("dict", [k for v in real for k in v], mixed)
         if keys not in ("int", "str"):
@@ -1421,14 +1540,19 @@ def learn(f, types, pure):
         if among and (x == "return" or f.key not in pure):
             problems.append(f"{what} was int and float")
             return
+        annotation = f.node.returns if x == "return" else f.args[x]
+        if annotation and not types.filled(f.module, annotation, ast.Constant(text)):
+            problems.append(f"{what} was {text}, which doesn't go with {ast.unparse(written(annotation))}")
+            return
         found[x] = text
         mixed.extend(x for _ in among[:1])
     if not f.calls:
         return found, ["it wasn't called"]
+    types.enter(f.module, f.node)
     for x, annotation in f.args.items():
         if x in f.missing:
             one(x, f"argument {x}", [c.args[x] for c in f.calls])
-        kind = types.kind(f.module, annotation or ast.Constant(found.get(x)))
+        kind = types.filled(f.module, annotation, ast.Constant(found.get(x)))
         kinds[x] = shape(kind) if kind else [""]
     results = [c.result for c in f.calls if c.returned]
     if any(repr(as_floats(kinds[x], v)) != repr(v) for c in f.calls for x, v in c.args.items()):
@@ -1455,9 +1579,10 @@ def observe(src, script=None, *args):
     pure, skipped, paths, wanted = set(sys.stdin.read().split()), [], {}, {}
     os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
     project = list(modules(src, [], paths))
+    types, out = Types(project), []
     for module, _, functions, *_ in project:
         for name, node in functions.items():
-            f = Watched(module, name, node)
+            f = Watched(module, name, node, types)
             if f.missing:
                 wanted[os.path.realpath(paths[module]), node.first, name] = f
     if script and wanted:
@@ -1475,7 +1600,6 @@ def observe(src, script=None, *args):
                     skipped.append(f"{module}: {type(error).__name__}: {error}".replace("\n", " "))
                 if os.getpid() != process:
                     return
-    types, out = Types(project), []
     for f in wanted.values():
         found, problems = learn(f, types, pure)
         out.append({"key": f.key, "calls": len(f.calls), "more": len(f.calls) >= CALLS, "types": found, "problems": problems})

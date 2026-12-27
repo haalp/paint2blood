@@ -45,6 +45,41 @@ class Adapter(unittest.TestCase):
         self.assertEqual([p["kind"] for p in f["params"]], ["Option<i64>", "Vec<Vec<str>>", "Option<bool>", ""])
         self.assertEqual(f["returns"], "f64")
 
+    def test_type_variables_are_ints_where_an_int_is_allowed(self):
+        head = """from enum import Enum
+from typing import Any, Protocol, TypeVar
+class Comparable(Protocol):
+    def __lt__(self, other: Any) -> bool: ...
+class Sized(Protocol):
+    def __len__(self) -> int: ...
+T = TypeVar("T")
+Item = TypeVar("Item", bound="Comparable")
+Number = TypeVar("Number", int, float)
+Text = TypeVar("Text", str, bytes)
+Choice = TypeVar("Choice", bound="Enum")
+Length = TypeVar("Length", bound=Sized)
+Truth = TypeVar("Truth", bound=bool)
+"""
+        for name in ("T", "Item", "Number", "'T'"):
+            f = self.facts(f"{head}def f(xs: list[{name}], x: {name}) -> dict[str, {name}]: ...\n")["f"]
+            self.assertEqual([*(p["kind"] for p in f["params"]), f["returns"], f["trouble"], f["uses"]], ["Vec<i64>", "i64", "Map<str, i64>", "", []], name)
+        for name, why in (("Text", "it is one of str, bytes"), ("Choice", "its bound is Enum"), ("Length", "its bound is Sized"), ("Truth", "its bound is bool")):
+            f = self.facts(f"{head}def f(xs: list[{name}]) -> int: ...\n")["f"]
+            self.assertEqual((f["params"][0]["kind"], f["trouble"]), ("", f"its type variable {name} can't be an int: {why}"))
+        if sys.version_info >= (3, 12):
+            f = self.facts(head + "def f[A: Comparable, B: Sized, *C](x: A) -> A: ...\ndef g[B: Sized](x: B) -> int: ...\ndef h(x: A) -> int: ...\n")
+            self.assertEqual((f["f"]["params"][0]["kind"], f["f"]["trouble"]), ("i64", ""))
+            self.assertIn("its bound is Sized", f["g"]["trouble"])
+            self.assertEqual(f["h"]["params"][0]["kind"], "")  # another function's variable
+
+    def test_sequences_and_sets(self):
+        head = "import typing\nfrom collections.abc import Collection, Iterable, Iterator, MutableSequence, Sequence\nfrom typing import Set\n"
+        for text, kind in {"Sequence[float]": "Vec<f64>", "MutableSequence[int]": "Vec<i64>", "Iterable[tuple[int, str]]": "Vec<(i64, str)>",
+                           "Collection[Sequence[int]] | None": "Option<Vec<Vec<i64>>>", "typing.Sequence[int]": "Vec<i64>", "Iterator[int]": "",
+                           "set[int]": "Set<i64>", "Set[str]": "Set<str>", "set[float]": "", "frozenset[int]": "", "Sequence": "", "list": ""}.items():
+            self.assertEqual(self.facts(f"{head}def f(x: {text}) -> int: ...\n")["f"]["params"][0]["kind"], kind, text)
+        self.assertEqual(self.facts("def f(x: Sequence[int]) -> int: ...\n")["f"]["params"][0]["kind"], "")  # not known to be a list
+
     def test_uses(self):
         for body, what in {"global g; g = 1": "outer", "yield x": "generator", "import os": "import",
                            "x.append(1)": "mutates", "x[0] = 1": "mutates", "x[0][1] = 1": "mutates", "return os.name": "module",
@@ -395,6 +430,62 @@ for i in range(1000): m.flag(1)
         self.assertEqual(subprocess.run([sys.executable, "-c", asked, str(self.root / "lib")], capture_output=True, text=True).stdout, "4 4.0 True\n")
         self.assertIn("3 painted, 0 differ", run("check", self.port).stdout)
 
+    def test_annotations_that_leave_something_open(self):
+        self.source.write_text("""from collections.abc import Iterable, Sequence
+from typing import Any, List
+
+def total(xs: list) -> int:
+    return sum(xs)
+
+def ends(xs: Sequence, sizes: dict[str, Any]) -> tuple:
+    return xs[0], sizes["a"]
+
+def rows(m: List[list]) -> list:
+    return [row[0] for row in m]
+
+def both(a: set, b: set[int]) -> set:
+    return a & b
+
+def count(xs: Iterable) -> int:
+    return len(xs)
+
+def nothing(xs: list = None) -> int:
+    return 0 if xs is None else len(xs)
+
+def real(x: float, xs: list[Any]) -> bool:
+    return x in xs
+
+def wrong(x: Any) -> list:
+    return (x, x)
+
+def closed(x: "list[int]") -> int:
+    return x[0]
+
+def order(a: set[int]) -> list[int]:
+    return [x for x in a]
+
+def pushes(xs: list) -> list:
+    xs.append(0)
+    return xs
+""")
+        done = self.learn("""import sys
+sys.path.insert(0, sys.path[0] + "/lib")
+import m
+m.total([1, 2]); m.ends([1.5], {"a": "b"}); m.rows([[1], [2]]); m.both({1, 2}, {2}); m.count("abc"); m.nothing(); m.nothing([1])
+m.real(1, [1.5]); m.wrong(1); m.closed(["a"]); m.pushes([1])
+""")
+        out = done.stdout
+        for line in (r"░ m\.total +xs: list\[int\]; from", r"░ m\.ends +xs: list\[float\], sizes: dict\[str, str\], return: tuple\[float, str\]", r"░ m\.rows +m: list\[list\[int\]\], return: list\[int\]",
+                     r"░ m\.both +a: set\[int\], return: set\[int\]", r"░ m\.count +xs: str;", r"· m\.nothing +argument xs was list\[int\] \| None, which doesn't go with list;",
+                     r"░ m\.real +xs: list\[float\]", r"· m\.wrong +x: int; the result was tuple\[int, int\], which doesn't go with list;", r"· m\.pushes .*changes its argument xs"):
+            self.assertRegex(out, line, done.stderr)
+        self.assertNotIn("m.closed", out)
+        self.assertIn("Wrote 8 stubs", run("prime", self.source, self.port, "--types", self.out).stdout)
+        drafted = run("draft", self.port, "--seed", 5).stdout
+        for name in ("total", "ends", "rows", "both", "count", "real", "closed"):
+            self.assertRegex(drafted, rf"█ m\.{name} ")
+        self.assertRegex(drafted, r"░ m\.order +can't translate going over a set, whose order varies")
+
     def test_new_types_for_an_old_port(self):
         self.source.write_text("def half(n):\n    return n // 2\n\ndef same(n: int) -> int:\n    return n\n")
         run("prime", self.source, self.port)
@@ -526,7 +617,7 @@ class Draft(unittest.TestCase):
         self.assertIn(" 0 differ", run("check", self.port, "--seed", 8, "--cases", 3000).stdout)
 
     def test_too_few_inputs_are_counted_apart(self):
-        self.prime("def same(x: int) -> int:\n    return 7\n\ndef slow(x: int) -> int:\n    while x == 5 or x > 900:\n        pass\n    return x\n")
+        self.prime("def same(x: int) -> int:\n    return 7\n\ndef slow(x: int) -> int:\n    while x % 2 == 0:\n        pass\n    return x\n")
         out = self.draft("--timeout", 2)
         self.assertRegex(out, r"▒ m\.same .*not checked: every input gives")
         self.assertRegex(out, r"▒ m\.slow .*not checked: the original took over 2s")

@@ -35,7 +35,8 @@ A kind is a Blood type, or `""` when nothing fits. The third column is how its v
 A record is a type that is nothing but its fields: making one runs no code of the project, and every field can be set and has a kind.
 Its name has only letters, digits, `_`, `$`, `.`, `/` and `-`. A type that contains itself has no kind. What each adapter takes:
 
-- Python: `@dataclass` without a base class or `__post_init__`, `NamedTuple`, and `TypedDict` with all keys required.
+- Python: `Sequence`, `MutableSequence`, `Iterable` and `Collection` are lists. `set` crosses as a sorted list. A type variable is an `int` when its
+  bound or limits allow one. `@dataclass` without a base class or `__post_init__`, `NamedTuple`, and `TypedDict` with all keys required.
 - Go: structs with only exported fields. Any other type the project declares stands for what is under it, so `type ID string` is a `str`.
 - TypeScript: interfaces and object types, not classes. One without a name is named after the function and argument. An enum of strings
   counts by its values.
