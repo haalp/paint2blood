@@ -1,0 +1,250 @@
+/// Loops over maps. Go goes over the keys in a different order each time, so a draft may only do that where no order gives
+/// another result: when every step adds to a number, sets a key of its own or finds the largest value.
+namespace unordered
+
+/// What the body does with the variables from outside: by name, how each is changed.
+struct Seen { how: Map<str, str>, inside: Set<str>, leaves: str, risky: bool, key: str }
+
+fn cannot(why: str) -> draft.Cannot { draft.Cannot { why: "a loop over a map ${why}" } }
+
+fn whole(t: str) -> bool { fuzz.whole(t) }
+
+/// Whether working this out can't fail, for any value.
+fn calm(n: draft_go.Node) -> bool {
+    let fine = match n.k {
+        "const" | "name" | "field" | "cmp" | "and" | "or" | "not" | "neg" | "pos" | "flip" | "zero" | "addr" => true,
+        "bin" => n.v != "/" && n.v != "%" && n.v != "<<" && n.v != ">>",
+        "index" => n.a[0].t.starts_with("Map<"),
+        "call" => n.v == "len" || n.v == "min" || n.v == "max",
+        "convert" => whole(n.t) && whole(n.a[0].t),
+        _ => false,
+    }
+    if !fine { return false }
+    for x in n.a { if !calm(x) { return false } }
+    true
+}
+
+/// Whether nothing is changed by working this out.
+fn pure(n: draft_go.Node) -> bool {
+    if n.k == "lend" || n.k == "new of" || (n.k == "heap" && n.v == "w") || n.k == "closure" { return false }
+    for x in n.a { if !pure(x) { return false } }
+    true
+}
+
+/// What a place is called here: `n.f` for a field, and `*m.T.f` for one behind any link to an m.T.
+fn id(n: draft_go.Node) -> str {
+    match n.k {
+        "name" | "new" => n.v.clone(),
+        "field" => "${id(n.a[0])}.${n.v}",
+        "index" | "slice" | "there" | "lend" | "addr" => id(n.a[0]),
+        "deref" => "*${n.v}",
+        _ => "",
+    }
+}
+fn overlap(a: str, b: str) -> bool { a == b || a.starts_with("$b.") || b.starts_with("$a.") }
+
+/// A variable that this reads and the loop changes, or "".
+fn reads(n: draft_go.Node, names: Map<str, str>) -> str {
+    let own = id(n)
+    if !own.is_empty() { for name in names.keys() { if overlap(own, name) { return name.clone() } } }
+    if n.k == "heap" { for name in names.keys() { if name.starts_with("*") { return name.clone() } } }
+    let at = n.clone()
+    // The rest of a place has been looked at with it; what tells where it is has not.
+    while !own.is_empty() && !at.a.is_empty() {
+        for i in 1..at.a.len() {
+            let found = reads(at.a[i], names)
+            if !found.is_empty() { return found }
+        }
+        if at.k == "deref" { return reads(at.a[0], names) }
+        at = at.a[0].clone()
+    }
+    if own.is_empty() {
+        for x in n.a {
+            let found = reads(x, names)
+            if !found.is_empty() { return found }
+        }
+    }
+    ""
+}
+
+/// Notes a way of changing a variable; two different ways don't go together.
+fn note(name: str, how: str, mut s: Seen) fails { draft.Cannot } {
+    let before = s.how.lookup(name) ?? how
+    if before != how { fail cannot("that changes $name in two ways") }
+    s.how.insert(name.clone(), how.clone())
+}
+
+fn step(n: draft_go.Node, mut s: Seen, mut values: Vec<draft_go.Node>) fails { draft.Cannot } {
+    match n.k {
+        "block" | "seq" => for x in n.a { step(x, mut s, mut values)? },
+        "if" => {
+            // if x > best { best = x }
+            if largest(n) is .Some(found) {
+                if !s.inside.contains(draft_go.root(found.0)) {
+                    if !pure(found.1) { fail cannot("that changes something while it compares") }
+                    if !calm(found.1) { s.risky = true }
+                    note(id(found.0), found.2, mut s)?
+                    values.push(found.1.clone())
+                    return
+                }
+            }
+            look(n.a[0], mut s, mut values)?
+            step(n.a[1], mut s, mut values)?
+            step(n.a[2], mut s, mut values)?
+        },
+        "set" => {
+            look(n.a[1], mut s, mut values)?
+            put(n.a[0], n.a[1], mut s, mut values)?
+        },
+        "sets" => {
+            let half = n.a.len() / 2
+            for i in 0..half {
+                look(n.a[half + i], mut s, mut values)?
+                put(n.a[i], n.a[half + i], mut s, mut values)?
+            }
+        },
+        "split" => {
+            look(n.a[0], mut s, mut values)?
+            for i in 1..n.a.len() { if n.a[i].k == "new" { s.inside.insert(n.a[i].v.clone()) } else if n.a[i].k != "skip" { fail cannot("that keeps what it is at") } }
+        },
+        "lookup" => {
+            look(n.a[2], mut s, mut values)?
+            look(n.a[3], mut s, mut values)?
+            for i in 0..2 { if n.a[i].k == "new" { s.inside.insert(n.a[i].v.clone()) } else if n.a[i].k != "skip" { fail cannot("that keeps what it looks up") } }
+        },
+        "change" => {
+            look(n.a[1], mut s, mut values)?
+            let name = id(n.a[0])
+            if s.inside.contains(draft_go.root(n.a[0])) && n.a[0].k != "index" { return }
+            let adds = n.v == "+" || n.v == "-"
+            let sound = whole(n.a[0].t) && (adds || n.v == "*" || n.v == "&" || n.v == "|" || n.v == "^")
+            if !sound || name.is_empty() { fail cannot("that changes ${n.a[0].t} with ${n.v}=") }
+            if n.a[0].k == "index" { look(n.a[0].a[1], mut s, mut values)? } else if n.a[0].k != "name" && n.a[0].k != "field" { fail cannot("that changes this place") }
+            note(name, if adds { "+" } else { n.v.clone() }, mut s)?
+        },
+        "do" => {
+            for i in 1..n.a.len() { look(n.a[i], mut s, mut values)? }
+            let name = id(n.a[0])
+            if s.inside.contains(draft_go.root(n.a[0])) { return }
+            if n.v != "delete" && n.v != "add" { fail cannot("that calls ${n.v}()") }
+            if n.a[0].k != "name" && n.a[0].k != "field" && n.a[0].k != "index" { fail cannot("that changes this place") }
+            note(name, n.v, mut s)?
+        },
+        "range" => {
+            look(n.a[0], mut s, mut values)?
+            for i in 1..3 { if n.a[i].k == "new" { s.inside.insert(n.a[i].v.clone()) } }
+            // What jumps in there stays in there.
+            let before = s.leaves.clone()
+            step(n.a[3], mut s, mut values)?
+            if s.leaves == "break" { s.leaves = before }
+        },
+        "for" => {
+            step(n.a[0], mut s, mut values)?
+            look(n.a[1], mut s, mut values)?
+            step(n.a[2], mut s, mut values)?
+            let before = s.leaves.clone()
+            step(n.a[3], mut s, mut values)?
+            if s.leaves == "break" { s.leaves = before }
+        },
+        "switch" => {
+            for i in 0..n.a.len() {
+                if i == 0 {
+                    look(n.a[0], mut s, mut values)?
+                    continue
+                }
+                look(n.a[i].a[0], mut s, mut values)?
+                step(n.a[i].a[1], mut s, mut values)?
+            }
+        },
+        "continue" => {},
+        "break" => leave("break", mut s)?,
+        "return" => {
+            for x in n.a { if x.k != "const" && x.k != "zero" { fail cannot("that gives back what it is at") } }
+            leave("return ${std.text.join([x.v.clone() for x in n.a], ",")}", mut s)?
+        },
+        "fail" => leave("fail ${n.v}", mut s)?,
+        _ => fail cannot("with ${n.k} inside"),
+    }
+}
+
+fn leave(how: str, mut s: Seen) fails { draft.Cannot } {
+    if !s.leaves.is_empty() && s.leaves != how { fail cannot("that ends in two ways") }
+    s.leaves = how.clone()
+}
+
+fn look(n: draft_go.Node, mut s: Seen, mut values: Vec<draft_go.Node>) fails { draft.Cannot } {
+    if !pure(n) { fail cannot("that calls what changes something") }
+    if !calm(n) { s.risky = true }
+    values.push(n.clone())
+}
+
+fn put(to: draft_go.Node, value: draft_go.Node, mut s: Seen, mut values: Vec<draft_go.Node>) fails { draft.Cannot } {
+    if to.k == "skip" { return }
+    if to.k == "new" {
+        s.inside.insert(to.v.clone())
+        return
+    }
+    let name = id(to)
+    if s.inside.contains(draft_go.root(to)) && (to.k == "name" || to.k == "field") { return }
+    if name.is_empty() { fail cannot("that changes this place") }
+    // out[k] = .., for the key itself, which comes only once.
+    if to.k == "index" && to.a[1].k == "name" && to.a[1].v == s.key && (to.a[0].k == "name" || to.a[0].k == "field") {
+        note(name, "own key", mut s)?
+        return
+    }
+    if to.k == "index" && value.k == "const" && (to.a[0].k == "name" || to.a[0].k == "field") {
+        look(to.a[1], mut s, mut values)?
+        note(name, "= ${value.v}", mut s)?
+        return
+    }
+    let adds = value.k == "call" && value.v == "append"
+    if to.k != "index" && adds && draft_go.same(to, value.a[0]) {
+        let _whole = values.pop() catch { std.NotFound => to.clone() }
+        for i in 1..value.a.len() { values.push(value.a[i].clone()) }
+        note(name, "append", mut s)?
+        return
+    }
+    if (to.k == "name" || to.k == "field") && value.k == "const" {
+        note(name, "= ${value.v}", mut s)?
+        return
+    }
+    fail cannot("that keeps what it is at in $name")
+}
+
+/// `if x > best { best = x }`, or with <: the place, the value and the sign.
+fn largest(n: draft_go.Node) -> Option<(draft_go.Node, draft_go.Node, str)> {
+    if !n.a[2].a.is_empty() || n.a[1].a.len() != 1 || n.a[0].k != "cmp" || n.a[1].a[0].k != "set" { return .None }
+    let (asked, set) = (n.a[0].clone(), n.a[1].a[0].clone())
+    let (to, value) = (set.a[0].clone(), set.a[1].clone())
+    if to.k != "name" || !(whole(to.t) || to.t == "str") { return .None }
+    let more = asked.v == ">" || asked.v == ">="
+    if !more && asked.v != "<" && asked.v != "<=" { return .None }
+    if draft_go.same(asked.a[0], value) && draft_go.same(asked.a[1], to) { return .Some((to, value, if more { "largest" } else { "smallest" })) }
+    if draft_go.same(asked.a[1], value) && draft_go.same(asked.a[0], to) { return .Some((to, value, if more { "smallest" } else { "largest" })) }
+    .None
+}
+
+/// Refuses a loop over a map unless every order gives the same. `after` is the statement that follows.
+pub fn check(n: draft_go.Node, after: Option<draft_go.Node>) fails { draft.Cannot } {
+    let s = Seen { how: Map.new(), inside: Set.new(), leaves: "", risky: false, key: if n.a[1].k == "new" { n.a[1].v.clone() } else { "" } }
+    for i in 1..3 { if n.a[i].k == "new" { s.inside.insert(n.a[i].v.clone()) } }
+    let over = id(n.a[0])
+    if n.a[0].k != "name" && n.a[0].k != "field" { fail cannot("that is worked out here") }
+    let values: Vec<draft_go.Node> = []
+    step(n.a[3], mut s, mut values)?
+    for v in values {
+        let name = reads(v, s.how)
+        if !name.is_empty() { fail cannot("that reads $name, which it changes") }
+    }
+    for name in s.how.keys() {
+        let how = s.how.lookup(name) ?? ""
+        if overlap(name, over) { fail cannot("that changes the map") }
+        if how == "append" {
+            let sorted = after is .Some(next) && next.k == "do" && next.v.starts_with("sort") && !next.v.contains(" by ") && id(next.a[0]) == name && next.a[0].k != "index"
+            if !sorted { fail cannot("that puts its keys in a list without sorting it") }
+        }
+        // Leaving early is only sure to be the same when nothing else tells how far it came.
+        if !s.leaves.is_empty() { if !how.starts_with("= ") || s.leaves != "break" { fail cannot("that ends early and changes $name") } }
+    }
+    if !s.leaves.is_empty() && s.risky { fail cannot("that may end or fail first") }
+}

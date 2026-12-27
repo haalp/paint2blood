@@ -863,7 +863,7 @@ fn block(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
     let out = ""
     for i in 0..n.a.len() {
         let s = n.a[i].clone()
-        if s.k == "range" && (s.a[0].t.starts_with("Map<") || s.a[0].t.starts_with("Set<")) { fail cannot("a loop over a map") }
+        if s.k == "range" && (s.a[0].t.starts_with("Map<") || s.a[0].t.starts_with("Set<")) { unordered.check(s, if i + 1 < n.a.len() { .Some(n.a[i + 1].clone()) } else { .None })? }
         out.push(statement(s, depth, mut m)?)
     }
     out

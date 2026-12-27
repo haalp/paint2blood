@@ -1539,6 +1539,138 @@ type errBad struct{}
 func (errBad) Error() string { return "bad" }
 '''
 
+# Loops over maps where no order gives another result, and those where one may.
+MAPS = r'''package bag
+
+import "sort"
+
+type graph struct {
+	edges map[int][]int
+	nodes map[int]bool
+}
+
+func Sum(m map[string]int) (t int) {
+	for _, v := range m {
+		t += v
+	}
+	return
+}
+func Count(m map[int]int, by int) (n, odd int) {
+	for k, v := range m {
+		if v > by {
+			n++
+		} else if k%2 != 0 {
+			odd -= 2
+			continue
+		}
+		n += k
+	}
+	return
+}
+func Flip(m map[string]int) map[string]int {
+	out := make(map[string]int, len(m))
+	for k, v := range m {
+		out[k] = v * 2
+	}
+	return out
+}
+func Best(m map[string]int) int {
+	best := -5000
+	for _, v := range m {
+		if v > best {
+			best = v
+		}
+	}
+	return best
+}
+func Keys(m map[int]string) []int {
+	keys := make([]int, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Ints(keys)
+	return keys
+}
+func Equal(a, b map[string]int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if w, ok := b[k]; !ok || w != v {
+			return false
+		}
+	}
+	return true
+}
+func Any(m map[string]int, n int) bool {
+	found := false
+	for _, v := range m {
+		if v == n {
+			found = true
+			break
+		}
+	}
+	return found
+}
+func (g graph) Degree() int {
+	n := 0
+	for _, to := range g.edges {
+		for _, t := range to {
+			if g.nodes[t] {
+				n++
+			}
+		}
+	}
+	return n
+}
+func (g *graph) Mark(b bool) {
+	for k := range g.edges {
+		g.nodes[k] = b
+	}
+}
+func Union(a, b map[string]struct{}) int {
+	all := map[string]struct{}{}
+	for k := range a {
+		all[k] = struct{}{}
+	}
+	for k := range b {
+		all[k] = struct{}{}
+	}
+	return len(all)
+}
+func Lists(m map[int][]int) map[int]int {
+	out := map[int]int{}
+	for k, xs := range m {
+		s := 0
+		for _, x := range xs {
+			s += x
+		}
+		out[k] = s
+	}
+	return out
+}
+func turned(xs []int, n int) []int { for i, j := 0, n; i < j; i, j = i+1, j-1 { xs[i], xs[j] = xs[j], xs[i] }; return xs }
+func Pancake(xs []int) []int { for n := len(xs) - 1; n > 0; n-- { if xs[0] > xs[n] { xs = turned(xs, n) } }; return xs }
+func Stooge(xs []int, a, b int) []int { if b-a > 5 || a < 0 || b >= len(xs) || a >= b { return xs }; if xs[a] > xs[b] { xs[a], xs[b] = xs[b], xs[a] }; xs = Stooge(xs, a+1, b); return xs }
+func zero(xs []int, k int) int { for i := range xs { if i >= k { xs[i] = 0 } }; return len(xs) }
+func Parts(xs []int, n int) int { zero(xs[len(xs)/2:], n); k := zero(xs[:2], 1); return k + xs[0] }
+func Halves(xs []int) { if len(xs) < 2 { return }; m := len(xs) / 2; Halves(xs[:m]); Halves(xs[m:]); xs[0], xs[m] = xs[m], xs[0] }
+'''
+
+ORDERED = r'''package ordered
+
+func Last(m map[string]int) (l int)       { for _, v := range m { l = v }; return } // that keeps what it is at in l
+func Names(m map[string]int) []string     { out := []string{}; for k := range m { out = append(out, k) }; return out } // that puts its keys in a list without sorting it
+func Total(m map[string]float64) (t float64) { for _, v := range m { t += v }; return } // that changes f64 with +=
+func First(m map[string]int) int          { for _, v := range m { if v > 3 { return v } }; return 0 } // that gives back what it is at
+func Which(m map[string]int) string       { b, w := -1, ""; for k, v := range m { if v > b { b, w = v, k } }; return w } // that keeps what it is at in b
+func Until(m map[string]int) (n int)      { for _, v := range m { if v == 3 { break }; n++ }; return } // that ends early and changes n
+func Risky(m map[string]int) bool         { for _, v := range m { if 10/v == 2 { return true } }; return false } // that may end or fail first
+func Mixed(m map[string]int) (n int)      { for _, v := range m { n += v; n *= 2 }; return } // that changes n in two ways
+func Reads(m map[string]int) (n, k int)   { for _, v := range m { n += v; k += n }; return } // that reads n, which it changes
+func Grow(m map[int]int)                  { for k := range m { m[k+1] = 1 } } // that changes the map
+'''
+
 LEFT = r'''package left
 
 import "example.com/left/sub"
@@ -1685,6 +1817,11 @@ class DraftGo(unittest.TestCase):
         # The tables of characters come along only for those that need them.
         self.assertTrue((port / "src/runes.blood").exists())
         self.refuses_all("held", HELD)
+
+    def test_loops_over_maps(self):
+        port = self.drafts_all("bag", MAPS)
+        self.assertFalse((port / "src/runes.blood").exists())
+        self.refuses_all("ordered", ORDERED)
 
     def test_what_shares_memory_is_refused(self):
         _, out = self.draft("shaky", SHAKY)

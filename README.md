@@ -186,7 +186,7 @@ On folders of [TheAlgorithms/Go](https://github.com/TheAlgorithms/Go) at commit
 | `dynamic` | 24 | 20 | 2 |
 | `conversion` | 6 | 6 | 0 |
 
-`math.Log`, `Exp` and `Pow` take the same steps as Go on x86-64. Sines and the like, regular expressions, `any`, functions that arrive as arguments or in fields, loops over maps and slices shared under two names are left out.
+`math.Log`, `Exp` and `Pow` take the same steps as Go on x86-64. Sines and the like, regular expressions, `any`, functions that arrive as arguments or in fields, and slices shared under two names are left out.
 
 - A method is a function with its type in front: `func (v *Version) Compare(o *Version) int` is `version_compare(this: Version, o: Version) -> i64`.
 - What a function changes behind a pointer, or inside a slice or map it is given, it gives back: `func (s *Stack) Pop() (int, error)` is
@@ -197,6 +197,7 @@ On folders of [TheAlgorithms/Go](https://github.com/TheAlgorithms/Go) at commit
   `src/linked.blood`, so two pointers to one node stay one node. Inputs are trees or nil. An input whose result leads
   back to itself is skipped, and a node that a result holds twice is compared as two.
 - A function inside another is written next to it. An error that is kept, as in `if err != nil`, is only there or not: `errors.Is` is left out.
+- A loop over a map is translated when no order gives another result: sums and counts of whole numbers, filling another map, a largest value, a list that is sorted next.
 - Methods of a generic type are taken for the first type that its constraint allows, as generic functions are.
 
 In TypeScript, with `draft PORT --seed 11`:
