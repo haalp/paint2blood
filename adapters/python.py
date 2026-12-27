@@ -614,7 +614,7 @@ class Trees:
         self.module, self.names, self.functions, self.constants, self.classes, self.types = module, names, functions, constants, classes, types
         self.local = {x.arg for x in ast.walk(node.args) if isinstance(x, ast.arg)} \
             | {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
-        self.known = Known(module, node, types)
+        self.known, self.node = Known(module, node, types), node
         self.odd = [x for x in types.identity if any(x + "{" in k for k in (*self.known.args.values(), types.place(module, node.name, "return", node.returns)))]
         self.changes, self.key = changes, f"{module}.{node.name}"
         self.whole = None  # the call that is all of a statement's value, so that it may change its arguments
@@ -808,7 +808,8 @@ class Trees:
             name, value = key.args.args[0].arg, key.body
         elif isinstance(key, ast.Attribute) and key.attr == "get" and isinstance(key.value, ast.Name) and ast.unparse(over) == key.value.id:
             name, value = "key", ast.Subscript(key.value, ast.Name("key", ast.Load()), ast.Load())
-        elif known == "sorted" and isinstance(key, ast.Name) and key.id in ("len", "abs") and key.id not in {*self.local, *self.functions, *self.names}:
+        elif isinstance(key, ast.Name) and (known == "sorted" and key.id in ("len", "abs") and key.id not in {*self.local, *self.functions, *self.names}
+                                            or key.id in self.inner or self.project(key, self.types.functions)):
             name, value = "each", ast.Call(key, [ast.Name("each", ast.Load())], [])
         else:
             return None
@@ -1065,6 +1066,17 @@ class Trees:
                 return tree("list", "tuple", tree("bin", "//", *args), tree("bin", "%", *args))
             if isinstance(n.func, ast.Name) and n.func.id not in self.local and known:
                 return tree("call", known, *args)
+            if isinstance(n.func, ast.Attribute) and n.func.attr in ("startswith", "endswith") and len(args) == 1 and isinstance(n.args[0], ast.Tuple) and n.args[0].elts:
+                each = [self.expr(ast.Call(n.func, [x], [])) for x in n.args[0].elts]
+                return each[0] if len(each) == 1 else tree("or", "", *each)
+            if ast.unparse(n.func) == "dict.fromkeys" and "dict" not in {*self.local, *self.functions, *self.names} and len(n.args) == 2 and isinstance(n.args[1], ast.Constant):
+                return self.expr(ast.DictComp(ast.Name("each", ast.Load()), n.args[1], [ast.comprehension(ast.Name("each", ast.Store()), n.args[0], [], 0)]))
+            if isinstance(n.func, ast.Attribute) and n.func.attr in ("bit_length", "bit_count") and not args and isinstance(n.func.value, (ast.Name, ast.Subscript, ast.Constant)):
+                on = self.expr(n.func.value)
+                shown = tree("call", "bin", tree("call", "abs", on))
+                if n.func.attr == "bit_count":
+                    return tree("method", "count", shown, tree("str", "1"))
+                return tree("if", "", tree("cmp", "==", on, tree("int", "0")), tree("int", "0"), tree("bin", "-", tree("call", "len", shown), tree("int", "2")))
             if isinstance(n.func, ast.Attribute) and not (isinstance(n.func.value, ast.Name) and n.func.value.id not in self.local | set(self.constants)):
                 on = self.expr(n.func.value)
                 if n.func.attr == "popleft" and not args:
@@ -1133,7 +1145,12 @@ class Trees:
             alone = type(n)(**{**dict(ast.iter_fields(n)), "orelse": []})
             return tree("else", "", self.stmt(alone), self.block(n.orelse))
         if isinstance(n, ast.While):
-            return tree("while", "", self.expr(n.test), self.block(n.body))
+            test = ast.Constant(bool(n.test.value)) if isinstance(n.test, ast.Constant) else n.test
+            return tree("while", "", self.expr(test), self.block(n.body))
+        if isinstance(n, ast.For) and isinstance(n.iter, ast.GeneratorExp):
+            made = self.within(n)
+            if made:
+                return self.stmt(made)
         if isinstance(n, ast.For):
             targets = n.target.elts if isinstance(n.target, ast.Tuple) else [n.target]
             return tree("for", "", self.expr(n.iter), self.block(n.body), *map(self.name, targets))
@@ -1226,6 +1243,22 @@ class Trees:
         for x in parts[1:]:
             out = tree("bin", "+", out, x)
         return tree("refill", "", xs, out)
+
+    def within(self, n):
+        """A loop over a generator as the generator's own loop, so that nothing is worked out before its turn, or None when it has
+        several loops or a name that is used elsewhere."""
+        own = {x.id for x in ast.walk(n.iter) if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store)}
+        if len(n.iter.generators) != 1 or own & self.used_outside(n.iter):
+            return None
+        g = n.iter.generators[0]
+        body = [ast.Assign([n.target], n.iter.elt), *n.body]
+        self.local = self.local | own
+        return ast.For(g.target, g.iter, [ast.If(ast.BoolOp(ast.And(), g.ifs) if len(g.ifs) > 1 else g.ifs[0], body, [])] if g.ifs else body, [])
+
+    def used_outside(self, part):
+        """The names of a function that are used anywhere but in one part of it."""
+        inside = {id(x) for x in ast.walk(part)}
+        return {x.id for x in ast.walk(self.node) if isinstance(x, ast.Name) and id(x) not in inside} | {x.arg for x in ast.walk(self.node) if isinstance(x, ast.arg)}
 
     def can_raise(self, n):
         """What is looked up or divided in an exception's message, which can fail before the exception is made. What can't be

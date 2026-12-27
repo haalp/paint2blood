@@ -344,6 +344,7 @@ fn whole(text: str) -> bool {
 
 fn truth(c: Code) -> Code fails { Cannot } {
     if c.kind == "bool" { return c.clone() }
+    if c.kind == "i64" && whole(c.t) { return code("${c.t != "0"}", "bool") }
     if c.kind == "i64" { return loose("${tight(c)} != 0", "bool") }
     if c.kind == "f64" { return loose("${tight(c)} != 0.0", "bool") }
     if c.kind == "str" || c.kind.starts_with("Vec<") || is_table(c.kind) || is_set(c.kind) { return code("!${tight(c)}.is_empty()", "bool") }
@@ -501,6 +502,7 @@ fn listless(m: Maker, n: Node) -> bool {
         return !holds(kind) && !kind.contains("?")
     }
     if n.k == "index" && n.a[0].k == "name" { return flat_name(m, n.a[0]) }
+    if n.k == "call" { for x in ["len", "ord", "int", "abs", "round", "sum", "str", "chr", "bool", "float"] { if x == n.v { return true } } }
     if n.k == "bin" { return listless(m, n.a[0]) && listless(m, n.a[1]) }
     false
 }
@@ -666,6 +668,8 @@ fn arithmetic(op: str, left: Code, right: Code, power: str, digits: Digits) -> C
         return code("py.divide(${fit(a, "f64")?.t}, ${fit(b, "f64")?.t})?", "f64")
     }
     let kind = if a.kind == "f64" || b.kind == "f64" { "f64" } else { "i64" }
+    // Two bare numbers have no type for Blood.
+    if kind == "i64" && whole(a.t) && whole(b.t) { a = Code { t: "${a.t}i64", ..a } }
     if op == "+" || op == "-" || op == "*" { return loose("${tight(fit(a, kind)?)} $op ${tight(fit(b, kind)?)}", kind) }
     // Python leaves float powers, even squares, to the system's C library, which now and then rounds the last digit the other way.
     if op == "**" && kind == "f64" && !digits.tolerant && !digits.powers { fail inexact("** on floats") }
@@ -896,6 +900,7 @@ fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
         let of = inside(x.kind, "Vec")
         if name == "len" {
             if x.kind == "str" { return code("py.length(${x.t})", "i64") }
+            if n.a[0].k == "list" { return after(x, "${n.a[0].a.len()}", "i64", mut m) }
             if !of.is_empty() || is_table(x.kind) || is_set(x.kind) { return code("${tight(x)}.len().to_i64()", "i64") }
         }
         if name == "set" {
@@ -1134,6 +1139,11 @@ fn method(n: Node, mut m: Maker) -> Code fails { Cannot } {
             if n.v == "split" { return code("py.split(${on.t}, ${a[0].t})?", "Vec<str>") }
             if n.v == "strip" || n.v == "lstrip" || n.v == "rstrip" {
                 return code("py.strip(${on.t}, .Some(${owned(a[0])}), ${n.v != "rstrip"}, ${n.v != "lstrip"})", "str")
+            }
+            if n.v == "index" {
+                m.temporaries += 1
+                let at = "at_${m.temporaries}"
+                return code("{\nlet $at = py.find(${on.t}, ${a[0].t})\nif $at < 0 { fail paint.Raise { kind: \"ValueError\" } }\n$at\n}", "i64")
             }
             if n.v == "find" || n.v == "count" { return code("py.${n.v}(${on.t}, ${a[0].t})", "i64") }
         }
@@ -1386,6 +1396,12 @@ fn plain(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
             }
             if is_tuple(on.kind) {
                 let all = parts_of(on.kind, "(")
+                let same = !all.is_empty()
+                for x in all { if x != all[0] { same = false } }
+                if same && constant(n.a[1], all.len()).is_none() {
+                    let parts = std.text.join(["${tight(on)}.$i${if copies(all[0]) { "" } else { ".clone()" }}" for i in 0..all.len()], ", ")
+                    return code("{\nlet parts: Vec<${all[0]}> = [$parts]\npy.at(parts, ${expr(n.a[1], "i64", mut m)?.t})?\n}", all[0])
+                }
                 let .Some(i) = constant(n.a[1], all.len()) else { fail Cannot { why: "a tuple at a position that varies" } }
                 return Code { t: "${tight(on)}.$i", kind: all[i].clone(), place: true, loose: false }
             }
@@ -1817,7 +1833,10 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
         },
         "raise again" => "${gap}fail paint.Raise { kind: raised.clone() }\n",
         "try" => {
-            let out = "${gap}try {\n${part(n.a[0], depth + 1, false, mut m)?}$gap} catch {\n$gap    paint.Raise { kind: raised } => {\n"
+            let tried = part(n.a[0], depth + 1, false, mut m)?
+            // Blood wants no `try` around what can't fail.
+            if !risky(tried) && !tried.contains("fail ") { return tried }
+            let out = "${gap}try {\n$tried$gap} catch {\n$gap    paint.Raise { kind: raised } => {\n"
             let last = false
             for i in 1..n.a.len() {
                 if last { break }
@@ -1889,14 +1908,14 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
             assign(n.a[0].v, c, written, depth, mut m)?
         },
         "unpack" => {
-            let c = sure(expr(n.a[0], "", mut m)?)?
+            let c = sure(expr(if n.a[0].k == "lazy" { n.a[0].a[0].clone() } else { n.a[0].clone() }, "", mut m)?)?
             let all = parts(c.kind, m)
             if !all.is_empty() {
                 if all.len() != n.a.len() - 1 { fail Cannot { why: "unpacking a tuple of ${all.len()} into ${n.a.len() - 1} names" } }
                 alone(n.a[0], c.kind, m)?
                 m.temporaries += 1
                 let held = "next_${m.temporaries}"
-                let out = "${gap}let $held = ${owned(c)}\n"
+                let out = "${gap}let $held: ${c.kind} = ${owned(c)}\n"
                 for i in 0..all.len() { out.push(store(n.a[i + 1], Code { t: "$held.${all[i].0}", kind: all[i].1.clone(), place: true, loose: false }, depth, mut m)?) }
                 return out
             }
@@ -2141,7 +2160,7 @@ fn for_loop(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
         let size = ""
         if counted { inner.push(assign(names[0], if over.a.len() == 2 { loose("at_$id.to_i64() + ${tight(expr(over.a[1], "i64", mut m)?)}", "i64") } else { code("at_$id.to_i64()", "i64") }, "", depth + 1, mut m)?) }
         for i in 0..(if counted { 1 } else { over.a.len() }) {
-            let c = sure(expr(over.a[i], "", mut m)?)?
+            let c = sure(expr(row(over.a[i]), "", mut m)?)?
             let of = if c.kind == "str" { "str" } else { inside(c.kind, "Vec") }
             if of.is_empty() || of == "?" { fail wrong("a loop", c) }
             let list = "list_${id}_$i"

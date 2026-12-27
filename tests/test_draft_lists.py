@@ -89,6 +89,20 @@ def star3(xs: list[int]) -> list[int]: return [1, *xs, 2, *xs[1:]]
 def big(n: int) -> int: return min(n, sys.maxsize) + 0
 def consts(x: float) -> float: return x * math.pi + math.e - math.tau
 def flatd(d: dict[str, list[int]]) -> list[tuple[str, int]]: return [(k, v) for k, vs in d.items() for v in vs]
+def bits(n: int) -> tuple[int, int]: return n.bit_length(), n.bit_count()
+def where(s: str) -> int: return s.index("a") + "xyz".index("z")
+def starts(s: str) -> bool: return s.startswith(("a", "ab", "  "))
+def keys(xs: list[int]) -> dict[int, int]: return dict.fromkeys(xs, 7)
+def turn(t: tuple[int, int, int], i: int) -> int: return t[i] + t[i % 3]
+def weight(x: int) -> int: return x % 7
+def heavy(xs: list[int]) -> tuple[list[int], int]: return sorted(xs, key=weight, reverse=True), max(xs, key=weight)
+def three(xs: list[int]) -> int:
+    a, b, c = (x * 2 for x in xs[:3])
+    return a + b * c
+def forever(n: int) -> int:
+    while 1:
+        n += 3 * 4
+        if n > 0: return n + (2 ** 5) * (10 * 10)
 def mk(n: int) -> dict[int, int]: return {i * j: i for i in range(n % 6) for j in range(3) if i != j}
 '''
 REFUSED = {"gr": None, "Point_move": None, "samep": "comparing values that may be records without equality"}

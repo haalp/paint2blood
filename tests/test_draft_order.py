@@ -5,6 +5,35 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # Every function here must be drafted and match, also in which of its inputs fail.
 FINE = '''
+def loopg(xs: list[int]) -> int:
+    for y in (10 // x for x in xs):
+        if y > 1:
+            return y
+    return 0
+
+def loopif(xs: list[int]) -> int:
+    t = 0
+    for y in (10 // x for x in xs if x != 0 if x < 900):
+        if y == 5:
+            continue
+        t += y
+        if t > 60:
+            break
+    return t
+
+def tried(n: int, s: str) -> int:
+    try:
+        n = n + 1
+    except ValueError:
+        return 0
+    try:
+        return int(s)
+    except ValueError:
+        return n
+
+def length(i: int) -> int:
+    return i if 0 <= i < len([(0.5, 1), (1.5, 2)]) else 7
+
 def any1(xs: list[int], n: int) -> bool:
     return any((xs[i] == n for i in range(len(xs) + 1)))
 
@@ -167,14 +196,15 @@ REFUSED = {
     "rows9": "a list inside g that other names may share",
     "rows10": "a list inside k that other names may share",
     "rows11": "a list inside g that other names may share",
-    "loopg": "a loop over a generator that can fail",
+    "loopg3": "a loop over a generator that can fail",
 }
 SHARED = '''
-def loopg(xs: list[int]) -> int:
+def loopg3(xs: list[int]) -> int:
     for y in (10 // x for x in xs):
         if y > 1:
             return y
-    return 0
+    x = 0
+    return x
 
 def rows2(n: int) -> list[list[int]]:
     g = [[0] * 3] * 3
