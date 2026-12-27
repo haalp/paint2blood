@@ -564,6 +564,12 @@ class Draft(unittest.TestCase):
         text = (self.port / "src/m.blood").read_text()
         return text.split(f"pub fn {name}(", 1)[1].split("{\n", 1)[1].split("\n}", 1)[0]
 
+    def test_files_of_a_killed_run(self):
+        self.prime("def one(n: int) -> int:\n    return n + 1\n")
+        script = 'mkdir -p "$TMPDIR/paint2blood-$$/draft/src"; echo "not Blood" > "$TMPDIR/paint2blood-$$/draft/src/left.blood"; exec "$0" draft "$1" --seed 5'
+        done = subprocess.run(["sh", "-c", script, str(ROOT / "paint2blood"), str(self.port)], capture_output=True, text=True, env={**os.environ, "TMPDIR": str(self.root)})
+        self.assertIn("1 of 1 unwritten functions drafted and matching", done.stdout, done.stderr)
+
     def test_most_of_the_example_is_drafted(self):
         self.prime((ROOT / "examples/python/textkit.py").read_text(), "textkit.py")
         shutil.copy(ROOT / "examples/python/port/paint.json", self.port)

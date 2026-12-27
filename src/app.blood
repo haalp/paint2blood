@@ -1087,6 +1087,8 @@ fn run(args: Vec<str>) -> u8 needs { std.sys.Host }
         i += 1
     }
     let scratch = "${env_or("TMPDIR", "/tmp")}/paint2blood-${std.sys.Process.pid()}"
+    // A run that was killed leaves its files, and a later one can get the same number.
+    if std.sys.Fs.exists(scratch)? { std.sys.Fs.remove_tree(scratch)? }
     defer { try { std.sys.Fs.remove_tree(scratch)? } catch { std.sys.IoError { .. } => {} } }  // only a leftover temp directory
     if !types.is_empty() && !words.is_empty() && words[0] != "scan" && words[0] != "prime" {
         fail Stop { message: "--types is for scan and prime; the port remembers the types" }
