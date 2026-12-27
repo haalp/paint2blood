@@ -5,6 +5,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # Every function and method here must be drafted and match.
 FINE = '''from __future__ import annotations
+from abc import ABC, abstractmethod
 from collections import Counter, defaultdict, deque
 
 class Stack:
@@ -177,6 +178,43 @@ class Roads:
     def nothing(self) -> bool:
         return self.ways[0] == []
 
+class Base(ABC):
+    def __init__(self, size: int = 3) -> None:
+        n = size + 1
+        self.room = [0] * n
+        self.used = 0
+
+    def __len__(self) -> int:
+        return self.used
+
+    def free(self) -> int:
+        return len(self.room) - self.used
+
+    @abstractmethod
+    def put(self, x: int) -> None: ...
+
+class Lane(Base):
+    def __init__(self, name: str, n: int) -> None:
+        super().__init__(abs(n) % 9)
+        self.name = name
+
+    def put(self, x: int) -> None:
+        if self.free() < 1:
+            raise IndexError
+        self.room[self.used] = x
+        self.used += 1
+
+class Plain(Base):
+    def put(self, x: int) -> None:
+        self.room.append(x)
+
+def filled(xs: list[int]) -> int:
+    lane = Lane("a", 4)
+    for x in xs:
+        if lane.free():
+            lane.put(x)
+    return len(lane)
+
 class Place:
     def double(self, x: int) -> int:
         return self.once(x) * 2
@@ -233,6 +271,16 @@ class Mixed:
 class Child(Late):
     def get(self) -> int:
         return self.x
+
+class Fine:
+    def __init__(self, x: int) -> None:
+        self.x = x
+    def get(self) -> int:
+        return self.x
+
+class Twice(Fine):
+    def get(self) -> int:
+        return super().get() * 2
 
 class Open:
     def __init__(self) -> None:
@@ -344,7 +392,7 @@ class DraftClasses(unittest.TestCase):
         self.assertRegex(out.stdout, r"█ m\.slow ")
 
     def test_what_is_left_out(self):
-        self.assertEqual(self.facts(LEFT_OUT), {})
+        self.assertEqual(list(self.facts(LEFT_OUT)), ["Fine_get"])
 
     def test_fields_from_doctests(self):
         self.assertEqual(self.facts(LEARNED), {})

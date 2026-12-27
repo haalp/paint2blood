@@ -49,7 +49,7 @@ Everything from the array on comes only from Rust so far, except that Go also ha
 A record is a type that is nothing but its fields: making one runs no code of the project, and every field can be set and has a kind.
 Its name has only letters, digits, `_`, `$`, `.`, `/` and `-`. What each adapter takes:
 
-- Python: a class without a parent is a record of the fields that its `__init__` sets, when all have a kind. `Type_new` makes one. Methods and properties of records are functions of
+- Python: a class, with what it has from a parent in the same module, is a record of the fields that its `__init__` sets, when all have a kind. `Type_new` makes one. Methods and properties of records are functions of
   their module, named `Type_method`, with `this` for `self`. `Sequence`, `MutableSequence`, `Iterable` and `Collection` are lists. `set` crosses as a sorted list. A type variable is an `int` when its
   bound or limits allow one. `@dataclass` without a base class or `__post_init__`, `NamedTuple`, and `TypedDict` with all keys required.
 - Go: structs, unless a field has no kind, or isn't exported and the function is in another package. Any other type the project

@@ -14,7 +14,7 @@ profile SRC SCRIPT ARG...   run a script, and print how long the functions under
 observe SRC [SCRIPT ARG...]   run a script, or else the doctests under SRC, and print the types that functions without annotations were used with
 """
 import ast, builtins, collections, contextlib, copy, dis, functools, importlib, importlib.util, inspect, itertools, json, math, os, pathlib, re, signal, string, sys, textwrap, time
-from python_classes import Fields, Guess, add_methods, clear, is_static
+from python_classes import Fields, Guess, add_methods, clear, is_static, with_parent
 from python_changes import MUTATORS, Changes, direct, given_to, is_new, owner
 
 SCALARS = {"int": "i64", "float": "f64", "str": "str", "bool": "bool"}
@@ -51,6 +51,9 @@ class Types:
         self.open = []  # the classes being described: one that contains itself has no kind
         self.fields = {}  # of the classes that `Fields` has looked at
         self.whole = {}  # and their kinds
+        for module, classes in self.classes.items():
+            for name in classes:
+                classes[name] = with_parent(self, module, classes[name])
 
     def home(self, module, name, among=None):
         """Where a class, or one of another table's things, is defined, following imports: (module, name), or None."""
@@ -355,8 +358,9 @@ class Types:
         return not node.decorator_list and not node.keywords and all(self.is_generic(module, b) for b in node.bases)
 
     def is_generic(self, module, base):
-        """Whether a parent says nothing but `Generic[T]`, or `object`."""
-        return isinstance(base, ast.Subscript) and self.comes_from(module, base.value, TYPING, "Generic") or isinstance(base, ast.Name) and base.id == "object"
+        """Whether a parent says nothing but `Generic[T]`, `ABC` or `object`."""
+        return isinstance(base, ast.Subscript) and self.comes_from(module, base.value, TYPING, "Generic") or isinstance(base, ast.Name) and base.id == "object" \
+            or self.comes_from(module, base, ("abc",), "ABC")
 
     def stateful(self, module, name):
         """The kind of a class with behaviour: the fields that its __init__ sets, when all of them have a type."""
@@ -586,8 +590,8 @@ QUEUES = {}
 def held_as(made, name, value):
     """A list or dict as the deque, Counter or defaultdict that a class keeps in this field."""
     if made not in QUEUES:
-        source = ast.parse(textwrap.dedent(inspect.getsource(made)))
-        QUEUES[made] = {to.attr: n.value for n in ast.walk(source) if isinstance(n, (ast.Assign, ast.AnnAssign)) and isinstance(n.value, ast.Call)
+        sources = [ast.parse(textwrap.dedent(inspect.getsource(x))) for x in made.__mro__[::-1] if x.__module__ == made.__module__]
+        QUEUES[made] = {to.attr: n.value for source in sources for n in ast.walk(source) if isinstance(n, (ast.Assign, ast.AnnAssign)) and isinstance(n.value, ast.Call)
                         for to in (n.targets if isinstance(n, ast.Assign) else [n.target]) if isinstance(to, ast.Attribute)}
     call = QUEUES[made].get(name)
     kind = ast.unparse(call.func).split(".")[-1] if call else ""
@@ -616,7 +620,7 @@ def build(k, v):
         made, fields = class_of(k[1]), {name: build(p, v[name]) for name, p in k[2]}
         if is_typed_dict(made):
             return fields
-        if "__init__" in vars(made) and not hasattr(made, "__dataclass_fields__"):
+        if inspect.isfunction(made.__init__) and not hasattr(made, "__dataclass_fields__"):
             new = object.__new__(made)
             for name, x in fields.items():
                 setattr(new, name, held_as(made, name, x))
@@ -1799,10 +1803,11 @@ def original(request):
     found = getattr(module, name, None)
     for i in range(len(name)):  # Type_method
         made = getattr(module, name[:i], None) if name[i] == "_" and not found else None
-        if isinstance(made, type) and name[i + 1:] == "new" and "new" not in vars(made):
+        own = next((vars(x) for x in made.__mro__ if name[i + 1:] in vars(x)), {}) if isinstance(made, type) else {}
+        if isinstance(made, type) and name[i + 1:] == "new" and not own:
             found = made
-        elif isinstance(made, type) and name[i + 1:] in vars(made):
-            found = vars(made)[name[i + 1:]]
+        elif own:
+            found = own[name[i + 1:]]
             if inspect.isfunction(found) and "__init__" not in vars(made) and made.__base__ is object and not name[i + 1:].startswith("__"):
                 found = found.__get__(made())  # a class that is only a place for its methods
             found = found.fget if isinstance(found, property) else found.__func__ if isinstance(found, staticmethod) else found

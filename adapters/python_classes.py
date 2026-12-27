@@ -100,6 +100,72 @@ def assigned(nodes):
     return sorted(found, key=lambda x: (x[0].lineno, x[0].col_offset))
 
 
+def is_abstract(method):
+    return any(ast.unparse(d).split(".")[-1] == "abstractmethod" for d in method.decorator_list)
+
+
+def with_parent(types, module, node):
+    """A class with what it has from its parent, a class of the same module, put into it. The class itself when it has no
+    such parent, or does more with it than have its __init__ run."""
+    parent = types.classes[module].get(getattr(node.bases[0], "id", "")) if len(node.bases) == 1 else None
+    if not parent or parent is node or node.decorator_list or node.keywords:
+        return node
+    parent = with_parent(types, module, parent)
+    if not types.behaves(module, parent) or getattr(parent, "type_params", []) or getattr(node, "type_params", []):
+        return node
+    made = copy.deepcopy(node)
+    own = {n.name for n in made.body if isinstance(n, ast.FunctionDef)}
+    above = {n.name: n for n in parent.body if isinstance(n, ast.FunctionDef)}
+    for method in made.body:
+        if isinstance(method, ast.FunctionDef) and any(isinstance(n, ast.Name) and n.id == "super" for n in ast.walk(method)):
+            if method.name != "__init__" or not run_parent(method, above.get("__init__")):
+                return node
+    abstract = {name for name, n in above.items() if is_abstract(n)}
+    made.body = [copy.deepcopy(n) for n in parent.body if getattr(n, "name", "") not in own | abstract] + made.body
+    made.bases = []
+    return made
+
+
+def run_parent(method, init):
+    """Put the parent's __init__ in the place of `super().__init__(a, b)`. False when that isn't a statement of its own."""
+    at = [i for i, n in enumerate(method.body) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call) and ast.unparse(n.value.func) == "super().__init__"]
+    count = sum(isinstance(n, ast.Name) and n.id == "super" for n in ast.walk(method))
+    if len(at) != 1 or count != 1:
+        return False
+    call, this = method.body[at[0]].value, self_name(method)
+    if not init:
+        body = []
+        if call.args or call.keywords:
+            return False
+    else:
+        a = init.args
+        names = [x.arg for x in a.args[1:]]
+        given = dict(zip(names, call.args)) | {k.arg: k.value for k in call.keywords}
+        for name, value in zip(names[len(names) - len(a.defaults):] if a.defaults else [], a.defaults):
+            given.setdefault(name, value)
+        if set(given) != set(names) or len(call.args) > len(names) or a.vararg or a.kwarg or a.kwonlyargs or a.posonlyargs \
+                or any(isinstance(n, (ast.Return, ast.Lambda, ast.FunctionDef)) for x in init.body for n in ast.walk(x)):
+            return False
+        taken = {n.id for n in ast.walk(method) if isinstance(n, ast.Name)} | {x.arg for x in method.args.args}
+        locals_ = {n.id for x in init.body for n in ast.walk(x) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)} | set(names)
+        body = []
+        for name in names:
+            value = copy.deepcopy(given[name])
+            annotation = next(x.annotation for x in a.args if x.arg == name)
+            to = ast.Name(name + "_above", ast.Store())
+            body.append(ast.AnnAssign(to, copy.deepcopy(annotation), value, 1) if annotation else ast.Assign([to], value))
+        if any(name + "_above" in taken for name in locals_):
+            return False
+        for x in init.body:
+            x = Renamed(self_name(init), this).visit(copy.deepcopy(x))
+            for name in locals_:
+                x = Renamed(name, name + "_above").visit(x)
+            body.append(x)
+    place = method.body[at[0]]
+    method.body[at[0]:at[0] + 1] = [ast.fix_missing_locations(n if hasattr(n, "lineno") else ast.copy_location(n, place)) for n in body]
+    return True
+
+
 class Guess:
     """The kinds of expressions in one function, as far as the source tells; "" where it doesn't."""
 
@@ -232,7 +298,7 @@ class Guess:
 
 
 class Fields:
-    """What a class without a parent keeps in its objects: the fields that its __init__ sets."""
+    """What a class keeps in its objects: the fields that its __init__ sets."""
 
     def __init__(self, types, module, name):
         self.types, self.module, self.name, self.open = types, module, name, set()
@@ -248,6 +314,8 @@ class Fields:
     def look(self):
         """Find where the fields get their values. False when an object can have others than __init__ gives it."""
         self.guesses, self.values, later = [], {}, set()
+        if any(map(is_abstract, self.methods.values())):
+            return False  # there are no objects of it
         for name, method in self.methods.items():
             this = self_name(method)
             if not this:
@@ -506,7 +574,7 @@ def constructor(types, module, name, method):
 
 def stateless(types, module, node):
     """Whether a class is only a place for its methods: it has no parent, sets no fields and isn't made in a way of its own."""
-    return types.behaves(module, node) and not any(isinstance(n, (ast.Assign, ast.AnnAssign)) for n in node.body) \
+    return types.behaves(module, node) and not any(isinstance(n, (ast.Assign, ast.AnnAssign)) or isinstance(n, ast.FunctionDef) and is_abstract(n) for n in node.body) \
         and not any(isinstance(n, ast.FunctionDef) and (n.name.startswith("__") or any(isinstance(x, ast.Attribute) and isinstance(x.ctx, ast.Store) and getattr(x.value, "id", "") == self_name(n) for x in ast.walk(n))) for n in node.body)
 
 
