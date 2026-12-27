@@ -16,6 +16,7 @@
   {"name": "rust-itoa", "repository": "dtolnay/itoa", "commit": "9339ca99a43c550b5ee36e2afe524d1c90413461", "folder": "src", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": ""},
   {"name": "rust-ryu", "repository": "dtolnay/ryu", "commit": "75f9e707e77c89717ffb9c2a01fe2c28a016cc82", "folder": "src", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": ""},
   {"name": "rust-regex", "repository": "rust-lang/regex", "commit": "fde4946d4a3cb367338a21493ec91ec7106a12b4", "folder": "src", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": ""},
+  {"name": "rust-regex-syntax", "repository": "rust-lang/regex", "commit": "fde4946d4a3cb367338a21493ec91ec7106a12b4", "folder": "regex-syntax/src", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": ""},
   {"name": "rust-log", "repository": "rust-lang/log", "commit": "38d4dd42bac93ebca745e1d5e935205275ae8861", "folder": "src", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": ""},
   {"name": "rust-json", "repository": "serde-rs/json", "commit": "fb0e0849a5f39efdf2847519d762fd130ec9f290", "folder": "src", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": ""},
   {"name": "rust-image", "repository": "image-rs/image", "commit": "e70e9fe5073f4b298a33b72993847241a8eaaca6", "folder": "src", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": ""},
