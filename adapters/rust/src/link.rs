@@ -11,6 +11,8 @@ pub struct Linked {
     pub brought: Vec<(String, usize, String)>,
     /// The files that have implementations for that.
     pub files: HashSet<usize>,
+    /// The file's own types as they are written.
+    pub types: HashMap<String, Item>,
     /// The file's own methods, by type and name, and its implementations of traits, as text for the copy of the original.
     pub methods: Vec<(String, String, String)>,
     pub impls: Vec<String>,
@@ -173,7 +175,7 @@ impl Project {
 
     /// Adds to `file`, the parsed copy of file `m`, what it uses from the others.
     pub fn link(&self, m: usize, file: &mut File) -> Linked {
-        let mut out = Linked { homes: HashMap::new(), brought: vec![], files: HashSet::new(), methods: vec![], impls: vec![], sources: HashMap::new(), own: file.items.len() };
+        let mut out = Linked { homes: HashMap::new(), brought: vec![], files: HashSet::new(), types: HashMap::new(), methods: vec![], impls: vec![], sources: HashMap::new(), own: file.items.len() };
         let mut short = Short { project: self, m, to: m, changed: false, found: vec![], locals: HashSet::new(), opened: vec![] };
         for i in file.items.iter_mut().filter(|i| !tests(i)) {
             match i {
@@ -194,6 +196,7 @@ impl Project {
             }
         }
         for (at, i) in file.items.iter().enumerate() {
+            if let Item::Struct(ItemStruct { ident, .. }) | Item::Enum(ItemEnum { ident, .. }) | Item::Type(ItemType { ident, .. }) = i { if !tests(i) { out.types.insert(ident.to_string(), i.clone()); } }
             let Item::Impl(i) = i else { continue };
             if !is_test(&i.attrs) { self.own(m, i, self.given.values().any(|all| all.contains(&(m, at))), &mut out) }
         }

@@ -216,8 +216,17 @@ impl<'b> Walk<'b> {
 
     pub fn settle_later(&mut self, b: &mut Node) -> Out<()> {
         for x in &mut b.a { self.settle_later(x)? }
+        // `let status;`, which something sets before it is read.
+        if b.k == "let" && b.a.len() > 1 && b.a[1].k == "none" { if let Record(_) = self.see(&b.a[0].t) { b.a[1] = self.blank(&b.a[0].t.clone())? } }
         if b.k == "later" { b.v = self.settled(b.v.parse().unwrap())?; b.k = "own" }
         Ok(())
+    }
+
+    fn blank(&mut self, t: &Ty) -> Out<Node> {
+        let Record(of) = self.see(t) else { return Ok(node("empty", "", t.clone(), vec![])) };
+        let mut a = vec![];
+        for (name, t) in self.fields(&of) { let t = self.ty(&t)?; a.push(node("with", name, Unit, vec![self.blank(&t)?])) }
+        Ok(node("record", "", Record(of), a))
     }
 
     fn part_for(&mut self, t: &Type, name: &str, names: HashMap<String, Type>, f: ItemFn, a: Vec<Node>) -> Out<Node> {
@@ -259,7 +268,11 @@ impl<'b> Walk<'b> {
             names.insert(i, self.written(&x.t).ok_or(format!("a call to {name} with a type that isn't clear"))?);
         }
         let mut key = name.to_string();
-        for n in params(&f.sig.generics) { key += &format!("_{}", names.get(&n).ok_or(format!("a call to {name}, which is generic"))?.to_token_stream()) }
+        for n in params(&f.sig.generics) { if !names.contains_key(&n) { return no(format!("a call to {name}, which is generic")) } }
+        // Everything that it depends on is in its name.
+        let mut by: Vec<&String> = names.keys().filter(|n| *n != "Self").collect();
+        by.sort();
+        for n in by { key += &format!("_{}", names[n].to_token_stream()) }
         let key: String = key.chars().filter(|c| c.is_alphanumeric() || *c == '_').collect();
         f.sig.generics = Generics::default();
         Named(&names).visit_item_fn_mut(&mut f);

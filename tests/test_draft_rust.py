@@ -799,6 +799,36 @@ impl<T> Told<T> {
 fn halved<F: Real>(x: F) -> Told<F> { if x < F::ZERO { return Told::new(x.half(), Flags::LOW); } Told::fine(x.half()) }
 pub fn half64(x: f64) -> f64 { halved(x).val }
 pub fn half32(x: f32) -> f32 { let t = halved(x); if t.low() { t.val - 1.0 } else { t.val } }
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wrong(&'static str);
+pub fn sign(x: i64) -> Result<i64, Wrong> { if x == 0 { return Err(Wrong("none")); } Ok(x.signum()) }
+pub fn flags(x: i64) -> Flags { let f; if x > 3 { f = Flags::LOW } else { f = Flags::NONE } f }
+"""
+
+UNITS = """use std::collections::BTreeMap;
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value { Null, Bool(bool), Number(Number), Text(String), List(Vec<Value>), Object(Map<String, Value>) }
+#[derive(Clone, Debug, PartialEq)]
+pub struct Number { n: N }
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum N { Plus(u64), Minus(i64) }
+#[derive(Clone, Debug, PartialEq)]
+pub struct Map<K, V> { map: Table<K, V> }
+type Table<K, V> = BTreeMap<K, V>;
+impl Map<String, Value> { pub fn len(&self) -> usize { self.map.len() } pub fn has(&self, k: &str) -> bool { self.map.contains_key(k) } }
+pub struct Writer;
+impl Writer {
+    pub fn yes(self, v: bool) -> Result<Value, String> { Ok(Value::Bool(v)) }
+    pub fn number(self, v: i64) -> Value { if v < 0 { Value::Number(Number { n: N::Minus(v) }) } else { Value::Number(Number { n: N::Plus(v as u64) }) } }
+    pub fn twice(self, v: i64) -> i64 { v.wrapping_mul(2) }
+}
+pub fn write(v: i64) -> i64 { Writer.twice(v) + 1 }
+impl Value {
+    pub fn is_number(&self) -> bool { matches!(self, Value::Number(_)) }
+    pub fn as_bool(&self) -> Option<bool> { match self { Value::Bool(b) => Some(*b), _ => None } }
+    pub fn size(&self) -> usize { match self { Value::List(l) => l.len(), Value::Object(m) => m.len(), _ => 0 } }
+    pub fn as_list(&self) -> Option<&Vec<Value>> { match self { Value::List(l) => Some(l), _ => None } }
+}
 """
 
 FLOATS = """use std::f32::consts::{FRAC_PI_2, LN_2};
@@ -1007,8 +1037,11 @@ pub fn hand(t: Hand) -> i64 { match t { Hand::A(n) => n, _ => 0 } }
 
     def test_generic_types_for_more_than_one_type(self):
         port, out = self.draft("pairs", PAIRS, "--seed", 5)
-        self.assertIn("7 of 7 unwritten functions drafted and matching", out)
+        self.assertIn("9 of 9 unwritten functions drafted and matching", out)
         self.assertIn("struct Half32ToldF32 {\n    val: f32\n    flags: pairs.Flags\n}", (port / "src/pairs.blood").read_text())
+
+    def test_types_that_contain_each_other_and_types_without_fields(self):
+        self.all_of("units", UNITS)
 
     def test_constants_of_f32_and_carries_of_128_bits(self):
         self.all_of("floats", FLOATS)

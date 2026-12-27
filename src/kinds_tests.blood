@@ -33,3 +33,12 @@ test "a union keeps its variants and their fields" {
     records(k, mut found)
     assert [r.name.clone() for r in found] == ["g.Point", "g.Shape"]
 }
+
+test "two types that contain each other go one level deeper at a time" {
+    let tree = kinds.read("m.Tree{kids: Map<str, m.Leaf{None{}, More{f0: m.Tree}}>}")
+    let leaf = kinds.part(tree, 0).parts[1].clone()
+    let inner = kinds.part(leaf, 1).parts[0].clone()
+    assert inner.name == "m.Tree"
+    assert inner.deep == 1
+    assert kinds.holds(leaf, 1)
+}

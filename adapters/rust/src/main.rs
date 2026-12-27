@@ -130,7 +130,7 @@ impl Place<'_> {
             Item::Enum(e) => format!("str{{{}}}", e.variants.iter().map(|v| format!("{:?}", v.ident.to_string())).collect::<Vec<_>>().join(", ")),
             Item::Struct(s) => {
                 let fields: Vec<(String, String)> = s.fields.iter().enumerate().filter(|(_, f)| !hollow(f)).map(|(i, f)| (field_name(i, f), self.kind(&f.ty, &open))).collect();
-                if fields.is_empty() || fields.iter().any(|(_, k)| k.is_empty()) {
+                if fields.iter().any(|(_, k)| k.is_empty()) {
                     return String::new();
                 }
                 format!("{}{{{}}}", self.scope.place(self.module, name), fields.iter().map(|(n, k)| format!("{n}: {k}")).collect::<Vec<_>>().join(", "))
@@ -167,7 +167,7 @@ fn is_data(item: &Item, module: &str) -> bool {
             && e.variants.iter().all(|v| plain(&v.ident) && given(&v.attrs) && v.fields.iter().all(|f| given(&f.attrs) && f.ident.as_ref().is_none_or(plain) && !has_reference(&f.ty)))
             // Blood's variants start with a capital letter too.
             && (!carries(e) || e.variants.iter().all(|v| { let n = v.ident.to_string(); n.is_ascii() && n.starts_with(|c: char| c.is_ascii_uppercase()) })),
-        Item::Struct(s) => s.generics.params.is_empty() && given(&s.attrs) && !s.fields.is_empty()
+        Item::Struct(s) => s.generics.params.is_empty() && given(&s.attrs)
             && s.fields.iter().all(|f| given(&f.attrs) && f.ident.as_ref().is_none_or(plain)),
         _ => false,
     }
@@ -291,9 +291,6 @@ struct Module {
 }
 
 impl Module {
-    /// A type as the project has it: `item` with its type parameters, if it had any.
-    fn written<'a>(&'a self, name: &str, item: &'a Item) -> &'a Item { self.made.get(name).map_or(item, |m| &m.item) }
-
     /// The file's own functions, without those that came from other files.
     fn functions(&self) -> impl Iterator<Item = &ItemFn> { functions(&self.file).filter(|f| !self.linked.homes.contains_key(&f.sig.ident.to_string())) }
 }
@@ -940,7 +937,13 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
         at += 1;
     }
     there.sort();
-    let scopes: HashMap<usize, Scope> = there.iter().map(|n| (*n, scope(&modules[*n]))).collect();
+    let scopes: HashMap<usize, Scope> = there.iter().map(|n| {
+        let mut s = scope(&modules[*n]);
+        // The types in `Heap::<Job>` are looked for from outside of the module.
+        let made = modules[*n].made.iter().map(|(name, x)| (name.clone(), format!("{name}::<{}>", x.args.iter().map(|t| owned(t, &s, &format!("m{n}"))).collect::<Vec<_>>().join(", ")))).collect();
+        s.made = made;
+        (*n, s)
+    }).collect();
     // The types that functions are handed or give, whose compile errors belong to all of those functions.
     let mut passed: HashMap<(usize, String), Vec<String>> = HashMap::new();
     for (n, s) in &scopes {
@@ -982,8 +985,8 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
                     let name = ident.to_string();
                     let users = passed.get(&(n, name.clone())).filter(|_| s.data.contains_key(&name));
                     let start = out.lines().count() + 1;
-                    let Some(users) = users else { extras.push((format!("type {name}"), copied(m.written(&name, item), false))); continue };
-                    out += &copied(m.written(&name, &s.data[&name]), true);
+                    let Some(users) = users else { extras.push((format!("type {name}"), copied(m.linked.types.get(&name).unwrap_or(item), false))); continue };
+                    out += &copied(m.linked.types.get(&name).unwrap_or(item), true);
                     let from = glue.lines().count() + 1;
                     glue += &encoding(&s.data[&name], &ns, s);
                     for k in users {

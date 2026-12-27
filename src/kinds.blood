@@ -114,8 +114,9 @@ pub fn read(kind: str) -> Kind {
     next(kind, mut at)
 }
 
+/// Whether the type `name` is in this kind: two types can contain each other, and then it is written out in the other one.
 fn again(k: Kind, name: str) -> bool {
-    if k.shape == .Again && k.name == name { return true }
+    if (k.shape == .Again || k.shape == .Record || k.shape == .Union) && k.name == name { return true }
     for p in k.parts { if again(p, name) { return true } }
     false
 }
@@ -136,6 +137,7 @@ pub fn hashes(k: Kind) -> bool {
 
 fn put(k: Kind, whole: Kind) -> Kind {
     if k.shape == .Again && k.name == whole.name { return Kind { deep: whole.deep + 1, ..whole.clone() } }
+    if (k.shape == .Record || k.shape == .Union) && k.name == whole.name { return Kind { deep: whole.deep + 1, ..k.clone() } }
     Kind { parts: [put(p, whole) for p in k.parts], ..k.clone() }
 }
 

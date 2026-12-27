@@ -1272,6 +1272,7 @@ impl Walk<'_> {
             if name == "None" { let x = self.var(Hint::Any); return Ok(node("nothing", "", Maybe(Box::new(x)), vec![])) }
             if self.scope.constants.contains(&name) { return self.constant(&name) }
         }
+        if let (1, Some(Item::Struct(x))) = (parts.len(), self.item(&name)) { if matches!(x.fields, Fields::Unit) { return Ok(node("record", "", Record(name), vec![])) } }
         if let Some((of, v)) = self.variant(p) {
             if let Choice(_) = of { return Ok(node("str", name, of, vec![])) }
             if !matches!(v.fields, Fields::Unit) { return no("a variant as a function") }

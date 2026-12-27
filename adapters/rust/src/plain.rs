@@ -244,13 +244,18 @@ impl VisitMut for Taken<'_> {
     }
 }
 
+/// The project's types without parameters.
+fn simple(file: &File) -> HashSet<String> {
+    file.items.iter().filter_map(generics).filter(|(_, g)| g.params.is_empty()).map(|(n, _)| n.to_string()).collect()
+}
+
 /// What stands for the type parameters of a type where it is written with plain types.
-struct Used(String, Vec<Vec<Type>>);
-impl<'a> Visit<'a> for Used {
+struct Used<'o>(String, Vec<Vec<Type>>, &'o HashSet<String>);
+impl<'a> Visit<'a> for Used<'_> {
     fn visit_path_segment(&mut self, s: &'a PathSegment) {
         if let (true, PathArguments::AngleBracketed(a)) = (s.ident == self.0, &s.arguments) {
             let args: Vec<Type> = a.args.iter().filter_map(|a| if let GenericArgument::Type(t) = a { Some(t.clone()) } else { None }).collect();
-            let plain = |t: &Type| matches!(t.to_token_stream().to_string().as_str(), "i32" | "i64" | "u32" | "u64" | "usize" | "u8" | "f64" | "String" | "char" | "bool");
+            let plain = |t: &Type| matches!(t.to_token_stream().to_string().as_str(), "i32" | "i64" | "u32" | "u64" | "usize" | "u8" | "f64" | "String" | "char" | "bool") || matches!(t, Type::Path(p) if p.path.get_ident().is_some_and(|i| self.2.contains(&i.to_string())));
             if args.iter().all(plain) && !self.1.contains(&args) { self.1.push(args) }
         }
         syn::visit::visit_path_segment(self, s);
@@ -261,6 +266,7 @@ impl<'a> Visit<'a> for Used {
 /// numbers. Gives back the types, and the implementations as they were.
 fn settle_types(file: &mut File, traits: &Traits, everywhere: &dyn Fn(&str) -> Option<Vec<Vec<Type>>>) -> (HashMap<String, Made>, HashMap<usize, ItemImpl>) {
     let (mut made, mut names): (HashMap<String, Made>, HashMap<String, HashMap<String, Type>>) = Default::default();
+    let simple = simple(file);
     for item in &file.items {
         let Some((name, g)) = generics(item) else { continue };
         let own: Vec<String> = g.params.iter().filter_map(|p| if let GenericParam::Type(t) = p { Some(t.ident.to_string()) } else { None }).collect();
@@ -283,7 +289,7 @@ fn settle_types(file: &mut File, traits: &Traits, everywhere: &dyn Fn(&str) -> O
         let Some(mut all) = stand_ins(g, &more, traits) else { continue };
         // The one that the project uses, when there is only one.
         let mut found = false;
-        let mut used = Used(name.to_string(), everywhere(&name.to_string()).unwrap_or_default());
+        let mut used = Used(name.to_string(), everywhere(&name.to_string()).unwrap_or_default(), &simple);
         if used.1.is_empty() { file.items.iter().filter(|i| !matches!(i, Item::Mod(_))).for_each(|i| used.visit_item(i)) }
         if let [args] = &used.1[..] {
             let bounds = |n: &String| g.params.iter().filter_map(|p| if let GenericParam::Type(t) = p { (t.ident == n).then_some(&t.bounds) } else { None }).chain(more.get(n).into_iter().flatten()).collect::<Vec<_>>();
@@ -924,11 +930,11 @@ pub fn plain(file: &mut File, name: &str, text: &str, linked: &mut link::Linked,
         }
     }
     for (name, m) in &methods { if let Some(f) = &m.generic { generic.insert(name.clone(), f.clone()); } }
-    let mut found = Args::new();
+    let (mut found, simple) = (Args::new(), simple(file));
     for item in &file.items {
         let Some((of, g)) = generics(item) else { continue };
         if g.params.is_empty() && !made.contains_key(&of.to_string()) { continue }
-        let mut used = Used(of.to_string(), made.get(&of.to_string()).filter(|m| m.used).map(|m| m.args.clone()).into_iter().collect());
+        let mut used = Used(of.to_string(), made.get(&of.to_string()).filter(|m| m.used).map(|m| m.args.clone()).into_iter().collect(), &simple);
         file.items.iter().filter(|i| matches!(i, Item::Fn(_) | Item::Struct(_) | Item::Enum(_))).for_each(|i| used.visit_item(i));
         found.insert(linked.homes.get(&of.to_string()).cloned().unwrap_or(format!("{name}.{of}")), used.1);
     }

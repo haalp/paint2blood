@@ -91,6 +91,7 @@ mod p2b {
     impl Arg for bool { fn arg(v: &Json) -> bool { matches!(v, Json::Bool(true)) } }
     impl Arg for char { fn arg(v: &Json) -> char { char::from_u32(u32::arg(v)).unwrap() } }
     impl Arg for String { fn arg(v: &Json) -> String { v.text().to_string() } }
+    impl Arg for &'static str { fn arg(v: &Json) -> &'static str { String::arg(v).leak() } }
     impl<T: Arg> Arg for Vec<T> { fn arg(v: &Json) -> Vec<T> { match v { Json::List(l) => l.iter().map(T::arg).collect(), _ => panic!() } } }
     impl<T: Arg> Arg for Option<T> { fn arg(v: &Json) -> Option<T> { match v { Json::Null => None, _ => Some(T::arg(v)) } } }
 
