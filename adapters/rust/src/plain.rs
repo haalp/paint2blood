@@ -836,6 +836,7 @@ fn changed(f: &ItemFn) -> Vec<usize> {
 pub struct Plain { pub changes: HashMap<String, Changes>, pub methods: HashMap<String, Method>, pub made: HashMap<String, Made>, pub constants: HashMap<String, String>, pub generic: HashMap<String, ItemFn> }
 
 pub fn plain(file: &mut File, text: &str, linked: &mut link::Linked) -> Plain {
+    safe::check(file);
     let mut aliases = Aliases::of(file);
     if !aliases.0.is_empty() { aliases.visit_file_mut(file) }
     let (made, whole) = settle_types(file);

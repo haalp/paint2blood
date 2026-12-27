@@ -1869,7 +1869,7 @@ impl Walk<'_> {
                 let x = self.typed(Self::made_from(x).unwrap_or(x), &List(Box::new(Num("u8"))))?;
                 return Ok(node("call", name, t, vec![x]));
             }
-            ("from_bits", [x]) if t == Num("f64") => { let x = self.typed(x, &Num("u64"))?; return Ok(node("call", "from_bits", t, vec![x])) }
+            ("from_bits", [x]) if is_real(&t) => { let x = self.typed(x, &Num(if t == Num("f64") { "u64" } else { "u32" }))?; return Ok(node("call", "from_bits", t, vec![x])) }
             ("default", []) if matches!(t, Num(_) | Bool) => return Ok(node("empty", "", t, vec![])),
             ("new" | "default", []) if t == Str => return Ok(node("empty", "", Str, vec![])),
             _ => {}
@@ -2071,7 +2071,7 @@ impl Walk<'_> {
                 "powf" | "midpoint" | "atan2" | "hypot" | "copysign" | "rem_euclid" | "log" => simple(self, on, &[t.clone()], t),
                 "mul_add" => simple(self, on, &[t.clone(), t.clone()], t),
                 "is_nan" | "is_finite" | "is_infinite" | "is_sign_negative" | "is_sign_positive" => simple(self, on, &[], Bool),
-                "to_bits" if t == Num("f64") => simple(self, on, &[], Num("u64")),
+                "to_bits" if is_real(&t) => { let bits = Num(if t == Num("f64") { "u64" } else { "u32" }); simple(self, on, &[], bits) }
                 _ => no(format!("{name}() on a float")),
             },
             Bool => match (name, args) {

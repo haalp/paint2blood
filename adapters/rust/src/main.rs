@@ -18,6 +18,7 @@ mod cfg;
 mod link;
 mod macros;
 mod plain;
+mod safe;
 mod trees;
 
 fn fail(message: impl std::fmt::Display) -> ! {
@@ -741,7 +742,7 @@ fn describe(m: &Module, s: &Scope, f: &ItemFn) -> Value {
     if f.sig.asyncness.is_some() {
         trouble = "is a generator or coroutine";
     }
-    if f.sig.unsafety.is_some() {
+    if safe::truly(f) {
         trouble = "is unsafe";
     }
     if !attributes_ok(&f.attrs) {
@@ -1008,6 +1009,7 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
             let shows = method.and_then(|x| x.shows);
             let called = |a: &[String]| match shows {
                 Some(how) => format!("std::fmt::Write::write_fmt({}, format_args!({how:?}, {}))", a[1], a[0]),
+                None if f.sig.unsafety.is_some() => format!("unsafe {{ {path}({}) }}", a.join(", ")),
                 None => format!("{path}({})", a.join(", ")),
             };
             let lets: String = decode.iter().enumerate().map(|(i, d)| format!("let mut a{i} = {d}; ")).collect();
