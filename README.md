@@ -192,7 +192,7 @@ In TypeScript, with `draft PORT --seed 11`:
 
 | Project | Stubs | Drafted and matching | Drafted, not checked |
 |---|---:|---:|---:|
-| [es-toolkit](https://github.com/toss/es-toolkit) at `e37c4e7`, `src` | 93 | 88 | 2 |
+| [es-toolkit](https://github.com/toss/es-toolkit) at `e37c4e7`, `src` | 130 | 102 | 2 |
 | [TheAlgorithms/TypeScript](https://github.com/TheAlgorithms/TypeScript) at `19b4ced`, `--timeout 5` | 67 | 49 | 8 |
 
 Functions inside functions, objects, `try`, `normalize`, lookaheads and arrays shared under two names are left out.
@@ -269,13 +269,13 @@ How much of a real project that covers, from `scan`:
 
 | Project | Language | Can be painted |
 |---|---|---:|
-| [es-toolkit](https://github.com/toss/es-toolkit) | TypeScript | 92 of 834 |
+| [es-toolkit](https://github.com/toss/es-toolkit) | TypeScript | 130 of 834 |
 | [keon/algorithms](https://github.com/keon/algorithms) | Python | 305 of 583 |
 | [mergeone](https://github.com/haalp/mergeone) gateway | Go | 65 of 276 |
 | [rust-anything](https://github.com/erkamyaman/rust-anything) | Rust | 1,425 of 8,137 |
 
-A generic Go function is taken for the first type its constraint allows, `int` before the others: `Max[T cmp.Ordered](xs []T)` is
-`max(xs: Vec<i64>)`. Generics in Python and TypeScript, classes with behavior and functions with side effects are left out, and `scan`
+A generic function is taken for one type that its constraint allows, `int` before the others in Go and `number` in TypeScript:
+`Max[T cmp.Ordered](xs []T)` is `max(xs: Vec<i64>)`, and `head<T>(xs: T[])` is `head(xs: Vec<f64>)`. Classes with behavior and functions with side effects are left out, and `scan`
 says so for each one.
 
 ## Is it faster?

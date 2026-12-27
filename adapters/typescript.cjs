@@ -47,6 +47,62 @@ function sources(src) {
   return out
 }
 
+/** The function that a top-level statement declares, or each one that a `const` holds: [name, node]. */
+function declaredIn(ts, s) {
+  if (ts.isFunctionDeclaration(s) && s.name && s.body) return [[s.name.text, s]]
+  if (!ts.isVariableStatement(s) || !(s.declarationList.flags & ts.NodeFlags.Const)) return []
+  return s.declarationList.declarations.filter(d => ts.isIdentifier(d.name) && d.initializer && (ts.isArrowFunction(d.initializer) || ts.isFunctionExpression(d.initializer)))
+    .map(d => [d.name.text, d.initializer])
+}
+
+/**
+ * The file as the compiler should see it: a generic function is taken for one type, `number` when its constraints allow that.
+ * The project's file stays as it is, and so does the code that runs.
+ */
+function withTypes(ts, sf, version) {
+  const edits = [], K = ts.SyntaxKind
+  const choose = (node, chosen) => {
+    if (!node || [K.UnknownKeyword, K.AnyKeyword, K.NumberKeyword].includes(node.kind)) return "number"
+    if (node.kind === K.StringKeyword) return "string"
+    if (node.kind === K.BooleanKeyword) return "boolean"
+    if (ts.isTypeLiteralNode(node) && !node.members.length) return "number"
+    if (ts.isParenthesizedTypeNode(node)) return choose(node.type, chosen)
+    if (ts.isUnionTypeNode(node)) {
+      const kinds = node.types.map(t => t.kind)
+      if (kinds.includes(K.StringKeyword) && kinds.includes(K.SymbolKeyword)) return "string" // the key of an object
+      return node.types.map(t => choose(t, chosen)).find(t => t === "number" || t === "string")
+    }
+    if (ts.isTypeOperatorNode(node) && node.operator === K.ReadonlyKeyword) return choose(node.type, chosen)
+    const list = of => { const inner = choose(of, chosen); return inner && `${inner}[]` }
+    if (ts.isArrayTypeNode(node)) return list(node.elementType)
+    if (ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName)) {
+      const name = node.typeName.text
+      if (["Array", "ReadonlyArray"].includes(name) && node.typeArguments?.length === 1) return list(node.typeArguments[0])
+      if (name === "PropertyKey") return "string"
+      return chosen.get(name)
+    }
+  }
+  for (const [, f] of sf.statements.flatMap(s => declaredIn(ts, s))) {
+    if (!f.typeParameters) continue
+    const chosen = new Map()
+    for (let i = 0; i < f.typeParameters.length; i++) // one may ask for another that comes later
+      for (const t of f.typeParameters) if (!chosen.get(t.name.text)) chosen.set(t.name.text, choose(t.constraint, chosen))
+    if ([...chosen.values()].includes(undefined)) continue
+    const end = sf.text.indexOf(">", f.typeParameters.end) + 1, start = f.typeParameters.pos - 1
+    edits.push([start, end, sf.text.slice(start, end).replace(/[^\n]/g, "")])
+    const visit = n => {
+      if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && !n.typeArguments && chosen.get(n.typeName.text) && n.getStart() >= end)
+        edits.push([n.getStart(), n.end, `(${chosen.get(n.typeName.text)})`])
+      ts.forEachChild(n, visit)
+    }
+    visit(f)
+  }
+  if (!edits.length) return sf
+  let text = sf.text
+  for (const [from, to, by] of edits.sort((a, b) => b[0] - a[0])) text = text.slice(0, from) + by + text.slice(to)
+  return ts.createSourceFile(sf.fileName, text, version, true)
+}
+
 /** The compiled project, with every top-level function in it. */
 function load(src) {
   src = path.resolve(src)
@@ -56,9 +112,17 @@ function load(src) {
   let options = {}
   const config = ts.findConfigFile(root, ts.sys.fileExists)
   if (config) options = ts.parseJsonConfigFileContent(ts.readConfigFile(config, ts.sys.readFile).config, ts.sys, path.dirname(config)).options
-  const program = ts.createProgram(files, { ...options, strict: true, noEmit: true, skipLibCheck: true, allowJs: false,
+  options = { ...options, strict: true, noEmit: true, skipLibCheck: true, allowJs: false,
     target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.Preserve, moduleResolution: ts.ModuleResolutionKind.Bundler,
-    allowImportingTsExtensions: true, composite: false, incremental: false, declaration: false })
+    allowImportingTsExtensions: true, composite: false, incremental: false, declaration: false }
+  const host = ts.createCompilerHost(options, true), read = host.readFile, given = new Set(files.map(f => path.resolve(f)))
+  host.getSourceFile = (name, version) => {
+    const text = read(name)
+    if (text === undefined) return
+    const sf = ts.createSourceFile(name, text, version, true)
+    return given.has(path.resolve(name)) ? withTypes(ts, sf, version) : sf
+  }
+  const program = ts.createProgram(files, options, host)
   const checker = program.getTypeChecker()
   const functions = []
   const own = new Set(files.map(f => path.resolve(f)))
@@ -66,13 +130,7 @@ function load(src) {
     const sf = program.getSourceFile(file)
     const module = moduleOf(root, file)
     for (const s of sf.statements) {
-      if (ts.isFunctionDeclaration(s) && s.name && s.body) functions.push({ module, name: s.name.text, node: s, whole: s, sf })
-      if (ts.isVariableStatement(s) && s.declarationList.flags & ts.NodeFlags.Const) {
-        for (const d of s.declarationList.declarations) {
-          if (ts.isIdentifier(d.name) && d.initializer && (ts.isArrowFunction(d.initializer) || ts.isFunctionExpression(d.initializer)))
-            functions.push({ module, name: d.name.text, node: d.initializer, whole: s, sf })
-        }
-      }
+      for (const [name, node] of declaredIn(ts, s)) functions.push({ module, name, node, whole: s, sf })
     }
   }
   return { ts, root, files, program, checker, functions, own }
@@ -264,7 +322,6 @@ function describe(p, f) {
   const signature = signatureOf(p, f)
   let trouble = ""
   if (node.typeParameters) trouble = "is generic"
-  if (node.parameters.some(x => x.dotDotDotToken)) trouble = "takes a variable number of arguments"
   if (node.asteriskToken || node.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword)) trouble = "is a generator or coroutine"
   const line = f.sf.getLineAndCharacterOfPosition(f.whole.getStart()).line
   const params = signature.params.map(x => ({ name: x.name, kind: x.kind ?? "" }))
@@ -289,7 +346,7 @@ function prepare(src, work) {
     const mine = p.functions.filter(f => f.module === module && wanted.has(f.module + "." + f.name))
     for (const f of mine) {
       const { params, returns } = signatureOf(p, f)
-      shapes[f.module + "." + f.name] = { names: params.map(x => x.name), params: params.map(x => x.shape), returns: returns.shape }
+      shapes[f.module + "." + f.name] = { rest: !!f.node.parameters.at(-1)?.dotDotDotToken, names: params.map(x => x.name), params: params.map(x => x.shape), returns: returns.shape }
     }
     const text = ts.transpileModule(fs.readFileSync(file, "utf8"), { fileName: file, compilerOptions: { module: ts.ModuleKind.CommonJS,
       target: ts.ScriptTarget.ES2022, esModuleInterop: true, jsx: ts.JsxEmit.ReactJSX } }).outputText
@@ -354,7 +411,7 @@ function opener(src, work) {
   const shapes = JSON.parse(fs.readFileSync(path.join(work, "shapes.json"), "utf8"))
   return r => {
     const call = require(path.join(out, r.module + ".js")).__paint2blood[r.name], shape = shapes[r.module + "." + r.name]
-    return { call, ...shape, build: args => args.map((a, i) => build(shape.params[i], a)) }
+    return { call: shape.rest ? (...args) => call(...args.slice(0, -1), ...args.at(-1)) : call, ...shape, build: args => args.map((a, i) => build(shape.params[i], a)) }
   }
 }
 

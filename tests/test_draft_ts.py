@@ -154,6 +154,41 @@ function add(a: number, b: number): number { return a + b }
 '''
 
 # None of these has a sure translation. Each comes with the reason that must be given.
+# Generic functions, taken for one type, and functions with any number of arguments.
+OPEN = r'''
+export function largest<T extends number | string>(xs: readonly T[], first: T): T {
+  let best = first
+  for (const x of xs) if (x > best) best = x
+  return best
+}
+
+export function compactly<
+  T
+>(xs: readonly T[], drop: T): T[] {
+  const out: T[] = []
+  for (const x of xs) {
+    if (x !== drop) out.push(x)
+  }
+  return out
+}
+
+export const size = <A extends readonly unknown[]>(xs: A): number => xs.length + 1
+
+export function named<K extends PropertyKey>(key: K): K { return key }
+
+export function together(first: number, ...rest: number[]): number {
+  let total = first
+  for (const x of rest) total = total * 2 + x
+  return total + rest.length
+}
+'''
+
+# What a constraint leaves open is refused.
+CLOSED = '''
+export function field<T extends object>(x: T): number { return Object.keys(x).length }
+export function read<T, K extends keyof T>(x: T, key: K): T[K] { return x[key] }
+'''
+
 REFUSED = r'''
 export function alias(n: number): number { // arrays that may be the same one and change
   const a = [1, 2, 3], b = a
@@ -246,6 +281,23 @@ class DraftTypeScript(unittest.TestCase):
         self.assertIn(f"{len(names)} of {len(names)} unwritten functions drafted", out)
         done = run("check", port, "--all", "--seed", 6)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_generics_and_any_number_of_arguments(self):
+        port, out = self.draft("open", OPEN, "--seed", 5)
+        self.assertIn("5 of 5 unwritten functions drafted", out)
+        self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+        text = (port / "src/open.blood").read_text()
+        for line in ["largest(xs: Vec<f64>, first: f64) -> f64", "size(xs: Vec<f64>) -> f64", "named(key: str) -> str", "together(first: f64, rest: Vec<f64>) -> f64",
+                     "// open.size, line 18 of the original"]:
+            self.assertIn(line, text)
+        self.assertEqual(run("bench", port).returncode, 0)
+
+    def test_what_a_type_leaves_open_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            pathlib.Path(d, "closed.ts").write_text(CLOSED)
+            out = run("scan", d).stdout
+            self.assertIn("closed.field: is generic", out)
+            self.assertIn("closed.read: is generic", out)
 
     def test_shorter_ways_to_write_it(self):
         source = r'''
