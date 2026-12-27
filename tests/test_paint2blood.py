@@ -512,6 +512,11 @@ m.real(1, [1.5]); m.wrong(1); m.closed(["a"]); m.pushes([1])
         self.assertIn("░ m.half   n: int, return: int; from 2 calls", done.stdout, done.stderr)
         self.assertIn("no doctests from broken: ModuleNotFoundError", done.stderr)
 
+    def test_a_type_that_stays_unknown(self):
+        self.source.write_text('class Thing:\n    pass\n\ndef half(n, thing: "Thing | None" = None) -> int:\n    """\n    >>> half(4)\n    2\n    """\n    return n // 2\n')
+        done = run("types", self.root / "lib", "--doctests", "--out", self.out)
+        self.assertRegex(done.stdout, r"m\.half +n: int; can.t be painted: argument thing has a missing or unsupported type; from 1 call", done.stderr)
+
     def test_mistakes_are_explained(self):
         lib = self.root / "lib"
         self.assertIn("needs a script to run, or --doctests", run("types", lib).stderr)

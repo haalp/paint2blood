@@ -267,7 +267,7 @@ class Types:
         return self.filled(module, node, text and ast.Constant(text))
 
     def maybe(self, inner):
-        if linked(inner) or ".".join(self.open[-1] if self.open else "") == inner:
+        if linked(inner) or inner and self.open and ".".join(self.open[-1]) == inner:
             inner = f"Box<{inner}>"  # as Blood holds it
         return f"Option<{inner}>" if inner and not inner.startswith("Option<") else ""
 
