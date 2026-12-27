@@ -392,6 +392,7 @@ pub fn drain<T: Clone>(mut xs: Vec<T>, from: u64, to: u64) -> Vec<T> {
     out
 }
 pub fn pop_front<T: Clone>(mut xs: Vec<T>) -> Option<T> { if xs.is_empty() { .None } else { .Some(remove(mut xs, 0)) } }
+pub fn pop_front_if<T: Clone>(mut xs: Vec<T>, f: |T| -> bool) -> Option<T> { if xs.is_empty() || !f(xs[0]) { .None } else { pop_front(mut xs) } }
 pub fn pop<T>(mut xs: Vec<T>) -> Option<T> { xs.try_pop() }
 pub fn truncate<T>(mut xs: Vec<T>, n: u64) { if n < xs.len() { xs.truncate(n) } }
 pub fn insert<T: Clone>(mut xs: Vec<T>, i: u64, x: T) {

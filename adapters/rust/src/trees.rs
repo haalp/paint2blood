@@ -97,6 +97,8 @@ struct Walk<'a> {
     constants: Vec<(String, Local, Node)>,
     /// The enums whose variants have been brought in by `use Shape::*`.
     opened: Vec<String>,
+    /// The arguments that are named once, in a function without loops.
+    once: HashSet<String>,
     /// Names that a pattern gave to a part of a value. A change through one would change the value, which a copy doesn't.
     held: HashSet<String>,
     /// Names of places that `spot` made up, which nothing changes.
@@ -246,7 +248,13 @@ impl Walk<'_> {
                     "BinaryHeap" => Ok(Heap(Box::new(given(0)?))),
                     "Reverse" => Ok(Flip(Box::new(given(0)?))),
                     "Range" => Ok(Range(Box::new(given(0)?))),
-                    "Vec" | "VecDeque" | "LinkedList" => Ok(List(Box::new(given(0)?))),
+                    "Vec" | "VecDeque" | "LinkedList" | "IntoIter" => Ok(List(Box::new(given(0)?))),
+                    // An iterator that is kept, handed over or given back is the list of what is left.
+                    "Fuse" | "Peekable" | "Rev" | "Cloned" | "Copied" | "Skip" | "Take" | "StepBy" | "Chain" => match given(0)? { List(x) => Ok(List(x)), _ => no(format!("the type {name}")) },
+                    "Enumerate" => match given(0)? { List(x) => Ok(List(Box::new(Tuple(vec![size(), *x])))), _ => no(format!("the type {name}")) },
+                    "Zip" => match (given(0)?, given(1)?) { (List(x), List(y)) => Ok(List(Box::new(Tuple(vec![*x, *y])))), _ => no(format!("the type {name}")) },
+                    // A text or list that is borrowed or not.
+                    "Cow" => given(0),
                     // A box can't be told from what is in it, and neither can a shared value that nothing changes.
                     // Only a type that contains itself keeps it.
                     "Box" | "Rc" | "Arc" => { let x = given(0)?; Ok(if self.scope.boxed(arguments(t)[0]) { Own(Box::new(x)) } else { x }) }
@@ -257,6 +265,11 @@ impl Walk<'_> {
                     n if n.starts_with("NonZero") => number(&n[7..].to_lowercase()).ok_or(format!("the type {n}")),
                     n => number(n).map_or_else(|| no(format!("the type {n}")), Ok),
                 }
+            }
+            Type::ImplTrait(i) => {
+                let of = i.bounds.iter().find_map(|b| match b { TypeParamBound::Trait(t) => t.path.segments.last().filter(|s| s.ident == "Iterator" || s.ident == "DoubleEndedIterator"), _ => None });
+                let item = of.and_then(|s| match &s.arguments { PathArguments::AngleBracketed(a) => a.args.iter().find_map(|a| if let GenericArgument::AssocType(x) = a { Some(x.ty.clone()) } else { None }), _ => None });
+                match item { Some(t) => Ok(List(Box::new(self.ty(&t)?))), None => no("a type of this form") }
             }
             _ => no("a type of this form"),
         }
@@ -525,7 +538,29 @@ impl Walk<'_> {
     /// A value where one of type `t` is wanted: `&boxed` can stand for what is in the box.
     fn fitting(&mut self, n: Node, t: &Ty) -> Out<Node> {
         let n = if matches!((self.see(&n.t), self.see(t)), (Own(_), Record(_) | Union(_))) { self.unboxed(n) } else { n };
+        if let (Iter(_), List(_)) = (self.see(&n.t), self.see(t)) { return self.listed(n, t) }
         self.same(&n.t, t)?;
+        Ok(n)
+    }
+
+    /// What an iterator still gives, as the list that stands for it where it is kept.
+    fn listed(&mut self, n: Node, t: &Ty) -> Out<Node> {
+        let n = self.chain(n)?;
+        if let (Iter(x), List(y)) = (self.see(&n.t), self.see(t)) { self.same(&x, &y)? }
+        Ok(node("end", "collect", t.clone(), vec![n]))
+    }
+
+    /// The same for the value that a function ends with.
+    fn ending(&mut self, mut n: Node, t: &Ty) -> Out<Node> {
+        if !matches!((self.see(&n.t), self.see(t)), (Iter(_), List(_))) { return Ok(n) }
+        let last = n.a.len().saturating_sub(1);
+        match n.k {
+            "block" if n.v == "value" && !n.a.is_empty() => { let x = n.a.pop().unwrap(); let x = self.ending(x, t)?; n.a.push(x) }
+            "if" if last == 2 => for i in 1..3 { let x = n.a[i].clone(); n.a[i] = self.ending(x, t)? },
+            "block" | "if" | "match" | "within" => return no("an iterator given back from here"),
+            _ => return self.listed(n, t),
+        }
+        n.t = t.clone();
         Ok(n)
     }
 
@@ -887,6 +922,15 @@ impl Walk<'_> {
                 Ok(node("if", "", t, vec![c, yes, other]))
             }
             Expr::Match(m) => {
+                // `None => a, ref mut x => b`: the name is the place itself.
+                if let [a, Arm { pat: Pat::Ident(PatIdent { ident, by_ref: Some(_), mutability: Some(_), subpat: None, .. }), guard: None, body, .. }] = &m.arms[..] {
+                    if a.guard.is_none() && matches!(&a.pat, Pat::Ident(i) if i.ident == "None") {
+                        let (on, nothing, mut body) = (&m.expr, &a.body, body.clone());
+                        syn::visit_mut::VisitMut::visit_expr_mut(&mut crate::plain::Element(ident, on), &mut body);
+                        let whole: Expr = parse_quote!(if #on.is_none() { #nothing } else { #body });
+                        return self.expr(&whole);
+                    }
+                }
                 if let ([a, b], true) = (&m.arms[..], m.arms.iter().all(|a| a.guard.is_none())) {
                     let empty = |p: &Pat| matches!(p, Pat::Wild(_)) || matches!(p, Pat::Ident(i) if i.ident == "None");
                     let (yes, no) = if empty(&a.pat) { (b, a) } else { (a, b) };
@@ -1393,6 +1437,14 @@ impl Walk<'_> {
             });
         }
         let over = self.expr(&l.expr)?;
+        // The project's own iterator is asked for the next one each time.
+        if let Record(of) = self.see(&over.t) {
+            if self.scope.functions.contains(&format!("{}_next", self.base(&of))) {
+                let (label, x, p, b) = (&l.label, &l.expr, &l.pat, &l.body);
+                let whole: Expr = parse_quote!({ let mut going_over = #x; #label while let Some(#p) = going_over.next() #b });
+                return self.expr(&whole);
+            }
+        }
         let over = self.chain(over)?;
         let Iter(x) = over.t.clone() else { unreachable!() };
         self.within(|w| {
@@ -1507,6 +1559,7 @@ impl Walk<'_> {
                 let f = self.closure(f, &[t.clone(), x], Some(&t))?;
                 ends("fold", t, vec![first, f], on)
             }
+            ("rfold", [_, _]) => { let on = self.step(on, &m_of("rev", &[]))?; self.step(on, &m_of("fold", &args)) }
             ("min_by_key" | "max_by_key", [f]) => { let f = self.closure(f, &[x.clone()], None)?; ends(&name, Maybe(Box::new(x)), vec![f], on) }
             ("collect", []) => {
                 let t = match turbofish { Some(t) => self.ty(&t)?, None => self.var(Hint::Any) };
@@ -1820,6 +1873,7 @@ impl Walk<'_> {
             let y = self.typed(args[1], &x.t.clone())?;
             return Ok(node("method", name, x.t.clone(), vec![x, y]));
         }
+        if let ("Cow", "Owned" | "Borrowed", [x]) = (of.as_str(), name.as_str(), &args[..]) { return self.expr(x) }
         if ["Box", "Rc", "Arc"].contains(&of.as_str()) {
             return match (name.as_str(), &args[..]) { ("new" | "clone" | "from", [x]) => {
                 let x = self.expr(x)?;
@@ -1963,9 +2017,29 @@ impl Walk<'_> {
         if let (Expr::Index(i), true) = (&*m.receiver, IN_PLACE.contains(&name.as_str())) {
             if let Expr::Range(r) = &*i.index { return self.on_part(&i.expr, r, m) }
         }
+        // What is taken from an iterator that goes on afterwards.
+        if let (Expr::MethodCall(b), "take", [n]) = (&*m.receiver, name.as_str(), &args[..]) {
+            if b.method == "by_ref" && b.args.is_empty() {
+                let r = &b.receiver;
+                let on = self.expr(r)?;
+                if !matches!(self.see(&on.t), List(_)) { return no("by_ref()") }
+                return self.expr(&parse_quote!(#r.drain(..(#n).min(#r.len()))));
+            }
+        }
         let on = self.expr(&m.receiver)?;
+        if matches!(self.see(&on.t), List(_) | Iter(_)) && matches!(on.k, "name" | "field") && !self.once.contains(&on.v) {
+            if let Some(e) = asks_on(&m.receiver, &name, &args) { return self.expr(&e) }
+        }
         let on = if name == "clone" && args.is_empty() { on } else { self.unboxed(on) };
         if on.k == "written" && ["unwrap", "expect", "ok"].contains(&name.as_str()) { return Ok(node("method", "push_str", Unit, on.a)) }
+        if let List(x) = self.see(&on.t) {
+            if let Some(n) = self.left_over(&on, &x, &name, &args)? { return Ok(n) }
+            const WHOLE_ITERATOR: [&str; 32] = ["map", "filter", "filter_map", "flat_map", "flatten", "take_while", "skip_while", "enumerate", "rev", "take", "skip", "step_by", "zip", "sum", "product", "count", "min", "max", "min_by", "max_by",
+                "min_by_key", "max_by_key", "reduce", "fold", "for_each", "collect", "partition", "unzip", "fuse", "peekable", "cloned", "rfold"];
+            // These leave the rest, which nothing asks for when the iterator isn't named again.
+            let once = on.k == "name" && self.once.contains(&on.v) && ["any", "all", "find", "position", "nth", "find_map"].contains(&name.as_str());
+            if once || WHOLE_ITERATOR.contains(&name.as_str()) || name == "chain" { let on = self.chain(on)?; return self.step(on, m) }
+        }
         if let Record(of) | Choice(of) | Union(of) = self.see(&on.t) {
             let method = self.own_name(&of, &name);
             if self.scope.functions.contains(&method) {
@@ -2011,6 +2085,25 @@ impl Walk<'_> {
             return Ok(node("method", "parse", Outcome(Box::new(t)), vec![on]));
         }
         self.known_method(on, &name, &args, Some(m))
+    }
+
+    /// What only an iterator has, on the list of what is left of one. The first is taken off for `next`.
+    fn left_over(&mut self, on: &Node, x: &Ty, name: &str, args: &[&Expr]) -> Out<Option<Node>> {
+        let gives = Maybe(boxed(x));
+        let all = |on: &Node, more: Vec<Node>| std::iter::once(on.clone()).chain(more).collect::<Vec<_>>();
+        Ok(Some(match (name, args) {
+            ("next", []) => node("method", "pop_front", gives, all(on, vec![])),
+            ("next_back", []) => node("method", "pop", gives, all(on, vec![])),
+            ("peek", []) => node("method", "first", gives, all(on, vec![])),
+            ("next_if", [f]) => { let f = self.closure(f, &[x.clone()], Some(&Bool))?; node("method", "next_if", gives, all(on, vec![f])) }
+            ("next_if_eq", [y]) => { let y = self.typed(y, x)?; node("method", "next_if_eq", gives, all(on, vec![y])) }
+            ("by_ref", []) => return no("by_ref()"),
+            ("size_hint", []) => {
+                let len = node("method", "len", size(), vec![on.clone()]);
+                node("tuple", "", Tuple(vec![size(), Maybe(Box::new(size()))]), vec![len.clone(), node("some", "", Maybe(Box::new(size())), vec![len])])
+            }
+            _ => return Ok(None),
+        }))
     }
 
     /// `xs[from..to].sort()`: a list of its own is sorted, and put back.
@@ -2060,7 +2153,7 @@ impl Walk<'_> {
         };
         // What works on a value of any type.
         match (name, args) {
-            ("clone" | "to_owned" | "borrow" | "as_ref" | "as_slice" | "as_str" | "to_vec" | "into_boxed_slice" | "into_string" | "copied" | "cloned" | "by_ref", []) => {
+            ("clone" | "to_owned" | "borrow" | "as_ref" | "as_slice" | "as_str" | "to_vec" | "into_boxed_slice" | "into_string" | "into_owned" | "copied" | "cloned", []) => {
                 if matches!(t, Var(_)) { return no(format!("{name}() on a value whose type isn't clear")) }
                 return Ok(on);
             }
@@ -2546,7 +2639,7 @@ fn names_a_value(p: &Pat) -> bool {
 /// The tree of a function, and of the parts that it needs.
 fn body(m: &Module, s: &Scope, f: &ItemFn) -> Out<(Value, Vec<Value>)> {
     let name = f.sig.ident.to_string();
-    let mut w = Walk { changes: &m.changes, methods: &m.methods, generic: &m.generic, scope: s, file: &m.file, module: &m.name, vars: vec![], locals: vec![HashMap::new()], used: HashSet::new(), returns: Unit, closures: 0, loops: vec![], results: vec![], constants: vec![], opened: vec![],
+    let mut w = Walk { changes: &m.changes, methods: &m.methods, generic: &m.generic, scope: s, file: &m.file, module: &m.name, vars: vec![], locals: vec![HashMap::new()], used: HashSet::new(), returns: Unit, closures: 0, loops: vec![], results: vec![], constants: vec![], opened: vec![], once: HashSet::new(),
         held: HashSet::new(), places: HashSet::new(), handed: m.changes.get(&name).map(|c| c.names.clone()).unwrap_or_default(), writing: vec![], fault: None, root: name.clone(), parts: Default::default(), made: &m.made, special: Default::default(), later: vec![] };
     for i in &m.file.items {
         let Item::Use(u) = i else { continue };
@@ -2565,22 +2658,79 @@ fn body(m: &Module, s: &Scope, f: &ItemFn) -> Out<(Value, Vec<Value>)> {
     Ok((tree, parts))
 }
 
+/// `it.any(f)` and the like as a loop that asks `it` for one after the other, as it goes on from there afterwards.
+fn asks_on(on: &Expr, name: &str, args: &[&Expr]) -> Option<Expr> {
+    Some(match (name, args) {
+        ("any", [f]) => parse_quote!({ let by_item = #f; let mut any_item = false; while let Some(next_item) = #on.next() { if by_item(next_item) { any_item = true; break; } } any_item }),
+        ("all", [f]) => parse_quote!({ let by_item = #f; let mut all_items = true; while let Some(next_item) = #on.next() { if !by_item(next_item) { all_items = false; break; } } all_items }),
+        ("find", [f]) => parse_quote!({ let by_item = #f; let mut found_item = None; while let Some(next_item) = #on.next() { if by_item(&next_item) { found_item = Some(next_item); break; } } found_item }),
+        ("position", [f]) => parse_quote!({ let by_item = #f; let mut found_item = None; let mut at_item = 0usize; while let Some(next_item) = #on.next() { if by_item(next_item) { found_item = Some(at_item); break; } at_item += 1; } found_item }),
+        ("nth", [n]) => parse_quote!({ let mut skipped_items = #n; while skipped_items > 0 && #on.next().is_some() { skipped_items -= 1; } #on.next() }),
+        _ => return None,
+    })
+}
+
+/// Whether an iterator with this name is asked for one more.
+fn asked(b: &Block, name: &str) -> bool {
+    struct Asked<'a>(&'a str, bool);
+    impl<'a> Visit<'a> for Asked<'_> {
+        fn visit_expr_method_call(&mut self, m: &'a ExprMethodCall) {
+            self.1 |= ["next", "next_back", "peek", "next_if", "next_if_eq", "any", "all", "find", "position", "nth"].iter().any(|n| m.method == n) && matches!(&*m.receiver, Expr::Path(p) if p.path.is_ident(self.0));
+            visit::visit_expr_method_call(self, m);
+        }
+    }
+    let mut a = Asked(name, false);
+    a.visit_block(b);
+    a.1
+}
+
+/// The arguments that a function without loops names once.
+fn named_once(f: &ItemFn) -> HashSet<String> {
+    #[derive(Default)]
+    struct Count(HashMap<String, usize>, bool);
+    impl<'a> Visit<'a> for Count {
+        fn visit_ident(&mut self, i: &'a Ident) { *self.0.entry(i.to_string()).or_default() += 1 }
+        fn visit_expr_for_loop(&mut self, _: &'a ExprForLoop) { self.1 = true }
+        fn visit_expr_while(&mut self, _: &'a ExprWhile) { self.1 = true }
+        fn visit_expr_loop(&mut self, _: &'a ExprLoop) { self.1 = true }
+        fn visit_expr_closure(&mut self, c: &'a ExprClosure) { visit::visit_expr_closure(self, c); visit::visit_expr_closure(self, c) }
+        fn visit_macro(&mut self, _: &'a Macro) { self.1 = true }
+    }
+    let mut c = Count::default();
+    c.visit_block(&f.block);
+    if c.1 { return HashSet::new() }
+    c.0.into_iter().filter(|(_, n)| *n == 1).map(|(n, _)| n).collect()
+}
+
 impl<'b> Walk<'b> {
     /// One like this for another function.
     fn another(&self) -> Walk<'b> {
         Walk { changes: self.changes, methods: self.methods, generic: self.generic, scope: self.scope, file: self.file, module: self.module, vars: vec![], locals: vec![HashMap::new()], used: HashSet::new(), returns: Unit, closures: 0, loops: vec![], results: vec![], constants: vec![],
-            opened: self.opened.clone(), held: HashSet::new(), places: HashSet::new(), handed: vec![], writing: vec![], fault: None, root: self.root.clone(), parts: self.parts.clone(), made: self.made, special: self.special.clone(), later: vec![] }
+            opened: self.opened.clone(), once: HashSet::new(), held: HashSet::new(), places: HashSet::new(), handed: vec![], writing: vec![], fault: None, root: self.root.clone(), parts: self.parts.clone(), made: self.made, special: self.special.clone(), later: vec![] }
     }
 
     fn whole(&mut self, f: &ItemFn, changes: Option<&crate::plain::Changes>) -> Out<Value> {
         let w = self;
         let output = match (changes, &f.sig.output) { (Some(c), _) => c.output.clone(), (None, ReturnType::Type(_, t)) => Some((**t).clone()), _ => None };
         if let Some(t) = &output { w.returns = w.ty(t)?; w.fault = ok_type(t).and_then(|_| arguments(t).get(1).map(|e| (*e).clone())) }
+        w.once = named_once(f);
         let mut first = vec![];
         for (i, a) in f.sig.inputs.iter().enumerate() {
             let FnArg::Typed(a) = a else { return no("a method") };
             let t = w.ty(&a.ty)?;
-            if let Pat::Ident(p) = &*a.pat {
+            let taken = match &*a.pat {
+                // One that is asked for its next again and again has a place in its list.
+                Pat::Ident(p) if ["IntoIter", "Fuse", "Peekable"].contains(&type_name(&a.ty).as_str()) => Some(p.ident.to_string()).filter(|n| asked(&f.block, n) && !w.handed.iter().any(|h| h == n.trim_start_matches("r#"))),
+                _ => None,
+            };
+            if let (Some(name), List(x)) = (taken, &t) {
+                let plain = name.trim_start_matches("r#").to_string();
+                w.used.insert(plain.clone());
+                let place = w.unique(&format!("{plain}_left"));
+                let from = w.chain(node("name", plain, t.clone(), vec![]))?;
+                first.push(node("let", "", Unit, vec![node("pbind", place.clone(), Iter(x.clone()), vec![]), from]));
+                w.locals[0].insert(name, Local { name: place, t: Iter(x.clone()), fixed: false, alias: None, closure: None });
+            } else if let Pat::Ident(p) = &*a.pat {
                 // It keeps the name that the signature has.
                 let (name, plain) = (p.ident.to_string(), p.ident.to_string().trim_start_matches("r#").to_string());
                 w.used.insert(plain.clone());
@@ -2594,6 +2744,7 @@ impl<'b> Walk<'b> {
         }
         let mut b = w.block(&f.block)?;
         let returns = w.returns.clone();
+        b = w.ending(b, &returns)?;
         w.same(&b.t, &returns)?;
         for last in [false, false, true] { w.settle(&b, last)? }
         w.settle_later(&mut b)?;

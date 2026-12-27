@@ -673,6 +673,7 @@ struct Uses<'a> {
     scope: &'a Scope,
     local: HashSet<String>,
     data: bool, // it has values of the module's data types
+    named: HashSet<String>, // those types
     faults: HashSet<String>, // types that only an error has
     out: Vec<Value>,
 }
@@ -725,7 +726,7 @@ impl<'a> Visit<'a> for Uses<'_> {
             // `map` is mostly that of an Option, and not that of a type from another file.
             const EVERYWHERE: [&str; 22] = ["map", "and_then", "unwrap", "expect", "unwrap_or", "unwrap_or_else", "ok", "or", "or_else", "and", "filter", "iter", "len", "is_empty", "get", "push", "insert", "contains", "take",
                 "next", "min", "max"];
-            all.retain(|n| !self.scope.homes.contains_key(n) || !EVERYWHERE.iter().any(|e| m.method == e));
+            all.retain(|n| !EVERYWHERE.iter().any(|e| m.method == e) || !self.scope.homes.contains_key(n) && n.strip_suffix(&format!("_{}", m.method)).is_some_and(|t| self.named.contains(t)));
             for name in all { self.function(&name) }
         }
         visit::visit_expr_method_call(self, m);
@@ -885,7 +886,7 @@ fn describe(m: &Module, s: &Scope, f: &ItemFn) -> Value {
     if trouble.is_empty() { trouble = &unseen }
     let output = m.changes.get(&f.sig.ident.to_string()).and_then(|c| c.output.clone()).or(match &f.sig.output { ReturnType::Type(_, t) => Some((**t).clone()), _ => None });
     let faults = output.iter().filter(|t| ok_type(t).is_some()).filter_map(|t| arguments(t).get(1).map(|e| type_name(e))).filter(|n| s.types.contains(n)).collect();
-    let mut uses = Uses { scope: s, local: local.0, data: !mentions(f, s).is_empty(), faults, out: vec![] };
+    let mut uses = Uses { scope: s, local: local.0, data: !mentions(f, s).is_empty(), named: mentions(f, s), faults, out: vec![] };
     uses.visit_block(&f.block);
     let returns = match &f.sig.output {
         ReturnType::Default => String::new(),

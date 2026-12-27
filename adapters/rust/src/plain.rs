@@ -926,7 +926,8 @@ struct Loops {
     taken: HashSet<String>,
 }
 
-struct Element<'a>(&'a Ident, &'a Expr);
+/// Puts another place where a name stands for one.
+pub struct Element<'a>(pub &'a Ident, pub &'a Expr);
 
 impl VisitMut for Element<'_> {
     fn visit_expr_mut(&mut self, e: &mut Expr) {

@@ -951,7 +951,7 @@ fn mutation(n: Node, depth: u64, mut before: str, mut m: Maker) -> str fails { d
     }
     if name == "next_if" {
         let x = fresh("item", mut m)
-        return "rust.next_if(mut $at) { $x => ${applied(n.a[1], [item_of(x, of)], depth, mut m)?.t} }"
+        return "rust.${if is_list(t) { "pop_front_if" } else { "next_if" }}(mut $at, { $x => ${applied(n.a[1], [item_of(x, of)], depth, mut m)?.t} })"
     }
     let a = settled(n, depth, mut before, mut m)?
     if t.starts_with("Heap<") {
@@ -978,9 +978,10 @@ fn mutation(n: Node, depth: u64, mut before: str, mut m: Maker) -> str fails { d
         }
     }
     if t.starts_with("Iter<") {
-        if name == "next_if_eq" { return "rust.next_if(mut $at) { x => x == ${a[0]} }" }
+        if name == "next_if_eq" { let x = fresh("item", mut m); return "rust.next_if(mut $at, { $x => $x == ${a[0]} })" }
         return "rust.$name(mut $at)"
     }
+    if name == "next_if_eq" { let x = fresh("item", mut m); return "rust.pop_front_if(mut $at, { $x => $x == ${a[0]} })" }
     if !is_list(t) {
         if !hashable(of, t.starts_with("Sorted"), m) { fail cannot("a hash table with keys of type $of") }
         return match name {

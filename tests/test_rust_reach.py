@@ -89,6 +89,42 @@ pub fn evens(xs: &[i64]) -> impl Iterator<Item = i64> + '_ { xs.iter().copied().
 pub fn filled(f: impl Fn() -> i64, n: u8) -> Vec<i64> { (0..n).map(|_| f()).collect() }
 '''
 
+# More of them, which drafts have to translate.
+MORE = r'''
+#[derive(Clone, Debug)]
+pub struct Back<I: Iterator> { top: Option<I::Item>, iter: I }
+impl<I: Iterator> Back<I> {
+    pub fn put(&mut self, x: I::Item) -> Option<I::Item> { self.top.replace(x) }
+    pub fn with(mut self, x: I::Item) -> Self { self.put(x); self }
+}
+impl<I: Iterator> Iterator for Back<I> {
+    type Item = I::Item;
+    fn next(&mut self) -> Option<I::Item> { match self.top { None => self.iter.next(), ref mut some => some.take() } }
+    fn size_hint(&self) -> (usize, Option<usize>) { let (a, b) = self.iter.size_hint(); if self.top.is_some() { (a + 1, b.map(|x| x + 1)) } else { (a, b) } }
+}
+pub fn total(it: std::vec::IntoIter<i32>) -> i64 { let mut it = it; let mut n = 0; while let Some(x) = it.next() { if let Some(y) = it.next_back() { n += (x as i64) * (y as i64) } else { n += 1 } } n }
+pub fn runs(it: Peekable<std::vec::IntoIter<i32>>, _o: Option<i32>) -> Vec<(i32, usize)> { let mut it = it; let mut out = vec![]; while let Some(x) = it.next() { let mut n = 1; while it.next_if_eq(&x).is_some() { n += 1 } out.push((x, n)) } out }
+pub fn has<I: IntoIterator, F: FnMut(I::Item) -> bool>(it: I, f: F) -> bool { it.into_iter().any(f) }
+pub fn hasnt<I: Iterator>(mut it: I, f: fn(I::Item) -> bool) -> bool { !it.any(f) }
+pub fn joined<I, J>(i: I, j: J) -> std::iter::Chain<I::IntoIter, J::IntoIter> where I: IntoIterator, J: IntoIterator<Item = I::Item> { i.into_iter().chain(j) }
+pub fn numbered(xs: Vec<u8>) -> std::iter::Rev<std::vec::IntoIter<u8>> { xs.into_iter().rev() }
+pub fn all_turns(a: Vec<i64>, b: Vec<i64>) -> i64 { let mut n = 0; for x in turns(a, b) { n = n.max(x) } n }
+pub struct Kept { it: Peekable<std::vec::IntoIter<i32>>, seen: u32 }
+impl Kept {
+    pub fn while_same(&mut self, y: i32) -> usize { let mut n = 0; while self.it.next_if_eq(&y).is_some() { n += 1; self.seen += 1 } if let Some(z) = self.it.peek() { n += *z as usize % 3 } while self.it.next_if(|v| *v > y).is_some() { n += 10 } n }
+    pub fn rest(self) -> i32 { self.it.map(|x| x / 2).fold(0, |a, b| a ^ b) }
+}
+pub struct Buffer { it: Fuse<std::vec::IntoIter<i32>>, seen: Vec<i32> }
+impl Buffer {
+    pub fn fill(&mut self, n: usize) { let more = n.saturating_sub(self.seen.len()); self.seen.extend(self.it.by_ref().take(more)); }
+    pub fn small(&mut self) -> (bool, Option<i32>) { let a = self.it.any(|x| x < 0); (a, self.it.next()) }
+    pub fn big(&mut self) -> (bool, Option<usize>) { let a = self.it.all(|x| x > -50); let b = self.it.position(|x| x % 2 == 0); (a, b) }
+    pub fn far(&mut self, n: usize) -> (Option<i32>, Option<i32>) { let a = self.it.nth(n % 7); (a, self.it.find(|x| *x > 10)) }
+}
+pub fn backwards(it: std::vec::IntoIter<i32>) -> i64 { it.rfold(1, |a, x| a / 2 + x as i64) }
+pub fn twice(mut it: std::vec::IntoIter<i32>) -> i32 { if it.any(|x| x > 5) { it.next().unwrap_or(-1) } else { it.len() as i32 } }
+'''
+
 # A field that can't be written down, texts and lists that are shared, and an iterator of the project's own.
 HELD = r'''use std::sync::Arc;
 
@@ -180,12 +216,11 @@ class RustReach(unittest.TestCase):
     def test_lifetimes_and_options_in_options(self):
         port = self.primed(LASTING)
         done = run("draft", port, "--seed", 5)
-        self.assertIn("9 of 11 unwritten functions drafted and matching the original", done.stdout + done.stderr)
-        self.assertRegex(done.stdout, r"░ lib\.spaced +can't translate the type Cow")
+        self.assertIn("11 of 11 unwritten functions drafted and matching the original", done.stdout + done.stderr)
         text = (port / "src/lib.blood").read_text()
         self.assertIn("pub fn spaced(s: str) -> str", text)
         done = run("check", port, "--seed", 6)
-        self.assertIn("9 painted, 0 differ", done.stdout)
+        self.assertIn("11 painted, 0 differ", done.stdout)
 
     def test_a_field_without_a_kind_is_left_out(self):
         port = self.primed(HELD)
@@ -194,7 +229,7 @@ class RustReach(unittest.TestCase):
         self.assertIn("lib.Config_told: calls Config_has_quick, which can't be painted", said)
         self.assertIn("6 of 8 functions can be painted", said)
         done = run("draft", port, "--seed", 5)
-        self.assertIn("5 of 6 unwritten functions drafted and matching the original", done.stdout, done.stdout + done.stderr)
+        self.assertIn("6 of 6 unwritten functions drafted and matching the original", done.stdout, done.stdout + done.stderr)
 
     def test_types_of_a_crate_next_to_it(self):
         with tempfile.TemporaryDirectory() as d:
@@ -225,6 +260,13 @@ class RustReach(unittest.TestCase):
     def test_iterators_are_lists(self):
         done = self.written(GOING_PORT)
         self.assertIn("8 painted, 0 differ, 0 too few inputs, 0 not written", done.stdout, done.stdout + done.stderr)
+
+    def test_iterators_are_drafted(self):
+        port = self.primed(GOING + MORE)
+        done = run("draft", port, "--seed", 5)
+        self.assertRegex(done.stdout, r"(\d+) of \1 unwritten functions drafted and matching the original", done.stdout + done.stderr)
+        done = run("check", port, "--all", "--seed", 6)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_a_wrong_iterator_is_caught(self):
         done = self.written({**GOING_PORT, "evens": "[x for x in xs if x % 2 != 0]", "best": "if it.is_empty() { .None } else { .Some(it[0]) }"})
