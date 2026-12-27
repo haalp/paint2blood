@@ -146,7 +146,8 @@ pub fn round_to(x: f64, digits: i64) -> f64 {
     let size = std.f64.abs(x)
     if x == 0.0 || !std.f64.is_finite(x) || digits > 323 { return x }
     if digits > 18 {
-        must(size >= 0.01)  // so many digits of a tiny number
+        // 17 digits tell any float apart: fewer are only asked for when the number is tiny.
+        must(size >= (std.num.parse_f64("1e${17 - digits}") ?? 1.0))
         return x
     }
     if digits >= 0 {

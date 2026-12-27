@@ -19,7 +19,7 @@ for part in $parts; do
   log=$out/$(basename "$(cd "$part" && pwd)")
   types=
   # Many Python functions have no types, but doctests that show them.
-  if [ -n "${DOCTESTS:-}" ] && "$tool" types "$part" --doctests --out "$log.types.json" > "$log.types.txt" 2>&1; then types="--types $log.types.json"; fi
+  if [ -n "${DOCTESTS:-}" ] && "$tool" types "$part" --doctests --out "$log.types.json" > "$log.types.txt" 2>&1 && [ -f "$log.types.json" ]; then types="--types $log.types.json"; fi
   # shellcheck disable=SC2086
   "$tool" prime "$part" "$log.port" $types > "$log.prime.txt" 2>&1 || continue
   "$tool" draft "$log.port" "$@" > "$log.draft.txt" 2>&1 || true
