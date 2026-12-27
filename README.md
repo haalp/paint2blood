@@ -175,6 +175,18 @@ In Python, `draft` also reads dataclasses, `NamedTuple` and `TypedDict`, and a f
 constants of another module of the project. Records from Go and TypeScript aren't read yet, nor tuples and maps from TypeScript.
 Those functions get stubs, and `check` compares them like the rest.
 
+## Use it from a coding agent
+
+`paint2blood mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server. Add it to your agent's MCP configuration:
+
+```json
+{"mcpServers": {"paint2blood": {"command": "npx", "args": ["-y", "paint2blood", "mcp"]}}}
+```
+
+The agent gets `scan`, `prime`, `draft`, `check` and `bench` as tools, with the same output as the commands. All but `scan` run the
+project's code, and `scan` loads a TypeScript project's own compiler, so use them only on code you trust. The first start builds paint2blood, which can take longer than your agent waits: run
+`npx -y paint2blood --help` once before.
+
 ## Use it in your project
 
 `wire` builds the port as a shared library and makes a Python project call it. Nothing else in the project changes: callers,

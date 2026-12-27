@@ -11,6 +11,7 @@ const HELP: str = r#"usage: paint2blood scan SRC          list what can be paint
        paint2blood bench PORT        check, then time both versions of every painted function
        paint2blood wire PORT [FUNCTION...]     make the project call its painted functions in Blood (Python)
        paint2blood unwire PORT [FUNCTION...]   put the project back as it was
+       paint2blood mcp               serve scan, prime, draft, check and bench to a coding agent over MCP
 
 Python, Go, TypeScript and Rust are told apart by their files; --lang NAME overrides that.
 
@@ -746,6 +747,10 @@ fn run(args: Vec<str>) -> u8 needs { std.sys.Host }
     if words.len() == 2 && (words[0] == "check" || words[0] == "bench") {
         o.bench = words[0] == "bench"
         return check(std.sys.Fs.resolve(words[1])?, o)?
+    }
+    if words.len() == 1 && words[0] == "mcp" {
+        mcp.serve(std.sys.Fs.resolve(env_or("PAINT2BLOOD_HOME", "."))?, scratch)?
+        return 0
     }
     if words.len() >= 2 && (words[0] == "wire" || words[0] == "unwire") {
         let port = std.sys.Fs.resolve(words[1])?

@@ -1,0 +1,41 @@
+namespace mcp
+
+/// The words of a `tools/call`, or the code of its error.
+fn words(params: str) -> str fails { std.json.Bad } {
+    let v = std.json.Value.parse(params)?
+    try { std.text.join(command(v)?, " ") } catch { Refused { code, .. } => "$code" }
+}
+
+test "a tool call becomes a command" {
+    assert words("{\"name\":\"scan\",\"arguments\":{\"src\":\"a b\"}}")? == "scan a b"
+    assert words("{\"name\":\"prime\",\"arguments\":{\"port\":\"p\",\"src\":\"s\"}}")? == "prime s p"
+    assert words("{\"name\":\"check\",\"arguments\":{\"port\":\"p\",\"cases\":20,\"seed\":0}}")? == "check p --seed 0 --cases 20"
+    assert words("{\"name\":\"draft\",\"arguments\":{\"port\":\"p\",\"seed\":null}}")? == "draft p"
+}
+
+test "options, unknown names and wrong types are refused" {
+    for params in [
+        "{\"name\":\"wire\",\"arguments\":{\"port\":\"p\"}}", "{\"arguments\":{\"port\":\"p\"}}",
+        "{\"name\":\"scan\"}", "{\"name\":\"scan\",\"arguments\":[]}", "{\"name\":\"scan\",\"arguments\":{\"src\":7}}",
+        "{\"name\":\"scan\",\"arguments\":{\"src\":\"\"}}", "{\"name\":\"scan\",\"arguments\":{\"src\":\"--help\"}}",
+        "{\"name\":\"prime\",\"arguments\":{\"src\":\"s\",\"port\":\"-p\"}}",
+        "{\"name\":\"bench\",\"arguments\":{\"port\":\"p\",\"cases\":5}}",
+        "{\"name\":\"check\",\"arguments\":{\"port\":\"p\",\"seed\":\"--all\"}}",
+        "{\"name\":\"check\",\"arguments\":{\"port\":\"p\",\"seed\":-1}}", "{\"name\":\"check\",\"arguments\":{\"port\":\"p\",\"cases\":1.5}}",
+    ] { assert words(params)? == "-32602" }
+}
+
+test "the version comes from the package" {
+    assert version_in("Package { name: \"x\", version: \"1.2.3\", entry: \"app.main\" }") == "1.2.3"
+    assert version_in("Package { name: \"x\" }") == "unknown"
+}
+
+test "the tools are JSON, and each says when it runs the project's code" {
+    let tools = std.json.Value.parse(TOOLS)?
+    assert tools.len() == 5
+    for i in 0..tools.len() {
+        let tool = tools.at(i)?
+        let runs = (part(tool, "description").as_str() ?? "").contains("RUNS THE PROJECT'S CODE")
+        assert runs == ((part(tool, "name").as_str() ?? "") != "scan")
+    }
+}

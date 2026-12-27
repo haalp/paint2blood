@@ -1,0 +1,164 @@
+/// A Model Context Protocol server on stdin and stdout: one JSON-RPC message per line.
+/// A tool call runs this same command as a child, so stdout carries nothing but messages.
+namespace mcp
+
+/// The newest one last. All of them start a session with `initialize`.
+const VERSIONS: [str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]
+
+const TOOLS: str = r#"[
+{"name":"scan","description":"List the pure functions of a Python, Go, TypeScript or Rust project that can be ported to Blood, and why the others can't. Doesn't call the project's functions, but for TypeScript it loads the compiler from the project's own node_modules.",
+"inputSchema":{"type":"object","properties":{"src":{"type":"string","description":"The project's folder, or one source file"}},"required":["src"],"additionalProperties":false}},
+{"name":"prime","description":"Write a Blood package with a typed stub for each function that can be ported. Bodies that are already written stay. RUNS THE PROJECT'S CODE: it imports or builds the project, so use it only on code you trust.",
+"inputSchema":{"type":"object","properties":{"src":{"type":"string","description":"The project's folder, or one source file"},"port":{"type":"string","description":"The folder for the Blood package; made if it isn't there"}},"required":["src","port"],"additionalProperties":false}},
+{"name":"draft","description":"Translate the stubs it can by itself, and keep only the translations that give the original's answers. RUNS THE PROJECT'S CODE: it calls the original functions, so use it only on code you trust. Can take minutes.",
+"inputSchema":{"type":"object","properties":{"port":{"type":"string","description":"A folder written by prime"},"seed":{"type":"integer","minimum":0,"description":"Repeats an earlier run"}},"required":["port"],"additionalProperties":false}},
+{"name":"check","description":"Build the port, compare each function with the original on generated inputs, and draw map.svg and card.png in the port. The result is an error when a function differs or had too few usable inputs. RUNS THE PROJECT'S CODE: it calls the original functions, so use it only on code you trust. Can take minutes.",
+"inputSchema":{"type":"object","properties":{"port":{"type":"string","description":"A folder written by prime"},"seed":{"type":"integer","minimum":0,"description":"Repeats an earlier run"},"cases":{"type":"integer","minimum":1,"description":"Inputs per function; 300 when left out"}},"required":["port"],"additionalProperties":false}},
+{"name":"bench","description":"Do what check does, then time both versions of every function that matches. RUNS THE PROJECT'S CODE: it calls the original functions, so use it only on code you trust. Can take minutes.",
+"inputSchema":{"type":"object","properties":{"port":{"type":"string","description":"A folder written by prime"}},"required":["port"],"additionalProperties":false}}
+]"#
+
+/// `launcher` is the script that runs paint2blood, `scratch` a directory for the files of a call.
+struct Server { launcher: str, scratch: str, version: str }
+
+/// A JSON-RPC error.
+struct Refused { code: i64, message: str }
+
+fn part(v: std.json.Value, key: str) -> std.json.Value { v.get(key) ?? .Null }
+
+/// The command for a `tools/call`. Only paths and whole numbers get through, never an option.
+fn command(params: std.json.Value) -> Vec<str> fails { Refused } {
+    let name = part(params, "name").as_str() ?? ""
+    let paths: Vec<str> = []
+    let numbers: Vec<str> = []
+    match name {
+        "scan" => { paths = ["src"] },
+        "prime" => { paths = ["src", "port"] },
+        "draft" => {
+            paths = ["port"]
+            numbers = ["seed"]
+        },
+        "check" => {
+            paths = ["port"]
+            numbers = ["seed", "cases"]
+        },
+        "bench" => { paths = ["port"] },
+        _ => fail Refused { code: -32602, message: "unknown tool $name" },
+    }
+    let given = part(params, "arguments")
+    if given is .Object { keys, .. } {
+        for k in keys.view_of() {
+            if !paths.contains(k) && !numbers.contains(k) { fail Refused { code: -32602, message: "$name has no argument $k" } }
+        }
+    }
+    let out: Vec<str> = [name.clone()]
+    for p in paths {
+        let path = part(given, p).as_str() ?? ""
+        if path.is_empty() { fail Refused { code: -32602, message: "$name needs a path in $p" } }
+        if path.starts_with("-") { fail Refused { code: -32602, message: "$p can't start with -; write ./$path for a file with that name" } }
+        out.push(path)
+    }
+    for n in numbers {
+        let value = part(given, n)
+        if value.is_null() { continue }
+        let .Some(number) = value.as_u64() else { fail Refused { code: -32602, message: "$n needs a whole number" } }
+        out.push("--$n")
+        out.push("$number")
+    }
+    out
+}
+
+fn call(params: std.json.Value, s: Server) -> str needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    let argv: Vec<str> = [s.launcher.clone()]
+    for a in command(params)? { argv.push(a.clone()) }
+    let ran = try { child.run(argv, "", s.scratch, 0)? } catch {
+        std.sys.IoError { kind, path } => fail Refused { code: -32603, message: "$path: ${std.sys.IoKind.message(kind)}" },
+    }
+    let text = "${ran.out}${ran.err}"
+    if text.is_empty() { text = "the command stopped without a message" }
+    "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}],\"isError\":${!ran.ok}}"
+}
+
+fn result(method: str, params: std.json.Value, s: Server) -> str needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    if !params.is_null() && !params.is_object() { fail Refused { code: -32602, message: "params must be an object" } }
+    match method {
+        "initialize" => {
+            let asked = part(params, "protocolVersion").as_str() ?? ""
+            let version = VERSIONS[VERSIONS.len() - 1].clone()
+            for v in VERSIONS { if v == asked { version = v.clone() } }
+            "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"paint2blood\",\"version\":${std.json.encode(s.version)}}}"
+        },
+        "ping" => "{}",
+        "tools/list" => "{\"tools\":${TOOLS.replace("\n", "")}}",
+        "tools/call" => call(params, s)?,
+        _ => fail Refused { code: -32601, message: "unknown method $method" },
+    }
+}
+
+fn error(id: str, e: Refused) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":${e.code},\"message\":${std.json.encode(e.message)}}}"
+}
+
+/// The reply to one message, or "" when it gets none: only a request has an id.
+fn reply(message: std.json.Value, s: Server) -> str needs { std.sys.Fs, std.sys.Process } {
+    let id = part(message, "id")
+    let method = part(message, "method").as_str() ?? ""
+    let known = id.is_str() || id.is_number()
+    if method.is_empty() || !(known || message.get_first_view("id").is_none()) {
+        // The answer to a request, but this server sends none.
+        if method.is_empty() && (message.get_first_view("result").is_some() || message.get_first_view("error").is_some()) { return "" }
+        return error(if known { id.encode() } else { "null" }, Refused { code: -32600, message: "not a JSON-RPC request" })
+    }
+    if !known { return "" }
+    try { "{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},\"result\":${result(method, part(message, "params"), s)?}}" }
+    catch { Refused { code, message: why } => error(id.encode(), Refused { code, message: why }) }
+}
+
+/// The reply to one line. Version 2025-03-26 also allows several messages in a list.
+fn answer(line: [u8], s: Server) -> str needs { std.sys.Fs, std.sys.Process } {
+    let message = try { std.json.Value.parse_bytes(line)? } catch {
+        std.json.Bad { .. } => return error("null", Refused { code: -32700, message: "not JSON" }),
+    }
+    if message is .List { items } && items.len() > 0 {
+        let replies = [reply(m, s) for m in items.view_of()]
+        let some = [r.clone() for r in replies if !r.is_empty()]
+        return if some.is_empty() { "" } else { "[${std.text.join(some, ",")}]" }
+    }
+    reply(message, s)
+}
+
+/// The version in the text of package.blood.
+fn version_in(package: str) -> str {
+    let parts = package.split("version: \"")
+    if parts.len() < 2 { return "unknown" }
+    parts[1].split("\"")[0].clone()
+}
+
+/// Answer messages, one after another, until the client closes stdin.
+pub fn serve(home: str, scratch: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let s = Server { launcher: "$home/paint2blood", scratch: scratch.clone(), version: version_in(std.sys.Fs.read_text("$home/package.blood")?) }
+    let waiting = std.bytes.Bytes.new()
+    let open = true
+    while open {
+        let seen = waiting.len()
+        open = std.sys.Stdio.read_in(mut waiting)? > 0
+        if open && std.bytes.find_byte(waiting.view_of(), seen, waiting.len(), '\n') == waiting.len() { continue }
+        let from: u64 = 0
+        while from < waiting.len() {
+            let end = std.bytes.find_byte(waiting.view_of(), from, waiting.len(), '\n')
+            // The last line may still be on its way.
+            if end == waiting.len() && open { break }
+            let line = waiting.view_of()[from..end]
+            let blank = true
+            for b in line { if b > ' ' { blank = false } }
+            if !blank {
+                let text = answer(line, s)
+                if !text.is_empty() { std.sys.Stdio.write_out("$text\n")? }
+            }
+            from = std.num.min(end + 1, waiting.len())
+        }
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(waiting.view_of()[from..waiting.len()])
+        waiting = rest
+    }
+}
