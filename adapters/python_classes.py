@@ -546,13 +546,26 @@ def as_list(types, module, cls, made):
     return True
 
 
+def only_fields(n, this, order):
+    """Whether a statement uses the object only for its fields."""
+    held = {id(x.value) for x in ast.walk(n) if isinstance(x, ast.Attribute) and x.attr in order}
+    return all(id(x) in held for x in ast.walk(n) if isinstance(x, ast.Name) and x.id == this)
+
+
 def constructor(types, module, name, method):
     """An __init__ as a function that gives a new object, or None when it does more with that than set its fields."""
     fields = types.fields.get((module, name))
     if not fields or not fields.fine or any(isinstance(n, (ast.Lambda, ast.FunctionDef, ast.Return)) for x in method.body for n in ast.walk(x)):
         return None
     this, made = self_name(method), copy.deepcopy(method)
-    body = [Apart(this).visit(x) for x in made.body]
+    # Its own methods are called when all fields are there: from then on there is an object.
+    begins = next((i for i, x in enumerate(made.body) if not only_fields(x, this, fields.order)), len(made.body))
+    if begins < len(made.body) and not set(fields.order) <= {to.attr for x in made.body[:begins] for to, _, _ in assigned([x]) if isinstance(to, ast.Attribute)}:
+        return None
+    rest = [Renamed(this).visit(x) for x in made.body[begins:]]
+    if rest and any(isinstance(n, ast.Name) and n.id == "this" for x in method.body for n in ast.walk(x)):
+        return None
+    body = [Apart(this).visit(x) for x in made.body[:begins]]
     names = {n.id for x in body for n in ast.walk(x) if isinstance(n, ast.Name)} | {x.arg for x in ast.walk(method.args) if isinstance(x, ast.arg)}
     if this in {n.id for x in body for n in ast.walk(x) if isinstance(n, ast.Name)} or any("this_" + x in {n.id for y in method.body for n in ast.walk(y) if isinstance(n, ast.Name)} for x in fields.order):
         return None
@@ -566,7 +579,12 @@ def constructor(types, module, name, method):
             first.add(to.id)
     end = ast.Call(ast.Name(name, ast.Load()), [ast.Name("this_" + x, ast.Load()) for x in fields.order], [])
     end.raw = True
-    made.body = [*body, ast.fix_missing_locations(ast.copy_location(ast.Return(end), method.body[-1]))]
+    if rest:
+        kind = ast.Name("object", ast.Load())
+        kind.kind_text = types.record(module, name)
+        body += [ast.AnnAssign(ast.Name("this", ast.Store()), kind, end, 1), *rest]
+        end = ast.Name("this", ast.Load())
+    made.body = [ast.fix_missing_locations(ast.copy_location(x, method.body[-1]) if not hasattr(x, "lineno") else x) for x in (*body, ast.Return(end))]
     made.args.args = made.args.args[1:]
     made.returns = ast.Name(name, ast.Load())
     return made
@@ -694,7 +712,9 @@ class Direct(ast.NodeTransformer):
                     return self.call(n, name, self.visit(n.func.value), *args, named=named)
         made = self.types.find(self.module, n.func, self.types.classes)
         name = made and self.function(made, "__init__")
-        special = {"len": "__len__", "str": "__str__", "bool": "__bool__"}.get(getattr(n.func, "id", ""))
+        special = {"len": "__len__", "str": "__str__", "repr": "__repr__", "bool": "__bool__"}.get(getattr(n.func, "id", ""))
+        if special == "__str__" and n.args and not self.method(n.args[0], "__str__"):
+            special = "__repr__"
         if special and len(n.args) == 1 and not n.keywords and self.method(n.args[0], special):
             name = self.method(n.args[0], special)
             return self.size(n, name, self.visit(n.args[0])) if special == "__len__" else self.call(n, name, self.visit(n.args[0]))
@@ -761,6 +781,13 @@ class Direct(ast.NodeTransformer):
         return n
 
     visit_While = visit_If
+
+    def visit_FormattedValue(self, n):
+        name = self.method(n.value, "__repr__" if n.conversion == 114 else "__str__") or self.method(n.value, "__repr__")
+        if name and not n.format_spec:
+            n.value, n.conversion = self.call(n, name, self.visit(n.value)), -1
+            return n
+        return self.generic_visit(n)
 
     def visit_IfExp(self, n):
         n.test, n.body, n.orelse = self.asks(n.test), self.visit(n.body), self.visit(n.orelse)

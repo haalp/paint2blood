@@ -213,11 +213,61 @@ class Changes:
         kinds = {x: self.containers(self.shape(k)) if k else set() for x, k in self.kinds[key].items()}
         for x in self.names[key]:
             for other in kinds:
-                if other != x and kinds[x] & kinds[other]:
+                if other != x and kinds[x] & kinds[other] and not self.keeps_own(key, x):
                     return f"changes its argument {x}, which could be, or hold, the same value as {other}"
             if self.gives[key] != x and any(self.shared(key, x, value) for value in self.returned[key]):
                 return f"changes its argument {x} and gives it back only sometimes, or inside something else"
         return ""
+
+    def fields_changed(self, key, x, seen=()):
+        """The fields of an argument that a function changes, "f+" for one that only gets new keys, or {"*"} when that isn't clear."""
+        if (key, x) in seen:
+            return set()
+        module, node = self.nodes[key]
+        if any(isinstance(n, (ast.FunctionDef, ast.Lambda)) and any(isinstance(y, ast.Name) and y.id == x for y in ast.walk(n)) for n in direct(node.body)):
+            return {"*"}
+        def field(n):
+            """The field that a path from `x` starts with, "*" for `x` itself, None for anything else."""
+            above = None
+            while isinstance(n, (ast.Subscript, ast.Attribute)):
+                above, n = n, n.value
+            return None if not isinstance(n, ast.Name) or n.id != x else above.attr if isinstance(above, ast.Attribute) else "*"
+        out, touched = set(), self.touched(key, node.body)
+        for n in direct(node.body):
+            found = []
+            if isinstance(n, (ast.Subscript, ast.Attribute)) and isinstance(n.ctx, (ast.Store, ast.Del)):
+                found = [field(n)]
+            elif isinstance(n, ast.Subscript) and isinstance(n.value, ast.Attribute) and isinstance(n.value.value, ast.Name) and self.adds(key, n.value):
+                found = [field(n) and field(n) + "+"]
+            elif isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name):
+                found = [field(n.target)]
+            elif isinstance(n, (ast.Assign, ast.For, ast.comprehension)):
+                value = n.value if isinstance(n, ast.Assign) else n.iter
+                names = {y.id for t in (n.targets if isinstance(n, ast.Assign) else [n.target]) for y in ast.walk(t) if isinstance(y, ast.Name)}
+                found = [field(y) for y in ast.walk(value) if isinstance(y, (ast.Name, ast.Attribute, ast.Subscript))] if names & touched - {x} else []
+            elif isinstance(n, ast.Call):
+                if isinstance(n.func, ast.Attribute) and n.func.attr in MUTATORS:
+                    found.append(field(n.func.value))
+                if n.args and any(self.types.comes_from(module, n.func, (home,), name) for home, name in HELPERS):
+                    found.append(field(n.args[0]))
+                to = self.callee(key, n)
+                for y, value in given_to(n, self.nodes[to][1]).items() if isinstance(to, str) else ():
+                    if y in self.found[to] and field(value) == "*":
+                        found += self.fields_changed(to, y, (*seen, (key, x)))
+                    elif y in self.found[to]:
+                        found.append(field(value))
+            out |= set(filter(None, found))
+        return {"*"} if any("*" in y for y in out) else {y for y in out if y[:-1] not in out or not y.endswith("+")}
+
+    def keeps_own(self, key, x):
+        """Whether all that a function changes in an object are lists, dicts and sets that its class made itself, so that no other
+        argument can be one of them."""
+        fields = self.types.fields.get(self.types.class_in(self.kinds[key][x]))
+        changed = self.fields_changed(key, x)
+        if not fields or "*" in changed:
+            return False
+        return all(value is not None and (isinstance(value, ast.Constant) or is_new(value) and (self.flat(fields.kind(f)) or not getattr(value, "elts", True)))
+                   for f in {y.rstrip("+") for y in changed} for _, value in fields.values.get(f, [(None, None)]))
 
     def handed(self, key, call):
         """For a call that changes some of its arguments: the function's key, and the names here of the values it changes, such as

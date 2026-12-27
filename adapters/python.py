@@ -741,6 +741,15 @@ COMPARE = {ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">
 # The functions of heapq, with how many arguments a draft knows them.
 HEAPS = {("heappush", 2), ("heappop", 1), ("heapify", 1), ("heapreplace", 2), ("heappushpop", 2)}
 
+# Functions that see only what is in a tuple.
+PASSING = {"len", "sum", "min", "max", "sorted", "list", "set", "enumerate", "reversed", "any", "all"}
+
+
+def is_tuple_of(n):
+    """Whether this is `tuple(xs)`."""
+    return isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "tuple" and len(n.args) == 1 and not n.keywords
+
+
 UNKNOWN = {ast.FunctionDef: "a function inside it", ast.Dict: "a dict", ast.DictComp: "a dict", ast.SetComp: "a set", ast.Try: "try",
            ast.Lambda: "a lambda", ast.NamedExpr: ":=", ast.Delete: "del", ast.With: "with", ast.Match: "match"}
 
@@ -807,6 +816,11 @@ class Trees:
         fields = self.types.fields.get(found)
         made = fields.made_by(n.attr) if fields and found[0] == self.module else None
         return made and self.missing(made)
+
+    def no_object(self, n):
+        """Whether a value is surely a number or a text."""
+        n = getattr(n, "operand", n)
+        return isinstance(n, ast.Constant) and n.value is not None or self.guess.of(n) in ("i64", "f64", "str", "bool")
 
     def counts(self, n):
         """Whether it is a Counter, which reading doesn't change."""
@@ -913,7 +927,10 @@ class Trees:
         if n is not self.whole and (self.changes.silent[to] or self.changes.gives[to]) or None in handed.values() or len(set(handed.values())) < len(handed):
             self.no(n, f"a call to {ast.unparse(n.func)}, which changes its argument, in this place")
         names = [x.arg for x in function.args.posonlyargs + function.args.args]
-        return tree("own", key, *(tree("handed", "", x) if name in handed else x for name, x in zip(names, args)))
+        def fields(name):
+            found = self.changes.fields_changed(to, name) if "{" in self.changes.kinds[to][name] else {"*"}
+            return "" if "*" in found else " ".join(sorted(found))
+        return tree("own", key, *(tree("handed", fields(name), x) if name in handed else x for name, x in zip(names, args)))
 
     def alone(self, n):
         """The value of a statement, as `expr` gives it. A call in it that changes an argument is all there is."""
@@ -987,6 +1004,13 @@ class Trees:
         elif isinstance(key, ast.Name) and (known == "sorted" and key.id in ("len", "abs") and key.id not in {*self.local, *self.functions, *self.names}
                                             or key.id in self.inner or self.project(key, self.types.functions)):
             name, value = "each", ast.Call(key, [ast.Name("each", ast.Load())], [])
+        elif isinstance(key, ast.Attribute) and (owner(key) in self.local or isinstance(key.value, ast.Constant) and isinstance(key.value.value, str)):
+            name, value = "each", ast.Call(key, [ast.Name("each", ast.Load())], [])  # sorted(xs, key=order.find)
+        elif isinstance(key, ast.Call) and self.member(key.func, "operator") in ("itemgetter", "attrgetter") and len(key.args) == 1 and isinstance(key.args[0], ast.Constant):
+            of, by = ast.Name("each", ast.Load()), key.args[0]
+            if self.member(key.func, "operator") == "attrgetter" and not str(by.value).isidentifier():
+                return None
+            name, value = "each", ast.Subscript(of, by, ast.Load()) if self.member(key.func, "operator") == "itemgetter" else ast.Attribute(of, by.value, ast.Load())
         else:
             return None
         if name in self.local:
@@ -1133,6 +1157,8 @@ class Trees:
         if self.odd and (isinstance(n, ast.Compare) and any(isinstance(op, (ast.Eq, ast.NotEq, ast.In, ast.NotIn)) for op in n.ops)
                          or isinstance(n, ast.Call) and getattr(n.func, "attr", "") in ("index", "count", "remove")):
             for x in [n.left, *n.comparators] if isinstance(n, ast.Compare) else [n.func.value]:
+                if isinstance(n, ast.Compare) and len(n.ops) == 1 and isinstance(n.ops[0], (ast.Eq, ast.NotEq)) and any(self.no_object(y) for y in (n.left, *n.comparators)):
+                    break  # an object isn't equal to that, and what is equal to it here is no object
                 kind = "" if isinstance(x, (ast.Constant, ast.List, ast.Dict, ast.JoinedStr)) else self.known.of(x)
                 if kind is None:
                     text = self.guess.of(x)
@@ -1140,6 +1166,8 @@ class Trees:
                 if kind is None and not isinstance(x, (ast.BinOp, ast.Call)) or any(name in repr(kind) for name in self.odd):
                     self.no(n, "comparing values that may be records without equality")
         if isinstance(n, ast.Compare):
+            if isinstance(n.ops[-1], (ast.In, ast.NotIn)) and is_tuple_of(n.comparators[-1]) and "tuple" not in {*self.local, *self.functions, *self.names}:
+                n = ast.copy_location(ast.Compare(n.left, n.ops, [*n.comparators[:-1], n.comparators[-1].args[0]]), n)
             sides = list(map(self.expr, [n.left, *n.comparators]))
             pairs = [tree("cmp", COMPARE[type(op)], sides[i], sides[i + 1]) for i, op in enumerate(n.ops)]
             return pairs[0] if len(pairs) == 1 else tree("and", "", *pairs)
@@ -1153,6 +1181,9 @@ class Trees:
                     if x.conversion == -1 and len(spec) in (2, 3) and isinstance(spec[0], ast.Constant) and spec[0].value == "0" and isinstance(spec[1], ast.FormattedValue) \
                             and all(isinstance(v, ast.Constant) and v.value in ("b", "o", "x", "X", "d") for v in spec[2:]):
                         parts.append(tree("method", "zfill", tree("shown", "".join(v.value for v in spec[2:]), self.expr(x.value)), self.expr(spec[1].value)))
+                        continue
+                    if x.conversion in (114, 115) and not spec:
+                        parts.append(self.expr(ast.copy_location(ast.Call(ast.Name("repr" if x.conversion == 114 else "str", ast.Load()), [x.value], []), x)))
                         continue
                     if x.conversion != -1 or any(not isinstance(v, ast.Constant) for v in spec):
                         self.no(x, "a format specification")
@@ -1198,6 +1229,10 @@ class Trees:
             item = self.expr(n.elt)
             self.local = before
             return tree("comps", "", item, *loops) if len(loops) > 1 else tree("comp", loops[0]["v"], item, *loops[0]["a"])
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "next" and "next" not in self.local and n.args and isinstance(n.args[0], ast.Call) \
+                and ast.unparse(n.args[0].func) == "iter" and len(n.args[0].args) == 1 and not n.keywords:
+            first = ast.GeneratorExp(ast.Name("each", ast.Load()), [ast.comprehension(ast.Name("each", ast.Store()), n.args[0].args[0], [], 0)])
+            return self.expr(ast.copy_location(ast.Call(n.func, [first, *n.args[1:]], []), n))
         if isinstance(n, ast.Call):
             named = {k.arg: k.value for k in n.keywords}
             if owner(n.func) not in self.local and self.types.new_type(self.module, n.func) and len(n.args) == 1 and not named:
@@ -1215,6 +1250,8 @@ class Trees:
                 return self.own_call(n, ".".join(own), self.types.functions[own[0]][own[1]])
             if isinstance(n.func, ast.Name) and n.func.id not in self.local:
                 known = n.func.id if hasattr(builtins, n.func.id) and n.func.id not in self.names else ""
+                if known in PASSING and n.args and is_tuple_of(n.args[0]) and "tuple" not in {*self.local, *self.functions, *self.names}:
+                    n = ast.copy_location(ast.Call(n.func, [n.args[0].args[0], *n.args[1:]], n.keywords), n)
                 if known == "zip" and [getattr(v, "value", None) for v in named.values()] == [False]:
                     named = {}  # strict=False is the default
                 if known == "sorted" and set(named) == {"reverse"} and len(n.args) == 1 and isinstance(named["reverse"], ast.Constant):
@@ -1236,6 +1273,8 @@ class Trees:
                     return tree("call", known + "_length", self.expr(n.args[0]))
                 if known == "format" and len(n.args) == 2 and isinstance(n.args[1], ast.Constant) and n.args[1].value:
                     return self.format(n, self.expr(n.args[0]), str(n.args[1].value))
+                if known == "round" and set(named) == {"ndigits"} and len(n.args) == 1:
+                    return self.expr(ast.copy_location(ast.Call(n.func, [n.args[0], named["ndigits"]], []), n))
                 if known == "enumerate" and set(named) == {"start"} and len(n.args) == 1:
                     return tree("call", known, self.expr(n.args[0]), self.expr(named["start"]))
             made = self.listed(n, named)

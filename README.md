@@ -254,7 +254,7 @@ left out when two arguments could be the same list, or when the result only some
 A class, also one with a parent in the same file, is a record of the fields that its `__init__` sets, and its methods are functions with it in front, as in Rust. One that
 changes the object gives it back: `Stack.pop` is `stack_pop(this: Stack) -> (i64, Stack)`, and `Stack(5)` is `stack_new(5)`. What a field holds comes from
 its annotation, from what `__init__` and the methods put into it, or from `types`. `check` tries methods on objects with any values in their fields, also
-ones that the class itself wouldn't get to. A class is left out when a field has no clear type, when another method adds fields, or when it says itself how attributes are read or set.
+ones that the class itself wouldn't get to. Lists, dicts and floats in a text are written as `repr()` does. A class is left out when a field has no clear type, when another method adds fields, or when it says itself how attributes are read or set.
 
 A method that yields, such as `__iter__`, gives a list of all of it, and loops over the object use that. `len(x)`, `x[i]`, `y in x` and conditions go
 to the class's own methods.

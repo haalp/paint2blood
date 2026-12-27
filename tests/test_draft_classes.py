@@ -248,6 +248,155 @@ def groups(n: int, pairs: list[tuple[int, int]]) -> int:
     return n
 '''
 
+# Texts, objects that their own methods fill, and loops over one field while others change. Only `grow` changes the list it goes over.
+MORE = '''from __future__ import annotations
+from collections import defaultdict
+from dataclasses import dataclass
+from operator import attrgetter, itemgetter
+
+class Sums:
+    def __init__(self, xs: list[int]) -> None:
+        self.size = len(xs)
+        self.sums = [0] * (self.size + 1)
+        self.build(xs)
+
+    def build(self, xs: list[int]) -> None:
+        for i in range(len(xs)):
+            self.sums[i + 1] = self.sums[i] + xs[i]
+
+    def total(self, a: int, b: int) -> int:
+        return self.sums[b] - self.sums[a]
+
+def range_sum(xs: list[int], a: int, b: int) -> int:
+    return Sums(xs).total(a, b)
+
+class Net:
+    def __init__(self) -> None:
+        self.ways: dict[int, list[int]] = defaultdict(list)
+        self.seen: dict[int, bool] = {}
+        self.order: list[int] = []
+        self.name = ""
+
+    def link(self, a: int, b: int) -> None:
+        self.ways[a].append(b)
+
+    def walk(self, at: int) -> None:
+        self.seen[at] = True
+        self.order.append(at)
+        for to in self.ways[at]:
+            if to not in self.seen:
+                self.walk(to)
+
+    def grow(self, at: int) -> int:
+        n = 0
+        for to in self.ways[at]:
+            n += to
+            if n < 50:
+                self.more(at)
+        return n
+
+    def more(self, at: int) -> None:
+        self.ways[at].append(1)
+
+    def label(self, name: str) -> str:
+        self.name = name
+        return f"{self.order} {self.name!r} {self.seen}"
+
+    def __repr__(self) -> str:
+        return f"Net({self.name})"
+
+def shown(net: Net, x: float, xs: list[float], words: list[str], both: tuple[int, str], maybe: list[int | None]) -> str:
+    return f"{net} {x}" + str(xs) + str(words) + repr(both) + str(maybe) + str(net) + repr(words)
+
+def exponents(x: float, n: int) -> str:
+    return str(x * 10.0 ** (n % 40)) + str(x / 10.0 ** (n % 40)) + str({"a": x, "b": 1.5})
+
+class Kept:
+    def __init__(self, xs: list[int]) -> None:
+        self.xs = xs
+
+    def add(self, more: list[int]) -> None:
+        for x in more:
+            self.xs.append(x)
+
+def parent(d: dict[str, int | None], k: str) -> int:
+    k = next(iter(d), k)
+    found = d.get(k)
+    if found is None:
+        raise ValueError(k)
+    gone = d.copy()
+    if gone.pop(k, None) is None or gone.get(k, None) is not None:
+        return -1
+    return found + len(gone)
+
+def either(xs: list[int] | None, name: str | None) -> list[int]:
+    ys = list(xs or [])
+    ys.append(len(tuple(ys)))
+    ys.append(len(name or ""))
+    return ys if 3 in tuple(ys) else (xs or []) + ys
+
+@dataclass
+class Stop:
+    gas: int
+    far: float
+
+class Knot:
+    def __init__(self, value: int) -> None:
+        self.value = value
+        self.left: Knot | None = None
+        self.right: Knot | None = None
+
+def in_order(root: Knot | None) -> list[Knot]:
+    out: list[Knot] = []
+    if root:
+        out = [*in_order(root.left), root, *in_order(root.right)]
+    return out
+
+def values(nodes: list[Knot]) -> int:
+    return sum(n.value for n in nodes if n.left is None)
+
+def best(stops: list[Stop]) -> int:
+    n = 0
+    for s in stops:
+        kept = s
+        if kept.gas > n:
+            n = kept.gas
+    return n
+
+class Ring:
+    def __init__(self, n: int) -> None:
+        self.n = n
+        self.items: list[int | None] = [None] * n
+        self.weights: list[float] = [0] * n
+
+    def put(self, i: int, x: int) -> None:
+        self.items[i % self.n] = x
+        self.weights[0] += 1
+
+    def drop(self, x: int) -> None:
+        self.items.remove(x)
+
+def zeros(s: str, n: int) -> str:
+    return f"{s:05}{n:03}"
+
+def ordered(xs: list[str], order: str, stops: list[Stop]) -> list[str]:
+    return sorted(xs, key=order.find) + [str(s.gas) for s in sorted(stops, key=attrgetter("far"), reverse=True)]
+
+def firsts(xs: list[tuple[str, int]], x: float) -> str:
+    return max(xs, key=itemgetter(1))[0] + str(round(x, ndigits=2))
+
+def layers(d: dict[int, list[int]], start: int) -> list[list[int]]:
+    now = [start]
+    out = []
+    for _ in range(3):
+        out.append([x + 1 for x in now])
+        nxt = []
+        for x in now:
+            nxt.extend(d.get(x, []))
+        now = nxt
+    return out
+'''
+
 # Classes whose objects can't be told by their fields.
 LEFT_OUT = '''import random
 
@@ -383,6 +532,16 @@ class DraftClasses(unittest.TestCase):
         run("prime", self.root / "lib", port)
         out = run("draft", port, "--seed", 5).stdout
         self.assertIn(f"{len(found)} of {len(found)} unwritten functions drafted and matching", out)
+        self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+
+    def test_texts_and_loops(self):
+        found, port = self.facts(MORE), self.root / "port"
+        run("prime", self.root / "lib", port)
+        out = run("draft", port, "--seed", 5).stdout
+        self.assertRegex(out, r"░ m\.Net_grow +can't translate a loop over this, which changes in it")
+        # The list that it changes may be the one that it is handed.
+        self.assertIn("could be, or hold, the same value as more", found.pop("Kept_add")["trouble"])
+        self.assertIn(f"{len(found) - 1} of {len(found)} unwritten functions drafted and matching", out)
         self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
 
     def test_wire_leaves_methods_alone(self):

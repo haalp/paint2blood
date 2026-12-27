@@ -374,5 +374,77 @@ pub fn sized(n: i64) -> i64 fails { paint.Raise } {
     n
 }
 
+/// xs.remove(x): the first one goes.
+pub fn remove<T: std.Eq + Clone>(mut xs: Vec<T>, x: T) fails { paint.Raise } {
+    for i in 0..xs.len() {
+        if xs[i] != x { continue }
+        let _gone = xs.remove(i) ?? return
+        return
+    }
+    fail paint.Raise { kind: "ValueError" }
+}
+
+/// A text with zeros after it, as f"{x:08}" has it.
+pub fn filled(text: str, width: i64) -> str {
+    let have = std.text.char_count(text).to_i64()
+    if have >= width { text.clone() } else { "$text${"0".repeat((width - have).to_u64())}" }
+}
+
 /// x.is_integer().
 pub fn is_whole(x: f64) -> bool { std.f64.is_finite(x) && std.f64.floor(x) == x }
+
+/// What repr() writes for a value, and str() for all but texts.
+pub trait Shown { fn shown(x: Self) -> str }
+impl Shown for i64 { fn shown(x: i64) -> str { "$x" } }
+impl Shown for bool { fn shown(x: bool) -> str { if x { "True" } else { "False" } } }
+/// Blood writes the same digits, with another exponent: 1e16 is 1e+16 and 1e-5 is 1e-05.
+impl Shown for f64 {
+    fn shown(x: f64) -> str {
+        if std.f64.is_nan(x) { return "nan" }
+        if std.f64.is_infinite(x) { return if x < 0.0 { "-inf" } else { "inf" } }
+        let text = "$x"
+        let at = try { text.find("e")? } catch { std.NotFound => return text }
+        let power = text[at + 1..text.len()].clone()
+        let sign = if power.starts_with("-") { "-" } else { "+" }
+        let digits = power.strip_prefix("-") ?? power
+        "${text[0..at]}e$sign${if digits.len() < 2 { "0" } else { "" }}$digits"
+    }
+}
+impl Shown for str {
+    fn shown(x: str) -> str {
+        let quote = if x.contains("'") && !x.contains("\"") { "\"" } else { "'" }
+        let out = quote.clone()
+        for c in x.chars() {
+            if c == '\n' { out.push("\\n") }
+            else if c == '\r' { out.push("\\r") }
+            else if c == '\t' { out.push("\\t") }
+            else if c == '\\' { out.push("\\\\") }
+            else if c == '\'' && quote == "'" { out.push("\\'") }
+            else if c < ' ' || (c >= 0x7F && c <= 0xA0) || c == 0xAD { out.push("\\x${hex(c, 2)}") }
+            else if (c >= 0x2000 && c <= 0x200F) || (c >= 0x2028 && c <= 0x202F) || (c >= 0x205F && c <= 0x206F) || c == 0x3000 || c == 0xFEFF { out.push("\\u${hex(c, 4)}") }
+            else {
+                // Which others Python writes as they are is in a large table: these are.
+                assert c < 0x530 || (c >= 0x1E00 && c <= 0x1EFF) || (c >= 0x2010 && c <= 0x2027) || (c >= 0x3041 && c <= 0x3096) || (c >= 0x30A0 && c <= 0x30FF) || (c >= 0x4E00 && c <= 0x9FFF)
+                    || (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0x1F300 && c <= 0x1F6C5) || (c >= 0x1F900 && c <= 0x1F9FF) || (c >= 0x1FA70 && c <= 0x1FA7C)
+                out.push_char(c)
+            }
+        }
+        "$out$quote"
+    }
+}
+fn hex(n: u32, size: u64) -> str {
+    let out = ""
+    let left = n
+    while left > 0 || out.len() < size {
+        out = "${"0123456789abcdef"[(left % 16).to_u64()..(left % 16).to_u64() + 1]}$out"
+        left /= 16
+    }
+    out
+}
+impl<T: Shown> Shown for Option<T> { fn shown(x: Option<T>) -> str { if x is .Some(v) { v.shown() } else { "None" } } }
+impl<T: Shown> Shown for Vec<T> { fn shown(x: Vec<T>) -> str { "[${std.text.join([v.shown() for v in x], ", ")}]" } }
+impl<A: Shown, B: Shown> Shown for (A, B) { fn shown(x: (A, B)) -> str { "(${x.0.shown()}, ${x.1.shown()})" } }
+impl<A: Shown, B: Shown, C: Shown> Shown for (A, B, C) { fn shown(x: (A, B, C)) -> str { "(${x.0.shown()}, ${x.1.shown()}, ${x.2.shown()})" } }
+impl<K: Shown + Clone + std.Eq + std.Hash, V: Shown + Clone> Shown for Map<K, V> {
+    fn shown(x: Map<K, V>) -> str { "{${std.text.join(["${e.0.shown()}: ${e.1.shown()}" for e in x.entries()], ", ")}}" }
+}
