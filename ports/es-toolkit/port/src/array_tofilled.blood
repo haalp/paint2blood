@@ -1,0 +1,16 @@
+namespace array_tofilled
+
+// array/toFilled.toFilled, line 106 of the original
+pub fn to_filled(arr: Vec<f64>, value: f64, start: f64, end: f64) -> Vec<f64> fails { paint.Raise } {
+    let length = arr.len().to_f64()
+    let from = std.f64.max(if start >= 0.0 { start } else { length + start }, 0.0)
+    let to = std.f64.min(if end >= 0.0 { end } else { length + end }, length)
+    // Steps from a start that isn't whole miss every place, and leave the array as it is.
+    if std.f64.trunc(from) != from { return arr.clone() }
+    let filled = arr.clone()
+    while from < to {
+        filled[from.to_u64()] = value
+        from += 1.0
+    }
+    filled
+}

@@ -1,0 +1,9 @@
+namespace compat_util_defaultto
+
+// compat/util/defaultTo.defaultTo, line 38 of the original
+pub fn default_to(value: Option<f64>, default_value: f64) -> f64 fails { paint.Raise } {
+    if value.is_none() || std.f64.is_nan(ecma.must(value)) {
+        return default_value
+    }
+    return ecma.must(value)
+}

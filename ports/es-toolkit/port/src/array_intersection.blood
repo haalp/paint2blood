@@ -1,0 +1,8 @@
+namespace array_intersection
+
+// array/intersection.intersection, line 19 of the original
+pub fn intersection(first_arr: Vec<f64>, second_arr: Vec<f64>) -> Vec<f64> fails { paint.Raise } {
+    let both: Vec<f64> = []
+    for x in first_arr { if second_arr.contains(x) { both.push(x) } }
+    both
+}

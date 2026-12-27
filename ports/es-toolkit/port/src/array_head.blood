@@ -1,0 +1,6 @@
+namespace array_head
+
+// array/head.head, line 50 of the original
+pub fn head(arr: Vec<f64>) -> Option<f64> fails { paint.Raise } {
+    if arr.is_empty() { .None } else { .Some(arr[0]) }
+}

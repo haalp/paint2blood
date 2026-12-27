@@ -1,0 +1,14 @@
+namespace string_capitalize
+
+// string/capitalize.capitalize, line 13 of the original
+pub fn capitalize(str: str) -> str fails { paint.Raise } {
+    return if ecma.single(str) { std.text.concat(ecma.upper(ecma.char_at_str(str, 0.0)), ecma.lower(ecma.part_str(str, 1.0, std.f64.INFINITY))) } else {
+        let str_units__: Vec<u16> = ecma.units(str)
+        ecma.text({
+            let text_1__: Vec<u16> = Vec.with_capacity(32)
+            ecma.add(mut text_1__, ecma.upper_units(ecma.char_at(str_units__, 0.0)))
+            ecma.add(mut text_1__, ecma.lower_units(ecma.part(str_units__, 1.0, std.f64.INFINITY)))
+            text_1__
+        })
+    }
+}

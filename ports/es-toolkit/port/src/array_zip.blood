@@ -1,0 +1,15 @@
+namespace array_zip
+
+// array/zip.zip, line 134 of the original
+pub fn zip(arrs: Vec<Vec<f64>>) -> Vec<Vec<f64>> fails { paint.Raise } {
+    let rows: u64 = 0
+    for a in arrs { rows = std.num.max(rows, a.len()) }
+    let result: Vec<Vec<f64>> = []
+    for i in 0..rows {
+        let row: Vec<f64> = []
+        // Where a list is shorter, the original has undefined, which isn't a number.
+        for a in arrs { row.push(if i < a.len() { a[i] } else { std.f64.NAN }) }
+        result.push(row)
+    }
+    result
+}

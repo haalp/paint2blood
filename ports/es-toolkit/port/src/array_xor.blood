@@ -1,0 +1,6 @@
+namespace array_xor
+
+// array/xor.xor, line 22 of the original
+pub fn xor(arr1: Vec<f64>, arr2: Vec<f64>) -> Vec<f64> fails { paint.Raise } {
+    array_difference.difference(array_union.union(arr1, arr2)?, array_intersection.intersection(arr1, arr2)?)?
+}

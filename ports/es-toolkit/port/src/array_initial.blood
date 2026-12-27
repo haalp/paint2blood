@@ -1,0 +1,6 @@
+namespace array_initial
+
+// array/initial.initial, line 70 of the original
+pub fn initial(arr: Vec<f64>) -> Vec<f64> fails { paint.Raise } {
+    return ecma.part(arr, 0.0, -1.0)
+}

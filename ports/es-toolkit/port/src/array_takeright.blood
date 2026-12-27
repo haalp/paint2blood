@@ -1,0 +1,9 @@
+namespace array_takeright
+
+// array/takeRight.takeRight, line 22 of the original
+pub fn take_right(arr: Vec<f64>, count: f64) -> Vec<f64> fails { paint.Raise } {
+    if count <= 0.0 || arr.len().to_f64() == 0.0 {
+        return []
+    }
+    return ecma.part(arr, -count, std.f64.INFINITY)
+}

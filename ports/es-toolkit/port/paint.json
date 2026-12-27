@@ -660,6 +660,272 @@
      "f00\n"
     ]
    }
+  },
+  "array/windowed.windowed": {
+   "size": {
+    "values": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     0
+    ]
+   },
+   "step": {
+    "values": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     0
+    ]
+   }
+  },
+  "array/chunk.chunk": {
+   "size": {
+    "values": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     0
+    ]
+   }
+  },
+  "array/combinations.combinations": {
+   "r": {
+    "values": [
+     0,
+     1,
+     2,
+     3
+    ]
+   }
+  },
+  "array/intersection.intersection": {
+   "firstArr": {
+    "length": [
+     0,
+     8
+    ],
+    "values": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     -1,
+     2.5
+    ]
+   },
+   "secondArr": {
+    "length": [
+     0,
+     8
+    ],
+    "values": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     -1,
+     2.5
+    ]
+   }
+  },
+  "array/difference.difference": {
+   "firstArr": {
+    "length": [
+     0,
+     8
+    ],
+    "values": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     -1,
+     2.5
+    ]
+   },
+   "secondArr": {
+    "length": [
+     0,
+     8
+    ],
+    "values": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     -1,
+     2.5
+    ]
+   }
+  },
+  "array/union.union": {
+   "arr1": {
+    "length": [
+     0,
+     8
+    ],
+    "values": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     -1,
+     2.5
+    ]
+   },
+   "arr2": {
+    "length": [
+     0,
+     8
+    ],
+    "values": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     -1,
+     2.5
+    ]
+   }
+  },
+  "array/xor.xor": {
+   "arr1": {
+    "length": [
+     0,
+     8
+    ],
+    "values": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     -1,
+     2.5
+    ]
+   },
+   "arr2": {
+    "length": [
+     0,
+     8
+    ],
+    "values": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     -1,
+     2.5
+    ]
+   }
+  },
+  "array/isSubset.isSubset": {
+   "superset": {
+    "length": [
+     0,
+     8
+    ],
+    "values": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     -1,
+     2.5
+    ]
+   },
+   "subset": {
+    "length": [
+     0,
+     8
+    ],
+    "values": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     -1,
+     2.5
+    ]
+   }
+  },
+  "array/without.without": {
+   "array": {
+    "length": [
+     0,
+     8
+    ],
+    "values": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     -1,
+     2.5
+    ]
+   },
+   "values": {
+    "length": [
+     0,
+     8
+    ],
+    "values": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     -1,
+     2.5
+    ]
+   }
+  },
+  "array/uniq.uniq": {
+   "arr": {
+    "length": [
+     0,
+     8
+    ],
+    "values": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     -1,
+     2.5
+    ]
+   }
   }
  }
 }

@@ -1,0 +1,6 @@
+namespace compat__internal_normalizezero
+
+// compat/_internal/normalizeZero.normalizeZero, line 8 of the original
+pub fn normalize_zero(value: f64) -> f64 fails { paint.Raise } {
+    return if value == 0.0 { 0.0f64 } else { value }
+}

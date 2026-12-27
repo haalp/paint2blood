@@ -1,0 +1,15 @@
+namespace array_windowed
+
+// array/windowed.windowed, line 49 of the original
+pub fn windowed(arr: Vec<f64>, size: f64, step: f64, arg3: WindowedOptions) -> Vec<Vec<f64>> fails { paint.Raise } {
+    if size <= 0.0 || !ecma.is_integer(size) || step <= 0.0 || !ecma.is_integer(step) { fail paint.Raise { kind: "Error" } }
+    let length = arr.len().to_f64()
+    let end = if arg3.partial_windows ?? false { length } else { length - size + 1.0 }
+    let result: Vec<Vec<f64>> = []
+    let i = 0.0
+    while i < end {
+        result.push([arr[k] for k in i.to_u64()..std.f64.min(i + size, length).to_u64()])
+        i += step
+    }
+    result
+}

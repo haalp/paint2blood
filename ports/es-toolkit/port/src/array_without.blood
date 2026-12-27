@@ -1,0 +1,6 @@
+namespace array_without
+
+// array/without.without, line 23 of the original
+pub fn without(array: Vec<f64>, values: Vec<f64>) -> Vec<f64> fails { paint.Raise } {
+    array_difference.difference(array, values)?
+}

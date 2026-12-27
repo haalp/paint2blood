@@ -1,0 +1,6 @@
+namespace object_deepfreeze
+
+// object/deepFreeze.deepFreeze, line 17 of the original
+pub fn deep_freeze(obj: f64) -> f64 fails { paint.Raise } {
+    obj
+}

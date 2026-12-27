@@ -1,0 +1,8 @@
+namespace compat_predicate_conformsto
+
+// compat/predicate/conformsTo.conformsTo, line 30 of the original
+pub fn conforms_to(target: f64, source: f64) -> bool fails { paint.Raise } {
+    // A number has no keys to look at.
+    let _nothing = target + source
+    true
+}

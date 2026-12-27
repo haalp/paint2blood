@@ -1,0 +1,47 @@
+namespace array_combinations
+
+// array/combinations.combinations, line 32 of the original
+pub fn combinations(arr: Vec<f64>, r: f64) -> Vec<Vec<f64>> fails { paint.Raise } {
+    if !ecma.is_integer(r) || r < 0.0 {
+        fail paint.Raise { kind: "Error" }
+    }
+    let n: f64 = arr.len().to_f64()
+    if r > n {
+        return []
+    }
+    if r == 0.0 {
+        return [[]]
+    }
+    let indices: Vec<f64> = ecma.holes(r)?
+    let i: f64 = 0.0
+    while i < r {
+        ecma.put_number(mut indices, i, i)
+        i += 1.0
+    }
+    let result: Vec<Vec<f64>> = []
+    while true {
+        let tuple: Vec<f64> = ecma.holes(r)?
+        let i_2: f64 = 0.0
+        while i_2 < r {
+            ecma.put_number(mut tuple, i_2, ecma.value(arr, ecma.num(indices, i_2)))
+            i_2 += 1.0
+        }
+        result.push(tuple.clone())
+        let i_3: f64 = r - 1.0
+        while i_3 >= 0.0 && ecma.num(indices, i_3) == ((i_3 + n) - r) {
+            i_3 -= 1.0
+        }
+        if i_3 < 0.0 {
+            return result
+        }
+        let next_1__: f64 = ecma.num(indices, i_3) + 1.0
+        ecma.put_number(mut indices, i_3, next_1__)
+        let j: f64 = i_3 + 1.0
+        while j < r {
+            let next_2__: f64 = ecma.value(indices, j - 1.0) + 1.0
+            ecma.put_number(mut indices, j, next_2__)
+            j += 1.0
+        }
+    }
+    fail paint.Raise { kind: "Unreachable" }
+}

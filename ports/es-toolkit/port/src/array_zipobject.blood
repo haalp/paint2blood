@@ -1,0 +1,8 @@
+namespace array_zipobject
+
+// array/zipObject.zipObject, line 31 of the original
+pub fn zip_object(keys: Vec<str>, values: Vec<f64>) -> Map<str, f64> fails { paint.Raise } {
+    let result: Map<str, f64> = Map.new()
+    for i in 0..keys.len() { result.insert(keys[i].clone(), if i < values.len() { values[i] } else { std.f64.NAN }) }
+    result
+}

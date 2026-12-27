@@ -1,0 +1,8 @@
+namespace array_difference
+
+// array/difference.difference, line 23 of the original
+pub fn difference(first_arr: Vec<f64>, second_arr: Vec<f64>) -> Vec<f64> fails { paint.Raise } {
+    let there: Vec<f64> = []
+    for x in first_arr { if !second_arr.contains(x) { there.push(x) } }
+    there
+}

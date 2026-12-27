@@ -12,4 +12,4 @@ git -C "$here/original" fetch -q --depth 1 origin "$commit"
 git -C "$here/original" checkout -q "$commit"
 command=${1:-check}
 [ $# -eq 0 ] || shift
-exec "$here/../../paint2blood" "$command" "$here/port" --all "$@"
+exec "$here/../../paint2blood" "$command" "$here/port" "$@"

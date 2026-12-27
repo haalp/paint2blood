@@ -1,0 +1,6 @@
+namespace predicate_isnotnil
+
+// predicate/isNotNil.isNotNil, line 17 of the original
+pub fn is_not_nil(x: Option<f64>) -> bool fails { paint.Raise } {
+    return x.is_some()
+}

@@ -1,0 +1,6 @@
+namespace array_last
+
+// array/last.last, line 71 of the original
+pub fn last(arr: Vec<f64>) -> Option<f64> fails { paint.Raise } {
+    if arr.is_empty() { .None } else { .Some(arr[arr.len() - 1]) }
+}

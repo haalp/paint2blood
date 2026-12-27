@@ -3,3 +3,9 @@ namespace paint
 
 // The original's failure: an exception's class name such as ValueError, or error or panic in Go and Rust.
 pub struct Raise { kind: str }
+
+// array/windowed.WindowedOptions of the original
+@derive(Eq, Hash)
+pub struct array_windowed.WindowedOptions {
+    pub partial_windows: Option<bool>,
+}

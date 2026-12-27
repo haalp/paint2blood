@@ -1,0 +1,8 @@
+namespace array_drop
+
+// array/drop.drop, line 17 of the original
+pub fn drop(arr: Vec<f64>, items_count: f64) -> Vec<f64> fails { paint.Raise } {
+    let items_count: f64 = items_count
+    items_count = std.f64.maximum(items_count, 0.0)
+    return ecma.part(arr, items_count, std.f64.INFINITY)
+}

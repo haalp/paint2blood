@@ -1,0 +1,11 @@
+namespace array_dropright
+
+// array/dropRight.dropRight, line 17 of the original
+pub fn drop_right(arr: Vec<f64>, items_count: f64) -> Vec<f64> fails { paint.Raise } {
+    let items_count: f64 = items_count
+    items_count = std.f64.minimum(-items_count, 0.0)
+    if items_count == 0.0 {
+        return ecma.part(arr, 0.0, std.f64.INFINITY)
+    }
+    return ecma.part(arr, 0.0, items_count)
+}

@@ -1,0 +1,7 @@
+namespace array_flatten
+
+// array/flatten.flatten, line 17 of the original
+pub fn flatten(arr: Vec<f64>, depth: f64) -> Vec<f64> fails { paint.Raise } {
+    // Numbers aren't arrays, so there is nothing to flatten.
+    arr.clone()
+}

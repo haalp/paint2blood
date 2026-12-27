@@ -1,0 +1,6 @@
+namespace array_unzip
+
+// array/unzip.unzip, line 17 of the original
+pub fn unzip(zipped: Vec<Vec<f64>>) -> Vec<Vec<f64>> fails { paint.Raise } {
+    array_zip.zip(zipped)?
+}

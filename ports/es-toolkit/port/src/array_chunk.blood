@@ -1,0 +1,12 @@
+namespace array_chunk
+
+// array/chunk.chunk, line 24 of the original
+pub fn chunk(arr: Vec<f64>, size: f64) -> Vec<Vec<f64>> fails { paint.Raise } {
+    if !ecma.is_integer(size) || size <= 0.0 { fail paint.Raise { kind: "Error" } }
+    let result: Vec<Vec<f64>> = []
+    for x in arr {
+        if result.is_empty() || result[result.len() - 1].len().to_f64() >= size { result.push([]) }
+        result[result.len() - 1].push(x)
+    }
+    result
+}

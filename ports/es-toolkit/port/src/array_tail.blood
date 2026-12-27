@@ -1,0 +1,6 @@
+namespace array_tail
+
+// array/tail.tail, line 94 of the original
+pub fn tail(arr: Vec<f64>) -> Vec<f64> fails { paint.Raise } {
+    return ecma.part(arr, 1.0, std.f64.INFINITY)
+}

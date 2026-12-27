@@ -1,0 +1,6 @@
+namespace compat_array_reverse
+
+// compat/array/reverse.reverse, line 39 of the original
+pub fn reverse(array: Option<Vec<f64>>) -> Option<Vec<f64>> fails { paint.Raise } {
+    fail paint.Raise { kind: "Unpainted" }
+}

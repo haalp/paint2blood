@@ -1,0 +1,8 @@
+namespace array_uniq
+
+// array/uniq.uniq, line 16 of the original
+pub fn uniq(arr: Vec<f64>) -> Vec<f64> fails { paint.Raise } {
+    let once: Vec<f64> = []
+    for x in arr { if !once.contains(x) { once.push(x) } }
+    once
+}

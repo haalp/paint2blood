@@ -1,0 +1,21 @@
+namespace array_cartesianproduct
+
+// array/cartesianProduct.cartesianProduct, line 83 of the original
+pub fn cartesian_product(arrs: Vec<Vec<f64>>) -> Vec<Vec<f64>> fails { paint.Raise } {
+    if arrs.is_empty() { return [[]] }
+    let total: u64 = 1
+    for a in arrs { total *= a.len() }
+    let result: Vec<Vec<f64>> = []
+    for i in 0..total {
+        // The last array changes fastest.
+        let backwards: Vec<f64> = []
+        let at = i
+        for k in 0..arrs.len() {
+            let j = arrs.len() - 1 - k
+            backwards.push(arrs[j][at % arrs[j].len()])
+            at /= arrs[j].len()
+        }
+        result.push([backwards[backwards.len() - 1 - k] for k in 0..backwards.len()])
+    }
+    result
+}

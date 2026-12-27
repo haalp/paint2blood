@@ -265,8 +265,8 @@ maps, records and functions that change an argument aren't wired yet, and neithe
 
 ## A real library
 
-[es-toolkit in Blood](ports/es-toolkit/): 92 functions of the TypeScript library, out of 834, all that `scan` finds but one that returns NaN. None
-of them differed from the original in six runs with up to 600 inputs each. Of the 80 that take input, Blood was faster on 48, slower on 29 and about even
+[es-toolkit in Blood](ports/es-toolkit/): 126 functions of the TypeScript library, out of 834. None
+of them differed from the original. Among the 80 that take input and aren't generic, Blood was faster on 48, slower on 29 and about even
 on 3, with a median of 1.3x. Run it yourself with `ports/es-toolkit/run.sh`.
 
 ## Languages

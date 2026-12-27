@@ -1,14 +1,17 @@
 # es-toolkit in Blood
 
-[es-toolkit](https://github.com/toss/es-toolkit) is a TypeScript utility library. `scan` finds 93 functions
-in it that can be painted, out of 834, and all but one, which returns NaN, are here. Twelve take no input. In six runs with different seeds and up to 600 inputs per function,
-none of them differed from the original.
+[es-toolkit](https://github.com/toss/es-toolkit) is a TypeScript utility library. `scan` finds 130 functions
+in it that can be painted, out of 834. 126 of them are here and match the original, with 300 inputs and four different seeds. Of the rest, two give
+the same answer for every number, one returns NaN and one changes its argument. Generic functions are ported for numbers. Of the 37 that came with
+generics, `draft` wrote 14 and the others were written by hand.
 
-![Map: the 92 painted functions among all 834](port/map.svg)
+![Map: the 126 painted functions among all 834](port/map.svg)
 
 Run it with `./run.sh`, or `./run.sh bench` for timings. It fetches es-toolkit at commit `e37c4e7`.
 
 ## Speed
+
+These are the functions that aren't generic.
 
 Per call, against Node 22.24 on a shared 2 vCPU cloud machine, Blood is faster on 48 of 79 functions, slower on 28 and
 about even on 3. The median is 1.3x, from 0.1x to 29.6x. `parseHex`, timed later, is 6.1x faster.

@@ -1,0 +1,6 @@
+namespace array_flattendeep
+
+// array/flattenDeep.flattenDeep, line 26 of the original
+pub fn flatten_deep(arr: Vec<f64>) -> Vec<f64> fails { paint.Raise } {
+    arr.clone()
+}

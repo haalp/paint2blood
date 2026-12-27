@@ -1,0 +1,7 @@
+namespace array_issubset
+
+// array/isSubset.isSubset, line 27 of the original
+pub fn is_subset(superset: Vec<f64>, subset: Vec<f64>) -> bool fails { paint.Raise } {
+    for x in subset { if !superset.contains(x) { return false } }
+    true
+}

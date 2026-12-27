@@ -1,0 +1,22 @@
+namespace object_invert
+
+// object/invert.invert, line 19 of the original
+pub fn invert(obj: Map<str, str>) -> Map<str, str> fails { paint.Raise } {
+    let result: Map<str, str> = Map.new()
+    for k in own_keys(obj) { result.insert(obj.lookup(k) ?? "", k.clone()) }
+    result
+}
+
+/// JavaScript gives the keys that are whole numbers first, from the smallest, and then the others as they came.
+fn own_keys(obj: Map<str, str>) -> Vec<str> {
+    let numbers: Vec<u64> = []
+    let others: Vec<str> = []
+    for k in obj.keys_view() {
+        let n = try { std.num.parse_u64(k)? } catch { _ => 4294967295 }
+        if n < 4294967295 && "$n" == k { numbers.push(n) } else { others.push(k.clone()) }
+    }
+    numbers.sort()
+    let all = ["$n" for n in numbers]
+    for k in others { all.push(k.clone()) }
+    all
+}

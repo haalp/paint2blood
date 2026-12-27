@@ -1,0 +1,8 @@
+namespace array_union
+
+// array/union.union, line 20 of the original
+pub fn union(arr1: Vec<f64>, arr2: Vec<f64>) -> Vec<f64> fails { paint.Raise } {
+    let all = arr1.clone()
+    for x in arr2 { all.push(x) }
+    array_uniq.uniq(all)?
+}

@@ -1,0 +1,6 @@
+namespace function_identity
+
+// function/identity.identity, line 20 of the original
+pub fn identity(x: f64) -> f64 fails { paint.Raise } {
+    return x
+}
