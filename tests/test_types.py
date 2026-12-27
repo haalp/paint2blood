@@ -356,17 +356,20 @@ class Types(unittest.TestCase):
         self.prime({"go.mod": "module example.com/x\n\ngo 1.21\n", "geo/geo.go": GO, "area/area.go": GO_USER})
         count = "let out: Map<i32, i64> = Map.new()\n    for c in s.chars() { out.insert(c.to_i32(), (out.lookup(c.to_i32()) ?? 0) + 1) }\n    "
         always = 'let out: Map<str, i64> = Map.new()\n    out.insert("d", 4)\n    out.insert("c", 3)\n    out.insert("b", 2)\n    out.insert("a", 1)\n    out'
+        # A list inside the map is changed, so the map comes back too.
+        hidden = "let out: Map<str, Vec<i64>> = Map.new()\n    for k in m.keys_view() {\n        let v = m.lookup(k) ?? []\n        if v.len() > 0 { v[0] = -5000 }\n        out.insert(k.clone(), v)\n    }\n    (m.len().to_i64(), out)"
         self.painted({"geo": {
             "flip": "Point { x: 0.0 - p.x, y: p.y, label: p.label.clone() }", "div_mod": "(a / b, a % b)",
             "parse": 'if n < 0 { fail paint.Raise { kind: "error" } }\n    (s.clone(), n)', "count": count + "out",
-            "meta": '("${s.name}!", s.meta.clone())', "always": always, "hidden_change": "m.len().to_i64()",
+            "meta": '("${s.name}!", s.meta.clone())', "always": always, "hidden_change": hidden,
         }, "area": {"shift": "(geo.Point { x: p.x + by.to_f64(), y: p.y, label: p.label.clone() }, by)"}}, {"geo": {
             "flip": ['Point { x: 0.0 - p.x, y: p.y, label: "" }'], "div_mod": ["(a % b, a / b)"], "parse": ["(s.clone(), n)"],
             "count": [count + self.LOSE + "\n    out"], "meta": ['("${s.name}!", Map.new())'], "always": [always.replace("4)", "5)")],
+            "hidden_change": ["(m.len().to_i64(), m.clone())"],
         }}, {
             # The same map in another order each time is still one result.
-            "always": "too few inputs +every input gives", "hidden_change": "can't be painted +changes its argument m",
-            "deletes": "not written", "sets_key": "not written", "private": "not written", "nested": "field Next has an unsupported type",
+            "always": "too few inputs +every input gives",
+            "deletes": "not written", "sets_key": "not written", "private": "not written", "nested": "not written",
         })
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
