@@ -1,5 +1,5 @@
 //! Brings what a file uses from the project's other files into its parsed copy, so that the rest of the adapter only
-//! ever looks at one file. `homes` keeps where each of those things lives.
+//! ever looks at one file. `homes` keeps where each of those things lives, as `file.name`.
 use crate::*;
 use syn::visit_mut::{self, VisitMut};
 
@@ -15,7 +15,7 @@ pub struct Linked {
     pub own: usize,
 }
 
-pub struct Project { files: Vec<Source>, places: HashMap<Vec<String>, usize>, uses: Vec<Vec<(String, Vec<String>)>>, paths: Vec<Vec<String>>, defined: Vec<HashMap<String, usize>> }
+pub struct Project { files: Vec<Source>, places: HashMap<Vec<String>, usize>, uses: Vec<Vec<(String, Vec<String>)>>, paths: Vec<Vec<String>>, defined: Vec<HashMap<String, usize>>, first: HashMap<String, usize> }
 
 fn defined(i: &Item) -> Option<String> {
     Some(match i {
@@ -56,8 +56,10 @@ impl Project {
             let mut all = HashMap::new();
             for (k, i) in f.file.items.iter().enumerate().filter(|(_, i)| !tests(i)) { if let Some(name) = defined(i) { all.entry(name).or_insert(k); } }
             all
-        }).collect();
-        Project { files, places, uses, paths, defined }
+        }).collect::<Vec<_>>();
+        let mut first = HashMap::new();
+        for (n, d) in defined.iter().enumerate() { for name in d.keys() { first.entry(name.clone()).or_insert(n); } }
+        Project { files, places, uses, paths, defined, first }
     }
 
     pub fn names(&self) -> &[Source] { &self.files }
@@ -65,6 +67,24 @@ impl Project {
     fn path_of(&self, m: usize) -> Vec<String> { self.paths[m].clone() }
 
     fn has(&self, m: usize, name: &str) -> bool { self.defined[m].contains_key(name) }
+
+    /// How file `m` calls `name` of file `n`: by another name when that one can also be something else there.
+    fn called(&self, m: usize, n: usize, name: &str) -> String {
+        let everywhere = ["Result", "Option", "String", "Vec", "Box"].contains(&name);
+        if n == m || !everywhere && !self.has(m, name) && self.first.get(name) == Some(&n) { return name.to_string() }
+        format!("{name}_{}", self.files[n].name.replace(|c: char| !c.is_alphanumeric(), "_"))
+    }
+
+    /// The enum whose variant `word` is in file `m`, through a `use`, and the variant's own name.
+    fn variant(&self, m: usize, word: &str) -> Option<(usize, String, String)> {
+        if self.has(m, word) { return None }
+        self.uses[m].iter().filter(|(name, _)| name == word || name == "*").find_map(|(name, to)| {
+            let whole: Vec<String> = to.iter().cloned().chain((name == "*").then(|| word.to_string())).collect();
+            let (n, of, taken) = self.find_from(m, &whole, 0).or_else(|| self.find(m, &whole, 0))?;
+            let Item::Enum(e) = &self.files[n].file.items[*self.defined[n].get(&of)?] else { return None };
+            (taken + 1 == whole.len() && e.variants.iter().any(|v| v.ident == whole[taken])).then(|| (n, of, whole[taken].clone()))
+        })
+    }
 
     /// The item of the project that a path in file `m` leads to, and how much of the path that takes.
     fn find(&self, m: usize, path: &[String], depth: usize) -> Option<(usize, String, usize)> {
@@ -134,21 +154,23 @@ impl Project {
     /// Adds to `file`, the parsed copy of file `m`, what it uses from the others.
     pub fn link(&self, m: usize, file: &mut File) -> Linked {
         let mut out = Linked { homes: HashMap::new(), extras: vec![], sources: HashMap::new(), own: file.items.len() };
-        let mut short = Short { project: self, m, changed: false, found: vec![] };
+        let mut short = Short { project: self, m, to: m, changed: false, found: vec![], locals: HashSet::new(), opened: vec![] };
         for i in file.items.iter_mut().filter(|i| !tests(i)) {
             match i {
                 Item::Fn(f) => {
                     short.changed = false;
+                    short.locals = locals(|l| l.visit_item_fn(f));
                     short.visit_item_fn_mut(f);
                     if short.changed { let (s, b) = (&f.sig, &f.block); out.sources.insert(first_token(s).byte_range().start, quote::quote!(#s #b).to_string()); }
                 }
                 Item::Impl(x) => for f in &mut x.items {
                     short.changed = false;
+                    short.locals = locals(|l| l.visit_impl_item(f));
                     short.visit_impl_item_mut(f);
                     if let (true, ImplItem::Fn(f)) = (short.changed, f) { let (s, b) = (&f.sig, &f.block); out.sources.insert(first_token(s).byte_range().start, quote::quote!(#s #b).to_string()); }
                 },
                 Item::Use(_) => {}
-                i => short.visit_item_mut(i),
+                i => { short.locals.clear(); short.visit_item_mut(i) }
             }
         }
         let mut left = short.found;
@@ -161,13 +183,14 @@ impl Project {
         let mut done: HashSet<(usize, usize, String)> = HashSet::new();
         loop {
             while let Some((n, name)) = left.pop() {
-                if n == m || out.homes.contains_key(&name) || self.has(m, &name) || brought.len() > 200 { continue }
+                let own = self.called(m, n, &name);
+                if n == m || out.homes.contains_key(&own) || brought.len() > 200 { continue }
                 let Some(item) = self.defined[n].get(&name).map(|k| &self.files[n].file.items[*k]) else { continue };
-                let item = self.take(n, item.clone(), &mut left, &mut known);
+                let item = self.take(m, n, item.clone(), &mut left, &mut known);
                 self.library(m, n, &item, &mut file.items);
                 if let Item::Fn(f) = &item { out.extras.push(f.to_token_stream().to_string()) }
                 file.items.push(item);
-                out.homes.insert(name.clone(), self.files[n].name.clone());
+                out.homes.insert(own, format!("{}.{name}", self.files[n].name));
                 brought.push((n, name));
             }
             // The methods of the types that came along, as far as something names them.
@@ -180,20 +203,37 @@ impl Project {
                     let mut part = i.clone();
                     part.items.retain(|x| match x {
                         ImplItem::Fn(f) => (operator || known.contains(&f.sig.ident.to_string())) && done.insert((n, at, f.sig.ident.to_string())),
+                        ImplItem::Const(c) => done.insert((n, at, c.ident.to_string())),
                         _ => true,
                     });
-                    if !part.items.iter().any(|x| matches!(x, ImplItem::Fn(_))) { continue }
-                    let Item::Impl(part) = self.take(n, Item::Impl(part), &mut left, &mut known) else { continue };
+                    // A call finds the type's own method before a trait's of the same name.
+                    if part.trait_.is_some() && !operator { part.items.retain(|x| !matches!(x, ImplItem::Fn(f) if self.owns(n, &name, &f.sig.ident))) }
+                    if !part.items.iter().any(|x| matches!(x, ImplItem::Fn(_) | ImplItem::Const(_))) { continue }
+                    let Item::Impl(part) = self.take(m, n, Item::Impl(part), &mut left, &mut known) else { continue };
                     self.library(m, n, &Item::Impl(part.clone()), &mut file.items);
-                    let mut text = part.clone();
-                    if !operator { text.trait_ = None; text.items.retain(|x| !matches!(x, ImplItem::Type(_))) }
-                    out.extras.push(text.to_token_stream().to_string());
+                    let mut part = part;
+                    if !operator {
+                        let given = part.items.iter().filter_map(|x| match x { ImplItem::Type(t) => Some((t.ident.to_string(), t.ty.clone())), _ => None }).collect();
+                        Given(given).visit_item_impl_mut(&mut part);
+                    }
+                    if operator { out.extras.push(part.to_token_stream().to_string()) }
+                    // One by one, so that one that can't be built leaves the others.
+                    else { for x in part.items.iter().filter(|x| matches!(x, ImplItem::Fn(_)) || part.trait_.is_some() && matches!(x, ImplItem::Const(_))) {
+                        let one = ItemImpl { trait_: None, items: vec![x.clone()], ..part.clone() };
+                        out.extras.push(one.to_token_stream().to_string());
+                    } }
                     file.items.push(Item::Impl(part));
                 }
             }
             if left.is_empty() { break }
         }
         out
+    }
+
+    /// Whether type `name` of file `n` has its own method `method`, outside of any trait.
+    fn owns(&self, n: usize, name: &str, method: &Ident) -> bool {
+        self.files[n].file.items.iter().any(|i| matches!(i, Item::Impl(i) if i.trait_.is_none() && !is_test(&i.attrs) && type_name(&i.self_ty) == name
+            && i.items.iter().any(|x| matches!(x, ImplItem::Fn(f) if f.sig.ident == *method))))
     }
 
     /// Brings what an item of file `n` uses of the standard library along to file `m`.
@@ -207,10 +247,14 @@ impl Project {
         }
     }
 
-    /// A copy of an item of file `n` with short paths; what it names goes to `left`.
-    fn take(&self, n: usize, mut item: Item, left: &mut Vec<(usize, String)>, known: &mut HashSet<String>) -> Item {
-        let mut short = Short { project: self, m: n, changed: false, found: vec![] };
+    /// A copy of an item of file `n` for file `m`, with short paths; what it names goes to `left`.
+    fn take(&self, m: usize, n: usize, mut item: Item, left: &mut Vec<(usize, String)>, known: &mut HashSet<String>) -> Item {
+        let mut short = Short { project: self, m: n, to: m, changed: false, found: vec![], locals: locals(|l| l.visit_item(&item)), opened: vec![] };
         short.visit_item_mut(&mut item);
+        NoDocs.visit_item_mut(&mut item);
+        if let Item::Fn(ItemFn { sig: Signature { ident, .. }, .. }) | Item::Struct(ItemStruct { ident, .. }) | Item::Enum(ItemEnum { ident, .. }) | Item::Type(ItemType { ident, .. }) | Item::Const(ItemConst { ident, .. }) = &mut item {
+            *ident = Ident::new(&self.called(m, n, &ident.to_string()), ident.span());
+        }
         left.append(&mut short.found);
         words(item.to_token_stream(), known);
         left.extend(self.named(n, item.to_token_stream()));
@@ -218,19 +262,139 @@ impl Project {
     }
 }
 
-/// Writes `crate::geo::Point` as `Point`.
-struct Short<'a> { project: &'a Project, m: usize, changed: bool, found: Vec<(usize, String)> }
+struct NoDocs;
+
+impl VisitMut for NoDocs {
+    fn visit_attributes_mut(&mut self, all: &mut Vec<Attribute>) { all.retain(|a| !a.path().is_ident("doc")) }
+}
+
+/// Writes `Self::Error` as the type that the impl gives it, for methods that lose their trait.
+struct Given(HashMap<String, Type>);
+
+impl VisitMut for Given {
+    fn visit_type_mut(&mut self, t: &mut Type) {
+        visit_mut::visit_type_mut(self, t);
+        let Type::Path(p) = &*t else { return };
+        let parts: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+        if let [of, name] = &parts[..] { if let Some(is) = self.0.get(name).filter(|_| of == "Self") { *t = is.clone() } }
+    }
+}
+
+/// Writes what file `m` calls `crate::geo::Point` as file `to` does, which is `Point` most of the time.
+struct Short<'a> { project: &'a Project, m: usize, to: usize, changed: bool, found: Vec<(usize, String)>, locals: HashSet<String>, opened: Vec<(String, usize, String, Vec<String>)> }
+
+/// The names of the variables in what `visit` looks at.
+fn locals(visit: impl FnOnce(&mut Variables)) -> HashSet<String> {
+    let mut all = Variables(HashSet::new());
+    visit(&mut all);
+    all.0
+}
+
+struct Variables(HashSet<String>);
+
+impl<'a> Visit<'a> for Variables {
+    fn visit_pat_ident(&mut self, p: &'a PatIdent) {
+        // `Red` and `MAX` in a pattern are no variables.
+        if !p.ident.to_string().starts_with(char::is_uppercase) { self.0.insert(p.ident.to_string()); }
+        visit::visit_pat_ident(self, p);
+    }
+}
+
+impl Short<'_> {
+    /// What a `use` in this function calls `name`.
+    fn opened(&mut self, name: &Ident) -> Option<Path0> {
+        let (_, n, own, rest) = self.opened.iter().rev().find(|o| *name == o.0)?;
+        let all = std::iter::once(&self.project.called(self.to, *n, own)).chain(rest).map(|p| Ident::new(p, name.span())).collect::<Vec<_>>();
+        Some(parse_quote!(#(#all)::*))
+    }
+
+    /// `Red` as `Color::Red`, when a `use` brought it.
+    fn variant(&mut self, name: &Ident) -> Option<Path0> {
+        let (n, of, variant) = self.project.variant(self.m, &name.to_string())?;
+        let name = Ident::new(&variant, name.span());
+        let own = Ident::new(&self.project.called(self.to, n, &of), name.span());
+        self.found.push((n, of));
+        self.changed = true;
+        Some(parse_quote!(#own::#name))
+    }
+}
 
 impl VisitMut for Short<'_> {
+    /// `use super::Point;` in a function goes, and what it names is written out where it is used.
+    fn visit_block_mut(&mut self, b: &mut Block) {
+        let before = self.opened.len();
+        let mut stmts = vec![];
+        for s in std::mem::take(&mut b.stmts) {
+            let Stmt::Item(Item::Use(u)) = &s else { stmts.push(s); continue };
+            let mut all = vec![];
+            imports(&u.tree, "", &mut all);
+            let found: Vec<_> = all.iter().map(|(name, path)| {
+                let mut parts: Vec<String> = path.split("::").map(String::from).collect();
+                if name == "*" { parts.push("*".into()) }
+                self.project.find(self.m, &parts, 0).map(|(n, own, used)| (name.clone(), n, own, parts[used..].to_vec()))
+            }).collect();
+            if found.is_empty() || found.iter().any(Option::is_none) { stmts.push(s); continue }
+            for (name, n, own, rest) in found.into_iter().flatten() {
+                self.found.push((n, own.clone()));
+                if name != "*" { self.opened.push((name, n, own, rest)); continue }
+                let path = [&[self.project.called(self.to, n, &own)], &rest[..]].concat().join("::");
+                if let Ok(new) = parse_str::<Stmt>(&format!("use {path};")) { stmts.push(new) }
+            }
+            self.changed = true;
+        }
+        b.stmts = stmts;
+        visit_mut::visit_block_mut(self, b);
+        self.opened.truncate(before);
+    }
+
+    fn visit_pat_mut(&mut self, p: &mut Pat) {
+        // A name alone is a constant or a variant, if there is one, and a new variable otherwise.
+        if let Pat::Ident(PatIdent { ident, by_ref: None, mutability: None, subpat: None, .. }) = p {
+            let name = ident.to_string();
+            if let Some(path) = self.opened(ident).filter(|p| p.segments.len() > 1) { *p = parse_quote!(#path); return }
+            let constant = self.project.find(self.m, std::slice::from_ref(&name), 0).filter(|(n, name, _)| matches!(self.project.files[*n].file.items[self.project.defined[*n][name]], Item::Const(_)));
+            if let Some((n, of, _)) = constant {
+                let own = self.project.called(self.to, n, &of);
+                if own != name { *ident = Ident::new(&own, ident.span()); self.found.push((n, of)); self.changed = true }
+            } else if let Some(path) = self.variant(&ident.clone()) { *p = parse_quote!(#path) }
+            return;
+        }
+        visit_mut::visit_pat_mut(self, p);
+    }
+
+    fn visit_macro_mut(&mut self, m: &mut Macro) {
+        let before = std::mem::replace(&mut self.changed, false);
+        if let Ok(mut all) = m.parse_body_with(punctuated::Punctuated::<Expr, Token![,]>::parse_terminated) {
+            all.iter_mut().for_each(|e| self.visit_expr_mut(e));
+            if self.changed { m.tokens = all.to_token_stream() }
+        } else if let Ok(Expr::Repeat(mut r)) = parse2::<Expr>({ let all = &m.tokens; quote::quote!([#all]) }) {
+            self.visit_expr_repeat_mut(&mut r);
+            if self.changed { let (e, n) = (&r.expr, &r.len); m.tokens = quote::quote!(#e; #n) }
+        }
+        self.changed |= before;
+    }
+
     fn visit_path_mut(&mut self, p: &mut Path0) {
         visit_mut::visit_path_mut(self, p);
         if p.leading_colon.is_some() { return }
         let parts: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
-        let Some((n, name, used)) = self.project.find(self.m, &parts, 0) else { return };
-        if used == 1 && parts[0] == name { return }
+        // A variable can have the name of a function.
+        if parts.len() == 1 && self.locals.contains(&parts[0]) { return }
+        if let Some(mut whole) = self.opened(&p.segments[0].ident) {
+            whole.segments.last_mut().unwrap().arguments = p.segments[0].arguments.clone();
+            whole.segments.extend(p.segments.iter().skip(1).cloned());
+            *p = whole;
+            return;
+        }
+        let Some((n, name, used)) = self.project.find(self.m, &parts, 0) else {
+            if let ([one], Some(first)) = (&parts[..], p.segments.first()) { if first.arguments.is_empty() && *one != "Self" { if let Some(whole) = self.variant(&first.ident.clone()) { *p = whole } } }
+            return;
+        };
+        let own = self.project.called(self.to, n, &name);
+        if used == 1 && parts[0] == own { return }
         if self.project.defined[n].get(&name).is_some_and(|k| matches!(self.project.files[n].file.items[*k], Item::Fn(_))) && used < parts.len() { return }
         let mut last = p.segments[used - 1].clone();
-        last.ident = Ident::new(&name, p.segments[used - 1].ident.span());
+        last.ident = Ident::new(&own, p.segments[used - 1].ident.span());
         p.segments = std::iter::once(last).chain(p.segments.iter().skip(used).cloned()).collect();
         self.changed = true;
         self.found.push((n, name));

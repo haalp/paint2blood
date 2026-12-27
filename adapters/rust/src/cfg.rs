@@ -60,6 +60,7 @@ impl Build {
             }
             Meta::Path(_) => match name.as_str() {
                 "test" | "doc" | "doctest" | "miri" | "docsrs" => Some(false),
+                "debug_assertions" => Some(true),
                 "unix" | "windows" => Some(name == std::env::consts::FAMILY),
                 _ => None,
             },

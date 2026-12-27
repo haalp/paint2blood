@@ -689,6 +689,85 @@ pub fn gcd(a: u32, b: u32) -> u32 { if b == 0 { a } else { gcd(b, a % b) } }
 }
 
 
+DROPS = r"""/// What can fail stays, also where its value isn't wanted.
+pub fn counted(mut value: u32) -> u32 {
+    let mut count = 0;
+    loop {
+        debug_assert!(value != 0, "no zero");
+        if value % 5 != 0 { return count }
+        value /= 5;
+        count += 1;
+    }
+}
+pub fn same_sum(a: i32, b: i32) -> i32 { debug_assert_eq!(a % 7, b % 7); debug_assert_ne!(a, 3, "not {}", a); a.wrapping_add(b) }
+pub fn room(xs: Vec<i32>, less: usize) -> usize { let mut out: Vec<i32> = Vec::with_capacity(xs.len() - less); out.extend(xs); out.len() }
+pub fn more_room(mut xs: Vec<i32>, less: usize) -> usize { xs.reserve(xs.len() - less); xs.len() }
+pub fn ignored(xs: &[i32], at: usize) -> usize { let _ = xs[at]; xs.len() }
+pub fn ignored_too(xs: &[i32], at: usize) -> usize { let _unused = xs[at] + 1; xs[at..].len(); xs.len() }
+pub fn or_first(x: Option<i32>, xs: &[i32]) -> i32 { x.unwrap_or(xs[0]) }
+pub fn mapped(x: Option<i32>, xs: &[i32]) -> i32 { x.map_or(xs[0], |v| v.wrapping_mul(2)) }
+pub fn other(x: Option<i32>, xs: &[i32]) -> Option<i32> { x.or(Some(xs[1])) }
+pub fn named(xs: &[i32], at: usize) -> Result<i32, String> { if at > 3 { return Err(format!("{}", xs[at])) } Ok(1) }
+pub fn counted_only(xs: &[i32]) -> usize { xs.iter().map(|x| 100 / x).count() }
+pub fn last_only(xs: &[i32]) -> Option<i32> { xs.iter().map(|x| 100 / x).last() }
+pub fn cut(s: &str, at: usize) -> usize { let (_, _) = s.split_at(at); s.len() }
+pub fn never(n: u8) -> bool { let big = n + 1; let _ = big; true }
+pub fn stepped(n: usize, by: usize) -> usize { let _ = (0..n % 50).step_by(by); n }
+pub fn sized(xs: &[i32], by: usize) -> usize { let _ = xs.chunks(by); let _ = xs.windows(by); 1 }
+pub fn filled(n: i32) -> [i32; 3] { [n + 1, n - 1, 0] }
+pub fn lengths(a: &[i32], mut b: Vec<i32>) -> Vec<i32> { b.copy_from_slice(a); b }
+pub fn shift(n: u32, by: u32) -> u32 { let _ = n << by; n }
+pub fn swapped(mut a: Vec<i32>, i: usize, j: usize) -> usize { a.swap(i, j); a.len() }
+pub fn removed(mut a: Vec<i32>, i: usize) -> bool { a.remove(i); true }
+"""
+
+# Files with things of the same name.
+NAMES = {
+    "lib.rs": """pub mod left;
+pub mod right;
+pub mod tone;
+pub mod both;
+""",
+    "left.rs": """pub const LIMIT: i64 = 10;
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mark { pub at: i64 }
+impl Mark {
+    pub const START: Mark = Mark { at: LIMIT };
+    pub fn moved(&self, by: i64) -> Mark { Mark { at: self.at.wrapping_add(by) } }
+}
+pub fn step(n: i64) -> i64 { n.wrapping_add(LIMIT) }
+""",
+    "right.rs": """use std::num::ParseIntError;
+pub type Result<T> = std::result::Result<T, ParseIntError>;
+pub const LIMIT: i64 = 500;
+#[derive(Clone, PartialEq)]
+pub struct Mark { pub on: bool }
+impl std::fmt::Debug for Mark {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "<{}>", self.on) }
+}
+pub fn step(n: i64) -> i64 { n.wrapping_mul(LIMIT) }
+pub fn number(s: &str) -> Result<i64> { s.trim().parse::<i64>() }
+""",
+    "tone.rs": """#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Tone { Dark, Light, Grey }
+""",
+    "both.rs": """use crate::tone::Tone::{self, Light as Lit, *};
+use super::left;
+use super::right::{self, Mark};
+
+pub const LIMIT: i64 = 3;
+
+pub fn step(n: i64) -> i64 { left::step(n).wrapping_add(right::step(n)).wrapping_add(LIMIT) }
+pub fn limits() -> i64 { left::LIMIT * 1000 + right::LIMIT + LIMIT }
+pub fn seen(m: Mark, n: &left::Mark) -> String { format!("{:?} {} {}", m, n.at, vec![right::LIMIT; 2].len()) }
+pub fn start(by: i64) -> left::Mark { left::Mark::START.moved(by) }
+pub fn bright(t: Tone) -> i64 { match t { Dark => 0, Light => 2, Grey => 1 } }
+pub fn read(s: &str) -> Result<i64, String> { right::number(s).map_err(|_| "no number".to_string()) }
+pub fn inside(t: Tone) -> bool { use super::tone::Tone::Grey as Mid; use super::left::step; (matches!(t, Lit) || t == Mid) && step(1) == 11 }
+""",
+}
+
+
 def run(*args):
     return subprocess.run([str(ROOT / "paint2blood"), *map(str, args)], capture_output=True, text=True)
 
@@ -821,6 +900,23 @@ pub fn hand(t: Hand) -> i64 { match t { Hand::A(n) => n, _ => 0 } }
             self.assertIn("Wrote 11 stubs", run("prime", pathlib.Path(d, "crate"), port).stdout)
             self.assertIn("11 of 11 unwritten functions drafted", run("draft", port, "--seed", 5).stdout)
             self.assertIn("geo_shape.rect_grow_in_place(mut r, n)?", (port / "src/area.blood").read_text())
+
+    def test_what_can_fail_stays(self):
+        port = self.all_of("drops", DROPS)
+        done = run("check", port, "--all", "--seed", 101, "--cases", 300)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_files_with_the_same_names(self):
+        with tempfile.TemporaryDirectory() as d:
+            crate, port = pathlib.Path(d, "crate"), pathlib.Path(d, "port")
+            crate.mkdir()
+            for name, text in NAMES.items():
+                (crate / name).write_text(text)
+            self.assertIn("Wrote 12 stubs", run("prime", crate, port).stdout)
+            self.assertIn("12 of 12 unwritten functions drafted and matching", run("draft", port, "--seed", 5).stdout)
+            text = (port / "src/both.blood").read_text()
+            self.assertIn("left.step(n)?.wrapping_add(right.step(n)?).wrapping_add(limit)", text)
+            self.assertIn("((limit_left * 1000) + limit_right) + limit", text)
 
     def test_memory_is_limited(self):
         _, out = self.draft("hungry", "pub fn hungry(n: u32) -> usize { let mut v = vec![0u64]; loop { v.push(n as u64); if v.len() == n as usize { return v.len() } } }\n", "--timeout", 20)

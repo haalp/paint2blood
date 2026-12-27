@@ -110,7 +110,7 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    fn home(&self, name: &str) -> &str { self.scope.homes.get(name).map_or(self.module, |h| h.as_str()) }
+    fn place(&self, name: &str) -> String { self.scope.place(self.module, name) }
 
     fn var(&mut self, hint: Hint) -> Ty { self.vars.push((None, hint)); Var(self.vars.len() - 1) }
 
@@ -182,7 +182,7 @@ impl Walk<'_> {
             Range(x) => format!("Range<{}>", self.text(&x)?),
             Set(sorted, x) => format!("{}<{}>", if sorted { "SortedSet" } else { "Set" }, self.text(&x)?),
             Map(sorted, k, v) => format!("{}<{}, {}>", if sorted { "Sorted" } else { "Map" }, self.text(&k)?, self.text(&v)?),
-            Record(n) | Union(n) => format!("{}.{n}", self.home(&n)),
+            Record(n) | Union(n) => self.place(&n),
             Choice(_) => "str".into(),
             Own(x) => format!("Box<{}>", self.text(&x)?),
             Heap(x) => format!("Heap<{}>", self.text(&x)?),
@@ -1738,7 +1738,7 @@ impl Walk<'_> {
             }
             let output = match self.changes.get(name) { Some(c) => c.output.clone(), None => match &f.sig.output { ReturnType::Type(_, t) => Some((**t).clone()), _ => None } };
             let t = match &output { None => Unit, Some(t) => self.ty(t)? };
-            let call = node("own", format!("{}.{name}", self.home(name)), t.clone(), a);
+            let call = node("own", self.place(name), t.clone(), a);
             if before.is_empty() { return Ok(call) }
             before.push(call);
             Ok(node("block", if self.see(&t) == Unit { "" } else { "value" }, t, before))
@@ -2167,7 +2167,7 @@ impl Walk<'_> {
         let (Record(of) | Choice(of) | Union(of)) = self.see(&x.t) else { return no("a format of this type") };
         let name = format!("{of}_fmt");
         if self.methods.get(&name).and_then(|m| m.shows) != Some(how) { return no(format!("a format of the type {of}")) }
-        Ok(node("own", format!("{}.{name}", self.home(&name)), Str, vec![x, node("str", "", Str, vec![])]))
+        Ok(node("own", self.place(&name), Str, vec![x, node("str", "", Str, vec![])]))
     }
 
     /// What to look for in a string: a text, a character, a list of characters, or a test.
@@ -2223,7 +2223,9 @@ impl Walk<'_> {
             ("insert", [_, _]) => { self.changeable(&on)?; simple(self, on, &[size(), Char], Unit) }
             ("insert_str", [_, _]) => { self.changeable(&on)?; simple(self, on, &[size(), Str], Unit) }
             ("remove", [_]) => { self.changeable(&on)?; simple(self, on, &[size()], Char) }
-            ("reserve" | "reserve_exact", [_]) | ("shrink_to_fit", []) => Ok(node("block", "", Unit, vec![])),
+            ("shrink_to_fit", []) => Ok(node("block", "", Unit, vec![])),
+            // How much is worked out can fail.
+            ("reserve" | "reserve_exact", [n]) => { let n = self.typed(n, &size())?; Ok(node("block", "", Unit, vec![node("drop", "", Unit, vec![n])])) }
             ("get", [Expr::Range(r)]) => { let s = self.slice(on, r)?; Ok(node("method", "get_part", Maybe(Box::new(Str)), vec![s])) }
             _ => no(format!("{name}() on a string")),
         }
@@ -2281,7 +2283,9 @@ impl Walk<'_> {
             ("map", [_]) => { let m = m_of(name, args); let on = self.chain(on)?; let on = self.step(on, &m)?; let Iter(y) = self.see(&on.t) else { unreachable!() }; Ok(node("end", "collect", List(y), vec![on])) }
             ("insert", [_, _]) => simple(self, on, &[size(), x], Unit),
             ("remove" | "swap_remove", [_]) => simple(self, on, &[size()], x),
-            ("reserve" | "reserve_exact", [_]) | ("shrink_to_fit", []) => Ok(node("block", "", Unit, vec![])),
+            ("shrink_to_fit", []) => Ok(node("block", "", Unit, vec![])),
+            // How much is worked out can fail.
+            ("reserve" | "reserve_exact", [n]) => { let n = self.typed(n, &size())?; Ok(node("block", "", Unit, vec![node("drop", "", Unit, vec![n])])) }
             ("clear" | "reverse" | "sort" | "sort_unstable" | "dedup", []) => simple(self, on, &[], Unit),
             ("truncate" | "rotate_left" | "rotate_right", [_]) => simple(self, on, &[size()], Unit),
             ("swap", [_, _]) => simple(self, on, &[size(), size()], Unit),
@@ -2367,7 +2371,9 @@ impl Walk<'_> {
         let args = |m: &Macro| m.parse_body_with(punctuated::Punctuated::<Expr, Token![,]>::parse_terminated).map(|a| a.into_iter().collect::<Vec<_>>());
         match name.as_str() {
             "panic" | "unreachable" | "todo" | "unimplemented" => Ok(node("panic", "", Never, vec![])),
-            "assert" | "assert_eq" | "assert_ne" => {
+            // The original is built with debug assertions, as `cargo test` does it.
+            "assert" | "assert_eq" | "assert_ne" | "debug_assert" | "debug_assert_eq" | "debug_assert_ne" => {
+                let name = name.trim_start_matches("debug_");
                 let Ok(a) = args(m) else { return no(format!("{name}!")) };
                 let c = if name == "assert" { self.typed(&a[0], &Bool)? } else {
                     let x = self.expr(&a[0])?;
@@ -2377,8 +2383,6 @@ impl Walk<'_> {
                 };
                 Ok(node("assert", "", Unit, vec![c]))
             }
-            // The original is built without debug assertions.
-            "debug_assert" | "debug_assert_eq" | "debug_assert_ne" => Ok(node("block", "", Unit, vec![])),
             "vec" => {
                 if let Ok(a) = args(m) { return self.list(a.iter()) }
                 let Ok((x, n)) = m.parse_body_with(|p: parse::ParseStream| { let x: Expr = p.parse()?; p.parse::<Token![;]>()?; Ok((x, p.parse::<Expr>()?)) }) else { return no("vec!") };

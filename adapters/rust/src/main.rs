@@ -110,7 +110,7 @@ impl Place<'_> {
 
     fn declared(&self, name: &str, item: &Item, open: &[&str]) -> String {
         if open.contains(&name) {
-            return if matches!(item, Item::Type(_)) { String::new() } else { format!("{}.{name}", self.scope.homes.get(name).map_or(self.module, |h| h.as_str())) };
+            return if matches!(item, Item::Type(_)) { String::new() } else { self.scope.place(self.module, name) };
         }
         let open: Vec<&str> = open.iter().copied().chain([name]).collect();
         match item {
@@ -124,7 +124,7 @@ impl Place<'_> {
                     }
                     all.push(format!("{}{{{}}}", v.ident, fields.iter().map(|(n, k)| format!("{n}: {k}")).collect::<Vec<_>>().join(", ")));
                 }
-                format!("{}.{name}{{{}}}", self.scope.homes.get(name).map_or(self.module, |h| h.as_str()), all.join(", "))
+                format!("{}{{{}}}", self.scope.place(self.module, name), all.join(", "))
             }
             Item::Enum(e) => format!("str{{{}}}", e.variants.iter().map(|v| format!("{:?}", v.ident.to_string())).collect::<Vec<_>>().join(", ")),
             Item::Struct(s) => {
@@ -132,7 +132,7 @@ impl Place<'_> {
                 if fields.iter().any(|(_, k)| k.is_empty()) {
                     return String::new();
                 }
-                format!("{}.{name}{{{}}}", self.scope.homes.get(name).map_or(self.module, |h| h.as_str()), fields.iter().map(|(n, k)| format!("{n}: {k}")).collect::<Vec<_>>().join(", "))
+                format!("{}{{{}}}", self.scope.place(self.module, name), fields.iter().map(|(n, k)| format!("{n}: {k}")).collect::<Vec<_>>().join(", "))
             }
             _ => String::new(),
         }
@@ -416,13 +416,16 @@ struct Scope {
     types: HashSet<String>,
     data: HashMap<String, Item>,
     methods: HashSet<String>, // of the types in `data`
-    homes: HashMap<String, String>, // the files of what isn't from this one
+    homes: HashMap<String, String>, // what isn't from this file, as `file.name`
     sizes: HashMap<String, u64>, // the constants that can be the length of an array
     rounds: HashSet<String>, // the types that contain themselves
     made: HashMap<String, String>, // how the types that are generic are written outside their module: `Heap::<i64>`
 }
 
 impl Scope {
+    /// Where `name` of file `module` lives, with its name there.
+    fn place(&self, module: &str, name: &str) -> String { self.homes.get(name).cloned().unwrap_or_else(|| format!("{module}.{name}")) }
+
     fn boxed(&self, t: &Type) -> bool { matches!(t, Type::Path(p) if p.path.get_ident().is_some_and(|i| self.rounds.contains(&i.to_string()))) }
 
     fn shown<'s>(&'s self, name: &'s str) -> &'s str { self.made.get(name).map_or(name, |s| s) }
@@ -558,8 +561,8 @@ impl Uses<'_> {
 
 impl Uses<'_> {
     fn function(&mut self, name: &str) {
-        let home = self.scope.homes.get(name).cloned().unwrap_or_default();
-        self.note("function", name, &home);
+        let (home, name) = self.scope.homes.get(name).and_then(|h| h.rsplit_once('.')).unwrap_or(("", name));
+        self.note("function", name, home);
     }
 }
 
@@ -801,14 +804,15 @@ fn mentions(what: &impl ToTokens, s: &Scope) -> HashSet<String> {
     found
 }
 
-/// A data type without the attributes that need its crate. Everything gets Clone, to be passed more than once.
-fn copied(item: &Item) -> String {
-    let mut derived = vec!["Clone".to_string()];
+/// A data type without the attributes that need its crate. One that is passed gets Clone, to be passed more than once.
+fn copied(item: &Item, passed: bool) -> String {
+    let mut derived = vec![];
+    if passed { derived.push("Clone".to_string()) }
     let mut keep = |attrs: &[Attribute]| {
         for a in attrs.iter().filter(|a| a.path().is_ident("derive")) {
             let Ok(names) = a.parse_args_with(punctuated::Punctuated::<Path0, Token![,]>::parse_terminated) else { continue };
             derived.extend(names.iter().map(|p| p.segments.last().unwrap().ident.to_string())
-                .filter(|n| ["Copy", "Debug", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash", "Default"].contains(&n.as_str())));
+                .filter(|n| *n == "Clone" && !passed || ["Copy", "Debug", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash", "Default"].contains(&n.as_str())));
         }
     };
     let public: Visibility = parse_quote!(pub);
@@ -926,10 +930,10 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
                 Item::Const(c) if m.constants.contains_key(&c.ident.to_string()) => extras.push(m.constants[&c.ident.to_string()].clone()),
                 Item::Const(c) if m.linked.homes.contains_key(&c.ident.to_string()) => extras.push(c.to_token_stream().to_string()),
                 Item::Const(c) if !is_test(&c.attrs) => extras.push(source(&m.text, c.const_token.span().join(c.semi_token.span()).unwrap()).to_string()),
-                Item::Struct(ItemStruct { ident, generics, .. }) | Item::Enum(ItemEnum { ident, generics, .. }) => {
-                    if !s.data.contains_key(&ident.to_string()) && generics.params.is_empty() { extras.push(copied(m.written(&ident.to_string(), item))) }
+                Item::Struct(ItemStruct { ident, .. }) | Item::Enum(ItemEnum { ident, .. }) => {
+                    if !s.data.contains_key(&ident.to_string()) { extras.push(copied(m.written(&ident.to_string(), item), false)) }
                 }
-                Item::Type(t) if !s.data.contains_key(&t.ident.to_string()) => extras.push(copied(item)),
+                Item::Type(t) if !s.data.contains_key(&t.ident.to_string()) => extras.push(copied(item, false)),
                 _ => {}
             }
         }
@@ -949,15 +953,16 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
             (format!("{}.{}", m.name, f.sig.ident), of)
         }).filter(|(k, _)| wanted.contains(k)).collect();
         let others: HashSet<String> = m.file.items.iter().filter(|i| matches!(i, Item::Const(_))).flat_map(|i| mentions(i, &s)).collect();
-        let mut names: Vec<&String> = s.data.keys().filter(|n| others.contains(*n) || used.iter().any(|(_, u)| u.contains(*n))).collect();
+        let mut names: Vec<&String> = s.data.keys().filter(|n| others.contains(*n) || m.linked.homes.contains_key(*n) || used.iter().any(|(_, u)| u.contains(*n))).collect();
         names.sort();
         for name in names {
-            // One that only a constant needs can be left out with it.
+            // One that only a constant or something of another file needs can be left out with it.
             let key = format!("#{}.type {name}", m.name);
             if dropped.contains(&key) { continue }
             let start = out.lines().count() + 1;
-            out += &copied(m.written(name, &s.data[name]));
-            if !used.iter().any(|(_, u)| u.contains(name)) { places.push((key, start, out.lines().count())) }
+            let passed = used.iter().any(|(_, u)| u.contains(name));
+            out += &copied(m.written(name, &s.data[name]), passed);
+            if !passed { places.push((key, start, out.lines().count())); continue }
             let from = glue.lines().count() + 1;
             glue += &encoding(&s.data[name], &ns, &s);
             for (k, _) in used.iter().filter(|(_, u)| u.contains(name)) {
@@ -1044,7 +1049,7 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
     (out + &glue + include_str!("runtime.rs"), places)
 }
 
-/// How much of the compiler to run: only look for errors, which is much faster, or build with or without checks for overflow.
+/// How much of the compiler to run: only look for errors, which is much faster, or build with or without checks for overflow and debug assertions.
 #[derive(PartialEq)]
 enum Build { Look, Checked, Release }
 
@@ -1057,22 +1062,37 @@ fn rustc(file: &Path, out: &Path, src: &str, how: Build) -> std::result::Result<
     // Blood builds for x86-64-v3 by default, so Rust gets the same instructions.
     let cpu = if cfg!(target_arch = "x86_64") { "target-cpu=x86-64-v3" } else { "target-cpu=native" };
     if how == Build::Look { cmd.arg("--emit=metadata"); }
-    if how == Build::Release { cmd.args(["-C", "opt-level=3", "-C", "codegen-units=1", "-C", cpu]); } else { cmd.args(["-C", "opt-level=1", "-C", "overflow-checks=on", "--cfg", "p2b_checked"]); }
+    if how == Build::Release { cmd.args(["-C", "opt-level=3", "-C", "codegen-units=1", "-C", cpu]); } else { cmd.args(["-C", "opt-level=1", "-C", "debug-assertions=on", "-C", "overflow-checks=on", "--cfg", "p2b_checked"]); }
     let done = cmd.output().unwrap_or_else(|e| fail(format!("rustc: {e}")));
     if done.status.success() {
         return Ok(());
     }
+    let own = file.to_string_lossy();
     let mut errors = vec![];
-    for line in String::from_utf8_lossy(&done.stderr).lines() {
+    let said = String::from_utf8_lossy(&done.stderr);
+    for line in said.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
         if v["level"] != "error" {
             continue;
         }
-        for s in v["spans"].as_array().into_iter().flatten().filter(|s| s["is_primary"] == true) {
-            errors.push((s["line_start"].as_u64().unwrap_or(0) as usize, v["message"].as_str().unwrap_or("").to_string()));
-        }
+        let message = v["message"].as_str().unwrap_or("").to_string();
+        if message.starts_with("aborting due to") { continue }
+        let spans: Vec<&Value> = v["spans"].as_array().into_iter().flatten().collect();
+        let mut lines: Vec<usize> = spans.iter().filter(|s| s["is_primary"] == true).filter_map(|s| line_of(s, &own)).collect();
+        if lines.is_empty() { lines = spans.iter().filter_map(|s| line_of(s, &own)).collect() }
+        // Line 0 is an error that isn't tied to any line.
+        if lines.is_empty() { lines.push(0) }
+        errors.extend(lines.into_iter().map(|l| (l, message.clone())));
     }
+    if errors.is_empty() { fail(format!("rustc: {} {}", done.status, said.lines().last().unwrap_or(""))) }
     Err(errors)
+}
+
+/// The line of `file` that a place in an error is at. What a macro of the standard library wrote is at the macro's call.
+fn line_of(span: &Value, file: &str) -> Option<usize> {
+    let mut span = span;
+    while span["file_name"] != file { span = span["expansion"].get("span")? }
+    span["line_start"].as_u64().map(|l| l as usize)
 }
 
 /// Whether this machine's C library gives the powers, exponentials and logarithms of helpers/src/libm.blood, told by
@@ -1108,45 +1128,74 @@ fn edition(src: &str) -> String {
     "2021".into()
 }
 
+/// Leaves out of `wanted` whatever calls a removed function; the Blood side works out the same.
+fn without_callers(all: &[Value], wanted: &mut HashSet<String>) {
+    loop {
+        let gone: Vec<String> = all.iter().filter(|f| wanted.contains(&key(f)) && f["uses"].as_array().unwrap().iter().any(|u| {
+            let home = u["origin"].as_str().filter(|o| !o.is_empty()).or(f["module"].as_str()).unwrap();
+            u["what"] == "function" && !wanted.contains(&format!("{home}.{}", u["name"].as_str().unwrap()))
+        })).map(key).collect();
+        if gone.is_empty() { break }
+        for g in &gone { wanted.remove(g); }
+    }
+}
+
+fn key(f: &Value) -> String { format!("{}.{}", f["module"].as_str().unwrap(), f["name"].as_str().unwrap()) }
+
+/// The part of `keys` that builds together with `kept`, found by halves: for errors that aren't tied to any function.
+fn sound(keys: &[String], kept: &HashSet<String>, builds: &dyn Fn(&HashSet<String>) -> bool) -> HashSet<String> {
+    let all: HashSet<String> = kept.iter().chain(keys).cloned().collect();
+    if builds(&all) { return all }
+    if keys.len() < 2 { return kept.clone() }
+    let (a, b) = keys.split_at(keys.len() / 2);
+    sound(b, &sound(a, kept, builds), builds)
+}
+
 fn prepare(src: &str, work: &str) {
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input).unwrap();
     let wanted_list: Vec<Value> = input.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-    let key = |f: &Value| format!("{}.{}", f["module"].as_str().unwrap(), f["name"].as_str().unwrap());
     let mut wanted: HashSet<String> = wanted_list.iter().map(key).collect();
     let (modules, _) = load(src);
     let file = Path::new(work).join("original.rs");
+    let look = Path::new(work).join("original.meta");
     let mut dropped = HashSet::new();
+    let problem = |k: &str, message: &str| println!("{}", json!({"key": k, "problem": format!("doesn't compile on its own: {message}")}));
     loop {
         let (text, places) = assemble(&modules, &wanted, &dropped);
         std::fs::write(&file, &text).unwrap_or_else(|e| fail(e));
         // The last one is looked at again as a whole, as some errors only show when it is built.
-        let looked = rustc(&file, &Path::new(work).join("original.meta"), src, Build::Look);
+        let looked = rustc(&file, &look, src, Build::Look);
+        let whole = looked.is_ok();
         let Err(errors) = looked.and_then(|_| rustc(&file, &Path::new(work).join("original"), src, Build::Checked)) else { break };
         let before = (wanted.len(), dropped.len());
-        let mut first = String::new();
-        for (line, message) in errors {
-            for (k, _, _) in places.iter().filter(|(_, from, to)| (*from..=*to).contains(&line)) {
+        for (line, message) in &errors {
+            for (k, _, _) in places.iter().filter(|(_, from, to)| (*from..=*to).contains(line)) {
                 if k.starts_with('#') { dropped.insert(k.clone()); }
-                if wanted.remove(k) {
-                    println!("{}", json!({"key": k, "problem": format!("doesn't compile on its own: {message}")}));
-                }
+                if wanted.remove(k) { problem(k, message) }
             }
-            if first.is_empty() { first = message }
         }
         if (wanted.len(), dropped.len()) == before {
-            fail(format!("rustc: {first}"));
+            let builds = |some: &HashSet<String>| {
+                let mut some = some.clone();
+                without_callers(&wanted_list, &mut some);
+                let (text, places) = assemble(&modules, &some, &dropped);
+                std::fs::write(&file, &text).unwrap_or_else(|e| fail(e));
+                let built = if whole { rustc(&file, &Path::new(work).join("original"), src, Build::Checked) } else { rustc(&file, &look, src, Build::Look) };
+                // An error with a place is for the next round.
+                !built.is_err_and(|e| e.iter().any(|(line, _)| !places.iter().any(|(_, from, to)| (*from..=*to).contains(line))))
+            };
+            let mut keys: Vec<String> = wanted.iter().cloned().collect();
+            keys.sort();
+            let good = sound(&keys, &HashSet::new(), &builds);
+            for k in keys.iter().filter(|k| !good.contains(*k)) { problem(k, &errors[0].1) }
+            // Nothing is left to leave out, so the fault isn't in the functions.
+            if good.len() == wanted.len() || good.is_empty() { fail(format!("rustc: {}", errors[0].1)) }
+            wanted = good;
         }
-        // Whatever calls a removed function goes too; the Blood side works out the same.
-        loop {
-            let gone: Vec<String> = wanted_list.iter().filter(|f| wanted.contains(&key(f)) && f["uses"].as_array().unwrap().iter().any(|u| {
-                let home = u["origin"].as_str().filter(|o| !o.is_empty()).or(f["module"].as_str()).unwrap();
-                u["what"] == "function" && !wanted.contains(&format!("{home}.{}", u["name"].as_str().unwrap()))
-            })).map(key).collect();
-            if gone.is_empty() { break }
-            for g in &gone { wanted.remove(g); }
-        }
+        without_callers(&wanted_list, &mut wanted);
     }
+    let _ = std::fs::remove_file(&look);
     // Built on demand by `time`.
     let _ = std::fs::remove_file(Path::new(work).join("original-release"));
 }

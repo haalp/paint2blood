@@ -422,7 +422,7 @@ fn free_methods(file: &mut File, linked: &mut link::Linked, whole: &HashMap<usiz
             if shows.is_some() {
                 let Some(FnArg::Typed(to)) = sig.inputs.iter_mut().nth(1) else { return true };
                 *to.ty = parse_quote!(&mut String);
-                sig.output = parse_quote!(-> Result<(), String>);
+                sig.output = parse_quote!(-> std::result::Result<(), String>);
             }
             if let Some(FnArg::Receiver(r)) = sig.inputs.first() {
                 if r.colon_token.is_some() { return true }
@@ -446,7 +446,7 @@ fn free_methods(file: &mut File, linked: &mut link::Linked, whole: &HashMap<usiz
                 let (sig, block) = (&f.sig, &f.block);
                 plainly(quote::quote!(#sig #block), None, &written).to_string()
             });
-            if at >= linked.own { if let Some(home) = linked.homes.get(&of.to_string()).cloned() { linked.homes.insert(free.clone(), home); } }
+            if at >= linked.own { if let Some(home) = linked.homes.get(&of.to_string()).cloned() { linked.homes.insert(free.clone(), format!("{home}_{name}")); } }
             taken.insert(free.clone());
             found.insert(free, Method { of: of.to_string(), name, head: head.clone(), code, shows });
             freed.push(Item::Fn(whole));
@@ -470,7 +470,7 @@ fn free_constants(file: &mut File, text: &str, linked: &link::Linked) -> HashMap
             let ImplItem::Const(c) = x else { continue };
             let name = format!("{of}_{}", c.ident);
             // One from another file has its paths changed, so it is written out from the copy.
-            let own = if at < linked.own { source(text, c.const_token.span().join(c.semi_token.span()).unwrap()).to_string() } else { c.to_token_stream().to_string() };
+            let own = if at < linked.own { source(text, c.const_token.span().join(c.semi_token.span()).unwrap()).to_string() } else { ImplItemConst { attrs: vec![], vis: Visibility::Inherited, ..c.clone() }.to_token_stream().to_string() };
             let Ok(c) = parse2::<ItemConst>(plainly(quote::quote!(#c), Some(of), &HashMap::new())) else { continue };
             freed.push(Item::Const(ItemConst { ident: Ident::new(&name, c.ident.span()), ..c }));
             out.insert(name, format!("impl {of} {{ pub {} }}", own.trim_start_matches("pub ")));
@@ -790,7 +790,7 @@ fn lift(file: &mut File, homes: &mut HashMap<String, String>) {
         if is_test(&f.attrs) { continue }
         f.block.stmts.retain(|s| match s {
             Stmt::Item(Item::Fn(g)) if names[&g.sig.ident.to_string()] == 1 => {
-                if let Some(home) = homes.get(&f.sig.ident.to_string()).cloned() { homes.insert(g.sig.ident.to_string(), home); }
+                if let Some(home) = homes.get(&f.sig.ident.to_string()).cloned() { homes.insert(g.sig.ident.to_string(), format!("{}.{}", home.rsplit_once('.').unwrap().0, g.sig.ident)); }
                 inner.push(g.clone());
                 false
             }
