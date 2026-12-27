@@ -561,6 +561,16 @@ fn is_test(attrs: &[Attribute]) -> bool {
 /// How a type with lifetimes is written where its values are read: what those refer to is never freed.
 fn lasting(m: &Module) -> impl Iterator<Item = (String, String)> + '_ { m.lifetimes.iter().map(|(name, n)| (name.clone(), format!("{name}::<{}>", vec!["'static"; *n].join(", ")))) }
 
+/// Whether a Clone that is written by hand does what a derived one does: `Self { a: self.a, b: self.b.clone() }`.
+fn clones_all(i: &ItemImpl) -> bool {
+    let Some(f) = i.items.iter().find_map(|x| match x { ImplItem::Fn(f) if f.sig.ident == "clone" => Some(f), _ => None }) else { return false };
+    let [Stmt::Expr(Expr::Struct(s), None)] = &f.block.stmts[..] else { return false };
+    s.rest.is_none() && s.fields.iter().all(|f| {
+        let (Member::Named(name), text) = (&f.member, f.expr.to_token_stream().to_string()) else { return false };
+        [format!("self . {name}"), format!("self . {name} . clone ()"), "PhantomData".into()].contains(&text)
+    })
+}
+
 fn scope(m: &Module) -> Scope {
     let (module, file) = (m.name.as_str(), &m.file);
     let mut s = Scope { imports: HashMap::new(), functions: HashSet::new(), constants: HashSet::new(), statics: HashSet::new(), types: HashSet::new(),
@@ -602,6 +612,14 @@ fn scope(m: &Module) -> Scope {
                 Item::Struct(ItemStruct { ident, .. }) | Item::Enum(ItemEnum { ident, .. }) | Item::Type(ItemType { ident, .. }) => drop(s.data.insert(ident.to_string(), item.clone())),
                 _ => {}
             }
+        }
+    }
+    // What is passed is cloned, so a Clone that is written by hand has to give the same again.
+    for item in &file.items {
+        let Item::Impl(i) = item else { continue };
+        if i.trait_.as_ref().is_some_and(|(_, t, _)| t.segments.last().unwrap().ident == "Clone") && !clones_all(i) {
+            let of = type_name(&i.self_ty);
+            s.data.retain(|n, _| *n != of && m.made.get(n).is_none_or(|x| x.of != of));
         }
     }
     for name in s.data.keys() {
