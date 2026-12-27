@@ -126,7 +126,7 @@ fn prepare(mut items: Vec<rules.Item>, language: str, root: str, scratch: str)
     let input = ""
     for i in items { if i.reason.is_empty() { input.push("${std.json.encode(i.f)}\n") } }
     std.sys.Fs.make_dir_all("$scratch/original")?
-    let ran = child.run(argv, input, scratch, 900)?
+    let ran = child.run(argv, input, scratch, 1800)?
     if !ran.ok { fail Stop { message: "couldn't build the original\n${ran.err.trim()}" } }
     let problems: Map<str, str> = Map.new()
     for line in ran.out.lines() {

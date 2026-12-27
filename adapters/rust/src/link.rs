@@ -6,6 +6,7 @@ use syn::visit_mut::{self, VisitMut};
 /// `krate`: the crate that it is from, or "" for the project's own.
 pub struct Source { pub name: String, pub krate: String, pub text: String, pub file: File }
 
+#[derive(Default)]
 pub struct Linked {
     pub homes: HashMap<String, String>,
     /// What was brought: its name here, its file and its name there.

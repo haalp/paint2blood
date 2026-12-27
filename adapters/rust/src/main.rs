@@ -436,15 +436,23 @@ fn load(src: &str) -> (Vec<Module>, Vec<String>) {
         }
         syn::visit_mut::VisitMut::visit_file_mut(&mut all, &mut s.file);
         for i in &mut s.file.items { if let Item::Static(x) = i { if let Some(c) = fixed(x) { *i = Item::Const(c) } } }
+        // The tables of another crate aren't looked into, as nothing here can use them.
+        if !s.krate.is_empty() { for i in &mut s.file.items { if let Item::Const(c) = i { if c.expr.span().byte_range().len() > 4000 { *c.expr = Expr::Verbatim(c.expr.to_token_stream()) } } } }
     }
     let project = link::Project::new(sources);
     // Files can have different types for one generic type, which is taken for one of them everywhere.
     let mut args = plain::Args::new();
     // Where the project's own types among those are, for the file of the generic type, which may not name them.
     let mut homes: HashMap<String, (usize, String)> = HashMap::new();
-    for (n, s) in project.names().iter().enumerate() {
+    // What is next to the project is only looked at as far as something leads there.
+    let guests = project.names().iter().enumerate().filter(|(_, s)| !s.krate.is_empty()).map(|(n, _)| n).collect::<HashSet<_>>();
+    let leads = |l: &link::Linked, left: &mut Vec<usize>, seen: &mut HashSet<usize>| for n in l.brought.iter().map(|b| b.1).chain(l.files.iter().copied()) { if guests.contains(&n) && seen.insert(n) { left.push(n) } };
+    let (mut left, mut seen): (Vec<usize>, HashSet<usize>) = ((0..project.names().len()).filter(|n| !guests.contains(n)).rev().collect(), HashSet::new());
+    while let Some(n) = left.pop() {
+        let s = &project.names()[n];
         let mut file = s.file.clone();
         let mut linked = project.link(n, &mut file, &[]);
+        leads(&linked, &mut left, &mut seen);
         for (of, all) in plain::plain(&mut file, &s.name, &s.text, &mut linked, &plain::Args::new()).args {
             let seen = args.entry(of).or_default();
             let mut words = HashSet::new();
@@ -453,7 +461,12 @@ fn load(src: &str) -> (Vec<Module>, Vec<String>) {
             for a in all { if !seen.contains(&a) { seen.push(a) } }
         }
     }
-    let out = project.names().iter().enumerate().map(|(n, s)| {
+    let mut out: Vec<Module> = project.names().iter().map(|s| Module { name: s.name.clone(), guest: !s.krate.is_empty(), text: String::new(), file: File { shebang: None, attrs: vec![], items: vec![] }, changes: HashMap::new(),
+        methods: HashMap::new(), made: HashMap::new(), lifetimes: HashMap::new(), constants: HashMap::new(), generic: HashMap::new(), linked: Default::default(), macros: macros.clone() }).collect();
+    left = (0..out.len()).filter(|n| !guests.contains(n)).collect();
+    seen.clear();
+    while let Some(n) = left.pop() {
+        let s = &project.names()[n];
         let mut file = s.file.clone();
         let mut also = HashSet::new();
         args.iter().filter(|(of, _)| of.rsplit_once('.').is_some_and(|x| x.0 == s.name)).flat_map(|(_, all)| all.iter().flatten()).for_each(|t| link::words(t.to_token_stream(), &mut also));
@@ -461,8 +474,9 @@ fn load(src: &str) -> (Vec<Module>, Vec<String>) {
         also.sort();
         let mut linked = project.link(n, &mut file, &also);
         let plain::Plain { changes, methods, made, lifetimes, constants, generic, .. } = plain::plain(&mut file, &s.name, &s.text, &mut linked, &args);
-        Module { name: s.name.clone(), guest: !s.krate.is_empty(), text: s.text.clone(), file, changes, methods, made, lifetimes, constants, generic, linked, macros: macros.clone() }
-    }).collect();
+        leads(&linked, &mut left, &mut seen);
+        out[n] = Module { name: s.name.clone(), guest: !s.krate.is_empty(), text: s.text.clone(), file, changes, methods, made, lifetimes, constants, generic, linked, macros: macros.clone() };
+    }
     (out, skipped)
 }
 
