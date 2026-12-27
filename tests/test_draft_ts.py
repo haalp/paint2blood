@@ -465,6 +465,35 @@ export function useCube(c: Cube, n: number): number { c.grow(n); return c.volume
 export function make(n: number): string { const s = new Square(n); s.grow(1); return s.label() }
 '''
 
+# Variables that point into arrays are whole numbers in a port, where they surely are.
+COUNTERS = r'''
+export function bubble(xs: number[]): number[] { for (let i = 0; i < xs.length; i++) for (let j = 0; j < xs.length - 1 - i; j++) if (xs[j] > xs[j + 1]) [xs[j], xs[j + 1]] = [xs[j + 1], xs[j]]; return xs }
+export function search(xs: number[], x: number): number { let lo = 0, hi = xs.length - 1; while (lo <= hi) { const mid = Math.floor((lo + hi) / 2); if (xs[mid] === x) return mid; if (xs[mid] < x) lo = mid + 1; else hi = mid - 1 } return -1 }
+export function sieve(n: number): number[] { const top = Math.min(Math.abs(Math.trunc(n)), 500); const on: boolean[] = Array(top + 1).fill(true); const out: number[] = []; for (let i = 2; i <= top; i++) { if (!on[i]) continue; out.push(i); for (let j = i * i; j <= top; j += i) on[j] = false } return out }
+export function outside(xs: number[]): number { let i = -2, n = 0; while (i < xs.length + 2) { n += xs[i] === undefined ? 1 : xs[i] > 0 ? 2 : 0; i++ } return n }
+export function zero(xs: number[]): number { let i = 1; i = i - 1; return Math.sign(1 / (i * xs.length)) + Math.sign(1 / (i - 0)) + (xs[i] ?? 7) } // no -0 here
+export function halves(xs: number[], n: number): number { let i = n / 2, s = 0; while (i < xs.length) { s += xs[i] ?? 0.5; i += 1 } return s } // no whole number
+export function sums(xs: number[]): number { let total = 0; for (let i = 0; i < xs.length; i++) total += i * i; return total + total / 7 }
+export function pairs(s: string, t: string): number { let i = 0, j = 0; while (i < s.length && j < t.length) { if (s[i] === t[j]) i++; j++ } return i / (j + 1) }
+export function from(xs: number[], i: number): number { let n = 0; for (; i < xs.length && n < 50; i++) if (xs[i] > 0) n++; return n }
+export function turned(xs: number[]): number[] { const out = [...xs]; let a = 0, b = out.length - 1; while (a < b) { const t = out[a]; out[a++] = out[b]; out[b--] = t } return out }
+export function inside(xs: number[]): number { let at = 0; const next = (): number => { at++; return xs[at] ?? -1 }; const a = next(); const b = next(); return a + b * 2 + at }
+export function nearest(xs: number[]): number { let best = 0; for (let i = 0; i < xs.length; i++) if (Math.abs(xs[i]) < Math.abs(xs[best])) best = i; return best * 0.5 }
+export function below(xs: number[]): number { let i = -7; const h = Math.floor(i / 2); return h + (xs[h + 4] ?? 0) + Math.floor((i - 1) / 2) }
+export function jump(xs: number[]): number { let step = 1, i = 0; while (i < xs.length) { i += step; step *= 2 } return i + step }
+'''
+
+# What is handed over instead of copied, and patterns that look ahead before they remember a way back.
+HANDED = r'''
+export function mapKeys(m: Map<string, number>, f: (v: number, k: string) => string): Map<string, number> { const r = new Map<string, number>(); for (const [k, v] of m) { const n = f(v, k); r.set(n, v) } return r }
+export function keysOnly(m: Map<string, string>): string[] { const r: string[] = []; for (const [k] of m) r.push(k + "!"); return r }
+export function invert(o: Record<string, string>): Record<string, string> { const r: Record<string, string> = {}; const ks = Object.keys(o); for (let i = 0; i < ks.length; i++) { const k = ks[i]; const v = o[k]; r[v] = k } return r }
+export function twice(xs: string[]): string[] { const out: string[] = []; for (const x of xs) { const y = x + "a"; out.push(y); const z = x + "b"; out.push(z, z) } return out }
+export function kept(a: string): string[] { const x = a + "1"; const y = x; const z = [x]; z.push(y); return z }
+export function words(s: string): string[] { return s.match(/[A-Z]?[a-z]+|[0-9]+|[A-Z]+(?![a-z])/g) ?? [] }
+export function greedy(s: string): string { return s.replace(/(a|ab)*c?|b+?d/g, "<$&>").replace(/x*y|x*$/g, "-") }
+'''
+
 # These give another result the second time that the function given back is called.
 KEPT = '''
 export function counted(n: number): () => number { let i = n; return () => i++ }
@@ -721,6 +750,30 @@ class DraftTypeScript(unittest.TestCase):
         text = (port / "src/ext.blood").read_text()
         for line in ["// ext.Cube_volume, line 5 of the original", "// ext.Square_label, line 2 of the original", "pub fn cube_shape_grow(this: Cube, by: f64) -> Cube"]:
             self.assertIn(line, text)
+
+    def test_counters(self):
+        port, out = self.draft("count", COUNTERS, "--seed", 5)
+        self.assertIn("14 of 14 unwritten functions drafted and matching the original", out)
+        done = run("check", port, "--all", "--seed", 6)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        text = (port / "src/count.blood").read_text()
+        for line in ["let mid: i64 = ecma.floor_of(lo + hi, 2)", "let j: i64 = ecma.product(i, i)", "let i: f64 = n / 2.0", "total += "]:
+            self.assertIn(line, text)
+
+    def test_values_that_are_handed_over(self):
+        port, out = self.draft("handed", HANDED, "--seed", 5)
+        self.assertIn("7 of 7 unwritten functions drafted and matching the original", out)
+        done = run("check", port, "--all", "--seed", 6, "--cases", 1000)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("out.push(y)", (port / "src/handed.blood").read_text())
+
+    def test_one_that_only_fails_is_not_timed(self):
+        port, out = self.draft("fails", "export function no(n: number): number { if (n > 0) throw new RangeError(); throw new TypeError() }\nexport function yes(n: number): number { return n + 1 }\n")
+        self.assertIn("2 of 2 unwritten functions drafted", out)
+        done = run("bench", port)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertRegex(done.stdout, r"fails\.yes +[\d.]+ .s")
+        self.assertNotRegex(done.stdout, r"fails\.no +[\d.]+ .s")
 
     def test_shorter_ways_to_write_it(self):
         source = r'''

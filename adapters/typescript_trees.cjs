@@ -3,6 +3,7 @@
 // Types are those of the port. Beside them there is `text`, a string that may hold half of a surrogate
 // pair, `none`, the type of null and undefined, and `?`, one that isn't known yet.
 "use strict"
+const { counters } = require("./typescript_whole.cjs")
 
 class Cannot extends Error {}
 const cannot = why => { throw new Cannot(why) }
@@ -1920,7 +1921,7 @@ function lower(p, f, tools, linked = false) {
       functionsWhenSet(tree)
       const head = own.length ? [node("fields", f.method.apart, "", own)] : []
       if (linked) insideOrder(tree)
-      return node("block", "", result, [...(linked ? [node("heap", "", "", head)] : head), ...starts, ...start, ...tree.a])
+      return node("block", "", result, [...(linked ? [node("heap", "", "", head)] : head), ...counters(node("block", "", "", [...starts, ...start, ...tree.a])).a])
     }
   }
   cannot("a type that keeps growing")

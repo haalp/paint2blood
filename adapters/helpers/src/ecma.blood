@@ -238,6 +238,10 @@ pub fn put_own<V>(mut o: Map<str, V>, k: str, move v: V) {
     assert k != "__proto__"
     o.insert(k.clone(), v)
 }
+pub fn give_own<V>(mut o: Map<str, V>, move k: str, move v: V) {
+    assert k != "__proto__"
+    o.insert(k, v)
+}
 /// o[k].push(v)
 pub fn push_own<T>(mut o: Map<str, Vec<T>>, k: str, move v: T) fails { paint.Raise } {
     if !o.contains(k) {
@@ -718,6 +722,17 @@ fn between_str(s: str, from: u64, to: u64) -> Option<str> {
     let b = byte_of(s, to) ?? return .None
     .Some(s[a..std.num.max(a, b)].clone())
 }
+/// What comes after the first characters of a string without surrogate pairs.
+pub fn rest(s: str, from: f64) -> view str {
+    let at = clamp(from, s.len())
+    if ascii(s) { return s[at..s.len()] }
+    let seen: u64 = 0
+    for (byte, _c) in s.char_indices() {
+        if seen == at { return s[byte..s.len()] }
+        seen += 1
+    }
+    s[s.len()..s.len()]
+}
 pub fn part_str(s: str, from: f64, to: f64) -> str {
     let n = length(s).to_u64()
     between_str(s, relative(from, n), relative(to, n)) ?? text(part(units(s), from, to))
@@ -1021,13 +1036,14 @@ pub fn sorted_text(xs: Vec<str>) -> Vec<str> { all_text(sorted_units(all_units(x
 pub fn sorted_numbers(xs: Vec<f64>) -> Vec<f64> { sorted_by(xs) { a, b => order(units(show(a)), units(show(b))) } }
 
 /// One step of a regular expression. Jumps count from the step itself.
-/// `low` and `high` have a bit for every ASCII unit that a set accepts.
-struct Step { kind: StepKind, to: i64, other: i64, negated: bool, ranges: Vec<(u32, u32)>, low: u64, high: u64 }
+/// `low` and `high` have a bit for every ASCII unit that a set accepts, and `table` one for
+/// each of the first 2048 characters when the set is a large one.
+struct Step { kind: StepKind, to: i64, other: i64, negated: bool, ranges: Vec<(u32, u32)>, low: u64, high: u64, table: Vec<u64> }
 @derive(Copy, std.Eq)
 enum StepKind { Set, Split, Jump, Save, Start, End, Edge, Inside, Ahead, NotAhead, Done }
 
-fn step(kind: StepKind, to: i64, other: i64) -> Step { Step { kind, to, other, negated: false, ranges: [], low: 0, high: 0 } }
-fn one_of(ranges: Vec<(u32, u32)>, negated: bool) -> Step { Step { kind: .Set, to: 0, other: 0, negated, ranges: ranges.clone(), low: 0, high: 0 } }
+fn step(kind: StepKind, to: i64, other: i64) -> Step { Step { kind, to, other, negated: false, ranges: [], low: 0, high: 0, table: [] } }
+fn one_of(ranges: Vec<(u32, u32)>, negated: bool) -> Step { Step { kind: .Set, to: 0, other: 0, negated, ranges: ranges.clone(), low: 0, high: 0, table: [] } }
 
 /// A pattern being read. The adapter has made sure that everything in it is known here.
 struct Reader { p: Vec<u16>, i: u64, groups: i64, lines: bool, all: bool, blind: bool, families: Vec<(str, Vec<u32>)> }
@@ -1040,7 +1056,6 @@ fn eat(mut r: Reader, c: u16) -> bool {
 }
 
 const LAST: u32 = 0xFFFF
-const LAST_UNIT: u16 = 0xFFFF
 fn complement(ranges: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
     let out: Vec<(u32, u32)> = []
     let from: u32 = 0
@@ -1235,10 +1250,14 @@ fn repeated(mut r: Reader, body: Vec<Step>) -> Vec<Step> {
 }
 fn branch(lazy: bool, past: i64) -> Step { if lazy { step(.Split, past, 1) } else { step(.Split, 1, past) } }
 
-/// A pattern ready to run. `low` and `high` have a bit for every ASCII unit a match can start with, and `other` is
-/// whether it can start with anything else, or be empty. `ascii`: it takes nothing but ASCII, so it can also read UTF-8.
+/// A pattern ready to run. `ahead` says what can come next, at the start and where there is a choice.
+/// `ascii`: it takes nothing but ASCII, so it can also read UTF-8.
 /// `points`: it reads characters, not units.
-pub struct Program { steps: Vec<Step>, slots: u64, lines: bool, blind: bool, every: bool, points: bool, low: u64, high: u64, other: bool, ascii: bool }
+pub struct Program { steps: Vec<Step>, slots: u64, lines: bool, blind: bool, every: bool, points: bool, ascii: bool, ahead: Vec<First> }
+/// What can come next at a step: a bit for each ASCII unit, whether anything else can, and whether nothing has to.
+@derive(Copy)
+struct First { low: u64, high: u64, other: bool, end: bool }
+fn can(f: First, c: u16, more: bool) -> bool { if !more { f.end } else if c < 128 { bit(f.low, f.high, c) } else { f.other } }
 pub fn program(pattern: str, flags: str) -> Program { program_with(pattern, flags, []) }
 /// `families` has the characters of each \p{name}, as runs.blood has them.
 pub fn program_with(pattern: str, flags: str, families: Vec<(str, Vec<u32>)>) -> Program {
@@ -1248,15 +1267,33 @@ pub fn program_with(pattern: str, flags: str, families: Vec<(str, Vec<u32>)>) ->
     let ascii = !r.lines
     for i in 0..steps.len() {
         if steps[i].kind != .Set { continue }
-        if steps[i].ranges.len() > 8 { steps[i].ranges = in_order(steps[i].ranges) }
+        if steps[i].ranges.len() > 8 {
+            steps[i].ranges = in_order(steps[i].ranges)
+            let table = Vec.filled(32, 0u64)
+            for one in steps[i].ranges { for c in one.0..std.num.min(one.1, 2047) + 1 { table[(c / 64).to_u64()] |= 1 << (c % 64).to_u64() } }
+            steps[i].table = table
+        }
         if steps[i].negated { ascii = false }
         for one in steps[i].ranges { if one.1 > 127 { ascii = false } }
         for c in 0u16..128 { if fits(steps[i], c.to_u32(), r.blind) { if c < 64 { steps[i].low |= 1 << c.to_u64() } else { steps[i].high |= 1 << (c.to_u64() - 64) } } }
     }
-    let out = Program { steps: steps.clone(), slots: (r.groups.to_u64() + 1) * 2, lines: r.lines, blind: r.blind, every: flags.contains("g"), points: flags.contains("u"), low: 0, high: 0, other: false, ascii }
+    // Only where there is a choice does it matter what comes next.
+    let ahead: Vec<First> = []
+    for i in 0..steps.len() { ahead.push(if i == 0 || steps[i].kind == .Split { reached(steps, i.to_i64()) } else { First { low: 0, high: 0, other: false, end: false } }) }
+    for i in 0..steps.len() {
+        if steps[i].kind != .Split { continue }
+        for to in [steps[i].to, steps[i].other] {
+            let k = (i.to_i64() + to).to_u64()
+            ahead[k] = reached(steps, k.to_i64())
+        }
+    }
+    Program { steps: steps.clone(), slots: (r.groups.to_u64() + 1) * 2, lines: r.lines, blind: r.blind, every: flags.contains("g"), points: flags.contains("u"), ascii, ahead }
+}
+fn reached(steps: Vec<Step>, from: i64) -> First {
+    let out = First { low: 0, high: 0, other: false, end: false }
     // Every step that can be the first to take a unit.
     let seen = Vec.filled(steps.len(), false)
-    let next: Vec<i64> = [0i64]
+    let next: Vec<i64> = [from]
     while next.try_pop() is .Some(pc) {
         let k = pc.to_u64()
         if seen[k] { continue }
@@ -1267,14 +1304,15 @@ pub fn program_with(pattern: str, flags: str, families: Vec<(str, Vec<u32>)>) ->
             out.high |= x.high
             if x.negated { out.other = true }
             for one in x.ranges { if one.1 > 127 { out.other = true } }
-        } else if x.kind == .Done { out.other = true
-            out.low = std.u64.MAX
-            out.high = std.u64.MAX }
+        } else if x.kind == .Done { out = First { low: std.u64.MAX, high: std.u64.MAX, other: true, end: true } }
         else if x.kind == .Jump || x.kind == .Ahead || x.kind == .NotAhead { next.push(pc + x.to) }
         else if x.kind == .Split {
             next.push(pc + x.to)
             next.push(pc + x.other)
-        } else { next.push(pc + 1) }
+        } else {
+            out.end = true
+            next.push(pc + 1)
+        }
     }
     out
 }
@@ -1303,7 +1341,7 @@ fn within(c: u32, ranges: Vec<(u32, u32)>) -> bool {
 fn bit(low: u64, high: u64, c: u16) -> bool { (if c < 64 { low >> c.to_u64() } else { high >> (c.to_u64() - 64) }) & 1 == 1 }
 fn accepts(x: Step, c: u16, blind: bool) -> bool { if c < 128 { bit(x.low, x.high, c) } else { fits(x, c.to_u32(), blind) } }
 fn fits(x: Step, c: u32, blind: bool) -> bool {
-    let found = within(c, x.ranges)
+    let found = if c < 2048 && !x.table.is_empty() { (x.table[(c / 64).to_u64()] >> (c % 64).to_u64()) & 1 == 1 } else { within(c, x.ranges) }
     // The adapter allows the i flag only with ASCII in the pattern.
     if blind && !found && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) { found = within(c ^ 32, x.ranges) }
     found != x.negated
@@ -1316,8 +1354,7 @@ const UNSET: u64 = 0xFFFF_FFFF_FFFF_FFFF
 /// Whether a match starts exactly here in the `size` units that `unit` gives. Then `slots` has where it and its groups start and end. `waiting` holds what is
 /// left to try: a step, a position and the groups so far, one after the other. Both are only kept to be used again.
 fn match_at(p: Program, size: u64, from: u64, mut slots: Vec<u64>, mut waiting: Vec<u64>, unit: |u64| -> u16) -> bool {
-    let c: u16 = if from < size { unit(from) } else { LAST_UNIT }
-    if if c < 128 { !bit(p.low, p.high, c) } else { !p.other } { return false }
+    if !can(p.ahead[0], if from < size { unit(from) } else { 0 }, from < size) { return false }
     slots.clear()
     for _k in 0..p.slots { slots.push(UNSET) }
     slots[0] = from
@@ -1345,10 +1382,18 @@ fn matches_from(p: Program, start: i64, size: u64, from: u64, mut slots: Vec<u64
             i += 1
             pc += 1
         } else if kind == .Split {
-            for n in 2..p.slots { waiting.push(slots[n]) }
-            waiting.push(i)
-            waiting.push((pc + p.steps[k].other).to_u64())
-            pc += p.steps[k].to
+            // A way that the next unit rules out isn't tried, and needs no way back.
+            let (one, two) = (pc + p.steps[k].to, pc + p.steps[k].other)
+            let more = i < size
+            let c: u16 = if more { unit(i) } else { 0 }
+            if !can(p.ahead[one.to_u64()], c, more) { pc = two } else {
+                if can(p.ahead[two.to_u64()], c, more) {
+                    for n in 2..p.slots { waiting.push(slots[n]) }
+                    waiting.push(i)
+                    waiting.push(two.to_u64())
+                }
+                pc = one
+            }
         } else if kind == .Jump { pc += p.steps[k].to }
         else if kind == .Save {
             slots[p.steps[k].to.to_u64()] = i
@@ -1402,6 +1447,22 @@ fn all_matches(p: Program, size: u64, unit: |u64| -> u16) -> Vec<Vec<u64>> {
     }
     out
 }
+/// Only where each match starts and ends.
+fn spans(p: Program, size: u64, unit: |u64| -> u16) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let slots: Vec<u64> = []
+    let waiting: Vec<u64> = []
+    let i: u64 = 0
+    while i <= size {
+        if !match_at(p, size, i, mut slots, mut waiting, unit) {
+            i = beyond(p, size, i, unit)
+            continue
+        }
+        i = if slots[1] == slots[0] { beyond(p, size, slots[1], unit) } else { slots[1] }
+        out.push((slots[0], slots[1]))
+    }
+    out
+}
 fn first_match(p: Program, size: u64, unit: |u64| -> u16) -> Option<u64> {
     let slots: Vec<u64> = []
     let waiting: Vec<u64> = []
@@ -1447,14 +1508,37 @@ pub fn Program.tests_str(p: Program, s: str) -> bool {
     first_match(p, b.len(), { i => b[i].to_u16() }).is_some()
 }
 pub fn Program.search(p: Program, u: Vec<u16>) -> f64 { if first_match(p, u.len(), { i => u[i] }) is .Some(i) { i.to_f64() } else { -1.0 } }
+/// Where in a text its unit `to` is, when unit `from` is at `byte`. Each half of a pair counts as half of its four bytes.
+fn bytes_on(u: Vec<u16>, from: u64, to: u64, byte: u64) -> u64 {
+    let out = byte
+    for i in from..to { out += if u[i] < 0x80 { 1 } else if u[i] < 0x800 || (u[i] >= 0xD800 && u[i] < 0xE000) { 2 } else { 3 } }
+    out
+}
 /// match() with the g flag.
 pub fn Program.all_found(p: Program, u: Vec<u16>) -> Option<Vec<Vec<u16>>> {
-    let all = p.found(u)
-    if all.is_empty() { .None } else { .Some([group(u, one, 0) for one in all]) }
+    let all = spans(p, u.len()) { i => u[i] }
+    if all.is_empty() { .None } else { .Some([cut(u, one.0, one.1) for one in all]) }
 }
 pub fn Program.all_found_str(p: Program, s: str) -> Option<Vec<str>> {
-    let all = p.found_str(s)
-    if all.is_empty() { .None } else { .Some([group_str(s, one, 0) for one in all]) }
+    if p.ascii || ascii(s) {
+        let b: [u8] = s
+        let all = spans(p, b.len()) { i => b[i].to_u16() }
+        return if all.is_empty() { .None } else { .Some([s[one.0..one.1].clone() for one in all]) }
+    }
+    let u = units(s)
+    let all = spans(p, u.len()) { i => u[i] }
+    if all.is_empty() { return .None }
+    // The matches come in order, so one walk through the text finds where each starts and ends in bytes.
+    let out: Vec<str> = Vec.with_capacity(all.len())
+    let (at, byte) = (0u64, 0u64)
+    for one in all {
+        byte = bytes_on(u, at, one.0, byte)
+        let end = bytes_on(u, one.0, one.1, byte)
+        out.push(s[byte..end].clone())
+        at = one.1
+        byte = end
+    }
+    .Some(out)
 }
 /// What lies between the matches: where each piece starts and ends.
 fn pieces(p: Program, size: u64, unit: |u64| -> u16) -> Vec<(u64, u64)> {
@@ -1494,5 +1578,41 @@ pub fn search(pattern: str, flags: str, u: Vec<u16>) -> f64 { program(pattern, f
 pub fn all_found(pattern: str, flags: str, u: Vec<u16>) -> Option<Vec<Vec<u16>>> { program(pattern, flags).all_found(u) }
 pub fn split_by(u: Vec<u16>, pattern: str, flags: str) -> Vec<Vec<u16>> { program(pattern, flags).split(u) }
 
+/// What must be there, handed over.
+pub fn taken<T>(move x: Option<T>) -> T {
+    match x {
+        .Some(v) => v,
+        .None => {
+            assert false
+            taken(x)
+        },
+    }
+}
 /// Something that a property is taken from. One that is missing throws.
 pub fn led<T>(move x: Option<T>) -> T fails { paint.Raise } { x ?? fail paint.Raise { kind: "TypeError" } }
+
+// The same for a counter, which is a whole number already.
+fn nth(i: i64, len: u64) -> u64 { if i >= 0 && i.to_u64() < len { i.to_u64() } else { len } }
+pub fn nth_row(i: i64, len: u64) -> u64 fails { paint.Raise } {
+    if i < 0 || i.to_u64() >= len { fail error("TypeError") }
+    i.to_u64()
+}
+pub fn nth_at<T: Clone>(xs: Vec<T>, i: i64) -> T { xs[nth(i, xs.len())].clone() }
+pub fn nth_value(xs: Vec<f64>, i: i64) -> f64 { sure(xs[nth(i, xs.len())]) }
+pub fn nth_num(xs: Vec<f64>, i: i64) -> f64 { if i >= 0 && i.to_u64() < xs.len() { plain(xs[i.to_u64()]) } else { std.f64.NAN } }
+pub fn nth_peek(xs: Vec<f64>, i: i64) -> f64 { if i >= 0 && i.to_u64() < xs.len() { xs[i.to_u64()] } else { hole() } }
+pub fn nth_flag(xs: Vec<bool>, i: i64) -> bool { i >= 0 && i.to_u64() < xs.len() && xs[i.to_u64()] }
+pub fn nth_maybe<T: Clone>(xs: Vec<T>, i: i64) -> Option<T> { if i >= 0 && i.to_u64() < xs.len() { .Some(xs[i.to_u64()].clone()) } else { .None } }
+pub fn nth_maybe_number(xs: Vec<f64>, i: i64) -> Option<f64> { solid(nth_maybe(xs, i)) }
+pub fn nth_put<T>(mut xs: Vec<T>, i: i64, move x: T) { if i >= 0 && i.to_u64() < xs.len() { xs[i.to_u64()] = x } else { put(mut xs, i.to_f64(), x) } }
+pub fn nth_put_number(mut xs: Vec<f64>, i: i64, x: f64) { if i >= 0 && i.to_u64() < xs.len() { xs[i.to_u64()] = x } else { put_number(mut xs, i.to_f64(), x) } }
+pub fn nth_unit(u: Vec<u16>, i: i64) -> f64 { if i >= 0 && i.to_u64() < u.len() { u[i.to_u64()].to_f64() } else { unit(u, i.to_f64()) } }
+pub fn nth_unit_str(s: str, i: i64) -> f64 { unit_str(s, i.to_f64()) }
+/// Past 2^53 a number is no longer exact, and no array is that long.
+pub fn product(a: i64, b: i64) -> i64 {
+    let out = a * b
+    assert out <= 9_007_199_254_740_992 && out >= -9_007_199_254_740_992
+    out
+}
+/// Math.floor(a / b) for a positive b.
+pub fn floor_of(a: i64, b: i64) -> i64 { if a >= 0 { a / b } else { -((b - 1 - a) / b) } }

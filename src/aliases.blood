@@ -142,6 +142,8 @@ fn over(xs: draft_ts.Node, inner: draft_ts.Node, s: Seen) fails { draft.Cannot }
         if reaches(inner, r.name, s, mut seen) { fail cannot("a loop over ${r.name}, which its body changes") }
     }
     for r in sources(xs) { if changes(inner, r.name) { fail cannot("a loop over ${r.name}, which its body changes") } }
+    // Going over a map or a set also comes to what is added on the way.
+    if xs.k == "call" && (xs.v.starts_with("map.") || xs.v == "set.items") && changes(inner, draft_ts.root(xs.a[0])) { fail cannot("a loop over ${draft_ts.root(xs.a[0])}, which its body changes") }
     if xs.k == "name" && changes(inner, xs.v) { fail cannot("a loop over ${xs.v}, which its body changes") }
 }
 

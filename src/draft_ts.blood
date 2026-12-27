@@ -35,6 +35,8 @@ struct Maker {
     beside: Vec<str>,
     /// Whether it works on the lists of objects, `heap`.
     heap: bool,
+    /// Variables that this statement is the last to look at, so it can have their values.
+    over: Vec<str>,
 }
 
 /// A function inside becomes one next to it, which is handed what it uses from outside; what it changes of that, to change.
@@ -215,8 +217,10 @@ pub fn shown(t: str) -> str {
     t.clone()
 }
 
-fn copies(t: str) -> bool { t == "f64" || t.starts_with("L:") || t == "bool" || t.starts_with("fn(") || (t.starts_with("Option<") && copies(inside(t))) }
+fn copies(t: str) -> bool { t == "f64" || t == "i64" || t.starts_with("L:") || t == "bool" || t.starts_with("fn(") || (t.starts_with("Option<") && copies(inside(t))) }
 fn owned(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
+    if n.k == "name" && m.over.contains(n.v) { return prime.function_name(n.v) }
+    if n.k == "must" && n.v != "row" && n.a[0].k == "name" && m.over.contains(n.a[0].v) && !copies(n.t) { return "ecma.taken(${prime.function_name(n.a[0].v)})" }
     if n.k == "must" && n.v != "row" { return "ecma.must(${expr(n.a[0], mut m)?.t})" }
     let c = expr(n, mut m)?
     if c.place && !copies(n.t) { "${tight(c)}.clone()" } else { c.t }
@@ -355,12 +359,19 @@ fn as_text(n: Node, mut names: Vec<str>) -> Option<Node> {
     .Some(Node { k: n.k.clone(), v: n.v.clone(), t: "str", a: parts })
 }
 
+/// `s.slice(1)` and the like: a string from somewhere to its end.
+fn is_rest(n: Node) -> bool {
+    n.k == "call" && (n.v == "str.slice" || n.v == "str.substring") && n.a[0].k == "name" && n.a[0].t == "str" && n.a[1].k == "num" && !n.a[1].v.starts_with("-") && n.a[2].k == "num" && n.a[2].v == "Infinity"
+}
+
 /// Text made of parts of strings: a quick way when no character is a surrogate pair, and the units for the rest.
 fn two_ways(n: Node, mut m: Maker) -> Option<Code> fails { draft.Cannot } {
     let names: Vec<str> = []
     let .Some(quick) = as_text(n, mut names) else { return .None }
     if names.is_empty() { return .None }
     for x in names { if spread_out(Node { k: "name", v: x.clone(), t: "str", a: [] }, m) { return .None } }
+    // What is only copied into the new text can be read where it is.
+    if quick.k == "concat" { quick.a = [if is_rest(x) { Node { k: "rest", ..x.clone() } } else { x.clone() } for x in quick.a] }
     let fast = owned(quick, mut m)?
     let (steady, wide) = (m.steady.clone(), m.wide.clone())
     let made = ""
@@ -434,10 +445,13 @@ fn place(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
     if n.k == "get" { return "lists__.${links.place(n.a[0].t[2..n.a[0].t.len()].clone())}[${tight(expr(n.a[0], mut m)?)} - 1].${prime.function_name(n.v)}" }
     if n.k == "at" && n.v == "row" && n.a[0].t.starts_with("Vec<") {
         let on = place(n.a[0], mut m)?
-        return "$on[ecma.row(${expr(n.a[1], mut m)?.t}, $on.len())?]"
+        return "$on[ecma.${by(n.a[1])}row(${expr(n.a[1], mut m)?.t}, $on.len())?]"
     }
     fail cannot("a change to something without a name")
 }
+
+/// How the helpers for a counter are called, which is a whole number already.
+fn by(i: Node) -> str { if i.t == "i64" { "nth_" } else { "" } }
 
 fn named(n: Node) -> bool { n.k == "name" || n.k == "get" || (n.k == "at" && n.v == "row" && named(n.a[0])) }
 
@@ -448,14 +462,14 @@ fn element(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     if n.v == "row" {
         if named(n) { return Code { t: place(n, mut m)?, place: true, loose: false } }
         let held = fresh("held", mut m)
-        return code("{ let $held: ${shown(on)} = ${owned(n.a[0], mut m)?}; $held[ecma.row($i, $held.len())?].clone() }")
+        return code("{ let $held: ${shown(on)} = ${owned(n.a[0], mut m)?}; $held[ecma.${by(n.a[1])}row($i, $held.len())?].clone() }")
     }
     let of = inside(on)
     let xs = array(n.a[0], mut m)?
     let name = if n.v == "maybe" { if of == "f64" { "maybe_number" } else { "maybe" } }
         else if n.v == "num" { if of == "f64" { "num" } else { "flag" } }
         else if n.v == "peek" { "peek" } else if of == "f64" { "value" } else { "at" }
-    code("ecma.$name($xs, $i)")
+    code("ecma.${by(n.a[1])}$name($xs, $i)")
 }
 
 fn binary(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
@@ -599,12 +613,13 @@ fn keyed_change(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
             let held = fresh("next", mut m)
             out.push("let $held = $t\n")
             given.push(held)
-        } else { given.push(if i == 1 && n.a[1].k == "name" && !numeric(of) && n.v != "dict.set" && n.v != "dict.push" { "$t.clone()" } else { t }) }
+        } else { given.push(if i == 1 && n.a[1].k == "name" && !numeric(of) && n.v != "dict.set" && n.v != "dict.push" && !m.over.contains(n.a[1].v) { "$t.clone()" } else { t }) }
     }
     if n.v == "set.add" { return "${out}let ${fresh("new", mut m)} = $on.insert(${given[0]})\n" }
     if n.v == "set.delete" { return "${out}ecma.drop_item(mut $on, ${given[0]})\n" }
     if n.v == "dict.push" { return "${out}ecma.push_own(mut $on, ${given[0]}, ${given[1]})?\n" }
     if n.v == "map.set" { return "$out$on.insert(${given[0]}, ${given[1]})\n" }
+    if n.v == "dict.set" && (n.a[1].k != "name" || m.over.contains(n.a[1].v)) && n.a[1].k != "at" && n.a[1].k != "get" && n.a[1].k != "field" { return "${out}ecma.give_own(mut $on, ${given[0]}, ${given[1]})\n" }
     if n.v == "dict.set" { return "${out}ecma.put_own(mut $on, ${given[0]}, ${given[1]})\n" }
     if n.v == "map.delete" || n.v == "dict.delete" { return "${out}let ${fresh("gone", mut m)} = $on.shift_remove(${given[0]})\n" }
     fail cannot("the method ${n.v} for its effect")
@@ -848,6 +863,16 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         "str" => code("\"${inner_text(n.v)}\""),
         "bool" => code(n.v),
         "none" => code(".None"),
+        "rest" => Code { t: "ecma.rest(${expr(n.a[0], mut m)?.t}, ${expr(n.a[1], mut m)?.t})", place: true, loose: false },
+        // A counter as a number, and whole numbers.
+        "real" => code("${tight(expr(n.a[0], mut m)?)}.to_f64()"),
+        "int" => {
+            if n.a.is_empty() { return Code { t: n.v.clone(), place: false, loose: n.v.starts_with("-") } }
+            let a = expr(n.a[0], mut m)?
+            if n.v == "of" { return code("${tight(a)}.to_i64()") }
+            if n.v == "*" || n.v == "/" { return code("ecma.${if n.v == "*" { "product" } else { "floor_of" }}(${a.t}, ${expr(n.a[1], mut m)?.t})") }
+            loose("${tight(a)} ${n.v} ${tight(expr(n.a[1], mut m)?)}")
+        },
         "name" => Code { t: prime.function_name(n.v), place: true, loose: false },
         "fit" => fit(n, mut m)?,
         "must" if n.v == "row" => code("ecma.led(${expr(n.a[0], mut m)?.t})?"),
@@ -892,11 +917,11 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
                 if n.a[0].k == "name" { if m.wide.lookup(n.a[0].v) is .Some(w) { return code("$w.len().to_f64()") } }
                 return code("ecma.length(${expr(n.a[0], mut m)?.t})")
             }
-            code("${tight(expr(n.a[0], mut m)?)}.len().to_f64()")
+            code("${tight(expr(n.a[0], mut m)?)}.len().to_${if n.t == "i64" { "i64" } else { "f64" }}()")
         },
         "unit" => {
-            if narrow(n.a[0]) is .Some(s) { if !spread_out(s, m) { return code("ecma.unit_str(${expr(s, mut m)?.t}, ${expr(n.a[1], mut m)?.t})") } }
-            code("ecma.unit(${args(n.a, mut m)?})")
+            if narrow(n.a[0]) is .Some(s) { if !spread_out(s, m) { return code("ecma.${by(n.a[1])}unit_str(${expr(s, mut m)?.t}, ${expr(n.a[1], mut m)?.t})") } }
+            code("ecma.${by(n.a[1])}unit(${args(n.a, mut m)?})")
         },
         "part" => Code { t: "${tight(expr(n.a[0], mut m)?)}.${n.v}", place: true, loose: false },
         "field" => Code { t: "${tight(expr(n.a[0], mut m)?)}.${prime.function_name(n.v)}", place: true, loose: false },
@@ -1023,9 +1048,29 @@ fn block(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
             out.push("${prime.function_name(s.a[0].v)} = ${prime.function_name(s.a[1].v)}\n")
             continue
         }
+        m.over = if m.inner.is_empty() { last_looks(n, i) } else { [] }
         out.push(statement(s, mut m)?)
     }
+    m.over = []
     out
+}
+
+/// The variables made in this block whose values a statement can have, as it looks at them once and nothing does after it.
+fn last_looks(n: Node, i: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let s = n.a[i].clone()
+    if s.k != "let" && s.k != "set" && s.k != "do" && s.k != "return" && s.k != "run" { return out }
+    for k in 0..i {
+        let name = n.a[k].v.clone()
+        if n.a[k].k == "let" && !copies(n.a[k].t) && times(s, name) == 1 && once(s, name) && made_in(n, i, name) && !(s.k == "set" && root(s.a[0]) == name) { out.push(name) }
+    }
+    out
+}
+/// Whether a name isn't in anything that could run more than once, or not where it stands.
+fn once(n: Node, name: str) -> bool {
+    if (n.k == "each" || n.k == "sortby" || n.k == "replace" || n.k == "while" || n.k == "for" || n.k == "def" || n.k == "valued") && mentions(n, name) { return false }
+    for x in n.a { if !once(x, name) { return false } }
+    true
 }
 
 /// Whether a block makes the variable before statement `i` and doesn't use it after that.
@@ -1046,7 +1091,7 @@ fn default(t: str) -> str {
 fn store(to: Node, value: str, mut m: Maker) -> str fails { draft.Cannot } {
     if to.k == "name" || to.k == "get" { return "${place(to, mut m)?} = $value\n" }
     let on = place(to.a[0], mut m)?
-    "ecma.${if to.a[0].t == "Vec<f64>" { "put_number" } else { "put" }}(mut $on, ${expr(to.a[1], mut m)?.t}, $value)\n"
+    "ecma.${by(to.a[1])}${if to.a[0].t == "Vec<f64>" { "put_number" } else { "put" }}(mut $on, ${expr(to.a[1], mut m)?.t}, $value)\n"
 }
 
 fn set(to: Node, value: Node, mut m: Maker) -> str fails { draft.Cannot } {
@@ -1061,7 +1106,7 @@ fn set(to: Node, value: Node, mut m: Maker) -> str fails { draft.Cannot } {
             return "$name.push($more)\n"
         }
         let simple = value.v == "+" || value.v == "-" || value.v == "*" || value.v == "/"
-        if value.k == "bin" && simple && value.a[0].k == "name" && value.a[0].v == to.v { return "$name ${value.v}= ${expr(value.a[1], mut m)?.t}\n" }
+        if (value.k == "bin" || value.k == "int" && value.a.len() == 2 && value.v != "*" && value.v != "/") && simple && value.a[0].k == "name" && value.a[0].v == to.v { return "$name ${value.v}= ${expr(value.a[1], mut m)?.t}\n" }
         return "$name = ${owned(value, mut m)?}\n"
     }
     // The value is worked out before the array is borrowed to change it.
@@ -1192,6 +1237,24 @@ fn statement(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
         "for" => {
             let xs = n.a[0].clone()
             let of = inside(xs.t)
+            // A map that stays as it is is gone over where it is: its keys, and the value of each.
+            if xs.k == "call" && xs.v == "map.keys" && xs.a[0].k == "name" && !numeric(xs.a[0].t) && n.a[1].k == "name" && !changes(n.a[3], xs.a[0].v) && m.inner.is_empty() {
+                let on = prime.function_name(xs.a[0].v)
+                let at = fresh("at", mut m)
+                let does = n.a[3].clone()
+                let first = ""
+                if !does.a.is_empty() && does.a[0].k == "let" && does.a[0].a[0].k == "must" && does.a[0].a[0].a[0].k == "call" && does.a[0].a[0].a[0].v == "map.get"
+                    && does.a[0].a[0].a[0].a[0].v == xs.a[0].v && does.a[0].a[0].a[0].a[1].k == "name" && does.a[0].a[0].a[0].a[1].v == n.a[1].v {
+                    let v = does.a[0].clone()
+                    first = "let ${prime.function_name(v.v)}: ${shown(v.t)} = $on.values_view()[$at]${if copies(v.t) { "" } else { ".clone()" }}\n${widened(v.v, v.t, m)}"
+                    does.a = [does.a[i].clone() for i in 1..does.a.len()]
+                }
+                let key = if mentions(does, n.a[1].v) { "let ${prime.function_name(n.a[1].v)}: str = $on.keys_view()[$at].clone()\n${widened(n.a[1].v, "str", m)}" } else { "" }
+                m.loops += 1
+                let inner = block(does, mut m)?
+                m.loops -= 1
+                return "for $at in 0..$on.len() {\n$key$first$inner}\n"
+            }
             let out = ""
             let over = if xs.k == "name" { prime.function_name(xs.v) } else {
                 let held = fresh("over", mut m)
@@ -1369,7 +1432,7 @@ fn whole_body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, tol
     for p in item.f.params { if p.kind == "str" && given(tree, p.name) == 0 { steady.insert(p.name.clone(), 0) } }
     kept(tree, tree, mut steady)
     let m = Maker { params: [p.name.clone() for p in item.f.params], known: known.clone(), temporaries: 0, holes: gaps(tree), tolerant,
-        name: prime.function_name(item.f.name), patterns: [], loops: 0, steady, wide: Map.new(), inner: Map.new(), beside: [], heap: linked }
+        name: prime.function_name(item.f.name), patterns: [], loops: 0, steady, wide: Map.new(), inner: Map.new(), beside: [], heap: linked, over: [] }
     find_inner(tree, m.name, mut m.inner)
     work_out(tree, mut m.inner, item.f.params)
     let out = block(tree, mut m)?
