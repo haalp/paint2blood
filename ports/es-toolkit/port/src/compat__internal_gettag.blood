@@ -2,6 +2,5 @@ namespace compat__internal_gettag
 
 // compat/_internal/getTag.getTag, line 8 of the original
 pub fn get_tag(value: f64) -> str fails { paint.Raise } {
-    let _is_a_number = value
-    "[object Number]"
+    fail paint.Raise { kind: "Unpainted" }
 }

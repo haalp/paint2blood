@@ -37,6 +37,9 @@ jobs:
         with: { node-version: 22 }
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with: { go-version: stable, cache: false }
+      - name: Install what TheAlgorithms/Python imports
+        if: matrix.doctests
+        run: pip install -q numpy matplotlib opencv-python-headless pillow sympy scikit-learn pandas
       - run: bench/coverage/run.sh ${{ matrix.name }} ${{ matrix.repository }} ${{ matrix.commit }} ${{ matrix.folder }} ${{ matrix.options }}
         env:
           SPLIT: ${{ matrix.split }}
