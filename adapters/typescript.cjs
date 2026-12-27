@@ -100,7 +100,7 @@ function withTypes(ts, sf, version) {
     edits.push([start, end, sf.text.slice(start, end).replace(/[^\n]/g, "")])
     const visit = n => {
       if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && !n.typeArguments && chosen.get(n.typeName.text) && n.getStart() >= end)
-        edits.push([n.getStart(), n.end, `(${chosen.get(n.typeName.text)})`])
+        edits.push([n.getStart(), n.end, chosen.get(n.typeName.text)])
       ts.forEachChild(n, visit)
     }
     visit(f)

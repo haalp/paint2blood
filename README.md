@@ -295,11 +295,11 @@ on 3, with a median of 1.3x. Run it yourself with `ports/es-toolkit/run.sh`.
 |---|---|---|---|
 | Python 3.10+ | `int`, `float`, `str`, `bool`, `list`, `dict`, `tuple`, `set`, `Sequence`, `Iterable`, optional, string `Literal`, type variables as `int` where they allow one, names for types, `NewType`, `int \| float`, dataclasses, `NamedTuple`, `TypedDict`, trees and linked lists of them | the exception's class | `python3` |
 | Go | all integers, floats, `string`, `bool`, slices, maps, `...T`, several results, structs and pointers to them, lists and trees, `map[K]struct{}` as a set, methods, generic functions | `error`, or a panic | `go` |
-| TypeScript | `number`, `string`, `boolean`, arrays, tuples, `Record`, `Map`, object types, string unions, `null` and `undefined` | the error's class | `node` 20+ |
+| TypeScript | `number`, `string`, `boolean`, arrays, tuples, `Record`, `Map`, `Set`, object types, methods, generic functions, string unions, `null` and `undefined` | the error's class | `node` 20+ |
 | Rust | all integers, floats, `&str`, `String`, `char`, `bool`, `Vec`, `VecDeque`, slices, arrays, tuples, ranges, maps, sets, structs, enums, `Box`, `Option`, `Result`, `Ordering` | `Err`, or a panic | `cargo` |
 
 A generic function, and in Go and Rust a generic type, is taken for one type that its constraint allows, `int` before the others in Go and Python and `number` in
-TypeScript: `Max[T cmp.Ordered](xs []T)` is `max(xs: Vec<i64>)`, and `head<T>(xs: T[])` is `head(xs: Vec<f64>)`. Classes with behavior and functions with side effects are left out, and `scan`
+TypeScript: `Max[T cmp.Ordered](xs []T)` is `max(xs: Vec<i64>)`, and `head<T>(xs: T[])` is `head(xs: Vec<f64>)`. Python's classes with behavior and functions with side effects are left out, and `scan`
 says so for each one.
 
 In Python, `int | float` is taken as a float when whole numbers and the same floats give equal results; `check` calls the original with both.

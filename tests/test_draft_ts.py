@@ -260,6 +260,13 @@ export function together(first: number, ...rest: number[]): number {
   for (const x of rest) total = total * 2 + x
   return total + rest.length
 }
+
+export function lowest<T extends number>(xs: readonly T[], or: T): T {
+  const go = (i: number): T => { return i < xs.length ? xs[i] : or }
+  let best = or
+  for (let i = 0; i < xs.length; i++) if (go(i) < best) best = go(i)
+  return best
+}
 '''
 
 # What a constraint leaves open is refused.
@@ -545,7 +552,7 @@ class DraftTypeScript(unittest.TestCase):
 
     def test_generics_and_any_number_of_arguments(self):
         port, out = self.draft("open", OPEN, "--seed", 5)
-        self.assertIn("5 of 5 unwritten functions drafted", out)
+        self.assertIn("6 of 6 unwritten functions drafted", out)
         self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
         text = (port / "src/open.blood").read_text()
         for line in ["largest(xs: Vec<f64>, first: f64) -> f64", "size(xs: Vec<f64>) -> f64", "named(key: str) -> str", "together(first: f64, rest: Vec<f64>) -> f64",
