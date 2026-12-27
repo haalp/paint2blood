@@ -745,7 +745,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
             try {
                 d.bodies.insert(i.key.clone(), if go_trees.get_view(i.key) is .Some(g) { draft_go.body(plainer(i), g, known, records)? }
                     else if ts_trees.get_view(i.key) is .Some(x) { draft_ts.body(i, x.body, known, p.tolerance > 0.0)? }
-                    else if rust_trees.get_view(i.key) is .Some(r) { draft_rust.body(plainer(i), r.body, r.changes, known, digits)? }
+                    else if rust_trees.get_view(i.key) is .Some(r) { draft_rust.drafted(plainer(i), r, known, digits)? }
                     else { draft.body(plainer(i), b.body, plain, records, digits)? })
             } catch { draft.Cannot { why: reason } => { why = reason } }
         }

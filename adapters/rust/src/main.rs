@@ -426,6 +426,7 @@ struct Scope {
     statics: HashSet<String>,
     types: HashSet<String>,
     data: HashMap<String, Item>,
+    traits: HashSet<String>, // and names for the types that they give
     methods: HashSet<String>, // of the types in `data`
     homes: HashMap<String, String>, // what isn't from this file, as `file.name`
     sizes: HashMap<String, u64>, // the constants that can be the length of an array
@@ -482,7 +483,7 @@ fn is_test(attrs: &[Attribute]) -> bool {
 fn scope(m: &Module) -> Scope {
     let (module, file) = (m.name.as_str(), &m.file);
     let mut s = Scope { imports: HashMap::new(), functions: HashSet::new(), constants: HashSet::new(), statics: HashSet::new(), types: HashSet::new(),
-        data: HashMap::new(), methods: HashSet::new(), homes: m.linked.homes.clone(), sizes: HashMap::new(), rounds: HashSet::new(),
+        data: HashMap::new(), traits: HashSet::new(), methods: HashSet::new(), homes: m.linked.homes.clone(), sizes: HashMap::new(), rounds: HashSet::new(),
         made: m.made.iter().map(|(n, x)| { let args = &x.args; (n.clone(), format!("{n}::<{}>", quote::quote!(#(#args),*))) }).collect() };
     // One can be made from others that come later.
     loop {
@@ -505,8 +506,11 @@ fn scope(m: &Module) -> Scope {
             Item::Static(c) => drop(s.statics.insert(c.ident.to_string())),
             Item::Struct(t) => drop(s.types.insert(t.ident.to_string())),
             Item::Enum(t) => drop(s.types.insert(t.ident.to_string())),
-            Item::Type(t) => drop(s.types.insert(t.ident.to_string())),
-            Item::Trait(t) => drop(s.types.insert(t.ident.to_string())),
+            Item::Type(t) => {
+                if matches!(&*t.ty, Type::Path(TypePath { qself: Some(_), .. })) { s.traits.insert(t.ident.to_string()); }
+                s.types.insert(t.ident.to_string());
+            }
+            Item::Trait(t) => { s.types.insert(t.ident.to_string()); s.traits.insert(t.ident.to_string()); }
             _ => {}
         }
         if is_data(item, module) {
@@ -666,6 +670,7 @@ impl<'a> Visit<'a> for Uses<'_> {
                 return;
             }
         }
+        if self.scope.traits.contains(first) && parts.len() == 2 { return }
         if self.scope.types.contains(first) {
             return self.note("module", first, &format!("the type {first}"));
         }

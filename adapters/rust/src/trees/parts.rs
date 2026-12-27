@@ -1,0 +1,234 @@
+//! Functions that a draft needs for itself: a generic one for other types than those that it is taken for, and what the
+//! project's own traits give a number. They stand next to the drafted function and are no functions of the port.
+use super::*;
+use crate::plain::{plainly, Named};
+use syn::visit_mut::{self, VisitMut};
+
+pub struct Part { key: String, pub tree: Value }
+
+/// A trait's member as it is for one type, and what the names of types in it stand for.
+struct Given { member: TraitItem, names: HashMap<String, Type>, asks: Option<Type> }
+
+/// Puts plain names where a type or a path goes through others: `<f32 as Float>::Int` is `u32`.
+struct Direct<'a, 'b>(&'a Walk<'b>);
+
+impl VisitMut for Direct<'_, '_> {
+    fn visit_type_mut(&mut self, t: &mut Type) {
+        visit_mut::visit_type_mut(self, t);
+        let new = match t {
+            Type::Path(TypePath { qself: Some(q), path }) if !path.segments.is_empty() => self.0.associated(&q.ty, &path.segments.last().unwrap().ident.to_string()),
+            Type::Path(TypePath { qself: None, path }) if path.segments.len() == 2 && path.segments[0].arguments.is_none() => {
+                let of = &path.segments[0].ident;
+                self.0.associated(&parse_quote!(#of), &path.segments[1].ident.to_string())
+            }
+            Type::Path(TypePath { qself: None, path }) if path.segments.len() == 1 => self.0.alias(&path.segments[0]),
+            _ => None,
+        };
+        if let Some(mut new) = new { self.visit_type_mut(&mut new); *t = new }
+    }
+    fn visit_expr_path_mut(&mut self, p: &mut ExprPath) {
+        visit_mut::visit_expr_path_mut(self, p);
+        // The type that the last name belongs to.
+        let mut of: Type = match &p.qself {
+            Some(q) if p.path.segments.len() <= q.position + 1 => (*q.ty).clone(),
+            Some(_) => return,
+            None if p.path.segments.len() < 2 => return,
+            None => {
+                let mut path = p.path.clone();
+                path.segments.pop();
+                path.segments.pop_punct();
+                Type::Path(TypePath { qself: None, path })
+            }
+        };
+        if !matches!(&of, Type::Path(t) if t.path.get_ident().is_some()) { self.visit_type_mut(&mut of) }
+        let Type::Path(TypePath { qself: None, path }) = &of else { return };
+        let Some(of) = path.get_ident() else { return };
+        let last = p.path.segments.last().unwrap();
+        if number(&of.to_string()).is_some() || p.qself.is_some() || p.path.segments.len() == 3 && self.0.scope.data.contains_key(&of.to_string()) { *p = parse_quote!(#of::#last) }
+    }
+}
+
+/// What is the type of `self`, given to something with this type in it. Binds the names that stand for any type.
+fn fits(pattern: &Type, t: &Type, any: &HashSet<String>, names: &mut HashMap<String, Type>) -> bool {
+    if let Type::Path(p) = pattern { if let Some(i) = p.path.get_ident().map(|i| i.to_string()).filter(|i| any.contains(i)) { return names.entry(i).or_insert(t.clone()) == t } }
+    pattern == t
+}
+
+fn params(g: &Generics) -> Vec<String> { g.params.iter().filter_map(|p| if let GenericParam::Type(t) = p { Some(t.ident.to_string()) } else { None }).collect() }
+
+fn member(i: &TraitItem) -> Option<String> {
+    Some(match i { TraitItem::Fn(f) => &f.sig.ident, TraitItem::Const(c) => &c.ident, TraitItem::Type(t) => &t.ident, _ => return None }.to_string())
+}
+
+impl<'b> Walk<'b> {
+    /// The type of a value as it is written, when a part can be made for it.
+    fn written(&self, t: &Ty) -> Option<Type> {
+        let name = match self.see(t) {
+            Num(n) => n.to_string(), Bool => "bool".into(), Char => "char".into(), Str => "String".into(),
+            Record(n) | Union(n) | Choice(n) => n,
+            List(x) => { let x = self.written(&x)?; return Some(parse_quote!(Vec<#x>)) }
+            _ => return None,
+        };
+        parse_str(&name).ok()
+    }
+
+    /// Everything called `name` that the project's traits give type `t`.
+    fn given(&self, t: &Type, name: &str) -> Vec<Given> {
+        let mut out = vec![];
+        for i in &self.file.items {
+            let Item::Impl(ItemImpl { trait_: Some((_, path, _)), self_ty, items, generics, .. }) = i else { continue };
+            let last = path.segments.last().unwrap();
+            let Some(of) = self.file.items.iter().find_map(|i| if let Item::Trait(x) = i { (x.ident == last.ident).then_some(x) } else { None }) else { continue };
+            let mut names = HashMap::new();
+            if !fits(self_ty, t, &params(generics).into_iter().collect(), &mut names) { continue }
+            let own = items.iter().find_map(|x| match x {
+                ImplItem::Fn(f) if f.sig.ident == name => Some(TraitItem::Fn(TraitItemFn { attrs: vec![], sig: f.sig.clone(), default: Some(f.block.clone()), semi_token: None })),
+                ImplItem::Const(c) if c.ident == name => { let (n, t, e) = (&c.ident, &c.ty, &c.expr); Some(parse_quote!(const #n: #t = #e;)) }
+                ImplItem::Type(x) if x.ident == name => { let (n, t) = (&x.ident, &x.ty); Some(parse_quote!(type #n = #t;)) }
+                _ => None,
+            });
+            let Some(member) = own.or_else(|| of.items.iter().find(|x| member(x).as_deref() == Some(name)).cloned()) else { continue };
+            let args: Vec<Type> = match &last.arguments { PathArguments::AngleBracketed(a) => a.args.iter().filter_map(|a| if let GenericArgument::Type(t) = a { Some(t.clone()) } else { None }).collect(), _ => vec![] };
+            for (n, t) in params(&of.generics).into_iter().zip(&args) { names.entry(n).or_insert(t.clone()); }
+            names.insert("Self".into(), t.clone());
+            out.push(Given { member, names, asks: args.first().cloned() });
+        }
+        out
+    }
+
+    fn associated(&self, t: &Type, name: &str) -> Option<Type> {
+        self.given(t, name).into_iter().find_map(|g| match g.member { TraitItem::Type(x) => x.default.map(|(_, mut t)| { Named(&g.names).visit_type_mut(&mut t); t }), _ => None })
+    }
+
+    /// `Bits<f32>`, for `type Bits<F> = <F as Float>::Int`.
+    fn alias(&self, s: &PathSegment) -> Option<Type> {
+        let PathArguments::AngleBracketed(a) = &s.arguments else { return None };
+        let x = self.file.items.iter().find_map(|i| if let Item::Type(x) = i { (x.ident == s.ident).then_some(x) } else { None })?;
+        let args = a.args.iter().filter_map(|a| if let GenericArgument::Type(t) = a { Some(t.clone()) } else { None });
+        let mut t = (*x.ty).clone();
+        Named(&params(&x.generics).into_iter().zip(args).collect()).visit_type_mut(&mut t);
+        Some(t)
+    }
+
+    pub fn direct(&self, f: &mut ItemFn) {
+        if self.file.items.iter().any(|i| matches!(i, Item::Trait(_))) { Direct(self).visit_item_fn_mut(f) }
+    }
+
+    /// A constant that a trait gives a number.
+    pub fn given_constant(&mut self, of: &str, name: &str) -> Out<Option<Node>> {
+        let own = format!("{of}_{name}");
+        if let Some((_, l, _)) = self.constants.iter().find(|(n, _, _)| *n == own) { return Ok(Some(node("name", l.name.clone(), l.t.clone(), vec![]))) }
+        let Ok(t) = parse_str::<Type>(of) else { return Ok(None) };
+        let Some((names, c)) = self.given(&t, name).into_iter().find_map(|g| if let TraitItem::Const(c) = g.member { Some((g.names, c)) } else { None }) else { return Ok(None) };
+        let (Some((_, mut e)), mut t) = (c.default, c.ty) else { return Ok(None) };
+        Named(&names).visit_type_mut(&mut t);
+        Named(&names).visit_expr_mut(&mut e);
+        Direct(self).visit_type_mut(&mut t);
+        Direct(self).visit_expr_mut(&mut e);
+        self.define(&own, &t, &e).map(Some)
+    }
+
+    /// A call to a function that a trait gives type `on`, whose first argument may be there already.
+    pub fn given_function(&mut self, on: &Ty, name: &str, asks: Option<Type>, first: Option<Node>, args: &[&Expr]) -> Out<Option<Node>> {
+        let Some(t) = self.written(on) else { return Ok(None) };
+        let all: Vec<(Given, ItemFn)> = self.given(&t, name).into_iter().filter(|g| asks.is_none() || g.asks == asks).filter_map(|g| {
+            let TraitItem::Fn(TraitItemFn { sig, default: Some(b), .. }) = g.member.clone() else { return None };
+            Some((g, ItemFn { attrs: vec![], vis: Visibility::Inherited, sig, block: Box::new(b) }))
+        }).collect();
+        if all.is_empty() { return Ok(None) }
+        let mut a: Vec<Node> = first.into_iter().collect();
+        for e in args { a.push(self.expr(e)?) }
+        if all.len() == 1 {
+            let (g, f) = all.into_iter().next().unwrap();
+            return self.part_for(&t, name, g.names, f, a).map(Some);
+        }
+        // `x.cast()` is told by what it gives, which may only be known later.
+        let gives = self.var(Hint::Any);
+        self.later.push((t, name.into(), gives.clone(), a.iter().map(|x| x.t.clone()).collect()));
+        Ok(Some(node("later", (self.later.len() - 1).to_string(), gives, a)))
+    }
+
+    /// The part for one that had to wait.
+    fn settled(&mut self, i: usize) -> Out<String> {
+        let (t, name, gives, takes) = self.later[i].clone();
+        let want = self.written(&gives).ok_or(format!("{name}() to a type that isn't clear"))?;
+        let g = self.given(&t, &name).into_iter().find(|g| g.asks.as_ref() == Some(&want)).ok_or(format!("{name}() to this type"))?;
+        let TraitItem::Fn(TraitItemFn { sig, default: Some(b), .. }) = g.member else { return no(format!("{name}()")) };
+        let f = ItemFn { attrs: vec![], vis: Visibility::Inherited, sig, block: Box::new(b) };
+        let n = self.part_for(&t, &format!("{name}_{}", type_name(&want)), g.names, f, takes.into_iter().map(|t| node("name", "", t, vec![])).collect())?;
+        self.same(&n.t, &gives)?;
+        Ok(n.v)
+    }
+
+    pub fn settle_later(&mut self, b: &mut Node) -> Out<()> {
+        for x in &mut b.a { self.settle_later(x)? }
+        if b.k == "later" { b.v = self.settled(b.v.parse().unwrap())?; b.k = "own" }
+        Ok(())
+    }
+
+    fn part_for(&mut self, t: &Type, name: &str, names: HashMap<String, Type>, f: ItemFn, a: Vec<Node>) -> Out<Node> {
+        let of: String = t.to_token_stream().to_string().chars().filter(|c| c.is_alphanumeric() || *c == '_').collect();
+        let mut f = f;
+        if let Some(FnArg::Receiver(r)) = f.sig.inputs.first() {
+            if r.reference.is_some() && r.mutability.is_some() { return no(format!("{name}(), which changes a number")) }
+            let m = &r.mutability;
+            f.sig.inputs[0] = parse_quote!(#m this: #t);
+        }
+        let f = parse2::<ItemFn>(plainly(f.to_token_stream(), Some(&Ident::new("Self", Span::call_site())), &HashMap::new())).map_err(|_| "this function")?;
+        self.part(&format!("{of}_{name}"), f, names, a)
+    }
+
+    /// A call to a generic function, with the types that its arguments have.
+    pub fn generic_call(&mut self, name: &str, f: &ItemFn, args: &[&Expr]) -> Out<Node> {
+        let mut a = vec![];
+        for e in args { a.push(self.expr(e)?) }
+        self.part(name, f.clone(), HashMap::new(), a)
+    }
+
+    fn part(&mut self, name: &str, mut f: ItemFn, mut names: HashMap<String, Type>, a: Vec<Node>) -> Out<Node> {
+        if f.sig.inputs.len() != a.len() { return no(format!("{name}() with other arguments")) }
+        for (p, x) in f.sig.inputs.iter().zip(&a) {
+            let FnArg::Typed(p) = p else { return no("a method") };
+            if matches!(&*p.ty, Type::Reference(r) if r.mutability.is_some()) { return no(format!("a call to {name}, which changes what it is handed, for other types")) }
+            let t = match &*p.ty { Type::Reference(r) => &*r.elem, t => t };
+            let Type::Path(t) = t else { continue };
+            let Some(i) = t.path.get_ident().map(|i| i.to_string()) else { continue };
+            let open = params(&f.sig.generics).contains(&i) || !names.contains_key(&i) && i.len() == 1;
+            if !open || names.contains_key(&i) { continue }
+            // A number without a type is one of these.
+            if let Var(k) = self.see(&x.t) { match self.vars[k].1 { Hint::Real => self.same(&x.t, &Num("f64"))?, Hint::Whole => self.same(&x.t, &Num("i32"))?, _ => {} } }
+            names.insert(i, self.written(&x.t).ok_or(format!("a call to {name} with a type that isn't clear"))?);
+        }
+        let mut key = name.to_string();
+        for n in params(&f.sig.generics) { key += &format!("_{}", names.get(&n).ok_or(format!("a call to {name}, which is generic"))?.to_token_stream()) }
+        let key: String = key.chars().filter(|c| c.is_alphanumeric() || *c == '_').collect();
+        f.sig.generics = Generics::default();
+        Named(&names).visit_item_fn_mut(&mut f);
+        self.direct(&mut f);
+        f.sig.ident = Ident::new(&key, Span::call_site());
+        let mut takes = vec![];
+        for (p, x) in f.sig.inputs.iter().zip(&a) {
+            let FnArg::Typed(p) = p else { unreachable!() };
+            let t = self.ty(&p.ty)?;
+            self.same(&x.t, &t)?;
+            takes.push(t);
+        }
+        let gives = match &f.sig.output { ReturnType::Type(_, t) => self.ty(t)?, _ => Unit };
+        let own = format!("{}_{key}", self.root);
+        if !self.parts.borrow().iter().any(|p| p.key == key) {
+            self.parts.borrow_mut().push(Part { key: key.clone(), tree: Value::Null });
+            let mut w = self.another();
+            let tree = w.whole(&f, None);
+            if tree.is_err() { self.parts.borrow_mut().retain(|p| p.key != key) }
+            let tree = tree?;
+            let named: Vec<Value> = f.sig.inputs.iter().zip(&takes).enumerate().map(|(i, (p, t))| {
+                let FnArg::Typed(p) = p else { unreachable!() };
+                let name = if let Pat::Ident(p) = &*p.pat { p.ident.to_string() } else { format!("arg{i}") };
+                Ok(json!({"name": name, "kind": self.text(t)?}))
+            }).collect::<Out<_>>()?;
+            let tree = json!({"name": own, "params": named, "body": tree});
+            self.parts.borrow_mut().iter_mut().find(|p| p.key == key).unwrap().tree = tree;
+        }
+        Ok(node("own", format!("+{own}"), gives, a))
+    }
+}

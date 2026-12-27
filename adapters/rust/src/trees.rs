@@ -107,7 +107,14 @@ struct Walk<'a> {
     writing: Vec<String>,
     /// The type of the errors that the function gives.
     fault: Option<Type>,
+    /// The function that is drafted, and what it needs next to it.
+    root: String,
+    parts: std::rc::Rc<std::cell::RefCell<Vec<parts::Part>>>,
+    /// Calls of a trait's function that wait for the type that they give.
+    later: Vec<(Type, String, Ty, Vec<Ty>)>,
 }
+
+mod parts;
 
 impl Walk<'_> {
     fn place(&self, name: &str) -> String { self.scope.place(self.module, name) }
@@ -1285,6 +1292,7 @@ impl Walk<'_> {
                 }
             }
         }
+        if let [of, name] = &parts[..] { if let Some(n) = self.given_constant(of, name)? { return Ok(n) } }
         no(format!("the name {}", parts.join("::")))
     }
 
@@ -1681,6 +1689,13 @@ impl Walk<'_> {
             if self.scope.functions.contains(&method) { return self.own(&method, &args) }
             if name == "default" && args.is_empty() { let t = self.ty(&parse_str::<Type>(&parts[0]).unwrap())?; return self.default(&t) }
         }
+        // `Float::exponent(x)`.
+        if parts.len() == 2 && self.scope.traits.contains(&parts[0]) && !args.is_empty() {
+            let asks = match &p.path.segments[0].arguments { PathArguments::AngleBracketed(a) => a.args.iter().find_map(|a| if let GenericArgument::Type(t) = a { Some(t.clone()) } else { None }), _ => None };
+            let first = self.expr(args[0])?;
+            let t = first.t.clone();
+            return self.given_function(&t, &name, asks, Some(first), &args[1..])?.ok_or(format!("a call to {}", parts.join("::")));
+        }
         self.library(c, parts, name, args)
     }
 
@@ -1692,6 +1707,14 @@ impl Walk<'_> {
         let why = match self.own_call(name, args) { Ok(n) => return Ok(n), Err(why) => why };
         (self.vars, self.used, self.places) = (vars, used, places);
         if self.changes.get(name).is_some_and(|c| !c.at.is_empty()) || self.writing.contains(&name.to_string()) { return Err(why) }
+        let (vars, used, places, constants) = (self.vars.clone(), self.used.clone(), self.places.clone(), self.constants.clone());
+        let why = match self.written_out(name, whole, args, why) { Ok(n) => return Ok(n), Err(why) => why };
+        (self.vars, self.used, self.places, self.constants) = (vars, used, places, constants);
+        self.generic_call(name, whole, args).map_err(|e| if why.contains(name) { e } else { why })
+    }
+
+    /// A generic function as a closure that is written out where it is called.
+    fn written_out(&mut self, name: &str, whole: &ItemFn, args: &[&Expr], why: String) -> Out<Node> {
         let Some(c) = crate::plain::as_closure(whole) else { return Err(why) };
         let mut a = vec![];
         for (e, p) in args.iter().zip(&c.inputs) {
@@ -1876,6 +1899,7 @@ impl Walk<'_> {
             _ => {}
         }
         // A method written as a function: the first argument is what it is called on.
+        if let Some(n) = self.given_function(&t, &name, None, None, &args)? { return Ok(n) }
         let Some(first) = args.first() else { return unknown() };
         let first = self.typed(first, &t)?;
         self.known_method(first, &name, &args[1..], None)
@@ -1997,7 +2021,17 @@ impl Walk<'_> {
         Ok(node("block", "", Unit, all))
     }
 
+    /// A method of the standard library, or one that a trait of the project gives a number.
     fn known_method(&mut self, on: Node, name: &str, args: &[&Expr], m: Option<&ExprMethodCall>) -> Out<Node> {
+        let (vars, used, places, constants) = (self.vars.clone(), self.used.clone(), self.places.clone(), self.constants.clone());
+        let why = match self.std_method(on.clone(), name, args, m) { Ok(n) => return Ok(n), Err(why) => why };
+        if !matches!(self.see(&on.t), Num(_) | Bool | Char) { return Err(why) }
+        (self.vars, self.used, self.places, self.constants) = (vars, used, places, constants);
+        let t = on.t.clone();
+        self.given_function(&t, name, None, Some(on), args)?.ok_or(why)
+    }
+
+    fn std_method(&mut self, on: Node, name: &str, args: &[&Expr], m: Option<&ExprMethodCall>) -> Out<Node> {
         let t = self.see(&on.t);
         let u32_ = Num("u32");
         // The arguments with their types, then the result.
@@ -2471,8 +2505,11 @@ fn names_a_value(p: &Pat) -> bool {
     found.0
 }
 
-fn body(m: &Module, s: &Scope, f: &ItemFn) -> Out<Value> {
-    let mut w = Walk { changes: &m.changes, methods: &m.methods, generic: &m.generic, scope: s, file: &m.file, module: &m.name, vars: vec![], locals: vec![HashMap::new()], used: HashSet::new(), returns: Unit, closures: 0, loops: vec![], results: vec![], constants: vec![], opened: vec![], held: HashSet::new(), places: HashSet::new(), handed: m.changes.get(&f.sig.ident.to_string()).map(|c| c.names.clone()).unwrap_or_default(), writing: vec![], fault: None };
+/// The tree of a function, and of the parts that it needs.
+fn body(m: &Module, s: &Scope, f: &ItemFn) -> Out<(Value, Vec<Value>)> {
+    let name = f.sig.ident.to_string();
+    let mut w = Walk { changes: &m.changes, methods: &m.methods, generic: &m.generic, scope: s, file: &m.file, module: &m.name, vars: vec![], locals: vec![HashMap::new()], used: HashSet::new(), returns: Unit, closures: 0, loops: vec![], results: vec![], constants: vec![], opened: vec![],
+        held: HashSet::new(), places: HashSet::new(), handed: m.changes.get(&name).map(|c| c.names.clone()).unwrap_or_default(), writing: vec![], fault: None, root: name.clone(), parts: Default::default(), later: vec![] };
     for i in &m.file.items {
         let Item::Use(u) = i else { continue };
         let mut found = vec![];
@@ -2480,37 +2517,55 @@ fn body(m: &Module, s: &Scope, f: &ItemFn) -> Out<Value> {
         w.opened.extend(found.iter().filter_map(|(n, p)| opened(n, p, s)));
     }
     if !f.sig.generics.params.iter().all(|g| matches!(g, GenericParam::Lifetime(_))) { return no("a generic function") }
-    let changes = m.changes.get(&f.sig.ident.to_string());
+    let changes = m.changes.get(&name);
     if let Some(c) = changes { if !c.problem.is_empty() { return no(c.problem.clone()) } }
-    let output = match (changes, &f.sig.output) { (Some(c), _) => c.output.clone(), (None, ReturnType::Type(_, t)) => Some((**t).clone()), _ => None };
-    if let Some(t) = &output { w.returns = w.ty(t)?; w.fault = ok_type(t).and_then(|_| arguments(t).get(1).map(|e| (*e).clone())) }
-    let mut first = vec![];
-    for (i, a) in f.sig.inputs.iter().enumerate() {
-        let FnArg::Typed(a) = a else { return no("a method") };
-        let t = w.ty(&a.ty)?;
-        if let Pat::Ident(p) = &*a.pat {
-            // It keeps the name that the signature has.
-            let (name, plain) = (p.ident.to_string(), p.ident.to_string().trim_start_matches("r#").to_string());
-            w.used.insert(plain.clone());
-            w.locals[0].insert(name, Local { name: plain, t, fixed: p.mutability.is_none(), alias: None, closure: None });
-        } else {
-            let name = format!("arg{i}");
-            w.used.insert(name.clone());
-            let p = w.pattern(&a.pat, &t)?;
-            first.push(node("let", "", Unit, vec![p, node("name", name, t, vec![])]));
-        }
+    let mut f = f.clone();
+    w.direct(&mut f);
+    let tree = w.whole(&f, changes)?;
+    let parts = w.parts.borrow().iter().map(|p| p.tree.clone()).collect();
+    Ok((tree, parts))
+}
+
+impl<'b> Walk<'b> {
+    /// One like this for another function.
+    fn another(&self) -> Walk<'b> {
+        Walk { changes: self.changes, methods: self.methods, generic: self.generic, scope: self.scope, file: self.file, module: self.module, vars: vec![], locals: vec![HashMap::new()], used: HashSet::new(), returns: Unit, closures: 0, loops: vec![], results: vec![], constants: vec![],
+            opened: self.opened.clone(), held: HashSet::new(), places: HashSet::new(), handed: vec![], writing: vec![], fault: None, root: self.root.clone(), parts: self.parts.clone(), later: vec![] }
     }
-    let mut b = w.block(&f.block)?;
-    let returns = w.returns.clone();
-    w.same(&b.t, &returns)?;
-    for last in [false, false, true] { w.settle(&b, last)? }
-    let constants: Vec<Node> = w.constants.iter().map(|(_, l, v)| node("let", "", Unit, vec![node("pbind", l.name.clone(), l.t.clone(), vec![]), v.clone()])).collect();
-    for c in &constants { w.settle(c, false)?; w.settle(c, true)? }
-    first.splice(0..0, constants);
-    first.append(&mut b.a);
-    b.a = first;
-    b.t = returns;
-    w.json(&b)
+
+    fn whole(&mut self, f: &ItemFn, changes: Option<&crate::plain::Changes>) -> Out<Value> {
+        let w = self;
+        let output = match (changes, &f.sig.output) { (Some(c), _) => c.output.clone(), (None, ReturnType::Type(_, t)) => Some((**t).clone()), _ => None };
+        if let Some(t) = &output { w.returns = w.ty(t)?; w.fault = ok_type(t).and_then(|_| arguments(t).get(1).map(|e| (*e).clone())) }
+        let mut first = vec![];
+        for (i, a) in f.sig.inputs.iter().enumerate() {
+            let FnArg::Typed(a) = a else { return no("a method") };
+            let t = w.ty(&a.ty)?;
+            if let Pat::Ident(p) = &*a.pat {
+                // It keeps the name that the signature has.
+                let (name, plain) = (p.ident.to_string(), p.ident.to_string().trim_start_matches("r#").to_string());
+                w.used.insert(plain.clone());
+                w.locals[0].insert(name, Local { name: plain, t, fixed: p.mutability.is_none(), alias: None, closure: None });
+            } else {
+                let name = format!("arg{i}");
+                w.used.insert(name.clone());
+                let p = w.pattern(&a.pat, &t)?;
+                first.push(node("let", "", Unit, vec![p, node("name", name, t, vec![])]));
+            }
+        }
+        let mut b = w.block(&f.block)?;
+        let returns = w.returns.clone();
+        w.same(&b.t, &returns)?;
+        for last in [false, false, true] { w.settle(&b, last)? }
+        w.settle_later(&mut b)?;
+        let constants: Vec<Node> = w.constants.iter().map(|(_, l, v)| node("let", "", Unit, vec![node("pbind", l.name.clone(), l.t.clone(), vec![]), v.clone()])).collect();
+        for c in &constants { w.settle(c, false)?; w.settle(c, true)? }
+        first.splice(0..0, constants);
+        first.append(&mut b.a);
+        b.a = first;
+        b.t = returns;
+        w.json(&b)
+    }
 }
 
 pub fn trees(src: &str) {
@@ -2518,8 +2573,8 @@ pub fn trees(src: &str) {
     for m in &modules {
         let s = scope(m);
         for f in m.functions() {
-            let (problem, tree) = match body(m, &s, f) { Ok(v) => (String::new(), v), Err(e) => (e, json!({"k": "block", "v": "", "t": "", "a": []})) };
-            println!("{}", json!({"key": format!("{}.{}", m.name, f.sig.ident), "problem": problem, "changes": m.changes.get(&f.sig.ident.to_string()).map(|c| c.names.clone()).unwrap_or_default(), "body": tree}));
+            let (problem, (tree, parts)) = match body(m, &s, f) { Ok(v) => (String::new(), v), Err(e) => (e, (json!({"k": "block", "v": "", "t": "", "a": []}), vec![])) };
+            println!("{}", json!({"key": format!("{}.{}", m.name, f.sig.ident), "problem": problem, "changes": m.changes.get(&f.sig.ident.to_string()).map(|c| c.names.clone()).unwrap_or_default(), "body": tree, "parts": parts}));
         }
     }
 }

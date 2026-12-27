@@ -10,7 +10,11 @@ pub struct Node { pub k: str, pub v: str, pub t: str, pub a: Vec<Node> }
 
 @derive(std.Json)
 /// `changes`: the parameters that the original changes, which the port gives back.
-pub struct Body { pub key: str, pub problem: str, pub changes: Vec<str>, pub body: Node }
+/// `parts`: functions that only this one needs, which stand next to it.
+pub struct Body { pub key: str, pub problem: str, pub changes: Vec<str>, pub body: Node, pub parts: Vec<Part> }
+
+@derive(std.Json)
+pub struct Part { pub name: str, pub params: Vec<rules.Param>, pub body: Node }
 
 /// A piece of Blood. `place`: it names something that must be cloned to be kept.
 /// `loose`: it needs parentheses inside a larger expression. `bare`: a number without its type.
@@ -543,6 +547,11 @@ fn has_binding(n: Node) -> bool {
 fn branch(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } { kept(n.a[0], depth, mut m)? }
 
 fn own(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
+    // One of the parts of this draft.
+    if n.v.starts_with("+") {
+        let args = [typed(x, depth, mut m)? for x in n.a]
+        return "${named(n.v[1..])}(${std.text.join(args, ", ")})?"
+    }
     let .Some(f) = m.known.lookup(n.v) else { fail cannot("a call to ${n.v}, which can't be painted") }
     let args: Vec<str> = []
     let in_place = false
@@ -2529,6 +2538,21 @@ fn bind_kept(p: Node, it: Item, mut lets: str, depth: u64, mut m: Maker) fails {
     if p.k == "pany" { return }
     if p.k != "pbind" || !p.a.is_empty() { fail cannot("this pattern in fold()") }
     lets.push("${pad(depth)}let ${named(p.v)}: ${shown(p.t)} = ${whole_item(it)}\n")
+}
+
+/// The body of a drafted function, with its parts behind it; the last brace is left out.
+pub fn drafted(item: rules.Item, b: Body, known: Map<str, rules.Function>, digits: draft.Digits) -> str fails { draft.Cannot } {
+    let out = body(item, b.body, b.changes, known, digits)?
+    for p in b.parts {
+        let i = item.clone()
+        i.f.name = p.name.clone()
+        i.f.params = [rules.Param { name: x.name.clone(), kind: shown(x.kind) } for x in p.params]
+        let takes = ["${named(x.name)}: ${x.kind}" for x in i.f.params]
+        let gives = if p.body.t == "()" { "" } else { " -> ${shown(p.body.t)}" }
+        out.push("}\n\n/// Part of ${named(item.f.name)}.\nfn ${named(p.name)}(${std.text.join(takes, ", ")})$gives fails { paint.Raise } {\n")
+        out.push(body(i, p.body, [], known, digits)?)
+    }
+    out
 }
 
 /// The body of a Blood function, indented, without its braces.

@@ -105,7 +105,7 @@ fn stand_in(all: &[&Bounds], own: &Traits) -> Option<Type> {
 }
 
 /// Puts types in the place of type parameters.
-struct Named<'a>(&'a HashMap<String, Type>);
+pub struct Named<'a>(pub &'a HashMap<String, Type>);
 
 impl VisitMut for Named<'_> {
     fn visit_type_mut(&mut self, t: &mut Type) {
@@ -304,7 +304,8 @@ struct Aliases(HashMap<String, ItemType>);
 impl Aliases {
     fn of(file: &File) -> Aliases {
         Aliases(file.items.iter().filter_map(|i| match i {
-            Item::Type(t) if !t.generics.params.is_empty() || matches!(&*t.ty, Type::Slice(_)) => Some((t.ident.to_string(), t.clone())),
+            // `<F as Float>::Int` is told when `F` is known.
+            Item::Type(t) if (!t.generics.params.is_empty() || matches!(&*t.ty, Type::Slice(_))) && !matches!(&*t.ty, Type::Path(TypePath { qself: Some(_), .. })) => Some((t.ident.to_string(), t.clone())),
             _ => None,
         }).collect())
     }
@@ -362,7 +363,7 @@ fn ident(e: &Expr) -> Option<Ident> {
 pub struct Method { pub of: String, pub name: String, pub head: String, pub code: Option<String>, pub shows: Option<&'static str> }
 
 /// Tokens with `self` as `this` and `Self` as the type. `named`: what the implementation says its own types are.
-fn plainly(tokens: TokenStream, of: Option<&Ident>, named: &HashMap<String, TokenStream>) -> TokenStream {
+pub fn plainly(tokens: TokenStream, of: Option<&Ident>, named: &HashMap<String, TokenStream>) -> TokenStream {
     let all: Vec<TokenTree> = tokens.into_iter().collect();
     let colon = |i: usize| matches!((all.get(i), all.get(i + 1)), (Some(TokenTree::Punct(a)), Some(TokenTree::Punct(b))) if a.as_char() == ':' && b.as_char() == ':');
     let mut out = TokenStream::new();
