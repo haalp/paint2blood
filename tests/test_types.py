@@ -365,8 +365,7 @@ class Types(unittest.TestCase):
         }}, {
             # The same map in another order each time is still one result.
             "always": "too few inputs +every input gives", "hidden_change": "can't be painted +changes its argument m",
-            "deletes": "changes its argument m", "sets_key": "changes its argument m", "private": "missing or unsupported type",
-            "nested": "missing or unsupported type",
+            "deletes": "not written", "sets_key": "not written", "private": "not written", "nested": "field Next has an unsupported type",
         })
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
@@ -402,7 +401,7 @@ class Types(unittest.TestCase):
             "flip": ["Point { x: 0.0 - p.x, label: .None }"], "swap": ["t"], "count": [count.replace("{}", self.LOSE)],
             "sum": [sums.replace("a += k", "a -= k")], "side": [side.replace('"Right"', '"right"')], "borrowed": [borrowed.replace("g.len()", "0")], "hidden": ["0"], "method": ["t.a + t.a + 1"],
         }}, {
-            "nested": "missing or unsupported type", "cloned": "missing or unsupported type",
+            "nested": "not written", "cloned": "missing or unsupported type",
             "Twice_twice": "not written",
             "shown": "doesn't compile on its own", "forever": "doesn't compile on its own",
         })
