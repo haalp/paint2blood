@@ -685,14 +685,40 @@ fn deep(m: Maker, name: str, tree: Node) fails { Cannot } {
     for x in tree.a { deep(m, name, x)? }
 }
 
+fn copies_of(n: Node, name: str) -> bool {
+    (n.k == "slice" || n.k == "reversed" || n.k == "method" && n.v == "copy" || n.k == "call" && (n.v == "list" || n.v == "sorted")) && !n.a.is_empty() && n.a[0].k == "name" && n.a[0].v == name
+}
+
+/// Whether a name only gets new values, and no other name gets its value.
+fn only_fresh(m: Maker, n: Node, name: str) -> bool {
+    if n.k == "set" {
+        if n.a[0].v == name { return fresh(m, n.a[1]) || listless(m, n.a[1]) }
+        if n.a[1].k == "name" && n.a[1].v == name { return false }
+    }
+    for x in n.a { if !only_fresh(m, x, name) { return false } }
+    true
+}
+
 /// A value that is new here, and so are the lists in it. Numbers and strings can't change, so they count as new.
 fn fresh(m: Maker, n: Node) -> bool {
     // A copy of a list without lists in it.
     let copy = n.k == "slice" || n.k == "reversed" || (n.k == "method" && n.v == "copy") || (n.k == "call" && (n.v == "list" || n.v == "sorted") && n.a.len() == 1)
     if copy && n.a[0].k == "name" { return flat_name(m, n.a[0]) }
-    if n.k == "name" || n.k == "index" || n.k == "field" || copy || n.k == "own" || n.k == "inner" || n.k == "or" || n.k == "and" || n.k == "if" { return false }
+    if n.k == "own" {
+        // What is made only from values that hold nothing holds nothing of others.
+        for x in n.a { if x.k == "handed" || !fresh(m, x) && !listless(m, x) { return false } }
+        return true
+    }
+    // The fields of a new object, before it is there, when each only gets values of its own.
+    if n.k == "name" && n.v.starts_with("this_") { return only_fresh(m, m.tree, n.v) }
+    if n.k == "name" || n.k == "index" || n.k == "field" || copy || n.k == "inner" || n.k == "or" || n.k == "and" || n.k == "if" { return false }
     if n.k == "method" { for x in ["get", "values", "items", "pop", "setdefault", "missing", "heappop", "heapreplace", "heappushpop"] { if x == n.v { return false } } }
     if n.k == "lazy" { return fresh(m, n.a[0]) }
+    // [list(row) for row in rows] copies each of them.
+    if n.k == "comp" && copies_of(n.a[0], n.v) {
+        let row = inside(known_kind(m, n.a[1]), "Vec")
+        if row.starts_with("Vec<") && !row.contains("?") && !holds(inside(row, "Vec")) { return true }
+    }
     if n.k == "comp" || n.k == "comps" { return fresh(m, n.a[0]) || plain_value(n.a[0]) }
     if n.k == "call" { return n.v == "range" || n.v == "Counter" || n.a.is_empty() }
     if n.k == "bin" && (n.v == "+" || n.v == "*") { return brings_none(m, n.a[0], n.v == "*") && brings_none(m, n.a[1], n.v == "*") }
@@ -710,8 +736,10 @@ fn known_kind(m: Maker, n: Node) -> str {
     if n.k == "own" { if m.known.lookup(n.v) is .Some(f) { return own_result(f) } }
     if n.a.is_empty() { return "" }
     let on = known_kind(m, n.a[0])
-    if n.k == "field" {
-        for f in m.records.lookup(if is_link(on) { inside(on, "Link") } else { on }) ?? [] { if f.0 == n.v { return f.1.clone() } }
+    if n.k == "field" || n.k == "index" && n.a[1].k == "attr" {
+        let name = if n.k == "field" { n.v.clone() } else { n.a[1].v.clone() }
+        for f in m.records.lookup(if is_link(on) { inside(on, "Link") } else { on }) ?? [] { if f.0 == name { return f.1.clone() } }
+        return ""
     }
     if n.k == "index" || n.k == "method" && (n.v == "pop" || n.v == "missing" || n.v == "get" && n.a.len() == 3) {
         if is_table(on) && on.contains(", ") { return parts_of(on, "Map<")[1].clone() }
@@ -762,6 +790,18 @@ fn many(nodes: Vec<Node>, want: str, mut m: Maker) -> Vec<Code> fails { Cannot }
     out
 }
 
+/// Whether objects that are only equal to themselves are in a type. The adapter names those classes at the top of the tree.
+fn without_equality(kind: str, m: Maker) -> bool {
+    if kind.contains("Link<") { return false }  // those are never compared by what is in them
+    if !kind.contains(".") { return false }
+    for name in std.text.split_whitespace(m.tree.v) { if renamed(kind, kinds.record_name(name), "") != kind { return true } }
+    for name in m.records.keys_view() {
+        if renamed(kind, name, "") == kind { continue }
+        for f in m.records.lookup(name) ?? [] { if without_equality(f.1, m) { return true } }
+    }
+    false
+}
+
 fn compare(n: Node, mut m: Maker) -> Code fails { Cannot } {
     if (n.v == "in" || n.v == "not in") && n.a[1].k == "lazy" {
         let found = first_of(Node { k: "call", v: "in", a: [n.a[1].clone(), n.a[0].clone()] }, mut m)?
@@ -770,6 +810,9 @@ fn compare(n: Node, mut m: Maker) -> Code fails { Cannot } {
     let a = expr(n.a[0], "", mut m)?
     let op = n.v.clone()
     let right = n.a[1].clone()
+    if op != "is" && op != "is not" && (without_equality(a.kind, m) || right.k != "none" && !m.tree.v.is_empty() && without_equality(try { expr(right, "", mut m)?.kind.clone() } catch { Cannot { .. } => "" }, m)) && !(a.kind.starts_with("Option<") && right.k == "none") {
+        fail Cannot { why: "comparing values that may be records without equality" }
+    }
     if op == "in" || op == "not in" {
         if right.k == "call" && right.v == "set" && right.a.len() == 1 { right = right.a[0].clone() }
         // `x in table` looks at its keys.
@@ -777,7 +820,7 @@ fn compare(n: Node, mut m: Maker) -> Code fails { Cannot } {
         if right.k == "set of" { right = Node { k: "list", ..right } }
         right = row(right)
     }
-    if right.k == "index" && right.a[0].k == "name" && is_table(m.kinds.lookup(right.a[0].v) ?? "") {
+    if right.k == "index" && right.a[1].k != "attr" && is_table(known_kind(m, right.a[0])) || right.k == "method" && right.v == "missing" {
         // Blood has to be told the type of what is looked up before it goes to a helper.
         let of = expr(right, "", mut m)?
         if of.kind.starts_with("Vec<") {
@@ -848,7 +891,7 @@ fn compare(n: Node, mut m: Maker) -> Code fails { Cannot } {
             let of = inside(b.kind, "Vec")
             if is_tuple(of) && hashes(of) { return code("${if op == "in" { "" } else { "!" }}py.has(${b.t}, ${fit(a, of)?.t})", "bool") }
             if m.records.contains(of) { return code("${if op == "in" { "" } else { "!" }}py.has(${b.t}, ${fit(a, of)?.t})", "bool") }
-            if of != "i64" && of != "f64" && of != "str" && of != "bool" { fail wrong("in", b) }
+            if !is_shown(of) { fail wrong("in", b) }
             a = fit(a, of)?
             return code("${if op == "in" { "" } else { "!" }}${if of == "i64" { "py.has_int" } else if of == "f64" { "py.has_float" } else { "py.has" }}(${b.t}, ${a.t})", "bool")
         }
@@ -882,6 +925,7 @@ fn compare(n: Node, mut m: Maker) -> Code fails { Cannot } {
         if a.kind == "f64" { b = fit(b, "f64")? } else if b.kind == "f64" { a = fit(a, "f64")? }
         else if a.kind == "Vec<?>" { a = fit(a, b.kind)? } else { b = fit(b, a.kind)? }
     }
+    if whole(a.t) && whole(b.t) && a.kind == "i64" { a = Code { t: "${a.t}i64", ..a } }
     // A bare .Some(..) needs the other side first, to know its type.
     if a.t.starts_with(".") { return loose("${tight(b)} $op ${tight(a)}", "bool") }
     loose("${tight(a)} $op ${tight(b)}", "bool")
@@ -1177,6 +1221,7 @@ fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
             if !of.is_empty() || is_table(x.kind) || is_set(x.kind) { return code("${tight(x)}.len().to_i64()", "i64") }
         }
         if name == "set" {
+            if is_table(x.kind) && !x.kind.contains("?") { return code("py.set_of(${tight(x)}.keys())", "Set<${parts_of(x.kind, "Map<")[0]}>") }
             if x.kind == "str" { return code("py.set_of(py.chars(${x.t}))", "Set<str>") }
             if is_set(x.kind) { return code(owned(x), x.kind) }
             if hashes(of) { return code("py.set_of(${x.t})", "Set<$of>") }
@@ -1537,10 +1582,10 @@ fn method(n: Node, mut m: Maker) -> Code fails { Cannot } {
         }
     }
     let of = inside(on.kind, "Vec")
-    if (of == "i64" || of == "str" || of == "bool" || of == "f64") {
+    if is_shown(of) {
         if count == 1 && n.v == "count" { return code("py.count_of(${on.t}, ${fit(a[0], of)?.t})", "i64") }
         if count == 1 && n.v == "index" { return code("py.index_of(${on.t}, ${fit(a[0], of)?.t})?", "i64") }
-        if count == 0 && n.v == "copy" { return code(owned(on), on.kind) }
+        if count == 0 && n.v == "copy" && !holds(of) { return code(owned(on), on.kind) }
     }
     fail Cannot { why: ".${n.v}() on a value of type ${on.kind}" }
 }
@@ -1661,6 +1706,7 @@ fn plain(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
                 // `a or b` gives back one of its values, not a yes or no.
                 // `xs or []` where None is only another way to say empty.
                 let last = n.a[n.a.len() - 1].clone()
+                if n.k == "or" && all.len() == 2 && last.k == "list" && last.a.is_empty() && all[0].kind.starts_with("Vec<") { return all[0].clone() }
                 if n.k == "or" && all.len() == 2 && (last.k == "list" && last.a.is_empty() || last.k == "str" && last.v.is_empty()) && (all[0].kind.starts_with("Option<Vec<") && last.k == "list" || all[0].kind == "Option<str>" && last.k == "str") {
                     return loose("${owned(all[0])} ?? ${if last.k == "list" { "[]" } else { "\"\"" }}", inside(all[0].kind, "Option"))
                 }
@@ -1849,7 +1895,7 @@ fn plain(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
         "wide" => {
             let c = expr(n.a[0], "str", mut m)?
             let on = n.a[0].clone()
-            while on.k == "call" || on.k == "shown" { on = on.a[0].clone() }
+            while on.k == "shown" || on.k == "call" && (on.v == "str" || on.v == "commas") { on = on.a[0].clone() }
             let text = expr(on, "", mut m)?.kind == "str"
             if text && n.v == "0" { return code("pylists.filled(${c.t}, ${expr(n.a[1], "i64", mut m)?.t})", "str") }
             let how = if !n.v.is_empty() { n.v.clone() } else if text { "<" } else { ">" }
@@ -1995,6 +2041,10 @@ fn pad(depth: u64) -> str { "    ".repeat(depth) }
 
 /// `name = value`: the first time, a declaration.
 fn assign(name: str, value: Code, annotated: str, depth: u64, mut m: Maker) -> str fails { Cannot } {
+    if name == "_" {
+        m.temporaries += 1
+        return "${pad(depth)}let _unused_${m.temporaries} = ${if whole(value.t) { "${value.t}i64" } else { owned(value) }}\n"
+    }
     if m.kinds.lookup(name) is .Some(kind) {
         if kind.contains("?") && !value.kind.contains("?") && value.kind != "none" {
             kind = if kind.starts_with("Option<") { maybe(value.kind) } else { value.kind.clone() }
@@ -2519,6 +2569,15 @@ fn through(target: Node, inner: Node, depth: u64, mut m: Maker) -> str fails { C
 
 fn names_from(n: Node, from: u64) -> Vec<str> { [n.a[i].v.clone() for i in from..n.a.len() if n.a[i].k == "name"] }
 
+/// Whether the list that `name` stands for gets another name or place.
+fn kept_apart(n: Node, name: str) -> bool {
+    if (n.k == "set" || n.k == "put" || n.k == "return") && roots(n.a[n.a.len() - 1]).contains(name) && n.a[n.a.len() - 1].k != "index" { return true }
+    if n.k == "method" && keeps(n.v) && n.a.len() > 1 && roots(n.a[n.a.len() - 1]).contains(name) { return true }
+    if n.k == "handed" || n.k == "inner" || n.k == "def" { return held_by(n).contains(name) }
+    for x in n.a { if kept_apart(x, name) { return true } }
+    false
+}
+
 /// The field of `name` that a value is found through, or "".
 fn field_of(n: Node, name: str) -> str {
     if n.k == "field" && n.a[0].k == "name" && n.a[0].v == name { return n.v.clone() }
@@ -2568,6 +2627,23 @@ fn for_loop(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
             }
             if holds(m.kinds.lookup(r) ?? "") && mutated(n.a[1], r, false) { fail Cannot { why: "a loop over $r, which changes in it" } }
             if sets(n.a[1], r) { rebound = true }
+        }
+    }
+    if names.len() == 1 && mutated(n.a[1], names[0], false) && (over.k == "name" || over.k == "field") {
+        // for row in rows: row.append(0) changes each list where it is.
+        let name = names[0].clone()
+        let on = expr(over, "", mut m)?
+        let from = roots(over)
+        let apart = !sets(n.a[1], name) && m.kinds.lookup(name).is_none() && from.len() == 1 && !mutated(n.a[1], from[0], false) && !sets(n.a[1], from[0]) && !kept_apart(n.a[1], name) && mentions(m.tree, name) == mentions(n, name)
+        if inside(on.kind, "Vec").starts_with("Vec<") && !on.kind.contains("?") && apart {
+            deep(m, from[0], m.tree)?
+            m.temporaries += 1
+            let at = "at_${m.temporaries}"
+            m.kinds.insert(name.clone(), inside(on.kind, "Vec"))
+            m.names.insert(name.clone(), "${on.t}[$at]")
+            let body = part(n.a[1], depth + 1, true, mut m)?
+            m.kinds.remove(name)
+            return "${gap}for $at in 0..${on.t}.len() {\n$body$gap}\n"
         }
     }
     for name in names { if mutated(n.a[1], name, false) && lists_in(over, mut m) { fail Cannot { why: "$name, a list inside another, changes" } } }
@@ -2722,7 +2798,7 @@ fn linked_body(item: rules.Item, made: rules.Item, tree: Node, known: Map<str, r
         let shown = prime.function_name(p.name)
         let changes = item.f.changes.contains(p.name)
         let link = p.kind.contains("Link<")
-        if changes && rebinds(tree, p.name) { fail Cannot { why: "another value for ${p.name}, which also changes" } }
+        if changes && !is_link(p.kind) && rebinds(tree, p.name) { fail Cannot { why: "another value for ${p.name}, which also changes" } }
         let how = if changes && !is_link(p.kind) { "mut " } else { "" }
         takes.push("$how$shown: ${p.kind}")
         gives.push("$how$shown")
@@ -2905,7 +2981,7 @@ fn attempt(item: rules.Item, tree: Node, known: Map<str, rules.Function>, record
         let shown = prime.function_name(p.name)
         m.kinds.insert(p.name.clone(), p.kind.clone())
         m.names.insert(p.name.clone(), shown.clone())
-        if sets(tree, p.name) && !(this_changes.contains(p.name)) { out.push("    let $shown = $shown${if copies(p.kind) { "" } else { ".clone()" }}\n") }
+        if sets(tree, p.name) && (is_link(p.kind) || !this_changes.contains(p.name)) { out.push("    let $shown = $shown${if copies(p.kind) { "" } else { ".clone()" }}\n") }
     }
     set_names(tree, mut m.locals)
     let rest = block(tree, 1, mut m)?

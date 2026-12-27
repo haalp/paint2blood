@@ -23,6 +23,23 @@ def reached(n):
     return n.id if isinstance(n, ast.Name) else None
 
 
+def named(body):
+    """Every name that some statements give a value, with that value."""
+    for n in direct(body):
+        for to in n.targets if isinstance(n, ast.Assign) else [n.target] if isinstance(n, ast.AnnAssign) and n.value else []:
+            both = isinstance(to, ast.Tuple) and isinstance(n.value, ast.Tuple) and len(to.elts) == len(n.value.elts)
+            for x, value in zip(to.elts, n.value.elts) if both else [(to, n.value)]:
+                if isinstance(x, ast.Name):
+                    yield x.id, value
+
+
+def either(n):
+    """The values that an expression may be."""
+    if isinstance(n, ast.IfExp):
+        return either(n.body) + either(n.orelse)
+    return [y for x in n.values for y in either(x)] if isinstance(n, ast.BoolOp) else [n]
+
+
 def is_path(n):
     """Whether this is a name, or a field of one."""
     while isinstance(n, ast.Attribute):
@@ -97,7 +114,7 @@ class Changes:
                 before = (self.found[key], {x: self.inner.get((key, x)) for x in self.defined[key]})
                 self.found[key] = {x for x in self.touched(key, node.body) & set(params(node)) if not self.copied(key, x)}
                 moved = moved or before != (self.found[key], {x: self.inner.get((key, x)) for x in self.defined[key]})
-        self.names = {key: [x for x in params(node) if x in self.found[key] and (self.kinds[key][x].startswith(("Vec<", "Map<", "Set<")) or re.match(r"[\w.-]+\{", self.kinds[key][x]))]
+        self.names = {key: [x for x in params(node) if x in self.found[key] and (self.kinds[key][x].startswith(("Vec<", "Map<", "Set<")) or re.match(r"[\w.-]+\{", self.kinds[key][x]) or self.leads(key, x))]
                       for key, (_, node) in self.nodes.items()}
         self.returned = {key: [n.value for n in direct(node.body) if isinstance(n, ast.Return) and not (n.value is None or isinstance(n.value, ast.Constant) and n.value.value is None)]
                          for key, (_, node) in self.nodes.items()}
@@ -144,7 +161,21 @@ class Changes:
             to, value = (n.target, n.iter) if isinstance(n, ast.For) else (n.targets[0], n.value) if isinstance(n, ast.Assign) else (None, None)
             if isinstance(to, ast.Name) and to.id in out and self.stores[key].count(to.id) == 1 and reached(value):
                 out.add(reached(value))
+        # `at = root` or `at = at.next` leads to the same objects, whatever else the name gets.
+        set_on = {n.value.id for n in direct(body) if isinstance(n, ast.Attribute) and isinstance(n.ctx, (ast.Store, ast.Del)) and isinstance(n.value, ast.Name)}
+        moved = True
+        while moved:
+            moved = False
+            for to, value in named(body):
+                if to in set_on:
+                    more = {reached(v) for v in either(value)} - {None} - set_on
+                    set_on, moved = set_on | more, moved or bool(more)
+        out |= {x for x in set_on if self.leads(key, x)}
         return out - {None}
+
+    def leads(self, key, x):
+        """Whether an argument is an object that leads to more of its own, or None."""
+        return "Box<" in self.kinds[key].get(x, "") and re.match(r"(Option<Box<)?[\w.-]+\{", self.kinds[key][x]) is not None
 
     def adds(self, key, n):
         """Whether reading this field of an argument adds the key, as a defaultdict does."""

@@ -766,7 +766,6 @@ class Trees:
         self.local = {x.arg for x in ast.walk(node.args) if isinstance(x, ast.arg)} \
             | {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
         self.known, self.node, self.guess = Known(module, node, types), node, Guess(types, module, node, node.name)
-        self.odd = [x for x in types.identity if any(x + "{" in k for k in (*self.known.args.values(), types.place(module, node.name, "return", node.returns)))]
         self.changes, self.key = changes, f"{module}.{node.name}"
         self.frames = 0  # of Python's own around what is translated: a generator is a call too, and before 3.12 a comprehension
         self.whole = None  # the call that is all of a statement's value, so that it may change its arguments
@@ -816,11 +815,6 @@ class Trees:
         fields = self.types.fields.get(found)
         made = fields.made_by(n.attr) if fields and found[0] == self.module else None
         return made and self.missing(made)
-
-    def no_object(self, n):
-        """Whether a value is surely a number or a text."""
-        n = getattr(n, "operand", n)
-        return isinstance(n, ast.Constant) and n.value is not None or self.guess.of(n) in ("i64", "f64", "str", "bool")
 
     def counts(self, n):
         """Whether it is a Counter, which reading doesn't change."""
@@ -1154,17 +1148,6 @@ class Trees:
             return tree({ast.USub: "neg", ast.Not: "not", ast.UAdd: "pos", ast.Invert: "flip"}[type(n.op)], "", self.expr(n.operand))
         if isinstance(n, ast.BoolOp):
             return tree("and" if isinstance(n.op, ast.And) else "or", "", *map(self.expr, n.values))
-        if self.odd and (isinstance(n, ast.Compare) and any(isinstance(op, (ast.Eq, ast.NotEq, ast.In, ast.NotIn)) for op in n.ops)
-                         or isinstance(n, ast.Call) and getattr(n.func, "attr", "") in ("index", "count", "remove")):
-            for x in [n.left, *n.comparators] if isinstance(n, ast.Compare) else [n.func.value]:
-                if isinstance(n, ast.Compare) and len(n.ops) == 1 and isinstance(n.ops[0], (ast.Eq, ast.NotEq)) and any(self.no_object(y) for y in (n.left, *n.comparators)):
-                    break  # an object isn't equal to that, and what is equal to it here is no object
-                kind = "" if isinstance(x, (ast.Constant, ast.List, ast.Dict, ast.JoinedStr)) else self.known.of(x)
-                if kind is None:
-                    text = self.guess.of(x)
-                    kind = shape(text) if text and "?" not in text and text != "none" else None
-                if kind is None and not isinstance(x, (ast.BinOp, ast.Call)) or any(name in repr(kind) for name in self.odd):
-                    self.no(n, "comparing values that may be records without equality")
         if isinstance(n, ast.Compare):
             if isinstance(n.ops[-1], (ast.In, ast.NotIn)) and is_tuple_of(n.comparators[-1]) and "tuple" not in {*self.local, *self.functions, *self.names}:
                 n = ast.copy_location(ast.Compare(n.left, n.ops, [*n.comparators[:-1], n.comparators[-1].args[0]]), n)
@@ -1592,7 +1575,7 @@ def trees(src, observed=None):
             types.enter(module, node)
             maker = Trees(module, names, functions, constants, classes, node, types, changes)
             try:
-                reply = {"key": f"{module}.{name}", "problem": "", "body": maker.block(node.body)}
+                reply = {"key": f"{module}.{name}", "problem": "", "body": {**maker.block(node.body), "v": " ".join(sorted(types.identity))}}
             except Untranslatable as error:
                 reply = {"key": f"{module}.{name}", "problem": str(error), "body": tree("block")}
             print(json.dumps(reply))

@@ -204,7 +204,7 @@ pub fn plain(k: Kind) -> bool {
     true
 }
 
-const PRELUDE: [str; 8] = ["Vec", "Option", "Map", "Set", "Result", "Ordering", "NotFound", "Self"]
+const PRELUDE: [str; 9] = ["Box", "Vec", "Option", "Map", "Set", "Result", "Ordering", "NotFound", "Self"]
 
 /// The Blood name of a record: `internal/geo.point` becomes `internal_geo.Point`.
 pub fn record_name(name: str) -> str {

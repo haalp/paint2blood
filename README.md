@@ -169,8 +169,8 @@ Floats have to match to the last digit. For `**`, `math.exp` and `math.log`, `dr
 gets them from on Linux ([`libm.blood`](adapters/helpers/src/libm.blood): no difference in 18 million inputs), after testing that your machine's
 library gives those digits. If it doesn't, as with other C libraries, and for sines and the like, a function is left out unless `paint.json` sets a
 `tolerance`. Sums follow your Python, as 3.12 and later round them better. A function inside another is written next to it, with its cache if it has one; when its types aren't written, its calls tell. A `deque` is a list, so taking from its front costs more. The nodes of
-trees and linked lists, classes with `left: Node | None` or the like, are kept in one list, and a reference is a place in it. Functions that read such a structure or build one are
-translated, not those that change the one they are given. Regular expressions aren't translated.
+trees and linked lists, classes with `left: Node | None` or the like, are kept in one list, and a reference is a place in it. Functions that read such a structure, build one or change
+the one they are given are translated. One is left out when it changes a structure and gives back another part of it. Regular expressions aren't translated.
 
 In Go:
 

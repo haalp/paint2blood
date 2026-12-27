@@ -169,6 +169,36 @@ def has(node: Link | None, x: int) -> bool:
         return False
     return node.x == x or has(node.next, x)
 
+def halved(head: Link | None) -> int:
+    slow = fast = head
+    n = 0
+    while fast and fast.next:
+        fast = fast.next.next
+        slow = slow.next
+        n += 1
+    if slow:
+        slow.next = None
+    return n
+
+def same_back(head: Link | None) -> bool:
+    values = []
+    while head:
+        values.append(head.x)
+        head.x = 0
+        head = head.next
+    return values == values[::-1]
+
+def add_one(head: Link | None) -> Link | None:
+    at = head
+    while at:
+        at.x += 1
+        at = at.next
+    return head
+
+def both(head: Link | None) -> int:
+    n = halved(head)
+    return n + (1 if same_back(head) else 0)
+
 def two_names(rows: list[int]) -> int:
     level: list[int] = []
     for x in rows:

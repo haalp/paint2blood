@@ -385,6 +385,65 @@ def ordered(xs: list[str], order: str, stops: list[Stop]) -> list[str]:
 def firsts(xs: list[tuple[str, int]], x: float) -> str:
     return max(xs, key=itemgetter(1))[0] + str(round(x, ndigits=2))
 
+class Point:
+    def __init__(self, x: int) -> None:
+        self.x = x
+
+@dataclass
+class Box:
+    p: Point
+
+def twins(a: Box, b: Box) -> bool:
+    return a == b
+
+def counted(xs: list[int], p: Point) -> int:
+    seen = []
+    for x in xs:
+        if x != p.x and seen.count(x) < 1:
+            seen.append(x)
+    return len(seen) + len(set({x: 1 for x in xs}))
+
+def bits(text: str, n: int) -> str:
+    return "".join(f"{ord(c):08b}" for c in text if ord(c) < 128) + f"{n:04}{text:09}"
+
+class Table:
+    def __init__(self, names: list[str] | None = None) -> None:
+        self.rows: list[list[int]] = []
+        self.names: dict[str, int] = {}
+        for name in names or []:
+            self.add(name)
+
+    def add(self, name: str) -> None:
+        if name in self.names:
+            return
+        for row in self.rows:
+            row.append(0)
+        self.names[name] = len(self.rows)
+        self.rows.append([0] * (len(self.rows) + 1))
+
+def widened(rows: list[list[int]], x: int) -> list[list[int]]:
+    out = [list(r) for r in rows]
+    for row in out:
+        row.append(x)
+        row[0] = len(row)
+    return out
+
+def leaks(rows: list[list[int]]) -> list[int]:
+    kept: list[int] = []
+    out = [list(r) for r in rows]
+    for row in out:
+        kept = row
+        row.append(1)
+    return kept
+
+def places(rows: list[list[int]], one: list[int]) -> int:
+    n = rows.count(one) + (5 if one in rows else 0)
+    for _, x in [(1, 2), (3, 4)]:
+        n += x
+    if 0 == 1 or [1, 2] not in rows:
+        n += 10
+    return n + rows.index(one)
+
 def layers(d: dict[int, list[int]], start: int) -> list[list[int]]:
     now = [start]
     out = []
@@ -538,10 +597,12 @@ class DraftClasses(unittest.TestCase):
         found, port = self.facts(MORE), self.root / "port"
         run("prime", self.root / "lib", port)
         out = run("draft", port, "--seed", 5).stdout
-        self.assertRegex(out, r"░ m\.Net_grow +can't translate a loop over this, which changes in it")
+        for name, why in {"Net_grow": "a loop over this, which changes in it", "twins": "comparing values that may be records without equality",
+                          "leaks": "row, a list inside another, changes"}.items():
+            self.assertRegex(out, rf"░ m\.{name} +can't translate {why}")
         # The list that it changes may be the one that it is handed.
         self.assertIn("could be, or hold, the same value as more", found.pop("Kept_add")["trouble"])
-        self.assertIn(f"{len(found) - 1} of {len(found)} unwritten functions drafted and matching", out)
+        self.assertIn(f"{len(found) - 3} of {len(found)} unwritten functions drafted and matching", out)
         self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
 
     def test_wire_leaves_methods_alone(self):
