@@ -926,6 +926,14 @@ pub fn put(out: &mut Vec<u8>, s: &[u8]) -> io::Result<()> { io::Write::write_all
 fn begin<W: ?Sized + io::Write>(out: &mut W, n: u8) -> io::Result<()> { out.write_all(&[n]) }
 """
 
+ORDER = """/// What is changed or can fail in places that are easy to miss.
+pub fn reduced(mut key: Vec<Vec<i32>>, by: i32) -> Vec<Vec<i32>> { for row in &mut key { for val in row { *val = val.rem_euclid(by); } } key }
+pub fn raised(mut key: Vec<Vec<i64>>) -> i64 { let mut all = 0i64; for row in key.iter_mut() { for (i, val) in row.iter_mut().enumerate() { *val = val.wrapping_add(i as i64); } for val in row { all = all.wrapping_add(*val); } } all }
+fn at(xs: &mut Vec<usize>, i: usize) -> Option<usize> { if i == 7 { return None } xs[0] += 1; Some(xs[i]) }
+pub fn both(mut xs: Vec<usize>, i: usize, j: usize) -> (bool, Vec<usize>) { let b = matches!((at(&mut xs, i), at(&mut xs, j)), (Some(a), Some(b)) if a == b); (b, xs) }
+pub fn fails(xs: &[i32], i: usize, j: usize) -> bool { matches!((xs.get(i), xs[j]), (Some(3), 4)) }
+"""
+
 EMPTIES = """#[derive(Clone, Debug, PartialEq)]
 pub struct Out;
 #[derive(Clone, Debug, PartialEq)]
@@ -1195,6 +1203,9 @@ pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_al
         # Table_empty always gives the same.
         _, out = self.draft("maps", MAPS, "--seed", 5)
         self.assertIn("9 of 10 unwritten functions drafted and matching the original, 1 drafted but not checked", out)
+
+    def test_changes_in_inner_loops_and_calls_in_a_pattern(self):
+        self.all_of("order", ORDER)
 
     def test_results_without_fields(self):
         # Two of these always give the same but for how many there are.

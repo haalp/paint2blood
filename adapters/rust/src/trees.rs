@@ -2571,6 +2571,11 @@ impl Walk<'_> {
                     p.parse::<Option<Token![,]>>()?;
                     Ok((x, pat, guard))
                 }) else { return no("matches!") };
+                // All that is looked at is worked out first, whatever the first part of it is.
+                if let Expr::Tuple(t) = &x { if !t.elems.iter().all(Self::quiet) {
+                    let g = g.map(|g| quote::quote!(if #g));
+                    return self.expr(&parse_quote!(match #x { #p #g => true, _ => false }));
+                } }
                 let x = self.expr(&x)?;
                 self.within(|w| {
                     let t = x.t.clone();

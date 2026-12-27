@@ -936,6 +936,8 @@ impl VisitMut for Element<'_> {
         match e {
             Expr::Unary(ExprUnary { op: UnOp::Deref(_), expr, .. }) if own(expr) => { *e = to.clone(); return }
             Expr::Call(c) => for a in &mut c.args { if own(a) { *a = parse_quote!(&mut #to) } },
+            // Its own items can be changed in turn.
+            Expr::ForLoop(f) if own(&f.expr) => *f.expr = parse_quote!(&mut #to),
             _ => {}
         }
         if own(e) { *e = to.clone(); return }
