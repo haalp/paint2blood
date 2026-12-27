@@ -503,7 +503,7 @@ export function pushed(n: number): number { // arrays that may be the same one a
 export function poured(xs: number[], ys: number[]): void { for (const y of ys) xs.push(y) } // xs, which changes and could be the same as ys
 export function renewed(xs: number[]): number { xs.push(1); xs = []; xs.push(2); return xs.length } // another value for xs, which also changes
 const grow = (xs: number[]): number => xs.push(1)
-export function counting(n: number): number { // all used in a statement that hands it over to be changed
+export function counting(n: number): number { // all used and changed in one statement
   const all = [n]
   return all.length + grow(all)
 }
