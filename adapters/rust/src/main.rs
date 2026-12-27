@@ -40,6 +40,8 @@ impl Place<'_> {
             Type::Group(g) => self.kind(&g.elem, open),
             Type::Reference(r) if r.mutability.is_none() => self.kind(&r.elem, open),
             Type::Slice(s) => wrap("Vec", self.kind(&s.elem, open)),
+            // In a value of the project's own it is told by what it gives, which needs two whole numbers.
+            Type::BareFn(f) if !open.is_empty() && f.inputs.len() == 2 => self.function(f),
             Type::Array(a) => match (self.kind(&a.elem, open), self.scope.size(&a.len)) {
                 (x, Some(n)) if !x.is_empty() => format!("[{x}; {n}]"),
                 _ => String::new(),
@@ -70,7 +72,8 @@ impl Place<'_> {
                 let own = self.scope.imports.get(&name).is_none_or(|p| is_std(p));
                 match (name.as_str(), &inner[..]) {
                     ("Vec", [x]) => wrap("Vec", x.clone()),
-                    ("VecDeque", [x]) if own => wrap("Vec", x.clone()),
+                    ("Range", [x]) if own && is_key(x, true) && !x.starts_with('(') => format!("({x}, {x})"),
+                    ("VecDeque" | "LinkedList", [x]) if own => wrap("Vec", x.clone()),
                     // Only a type that contains itself needs the box: otherwise what is in it does.
                     ("Box" | "Rc" | "Arc", [x]) if own => if self.scope.boxed(arguments(t)[0]) { wrap("Box", x.clone()) } else { x.clone() },
                     ("HashSet" | "BTreeSet", [x]) if own && is_key(x, name == "BTreeSet") => wrap("Set", x.clone()),
@@ -87,6 +90,22 @@ impl Place<'_> {
             }
             _ => String::new(),
         }
+    }
+
+    /// A function that is handed over, when there are some of its type to try.
+    fn function(&self, f: &TypeBareFn) -> String {
+        let takes: Vec<String> = f.inputs.iter().map(|a| self.kind(&a.ty, &[])).collect();
+        let ReturnType::Type(_, gives) = &f.output else { return String::new() };
+        let whole = format!("fn({}) -> {}", takes.join(", "), self.kind(gives, &[]));
+        let names: &[&str] = match whole.as_str() {
+            "fn(f64) -> f64" | "fn(f32) -> f32" | "fn(Vec<f64>) -> Vec<f64>" => &["half", "bowl", "down", "hill"],
+            "fn(i64) -> i64" => &["half", "bowl", "down"],
+            "fn(i64, i64) -> i64" => &["least", "most", "sum"],
+            "fn(i64, i64) -> bool" => &["less", "more"],
+            "fn(i64) -> bool" => &["even", "above"],
+            _ => return String::new(),
+        };
+        format!("{whole}{{{}}}", names.iter().map(|n| format!("{n:?}")).collect::<Vec<_>>().join(", "))
     }
 
     fn declared(&self, name: &str, item: &Item, open: &[&str]) -> String {
@@ -123,7 +142,8 @@ impl Place<'_> {
 /// Whether a set or map can have such keys: also tuples of them, and an enum without values, which is a `str` in a port and
 /// so would come in another order.
 fn is_key(kind: &str, sorted: bool) -> bool {
-    if kind.starts_with("str{") { return !sorted }
+    // The project's own types can be, when the original has them there. Those with values of several kinds aren't yet.
+    if kind.starts_with("str{") || (kind.contains('.') && !kind.contains("}, ") && !["f64", "f32", "Map<", "Set<", "fn("].iter().any(|t| kind.contains(t))) { return !sorted && !kind.is_empty() }
     let mut parts = kind.split(['(', ')', ',', ' ']).filter(|p| !p.is_empty()).peekable();
     parts.peek().is_some() && parts.all(|p| matches!(p, "str" | "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "char"))
 }
@@ -194,14 +214,16 @@ fn owned(t: &Type, scope: &Scope, ns: &str) -> String {
         Type::Group(g) => owned(&g.elem, scope, ns),
         Type::Reference(r) => owned(&r.elem, scope, ns),
         Type::Slice(s) => format!("Vec<{}>", owned(&s.elem, scope, ns)),
+        Type::BareFn(f) => f.to_token_stream().to_string(),
         Type::Array(a) => format!("[{}; {}]", owned(&a.elem, scope, ns), scope.size(&a.len).unwrap_or(0)),
         Type::Tuple(t) => format!("({})", t.elems.iter().map(|e| owned(e, scope, ns)).collect::<Vec<_>>().join(", ")),
         _ => match type_name(t).as_str() {
             "str" => "String".into(),
             n if scope.data.contains_key(n) => format!("{ns}::{}", scope.shown(n)),
-            n @ ("HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "VecDeque") => format!("std::collections::{n}<{}>", inner(t)),
+            n @ ("HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "VecDeque" | "LinkedList") => format!("std::collections::{n}<{}>", inner(t)),
             n @ ("Rc" | "Arc") => format!("std::{}::{n}<{}>", if n == "Rc" { "rc" } else { "sync" }, inner(t)),
             "Ordering" => "std::cmp::Ordering".into(),
+            "Range" => format!("std::ops::Range<{}>", inner(t)),
             n if n.starts_with("NonZero") => format!("std::num::{n}"),
             n @ ("Vec" | "Option" | "Box") => format!("{n}<{}>", inner(t)),
             n => n.into(),
@@ -228,6 +250,7 @@ fn passing(t: &Type, v: &str, outside: bool) -> Option<String> {
             }
             _ => Some(v.into()),
         },
+        Type::BareFn(_) => Some(format!("*{v}")),
         t if !has_reference(t) => Some(format!("{v}.clone()")),
         Type::Tuple(t) => {
             let parts: Option<Vec<String>> = t.elems.iter().enumerate().map(|(i, e)| passing(e, &format!("(&{v}.{i})"), false)).collect();
@@ -236,7 +259,7 @@ fn passing(t: &Type, v: &str, outside: bool) -> Option<String> {
         Type::Array(a) => Some(format!("{v}.each_ref().map(|x| {})", passing(&a.elem, "x", false)?)),
         t => match (type_name(t).as_str(), &arguments(t)[..]) {
             ("Vec", [x]) => Some(format!("{v}.iter().map(|x| {}).collect::<Vec<_>>()", passing(x, "x", false)?)),
-            ("HashSet" | "BTreeSet" | "VecDeque", [x]) => Some(format!("{v}.iter().map(|x| {}).collect()", passing(x, "x", false)?)),
+            ("HashSet" | "BTreeSet" | "VecDeque" | "LinkedList", [x]) => Some(format!("{v}.iter().map(|x| {}).collect()", passing(x, "x", false)?)),
             ("Option", [x]) => Some(format!("{v}.as_ref().map(|x| {})", passing(x, "x", false)?)),
             (_, [k, x]) => Some(format!("{v}.iter().map(|(k, x)| ({}, {})).collect()", passing(k, "k", false)?, passing(x, "x", false)?)),
             _ => None,
@@ -254,6 +277,10 @@ struct Module {
     methods: HashMap<String, plain::Method>,
     /// The generic types, which are taken for one type each.
     made: HashMap<String, plain::Made>,
+    /// The functions that were generic, as they were.
+    generic: HashMap<String, ItemFn>,
+    /// The constants that belonged to types, as they are written.
+    constants: HashMap<String, String>,
     operators: Vec<String>,
     /// Every `macro_rules!` of the project, as it is written.
     macros: Vec<String>,
@@ -335,8 +362,8 @@ fn load(src: &str) -> (Vec<Module>, Vec<String>) {
         let mut file = s.file.clone();
         let operators = plain::operators(&file, &s.text);
         let mut linked = project.link(n, &mut file);
-        let (changes, methods, made) = plain::plain(&mut file, &mut linked);
-        Module { name: s.name.clone(), text: s.text.clone(), file, changes, methods, made, operators, linked, macros: macros.clone() }
+        let plain::Plain { changes, methods, made, constants, generic } = plain::plain(&mut file, &s.text, &mut linked);
+        Module { name: s.name.clone(), text: s.text.clone(), file, changes, methods, made, constants, generic, operators, linked, macros: macros.clone() }
     }).collect();
     (out, skipped)
 }
@@ -701,7 +728,7 @@ fn describe(m: &Module, s: &Scope, f: &ItemFn) -> Value {
         if matches!(&*a.ty, Type::Reference(r) if r.mutability.is_some()) {
             trouble = "changes its arguments";
         }
-        let k = if passing(&a.ty, "x", true).is_some() { place.kind(&a.ty, &[]) } else { String::new() };
+        let k = if let Type::BareFn(f) = &*a.ty { place.function(f) } else if passing(&a.ty, "x", true).is_some() { place.kind(&a.ty, &[]) } else { String::new() };
         params.push(json!({"name": name, "kind": k}));
     }
     local.visit_block(&f.block);
@@ -896,6 +923,7 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
                         out += &if name == "*" { format!("use {path}::*;\n") } else { format!("use {path} as {name};\n") };
                     }
                 }
+                Item::Const(c) if m.constants.contains_key(&c.ident.to_string()) => extras.push(m.constants[&c.ident.to_string()].clone()),
                 Item::Const(c) if m.linked.homes.contains_key(&c.ident.to_string()) => extras.push(c.to_token_stream().to_string()),
                 Item::Const(c) if !is_test(&c.attrs) => extras.push(source(&m.text, c.const_token.span().join(c.semi_token.span()).unwrap()).to_string()),
                 Item::Struct(ItemStruct { ident, generics, .. }) | Item::Enum(ItemEnum { ident, generics, .. }) => {
@@ -1047,7 +1075,7 @@ fn digits() {
         state = state.wrapping_mul(6364136223846793005);
         state = state.wrapping_add(1442695040888963407);
         let (x, y) = given(((state >> 32) as f64 / 4194304.0, ((state >> 20) % 4096) as f64 / 1024.0 - 2.0));
-        for v in [x.powf(y), (x / 512.0).powf(given(0.5)), (y * 5.0).exp(), x.ln()] {
+        for v in [x.powf(y), (x / 512.0).powf(given(0.5)), (y * 5.0).exp(), x.ln(), x.log2(), x.log10(), (1.0 + y / 40.0).log2()] {
             seen = (seen ^ v.to_bits()).wrapping_mul(0x100000001b3);
         }
     }
@@ -1055,7 +1083,7 @@ fn digits() {
 }
 
 /// What `digits` gets with glibc's functions, on a processor with fused multiplications.
-const POWERS: u64 = 0x97cf99ee5cec6b72;
+const POWERS: u64 = 0x085e5e5cfeed2918;
 
 fn edition(src: &str) -> String {
     let mut dir = Some(Path::new(src));

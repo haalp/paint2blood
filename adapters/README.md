@@ -18,6 +18,7 @@ reason) and `functions`. Each function has:
 | `returns` | a kind |
 | `trouble` | why the signature can't be ported, or `""` |
 | `uses` | what the body touches outside itself, in reading order |
+| `hints` | texts and numbers that are written in the body, each as JSON. Inputs are made from them too. It can be left out |
 
 A kind is a Blood type, or `""` when nothing fits. The third column is how its values are written in requests and replies:
 
@@ -27,20 +28,29 @@ A kind is a Blood type, or `""` when nothing fits. The third column is how its v
 | `Vec<T>` | a list | a list |
 | `Option<T>`, never directly inside another | a value that may be missing | the value or `null` |
 | `(T, U)`, two or more | a tuple, or several results of a Go function | a list |
-| `Map<K, V>`, where `K` is `str` or an integer | a dict, a map, a JavaScript object with any keys | a list of `[key, value]` pairs |
+| `Map<K, V>`, where `K` is `str` or an integer; in Rust also a tuple of those, or a type of the project | a dict, a map, a JavaScript object with any keys | a list of `[key, value]` pairs |
 | `geo/shapes.Point{x: f64, y: f64}` | a record: its module, its name and all its fields | an object with those fields |
 | `geo/shapes.Shape{Circle{f0: f64}, Rect{w: f64, h: f64}, Empty{}}` | a union: a value that is one of several variants, each with fields of its own | an object with the variant's name as its only key and its fields inside: `{"Circle": {"f0": 1.5}}`, `{"Empty": {}}` |
 | `str{"left", "right"}` | a string that is one of these, or the variants of an enum without values by name | a string |
+| `[T; 16]` | an array, whose length is part of its type | a list of that length |
+| `Set<T>`, where `T` is like `K` above | a set | a list, in any order |
+| `i128`, `u128` | | a number with all its digits |
+| `Ordering{"Less", "Equal", "Greater"}` | Rust's `Ordering` | a string |
+| `()` | what a function gives that only fails or doesn't | `[]` |
+| `m.Tree{left: Option<Box<m.Tree>>}` | a type that contains itself: inside it, its name alone stands for it | like any record or union |
+| `fn(f64) -> f64{"half", "bowl"}` | a function that is handed over, by the names it has in `helpers/src/given.blood` | a string; in a result, what it gives for the pairs of five numbers |
+
+Everything from the array on comes only from Rust so far.
 
 A record is a type that is nothing but its fields: making one runs no code of the project, and every field can be set and has a kind.
-Its name has only letters, digits, `_`, `$`, `.`, `/` and `-`. A type that contains itself has no kind. What each adapter takes:
+Its name has only letters, digits, `_`, `$`, `.`, `/` and `-`. What each adapter takes:
 
 - Python: `Sequence`, `MutableSequence`, `Iterable` and `Collection` are lists. `set` crosses as a sorted list. A type variable is an `int` when its
   bound or limits allow one. `@dataclass` without a base class or `__post_init__`, `NamedTuple`, and `TypedDict` with all keys required.
 - Go: structs with only exported fields. Any other type the project declares stands for what is under it, so `type ID string` is a `str`.
 - TypeScript: interfaces and object types, not classes. One without a name is named after the function and argument. An enum of strings
   counts by its values.
-- Rust: structs, enums, and `type` names, without generics. An enum is a union when any of its variants has values, and those can't
+- Rust: structs, enums, and `type` names. A generic one is taken for one type, mostly `i64`. An enum is a union when any of its variants has values, and those can't
   be references. A field without a name is `f0`. Their methods are functions of
   their module, named `Type_method`, with `this` for `self`.
 

@@ -294,8 +294,89 @@ pub fn chunks(len: u64, size: u64) -> u64 { div_ceil(len, size) }
 pub fn chunks_exact(len: u64, size: u64) -> u64 { len / size }
 
 pub fn extend<T: Clone>(mut xs: Vec<T>, more: Vec<T>) { for x in more { xs.push(x.clone()) } }
+/// Where an item is, or else where it would go. Of equal ones it finds the same as Rust.
+pub fn search<T>(xs: [T], order: (T) -> Ordering) -> (bool, u64) {
+    let (size, base) = (xs.len(), 0u64)
+    if size == 0 { return (false, 0) }
+    while size > 1 {
+        let half = size / 2
+        if !(order(xs[base + half]) is .Greater) { base += half }
+        size -= half
+    }
+    match order(xs[base]) { .Equal => (true, base), .Less => (false, base + 1), .Greater => (false, base) }
+}
+pub fn found(x: (bool, u64)) -> u64 {
+    assert x.0
+    x.1
+}
+pub fn maybe_found(x: (bool, u64)) -> Option<u64> { if x.0 { .Some(x.1) } else { .None } }
+pub fn first_not<T>(xs: [T], fits: (T) -> bool) -> u64 { search<T>(xs, { x => if fits(x) { .Less } else { .Greater } }).1 }
+
+/// A BinaryHeap: the greatest item is the first, and each one isn't less than the two at twice its place. Items move the way
+/// they do in Rust, so that of equal ones the same comes out.
+pub fn heap_push<T: Clone>(mut xs: Vec<T>, x: T, order: (T, T) -> Ordering fails E) fails E {
+    xs.push(x.clone())
+    heap_up<T>(mut xs, 0, xs.len() - 1, order)?
+}
+fn heap_up<T: Clone>(mut xs: Vec<T>, first: u64, from: u64, order: (T, T) -> Ordering fails E) fails E {
+    let at = from
+    let x = xs[at].clone()
+    while at > first {
+        let above = (at - 1) / 2
+        if !(order(x, xs[above])? is .Greater) { break }
+        xs[at] = xs[above].clone()
+        at = above
+    }
+    xs[at] = x.clone()
+}
+pub fn heap_pop<T: Clone>(mut xs: Vec<T>, order: (T, T) -> Ordering fails E) -> Option<T> fails E {
+    if xs.is_empty() { return .None }
+    let last = xs[xs.len() - 1].clone()
+    xs.truncate(xs.len() - 1)
+    if xs.is_empty() { return .Some(last) }
+    let out = xs[0].clone()
+    // It goes all the way down, and then up to where it belongs.
+    let at: u64 = 0
+    while at * 2 + 2 < xs.len() {
+        let below = at * 2 + 1
+        if !(order(xs[below], xs[below + 1])? is .Greater) { below += 1 }
+        xs[at] = xs[below].clone()
+        at = below
+    }
+    if at * 2 + 2 == xs.len() {
+        xs[at] = xs[at * 2 + 1].clone()
+        at = at * 2 + 1
+    }
+    xs[at] = last
+    heap_up<T>(mut xs, 0, at, order)?
+    .Some(out)
+}
+pub fn heap_of<T: Clone>(items: Vec<T>, order: (T, T) -> Ordering fails E) -> Vec<T> fails E {
+    let xs = items.clone()
+    let left = xs.len() / 2
+    while left > 0 {
+        left -= 1
+        let at = left
+        let x = xs[at].clone()
+        while at * 2 + 1 < xs.len() {
+            let below = at * 2 + 1
+            if below + 1 < xs.len() && !(order(xs[below], xs[below + 1])? is .Greater) { below += 1 }
+            if !(order(x, xs[below])? is .Less) { break }
+            xs[at] = xs[below].clone()
+            at = below
+        }
+        xs[at] = x.clone()
+    }
+    xs
+}
 /// Where an item is, if there is one.
 pub fn place_at(len: u64, i: u64) -> Option<u64> { if i < len { .Some(i) } else { .None } }
+/// insert() on a map: what was there before.
+pub fn put<K: Clone + std.Eq + std.Hash, V: Clone>(mut m: Map<K, V>, k: K, v: V) -> Option<V> {
+    let old = m.lookup(k)
+    m.insert(k.clone(), v.clone())
+    old
+}
 pub fn key_in<K: Clone + std.Eq + std.Hash, V: Clone>(m: Map<K, V>, k: K) -> Option<K> { if m.contains(k) { .Some(k.clone()) } else { .None } }
 /// An array made from a list, which must have its length.
 pub fn exactly<T: Clone>(xs: [T], n: u64) -> Vec<T> {
@@ -395,6 +476,10 @@ pub fn next_if<T: Clone>(mut it: Iter<T>, f: |T| -> bool) -> Option<T> {
     .Some(it.items[it.at - 1].clone())
 }
 
+/// `&` and `|` between bools, which work out both sides.
+pub fn both(a: bool, b: bool) -> bool { a && b }
+pub fn any(a: bool, b: bool) -> bool { a || b }
+
 /// Sets and maps that keep their keys in order are put in order when they are gone over.
 pub fn sorted<T: Clone + std.Ord + std.Eq + std.Hash>(s: Set<T>) -> Vec<T> {
     let out = s.items()
@@ -405,6 +490,50 @@ pub fn pairs<K: Clone + std.Ord + std.Eq + std.Hash, V: Clone>(m: Map<K, V>) -> 
     let out = m.entries()
     out.sort_by { a, b => order(a.0, b.0) }
     out
+}
+pub fn in_order<T: Clone + std.Ord>(xs: Vec<T>) -> Vec<T> {
+    let out = xs.clone()
+    out.sort()
+    out
+}
+pub fn same_set<T: Clone + std.Eq + std.Hash>(a: Set<T>, b: Set<T>) -> bool { a.len() == b.len() && is_subset(a, b) }
+pub fn same_map<K: Clone + std.Eq + std.Hash, V: Clone + std.Eq>(a: Map<K, V>, b: Map<K, V>) -> bool {
+    if a.len() != b.len() { return false }
+    for (k, v) in a.entries() {
+        let .Some(w) = b.lookup(k) else { return false }
+        if w != v { return false }
+    }
+    true
+}
+pub fn is_subset<T: Clone + std.Eq + std.Hash>(a: Set<T>, b: Set<T>) -> bool {
+    for x in a.items() { if !b.contains(x) { return false } }
+    true
+}
+pub fn is_superset<T: Clone + std.Eq + std.Hash>(a: Set<T>, b: Set<T>) -> bool { is_subset(b, a) }
+pub fn is_disjoint<T: Clone + std.Eq + std.Hash>(a: Set<T>, b: Set<T>) -> bool { intersection(a, b).is_empty() }
+pub fn difference<T: Clone + std.Eq + std.Hash>(a: Set<T>, b: Set<T>) -> Vec<T> { [x.clone() for x in a.items() if !b.contains(x)] }
+pub fn intersection<T: Clone + std.Eq + std.Hash>(a: Set<T>, b: Set<T>) -> Vec<T> { [x.clone() for x in a.items() if b.contains(x)] }
+pub fn union<T: Clone + std.Eq + std.Hash>(a: Set<T>, b: Set<T>) -> Vec<T> {
+    let out = a.items()
+    for x in difference(b, a) { out.push(x.clone()) }
+    out
+}
+pub fn symmetric_difference<T: Clone + std.Eq + std.Hash>(a: Set<T>, b: Set<T>) -> Vec<T> {
+    let out = difference(a, b)
+    for x in difference(b, a) { out.push(x.clone()) }
+    out
+}
+pub fn take<T: Clone + std.Ord + std.Eq + std.Hash>(mut s: Set<T>, last_: bool) -> Option<T> {
+    let all = sorted(s)
+    let found = if last_ { last(all) } else { first(all) }
+    if found is .Some(x) { s.remove(x) }
+    found
+}
+pub fn take_pair<K: Clone + std.Ord + std.Eq + std.Hash, V: Clone>(mut m: Map<K, V>, last_: bool) -> Option<(K, V)> {
+    let all = pairs(m)
+    let found = if last_ { last(all) } else { first(all) }
+    if found is .Some(x) { m.remove(x.0) }
+    found
 }
 pub fn keys_in_order<K: Clone + std.Ord + std.Eq + std.Hash, V: Clone>(m: Map<K, V>) -> Vec<K> { [p.0.clone() for p in pairs(m)] }
 pub fn values_in_order<K: Clone + std.Ord + std.Eq + std.Hash, V: Clone>(m: Map<K, V>) -> Vec<V> { [p.1.clone() for p in pairs(m)] }

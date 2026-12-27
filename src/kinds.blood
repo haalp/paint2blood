@@ -2,7 +2,8 @@
 /// carries its fields, `geo.Point{x: f64, y: f64}`, a choice its strings, `str{"left", "right"}`, a union its
 /// variants with their fields, `geo.Shape{Circle{f0: f64}, Empty{}}`, and a list that always has as many items how
 /// many, `[u8; 16]`. `()` is no value at all. Inside a type that contains itself its name stands for all of it, and what
-/// holds it there is a box: `m.Tree{left: Option<Box<m.Tree>>}`.
+/// holds it there is a box: `m.Tree{left: Option<Box<m.Tree>>}`. A function is one of a few that both sides have,
+/// `fn(f64) -> f64{"half", "square"}`.
 namespace kinds
 
 @derive(Copy, std.Eq)
@@ -49,8 +50,28 @@ fn parts(text: str, mut at: u64, end: str) -> Vec<Kind> {
     out
 }
 
+/// The strings of a choice, up to its closing brace.
+fn read_names(text: str, mut at: u64, mut out: Vec<str>) {
+    while at < text.len() && !skip(text, mut at, "}") {
+        skip(text, mut at, "")
+        let end = string_end(text, at)
+        out.push(std.json.decode<str>(text[at..end]) ?? "")
+        at = end
+        skip(text, mut at, ",")
+    }
+}
+
 fn next(text: str, mut at: u64) -> Kind {
     if skip(text, mut at, "(") { return Kind { shape: .Tuple, name: "", parts: parts(text, mut at, ")"), names: [] } }
+    skip(text, mut at, "")
+    if text[at..text.len()].starts_with("fn(") {
+        let from = at
+        while at < text.len() && text.byte(at) != '{' { at += 1 }
+        let out = Kind { shape: .Choice, name: text[from..at].trim().clone(), parts: [], names: [] }
+        at += 1
+        read_names(text, mut at, mut out.names)
+        return out
+    }
     if skip(text, mut at, "[") {
         let item = next(text, mut at)
         skip(text, mut at, ";")
@@ -69,13 +90,12 @@ fn next(text: str, mut at: u64) -> Kind {
     let nested = !word(text, mut ahead).is_empty() && skip(text, mut ahead, "{")
     let shape: Shape = if name == "str" || name == "Ordering" { .Choice } else if nested { .Union } else { .Record }
     let out = Kind { shape, name, parts: [], names: [] }
+    if out.shape == .Choice {
+        read_names(text, mut at, mut out.names)
+        return out
+    }
     while at < text.len() && !skip(text, mut at, "}") {
-        if out.shape == .Choice {
-            skip(text, mut at, "")
-            let end = string_end(text, at)
-            out.names.push(std.json.decode<str>(text[at..end]) ?? "")
-            at = end
-        } else if out.shape == .Union {
+        if out.shape == .Union {
             let variant = next(text, mut at)
             out.names.push(variant.name.clone())
             out.parts.push(variant)
@@ -98,6 +118,20 @@ fn again(k: Kind, name: str) -> bool {
     if k.shape == .Again && k.name == name { return true }
     for p in k.parts { if again(p, name) { return true } }
     false
+}
+
+/// Whether there is a function in it.
+pub fn calls(k: Kind) -> bool {
+    if k.shape == .Choice && k.name.starts_with("fn(") { return true }
+    for p in k.parts { if calls(p) { return true } }
+    false
+}
+
+/// Whether a value can be the key of a map in Blood.
+pub fn hashes(k: Kind) -> bool {
+    if k.name == "f64" || k.name == "f32" || k.shape == .Table || k.shape == .Set || k.shape == .Union || k.shape == .Again || k.shape == .Box { return false }
+    for p in k.parts { if !hashes(p) { return false } }
+    true
 }
 
 fn put(k: Kind, whole: Kind) -> Kind {

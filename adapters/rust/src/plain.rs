@@ -60,6 +60,21 @@ fn allowed(t: &str, all: &[&Bounds]) -> bool { asked(all).is_some_and(|asks| ask
 /// The type to take for a type parameter with these bounds: the one it can be turned into when they name one, and
 /// otherwise `i64`.
 fn stand_in(all: &[&Bounds]) -> Option<Type> {
+    for b in all.iter().flat_map(|b| b.iter()) {
+        let TypeParamBound::Trait(t) = b else { continue };
+        let last = t.path.segments.last()?;
+        // What can be written to is a text.
+        if last.ident == "Write" && last.arguments.is_none() { return parse_str("String").ok() }
+        // A function that is handed over is a plain one.
+        if let ("Fn" | "FnMut" | "FnOnce", PathArguments::Parenthesized(p)) = (last.ident.to_string().as_str(), &last.arguments) {
+            let (inputs, output) = (&p.inputs, &p.output);
+            return Some(parse_quote!(fn(#inputs) #output));
+        }
+        // Anything that can be gone over is a list.
+        if let ("IntoIterator", PathArguments::AngleBracketed(a)) = (last.ident.to_string().as_str(), &last.arguments) {
+            return a.args.iter().find_map(|a| if let GenericArgument::AssocType(x) = a { let t = &x.ty; Some(parse_quote!(Vec<#t>)) } else { None });
+        }
+    }
     let asks = asked(all)?;
     let named = asks.iter().find_map(|(name, of)| match (name.as_str(), of.as_str()) {
         ("Into", of) => Some(of),
@@ -119,7 +134,11 @@ fn stand_ins(g: &Generics, more: &HashMap<String, Vec<Bounds>>) -> Option<HashMa
         bounds.get_mut(&p.path.get_ident()?.to_string())?.push(&t.bounds);
     }
     for (name, all) in &mut bounds { all.extend(more.get(name).into_iter().flatten()) }
-    bounds.into_iter().map(|(name, all)| Some((name, stand_in(&all)?))).collect()
+    let mut out: HashMap<String, Type> = bounds.into_iter().map(|(name, all)| Some((name, stand_in(&all)?))).collect::<Option<_>>()?;
+    // One can be made of others: `I: IntoIterator<Item = T>`.
+    let plain = out.clone();
+    out.values_mut().for_each(|t| Named(&plain).visit_type_mut(t));
+    Some(out)
 }
 
 fn only_lifetimes(g: &mut Generics) {
@@ -127,8 +146,22 @@ fn only_lifetimes(g: &mut Generics) {
     g.where_clause = None;
 }
 
+/// A generic function as a closure, for a call with other types than the ones it is taken for.
+pub fn as_closure(f: &ItemFn) -> Option<ExprClosure> {
+    let any: HashMap<String, Type> = f.sig.generics.params.iter().filter_map(|p| if let GenericParam::Type(t) = p { Some((t.ident.to_string(), parse_quote!(_))) } else { None }).collect();
+    let mut f = f.clone();
+    f.sig.generics.params.clear();
+    f.sig.generics.where_clause = None;
+    Named(&any).visit_item_fn_mut(&mut f);
+    let takes: Vec<Pat> = f.sig.inputs.iter().filter_map(|a| if let FnArg::Typed(p) = a { Some(Pat::Type(p.clone())) } else { None }).collect();
+    let b = &f.block;
+    let gives = &f.sig.output;
+    parse2(quote::quote!(|#(#takes),*| #gives #b)).ok()
+}
+
 /// Takes the type parameters of `f` for types that they allow, also those written as `impl Into<f64>`.
 fn whole_numbers(f: &mut ItemFn) {
+    if let ReturnType::Type(_, t) = &mut f.sig.output { if t.to_token_stream().to_string().ends_with("fmt :: Result") { **t = parse_quote!(Result<(), String>) } }
     for a in &mut f.sig.inputs {
         let FnArg::Typed(a) = a else { continue };
         let of = match &mut *a.ty { Type::Reference(r) => &mut r.elem, _ => &mut a.ty };
@@ -360,8 +393,11 @@ fn free_methods(file: &mut File, linked: &mut link::Linked, whole: &HashMap<usiz
         Item::Enum(e) if e.generics.params.is_empty() => Some(e.ident.to_string()),
         _ => None,
     }).collect();
-    let (mut found, mut freed) = (HashMap::new(), vec![]);
-    for (at, item) in file.items.iter_mut().enumerate() {
+    let (mut found, mut freed, mut inherent) = (HashMap::new(), vec![], HashSet::new());
+    // Those of the types themselves first.
+    let (own_first, others): (Vec<usize>, Vec<usize>) = (0..file.items.len()).partition(|i| matches!(&file.items[*i], Item::Impl(i) if i.trait_.is_none()));
+    for at in own_first.into_iter().chain(others) {
+        let item = &mut file.items[at];
         let Item::Impl(i) = item else { continue };
         let on = match &*i.self_ty { Type::Reference(r) if r.mutability.is_none() => &*r.elem, t => t };
         let Type::Path(p) = on else { continue };
@@ -398,7 +434,10 @@ fn free_methods(file: &mut File, linked: &mut link::Linked, whole: &HashMap<usiz
                 };
                 sig.inputs[0] = own;
             }
+            // A type's own method hides one of a trait that has its name.
+            if i.trait_.is_some() && inherent.contains(&free) { return false }
             if is_test(&f.attrs) || taken.contains(&free) { return true }
+            if i.trait_.is_none() { inherent.insert(free.clone()); }
             sig.ident = Ident::new(&free, f.sig.ident.span());
             let whole = ItemFn { attrs: f.attrs.clone(), vis: f.vis.clone(), sig, block: Box::new(f.block.clone()) };
             let Ok(whole) = syn::parse2::<ItemFn>(plainly(whole.to_token_stream(), Some(&of), &named)) else { return true };
@@ -416,6 +455,40 @@ fn free_methods(file: &mut File, linked: &mut link::Linked, whole: &HashMap<usiz
     }
     file.items.extend(freed);
     found
+}
+
+/// Puts the constants of the file's own types next to its others: `Self::MOVES` in `impl Knight` is `Knight_MOVES`. Gives
+/// back how they are written, by their new names.
+fn free_constants(file: &mut File, text: &str, linked: &link::Linked) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let mut freed = vec![];
+    for (at, item) in file.items.iter().enumerate() {
+        let Item::Impl(i) = item else { continue };
+        let (true, Type::Path(p)) = (i.trait_.is_none() && i.generics.params.is_empty(), &*i.self_ty) else { continue };
+        let Some(of) = p.path.get_ident() else { continue };
+        for x in &i.items {
+            let ImplItem::Const(c) = x else { continue };
+            let name = format!("{of}_{}", c.ident);
+            // One from another file has its paths changed, so it is written out from the copy.
+            let own = if at < linked.own { source(text, c.const_token.span().join(c.semi_token.span()).unwrap()).to_string() } else { c.to_token_stream().to_string() };
+            let Ok(c) = parse2::<ItemConst>(plainly(quote::quote!(#c), Some(of), &HashMap::new())) else { continue };
+            freed.push(Item::Const(ItemConst { ident: Ident::new(&name, c.ident.span()), ..c }));
+            out.insert(name, format!("impl {of} {{ pub {} }}", own.trim_start_matches("pub ")));
+        }
+    }
+    if freed.is_empty() { return out }
+    file.items.extend(freed);
+    struct Paths<'a>(&'a HashMap<String, String>);
+    impl VisitMut for Paths<'_> {
+        fn visit_path_mut(&mut self, p: &mut Path0) {
+            visit_mut::visit_path_mut(self, p);
+            if p.segments.len() != 2 { return }
+            let name = format!("{}_{}", p.segments[0].ident, p.segments[1].ident);
+            if self.0.contains_key(&name) { *p = Ident::new(&name, p.segments[1].ident.span()).into() }
+        }
+    }
+    Paths(&out).visit_file_mut(file);
+    out
 }
 
 type Changing = BTreeMap<String, (Vec<usize>, bool)>;
@@ -592,40 +665,83 @@ impl Loops {
             _ => None,
         }
     }
-    /// The same steps over the places, and which part of the pattern is the element: all of it (0), or one of two.
-    fn places(&self, e: &Expr) -> Option<(Expr, Expr, usize)> {
+    /// Whether any of the lists that are gone over is one whose items are changed.
+    fn changes_items(&self, e: &Expr) -> bool {
+        if self.list(e).is_some() { return true }
+        let Expr::MethodCall(m) = e else { return false };
+        ["enumerate", "zip", "skip", "take", "step_by", "rev"].iter().any(|n| m.method == n) && (self.changes_items(&m.receiver) || (m.method == "zip" && self.list(&m.args[0]).is_some()))
+    }
+    /// The same steps over the places. Each name of an item becomes that of its place, and `items` keeps what it stood for.
+    fn places(&mut self, pat: &mut Pat, e: &Expr, items: &mut Vec<(Ident, Expr)>) -> Option<Expr> {
         if let Some(list) = self.list(e) {
-            let whole: Expr = parse_quote!(0..#list.len());
-            return Some((whole, list, 0));
+            let Pat::Ident(name) = pat else { return None };
+            let mut at = "at".to_string();
+            let mut n = 1;
+            while self.taken.contains(&at) { n += 1; at = format!("at{n}"); }
+            self.taken.insert(at.clone());
+            let new = Ident::new(&at, name.ident.span());
+            items.push((std::mem::replace(&mut name.ident, new.clone()), parse_quote!(#list[#new])));
+            return Some(parse_quote!((0..#list.len())));
         }
         let Expr::MethodCall(m) = e else { return None };
-        let (from, list, at) = self.places(&m.receiver)?;
-        let at = match m.method.to_string().as_str() {
-            "enumerate" if at == 0 => 2,
-            "zip" if at == 0 => 1,
-            "skip" | "take" | "step_by" | "rev" => at,
+        let mut m = m.clone();
+        match (m.method.to_string().as_str(), &mut *pat) {
+            ("enumerate", Pat::Tuple(t)) if t.elems.len() == 2 => *m.receiver = self.places(&mut t.elems[1], &m.receiver, items)?,
+            ("zip", Pat::Tuple(t)) if t.elems.len() == 2 => {
+                if self.changes_items(&m.receiver) { *m.receiver = self.places(&mut t.elems[0], &m.receiver, items)? }
+                if self.list(&m.args[0]).is_some() { m.args[0] = self.places(&mut t.elems[1], &m.args[0].clone(), items)? }
+            }
+            ("skip" | "take" | "step_by" | "rev", p) => *m.receiver = self.places(p, &m.receiver, items)?,
+            _ => return None,
+        }
+        Some(Expr::MethodCall(m))
+    }
+    /// `for part in xs.chunks_mut(n) { .. }`: each part is a list of its own, which is put back.
+    fn parts(&mut self, f: &ExprForLoop) -> Option<Expr> {
+        let (over, counted) = match &*f.expr {
+            Expr::MethodCall(m) if m.method == "enumerate" => (&*m.receiver, true),
+            e => (e, false),
+        };
+        let Expr::MethodCall(m) = over else { return None };
+        let whole = m.method == "chunks_exact_mut";
+        if !whole && m.method != "chunks_mut" { return None }
+        // Nothing may leave before the part is back.
+        struct Leaves(bool);
+        impl<'a> Visit<'a> for Leaves {
+            fn visit_expr_return(&mut self, _: &'a ExprReturn) { self.0 = true }
+            fn visit_expr_break(&mut self, _: &'a ExprBreak) { self.0 = true }
+            fn visit_expr_continue(&mut self, _: &'a ExprContinue) { self.0 = true }
+            fn visit_expr_try(&mut self, _: &'a ExprTry) { self.0 = true }
+        }
+        let mut leaves = Leaves(false);
+        leaves.visit_block(&f.body);
+        let (count, part) = match &*f.pat {
+            Pat::Ident(p) if !counted => (None, p.ident.clone()),
+            Pat::Tuple(t) if counted && t.elems.len() == 2 => match &t.elems[1] { Pat::Ident(p) => (Some(t.elems[0].clone()), p.ident.clone()), _ => return None },
             _ => return None,
         };
-        let mut m = m.clone();
-        *m.receiver = if matches!(from, Expr::Range(_)) { parse_quote!((#from)) } else { from };
-        Some((Expr::MethodCall(m), list, at))
+        if leaves.0 || f.label.is_some() { return None }
+        let (list, n, body) = (&m.receiver, &m.args[0], &f.body.stmts);
+        let first: Option<Stmt> = count.map(|p| parse_quote!(let #p = at;));
+        let times: Expr = if whole { parse_quote!(#list.len() / size) } else { parse_quote!(#list.len().div_ceil(size)) };
+        Some(parse_quote!({
+            let size: usize = #n;
+            for at in 0..#times {
+                #first
+                let from = at * size;
+                let to = (from + size).min(#list.len());
+                let mut #part = #list[from..to].to_vec();
+                #(#body)*
+                #list[from..to].copy_from_slice(&#part);
+            }
+        }))
     }
     fn change(&mut self, pat: &mut Pat, over: &Expr, body: &mut Block) -> Option<Expr> {
-        let (over, list, at) = self.places(over)?;
-        let part = match (at, &mut *pat) {
-            (0, p) => p,
-            (n, Pat::Tuple(t)) if t.elems.len() == 2 => &mut t.elems[n - 1],
-            _ => return None,
-        };
-        let Pat::Ident(name) = part else { return None };
-        let old = name.ident.clone();
-        let mut at = "at".to_string();
-        let mut n = 1;
-        while self.taken.contains(&at) { n += 1; at = format!("at{n}"); }
-        self.taken.insert(at.clone());
-        name.ident = Ident::new(&at, old.span());
-        let new = &name.ident;
-        Element(&old, &parse_quote!(#list[#new])).visit_block_mut(body);
+        if !self.changes_items(over) { return None }
+        let (mut new, mut items) = (pat.clone(), vec![]);
+        let over = self.places(&mut new, over, &mut items)?;
+        *pat = new;
+        for (old, item) in &items { Element(old, item).visit_block_mut(body) }
         // A plain range needs no brackets.
         Some(match over { Expr::Paren(p) => *p.expr, e => e })
     }
@@ -636,12 +752,13 @@ impl VisitMut for Loops {
     fn visit_expr_mut(&mut self, e: &mut Expr) {
         if let Expr::MethodCall(m) = e {
             if let (true, [Expr::Closure(c)]) = (m.method == "for_each", &m.args.iter().cloned().collect::<Vec<_>>()[..]) {
-                if let (true, true) = (c.inputs.len() == 1, self.places(&m.receiver).is_some()) {
+                if let (true, true) = (c.inputs.len() == 1, self.changes_items(&m.receiver)) {
                     let (p, over, body) = (&c.inputs[0], &m.receiver, &c.body);
                     *e = parse_quote!(for #p in #over { #body; });
                 }
             }
         }
+        if let Expr::ForLoop(f) = e { if let Some(new) = self.parts(f) { *e = new } }
         if let Expr::ForLoop(f) = e {
             let over = (*f.expr).clone();
             if let Some(over) = self.change(&mut f.pat, &over, &mut f.body) { *f.expr = over }
@@ -715,17 +832,23 @@ fn changed(f: &ItemFn) -> Vec<usize> {
     f.sig.inputs.iter().enumerate().filter(|(_, a)| matches!(a, FnArg::Typed(a) if matches!(&*a.ty, Type::Reference(r) if r.mutability.is_some()))).map(|(i, _)| i).collect()
 }
 
-pub fn plain(file: &mut File, linked: &mut link::Linked) -> (HashMap<String, Changes>, HashMap<String, Method>, HashMap<String, Made>) {
+/// What `plain` found: see the fields of `Module`.
+pub struct Plain { pub changes: HashMap<String, Changes>, pub methods: HashMap<String, Method>, pub made: HashMap<String, Made>, pub constants: HashMap<String, String>, pub generic: HashMap<String, ItemFn> }
+
+pub fn plain(file: &mut File, text: &str, linked: &mut link::Linked) -> Plain {
     let mut aliases = Aliases::of(file);
     if !aliases.0.is_empty() { aliases.visit_file_mut(file) }
     let (made, whole) = settle_types(file);
     if !made.is_empty() { Taken(&made).visit_file_mut(file) }
     let methods = free_methods(file, linked, &whole);
+    let constants = free_constants(file, text, linked);
     lift(file, &mut linked.homes);
-    let mut all = BTreeMap::new();
+    let (mut all, mut generic) = (BTreeMap::new(), HashMap::new());
     for item in &mut file.items {
         let Item::Fn(f) = item else { continue };
+        let before = f.sig.generics.params.iter().any(|p| matches!(p, GenericParam::Type(_))).then(|| f.clone());
         whole_numbers(f);
+        if let Some(f) = before { generic.insert(f.sig.ident.to_string(), f); }
         if !made.is_empty() { Taken(&made).visit_item_fn_mut(f) }
         own_reference(f);
         let at = changed(f);
@@ -776,5 +899,5 @@ pub fn plain(file: &mut File, linked: &mut link::Linked) -> (HashMap<String, Cha
         };
         out.insert(name, Changes { at: at.clone(), names, slices, output, gives: value.is_some(), problem });
     }
-    (out, methods, made)
+    Plain { changes: out, methods, made, constants, generic }
 }

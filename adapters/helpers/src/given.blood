@@ -1,0 +1,26 @@
+// Written by paint2blood draft. Edits here are overwritten.
+/// Functions to hand to functions that take one, the same as those that the original is given.
+namespace given
+
+pub fn f64_f64_half(x: f64) -> f64 { x / 2.0 }
+pub fn f64_f64_bowl(x: f64) -> f64 { x * x - 2.0 }
+pub fn f64_f64_down(x: f64) -> f64 { 3.0 - x }
+pub fn f64_f64_hill(x: f64) -> f64 { 1.5 - (x - 1.0) * (x - 1.0) }
+pub fn f32_f32_half(x: f32) -> f32 { x / 2.0 }
+pub fn f32_f32_bowl(x: f32) -> f32 { x * x - 2.0 }
+pub fn f32_f32_down(x: f32) -> f32 { 3.0 - x }
+pub fn f32_f32_hill(x: f32) -> f32 { 1.5 - (x - 1.0) * (x - 1.0) }
+pub fn vec_f64_vec_f64_half(x: Vec<f64>) -> Vec<f64> { [v / 2.0 for v in x] }
+pub fn vec_f64_vec_f64_bowl(x: Vec<f64>) -> Vec<f64> { [v * v - 2.0 for v in x] }
+pub fn vec_f64_vec_f64_down(x: Vec<f64>) -> Vec<f64> { [3.0 - v for v in x] }
+pub fn vec_f64_vec_f64_hill(x: Vec<f64>) -> Vec<f64> { [1.5 - (v - 1.0) * (v - 1.0) for v in x] }
+pub fn i64_i64_half(x: i64) -> i64 { x / 2 }
+pub fn i64_i64_bowl(x: i64) -> i64 { x.wrapping_mul(x).wrapping_sub(2) }
+pub fn i64_i64_down(x: i64) -> i64 { (3i64).wrapping_sub(x) }
+pub fn i64_i64_i64_least(x: i64, y: i64) -> i64 { std.num.min(x, y) }
+pub fn i64_i64_i64_most(x: i64, y: i64) -> i64 { std.num.max(x, y) }
+pub fn i64_i64_i64_sum(x: i64, y: i64) -> i64 { x.wrapping_add(y) }
+pub fn i64_i64_bool_less(x: i64, y: i64) -> bool { x < y }
+pub fn i64_i64_bool_more(x: i64, y: i64) -> bool { x > y }
+pub fn i64_bool_even(x: i64) -> bool { x % 2 == 0 }
+pub fn i64_bool_above(x: i64) -> bool { x > 3 }

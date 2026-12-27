@@ -159,13 +159,228 @@ pub enum Trouble { #[doc = "less"] Low(#[allow(dead_code)] i64), Said(&'static s
 pub fn tried(n: i64) -> Result<i64, Trouble> { if n < 0 { Err(Trouble::Low(n)) } else if n > 50 { Err(Trouble::Said("much")) } else { Ok(n / 2) } }
 '''
 
+# Arrays, sets, orders, functions that only fail, generic types, functions handed over, and the project's own macros.
+MORE = r'''
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::fmt;
+
+const SIDE: usize = 3;
+const CELLS: usize = SIDE * SIDE + 1;
+static NAMES: [&str; 3] = ["zero", "one", "two"];
+type Graph<V, E> = BTreeMap<V, BTreeMap<V, E>>;
+type Rows = [Vec<usize>];
+
+pub fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] { [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]] }
+pub fn cells(g: &[[u8; SIDE]; SIDE]) -> [u32; CELLS] { let mut out = [0; CELLS]; for (i, r) in g.iter().enumerate() { for (j, c) in r.iter().enumerate() { out[i * SIDE + j] = *c as u32; } } out }
+pub fn mixed(state: &mut [u32; 4], by: u32) { state[0] = state[0].wrapping_add(by); state[3] ^= state[0]; state.swap(1, 2); }
+pub fn named(n: usize) -> &'static str { NAMES[n % 4] }
+pub fn valid(a: i64, b: i64) -> Result<(), String> { if a < b { return Err("less".to_string()); } Ok(()) }
+pub fn both(a: i64, b: i64) -> Result<i64, String> { valid(a, b)?; valid(a, 0)?; Ok(a / 2 - b / 2) }
+pub fn by_size(a: &[i32], b: &[i32]) -> Ordering { a.len().cmp(&b.len()).then(a.first().cmp(&b.first())) }
+pub fn part(a: f64, b: f64) -> Option<Ordering> { a.partial_cmp(&b) }
+pub fn way(o: Ordering, n: i32) -> i32 { match o { Ordering::Less => n / 2, Ordering::Equal => 0, Ordering::Greater => n / 3 } }
+pub fn letters(s: &str) -> HashSet<char> { s.chars().filter(|c| c.is_alphabetic()).collect() }
+pub fn missing(s: &str, all: &HashSet<char>) -> bool { all.iter().any(|c| !s.contains(*c)) }
+pub fn add_all(seen: &mut BTreeSet<i32>, xs: &[i32]) -> usize { let mut n = 0; for x in xs { if seen.insert(*x % 7) { n += 1; } } n }
+pub fn places(ps: &HashSet<(i32, i32)>, at: (i32, i32)) -> bool { ps.contains(&at) || ps.len() > 5 }
+pub fn turned(q: &mut VecDeque<i32>, n: usize) -> Option<i32> { for _ in 0..n % 5 { if let Some(x) = q.pop_front() { q.push_back(x); } } q.push_front(1); q.back().copied() }
+pub fn edge(g: &mut Graph<i32, i32>, a: i32, b: i32, w: i32) { g.entry(a).or_insert_with(BTreeMap::new).insert(b, w); g.entry(b).or_default(); }
+pub fn degree<V: Ord + Copy, E: Copy>(g: &Graph<V, E>, v: V) -> usize { g.get(&v).map_or(0, |r| r.len()) }
+pub fn widest(rows: &Rows) -> usize { rows.iter().map(|r| r.len()).max().unwrap_or(0) }
+pub fn sine<T: Into<f64>>(x: T, n: u32) -> f64 { let x: f64 = x.into(); let mut t = x / 8.0; let mut s = t; for k in 1..n % 6 { t *= -x / (k as f64 * 2.0); s += t; } s }
+pub fn joined<T: AsRef<str>>(xs: &[T], last: impl Into<String>) -> String { let mut out: String = last.into(); for x in xs { out.push_str(x.as_ref()); } out }
+pub fn relu(xs: &mut Vec<f32>) -> &mut Vec<f32> { for x in xs.iter_mut() { *x = if *x > 0.0 { *x } else { 0.0 }; } xs }
+pub fn wrapped(b: &Box<i64>, k: std::rc::Rc<String>) -> usize { (**b % 7) as usize + k.len() }
+
+pub struct Tree<T: Copy> { data: Vec<T>, size: usize }
+impl<T: Copy + std::ops::Add<Output = T> + Default + std::ops::AddAssign> Tree<T> {
+    pub fn new(n: usize) -> Self { Tree { data: vec![T::default(); n % 9 + 1], size: n % 9 } }
+    pub fn add(&mut self, i: usize, by: T) { let mut i = i % 9 + 1; while i <= self.size { self.data[i] += by; i += i & (!i + 1); } }
+    pub fn sum(&self, i: usize) -> T { let mut t = T::default(); let mut i = i; while i > 0 { t += self.data[i]; i &= i - 1; } t }
+}
+pub fn filled(xs: &[i64]) -> i64 { let mut t = Tree::<i64>::new(8); for (i, x) in xs.iter().enumerate() { t.add(i, *x % 100); } t.sum(5) }
+
+#[derive(Clone, Debug)]
+pub enum Unit { Metre(f64), Foot, Named { name: String, n: u8 } }
+impl fmt::Display for Unit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Unit::Metre(x) => write!(f, "{x} m"),
+            Unit::Foot => f.write_str("ft"),
+            Unit::Named { name, n } => { for _ in 0..*n % 4 { write!(f, "{}-", name)?; } writeln!(f, "{:>4}", n) }
+        }
+    }
+}
+pub fn told(u: &Unit) -> String { format!("<{}>", u) + &u.to_string() }
+
+pub fn bumped(xs: &mut Vec<i64>, i: usize) { if let Some(x) = xs.get_mut(i) { *x /= 2; } if let Some(x) = xs.last_mut() { *x ^= 5; } *xs.first_mut().unwrap() = 9; }
+pub fn counts(m: &mut HashMap<String, Vec<i32>>, k: &str, n: i32) -> bool { match m.get_mut(k) { Some(v) => { v.push(n); v.len() > 2 } None => { m.insert(k.to_string(), vec![]); false } } }
+pub fn grouped(xs: &[i32]) -> BTreeMap<i32, Vec<i32>> { let mut m = BTreeMap::new(); for x in xs { let g = m.entry(x % 3).or_insert(vec![]); g.push(*x); if g.len() > 3 { g.clear(); } } m }
+pub fn parts(xs: &mut Vec<i32>, i: usize) { let n = xs.len(); xs[i % 9..].sort(); xs[..n / 2].reverse(); let two = [1, 2]; xs[1..3].copy_from_slice(&two); }
+pub fn moved(a: &mut Vec<i32>, b: &mut Vec<i32>) -> Vec<i32> { a.append(b); let k = a.len() / 3; b.extend(a.drain(k..)); a.drain(..).rev().collect() }
+pub fn best(xs: &[f64]) -> Option<f64> { xs.iter().copied().max_by(|a, b| a.partial_cmp(b).unwrap()) }
+pub fn least(ps: &[(i32, i32)]) -> Option<(i32, i32)> { ps.iter().cloned().min_by(|a, b| (a.0 % 4).cmp(&(b.0 % 4))) }
+pub fn split(xs: &[i32]) -> (Vec<i32>, Vec<i32>) { let (a, b): (Vec<i32>, Vec<i32>) = xs.iter().partition(|x| **x % 2 == 0); (b, a) }
+pub fn apart(xs: &[(i32, char)]) -> (Vec<i32>, Vec<char>) { xs.iter().cloned().unzip() }
+pub fn bytes(x: u32) -> [u8; 4] { let b = x.to_be_bytes(); [b[0], b[1], b[2], b[3]] }
+pub fn words(b: &[u8]) -> Vec<u32> { b.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect() }
+pub fn plain(x: f64) -> String { format!("{x}|{}", (x * 1e18).to_string()) }
+pub fn sorts(xs: &[(i32, String)]) -> Vec<(i32, String)> { let mut v = xs.to_vec(); v.sort(); v }
+pub fn parsed(s: &str) -> Result<u32, String> { match s { "km" => Ok(1000), "mile" => Ok(1609), _ => Err(format!("what is {s}")) } }
+pub fn sixteen(b: &[u8]) -> u32 { assert_eq!(b.len(), 16); b.iter().map(|x| *x as u32).sum() }
+pub fn grows(n: u64) -> Vec<u64> { let mut v = vec![1]; for _ in 0..n { let w = v.clone(); v.extend(w); } v }
+macro_rules! or_none { ($e:expr) => { match $e { Some(v) => v, None => return None } }; ($e:expr, $($more:expr),+) => { or_none!($e) + or_none!($($more),+) } }
+macro_rules! each { ($i:ident to $n:expr => { $($b:tt)* }) => { for $i in 0..$n { $($b)* } } }
+pub fn tried(a: Option<i32>, b: Option<i32>) -> Option<i32> { let mut s = or_none!(a.map(|x| x / 4), b.map(|y| y / 4)); each!(k to 3 => { s += k; }); Some(s) }
+pub fn sides(n: i32) -> i32 { same(match n { x @ (1 | 2) => x, x => x / 2 }) }
+fn same(n: i32) -> i32 { n }
+pub fn area(f: fn(f64) -> f64, a: f64, n: u8) -> f64 { let mut s = 0.0; for i in 0..n % 20 { s += f(a + i as f64 / 4.0); } s }
+pub fn again<F>(f: F, x: f64) -> f64 where F: Fn(f64) -> f64 { f(f(x)) }
+pub fn down(f: impl Fn(&[f64]) -> Vec<f64>, x: &mut Vec<f64>) -> &mut Vec<f64> { let g = f(x); for (a, b) in x.iter_mut().zip(g.iter()) { *a -= b / 4.0; } x }
+pub fn most<T: Eq, I: IntoIterator<Item = T>>(it: I) -> usize { let mut n = 0; let mut last = None; for x in it { let x = Some(x); if x == last { n += 1; } last = x; } n }
+pub fn picked(xs: &[i64], better: fn(&i64, &i64) -> bool) -> Option<i64> { let mut out = *xs.first()?; for x in xs { if better(x, &out) { out = *x; } } Some(out) }
+'''
+
+# Integers of 128 bits.
+BROAD = r'''
+use std::collections::HashMap;
+pub fn adds(a: u128, b: u128) -> u128 { a.wrapping_add(b).wrapping_mul(3) }
+pub fn takes(a: u128, b: u128) -> u128 { a - b }
+pub fn times(a: u128, b: u128) -> u128 { a * b }
+pub fn parts(a: u128, b: u128) -> (u128, u128) { (a / b, a % b) }
+pub fn scaled(a: u128, b: u128, n: u32) -> (u128, u128) { let b = b >> (n % 100); if b == 0 { (a, 0) } else { (a / b, a % b) } }
+pub fn signed(a: i128, b: i128) -> (i128, i128) { (a / b, a % b) }
+pub fn mixed(a: i128, b: i128) -> i128 { a * b - (a + b) * 2 }
+pub fn product(a: u64, b: u64, m: u64) -> u64 { if m == 0 { 0 } else { ((a.wrapping_mul(99999999977) as u128 * b.wrapping_mul(88888888801) as u128) % m as u128) as u64 } }
+pub fn fibonacci(n: u32) -> u128 { let (mut a, mut b) = (0u128, 1); for _ in 0..n % 200 { let c = a + b; a = b; b = c; } a }
+pub fn cached(n: u32, seen: &mut HashMap<u32, u128>) -> u128 { if n < 2 { return n as u128; } if let Some(x) = seen.get(&n) { return *x; } let x = cached(n - 1, seen).wrapping_add(cached(n - 2, seen)); seen.insert(n, x); x }
+pub fn shifts(a: u128, b: i128, n: u32) -> (u128, u128, i128) { let n = n % 128; (a << n, a >> n, b >> n) }
+pub fn bits(a: u128, b: u128) -> (u32, u32, u32, u128) { (a.count_ones(), b.leading_zeros(), a.trailing_zeros(), (a & b) ^ (a | 77) ^ !b) }
+pub fn floats(a: u128, b: i128) -> (f64, f64) { (a as f64, b as f64) }
+pub fn from_float(x: f64) -> (u128, i128) { ((x * 1e30) as u128, (x * 1e33) as i128) }
+pub fn casts(a: i128, b: u128, c: i64, d: u8) -> (i32, u64, i128, u128, i128) { (a as i32, b as u64, c as i128, c as u128, d as i128 - 1) }
+pub fn ordered(a: u128, b: u128, xs: &[i128]) -> (bool, u128, Option<i128>) { (a < b, a.max(b), xs.iter().copied().max()) }
+pub fn shown(a: u128, b: i128) -> String { format!("{a}|{b:>12}|{}", b.to_string()) }
+pub fn parsed(s: &str) -> Option<u128> { s.parse::<u128>().ok() }
+pub fn read(s: &str) -> i128 { let mut n: i128 = 0; for c in s.chars() { if let Some(d) = c.to_digit(10) { n = n * 10 + d as i128; } } n }
+pub fn total(xs: &[u128]) -> u128 { xs.iter().sum::<u128>() + xs.iter().take(3).map(|x| x % 1000).product::<u128>() }
+pub fn steps(n: u128) -> Vec<u128> { let mut out = vec![]; for i in 1..=n % 30 { if n % i == 0 { out.push(i); } } out }
+pub fn powers(a: i128, n: u32) -> Option<i128> { a.checked_pow(n % 9) }
+pub fn fits(a: i128, b: u64) -> (Option<u8>, Option<i64>, u128) { (u8::try_from(a).ok(), i64::try_from(a).ok(), u128::from(b)) }
+pub fn halves(mut n: i128) -> u32 { let mut k = 0; while n % 2 == 0 && n != 0 { n /= 2; k += 1; } if n < 0 { k + 100 } else { k } }
+pub fn negative(a: i128) -> i128 { -a.abs() + a.signum() }
+'''
+
+# Types that contain themselves.
+ROUNDS = r'''
+use std::cmp::Ordering;
+use std::collections::HashMap;
+#[derive(Clone, Debug, PartialEq)]
+pub struct Node<T: Ord> { value: T, height: usize, left: Option<Box<Node<T>>>, right: Option<Box<Node<T>>> }
+impl<T: Ord + Copy> Node<T> {
+    pub fn new(value: T) -> Self { Node { value, height: 1, left: None, right: None } }
+    pub fn size(&self) -> usize { 1 + self.left.as_ref().map_or(0, |n| n.size()) + self.right.as_ref().map_or(0, |n| n.size()) }
+    pub fn contains(&self, v: &T) -> bool {
+        match v.cmp(&self.value) { Ordering::Equal => true, Ordering::Less => match &self.left { Some(n) => n.contains(v), None => false }, Ordering::Greater => self.right.as_ref().is_some_and(|n| n.contains(v)) }
+    }
+    pub fn add(&mut self, v: T) {
+        if v < self.value {
+            if let Some(n) = self.left.as_mut() { n.add(v); } else { self.left = Some(Box::new(Node::new(v))); }
+        } else if v > self.value {
+            match self.right { Some(ref mut n) => n.add(v), None => self.right = Some(Box::new(Node::new(v))) }
+        }
+        self.height += 1;
+    }
+    pub fn least(&self) -> &T { match self.left { Some(ref n) => n.least(), None => &self.value } }
+    pub fn deepest(&self) -> usize { let mut at = self; let mut k = 0; while let Some(n) = &at.left { at = n; k += 1; } k }
+}
+pub fn push(tree: &mut Option<Box<Node<i32>>>, v: i32) -> bool {
+    if let Some(n) = tree {
+        if n.value == v { return false; }
+        for i in 0..3 { if i == n.height { break; } n.height += 1; }
+        if v < n.value { push(&mut n.left, v) } else { push(&mut n.right, v) }
+    } else { *tree = Some(Box::new(Node { value: v, height: 0, left: None, right: None })); true }
+}
+pub fn cut(tree: &mut Option<Box<Node<i32>>>) -> Option<i32> { let n = tree.take()?; *tree = n.left.clone(); Some(n.value) }
+pub fn build(xs: &[i32]) -> Option<Box<Node<i32>>> { let mut t = None; for x in xs { push(&mut t, *x % 50); } t }
+
+#[derive(Clone, Debug)]
+pub enum Expr { Num(i64), Neg(Box<Expr>), Sum(Box<Expr>, Box<Expr>), All(Vec<Expr>) }
+pub fn eval(e: &Expr) -> i64 { match e { Expr::Num(n) => n % 1000, Expr::Neg(a) => -eval(a), Expr::Sum(a, b) => eval(a).wrapping_add(eval(b)), Expr::All(xs) => xs.iter().map(eval).sum() } }
+pub fn double(e: Expr) -> Expr { Expr::Sum(Box::new(e.clone()), Box::new(Expr::Neg(Box::new(e)))) }
+pub fn depth(e: &Expr) -> usize { match e { Expr::Num(_) => 0, Expr::Neg(a) => depth(a) + 1, Expr::Sum(a, b) => depth(a).max(depth(b)) + 1, Expr::All(xs) => xs.len() } }
+
+#[derive(Default, Debug)]
+pub struct Trie { kids: HashMap<char, Trie>, end: bool }
+impl Trie {
+    pub fn new() -> Self { Self::default() }
+    pub fn has(&self, s: &str) -> bool { match s.chars().next() { None => self.end, Some(c) => self.kids.get(&c).is_some_and(|t| t.has(&s[c.len_utf8()..])) } }
+    pub fn count(&self) -> usize { self.kids.values().map(|t| t.count()).sum::<usize>() + self.end as usize }
+}
+pub struct Counter { last: Option<i64>, n: u32 }
+impl Counter { pub fn step(&mut self, by: i64) -> Option<i64> { if let Some(x) = &mut self.last { *x = x.wrapping_add(by); self.n = 3; } self.last } }
+pub struct Leaves { one: Box<i32>, tail: Option<Box<Leaves>> }
+impl Leaves { pub fn sum(&self) -> i64 { *self.one as i64 + match self.tail.as_deref() { Some(t) => t.sum(), None => 0 } } }
+'''
+
+# Heaps, searches, functions in values, and loops over hash tables that do the same in every order.
+HEAPS = r'''
+use std::cmp::{Ordering, Reverse};
+use std::collections::{BinaryHeap, BTreeMap, BTreeSet, HashMap, HashSet, LinkedList};
+use std::ops::Range;
+pub fn largest(xs: &[i32], k: usize) -> Vec<i32> { let mut h = BinaryHeap::new(); for x in xs { h.push(*x); if h.len() > 6 { h.pop(); } } let mut out = vec![]; while let Some(x) = h.pop() { if out.len() < k { out.push(x); } } out }
+pub fn smallest(xs: &[(u32, u32)]) -> Vec<u32> { let mut h = BinaryHeap::from(xs.iter().map(|(a, b)| (Reverse(a % 5), *b)).collect::<Vec<_>>()); let mut out = vec![]; while let Some((Reverse(a), b)) = h.pop() { out.push(a * 7 + b % 7); } out }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct State { cost: u32, at: usize }
+impl Ord for State { fn cmp(&self, o: &Self) -> Ordering { o.cost.cmp(&self.cost) } }
+impl PartialOrd for State { fn partial_cmp(&self, o: &Self) -> Option<Ordering> { Some(self.cmp(o)) } }
+pub fn costs(xs: &[u32]) -> Vec<usize> { let mut h = BinaryHeap::new(); for (at, x) in xs.iter().enumerate() { h.push(State { cost: x % 4, at }); } let mut out = vec![]; while let Some(State { at, .. }) = h.pop() { out.push(at); } out }
+pub fn cheaper(a: State, b: State) -> bool { a > b }
+pub struct Heap<T> { items: Vec<T>, better: fn(&T, &T) -> bool }
+impl<T: Ord> Heap<T> {
+    pub fn new(better: fn(&T, &T) -> bool) -> Self { Self { items: vec![], better } }
+    pub fn least() -> Self { Self::new(|a, b| a < b) }
+    pub fn best(&self) -> usize { let mut k = 0; for i in 1..self.items.len() { if (self.better)(&self.items[i], &self.items[k]) { k = i; } } k }
+    pub fn add(&mut self, x: T) { self.items.push(x); let k = self.best(); self.items.swap(0, k); }
+}
+pub struct Tree<T, F> where T: Default + Copy, F: Fn(T, T) -> T { nodes: Vec<T>, merge: F }
+impl<T, F> Tree<T, F> where T: Default + Copy, F: Fn(T, T) -> T {
+    pub fn from(xs: &[T], merge: F) -> Self { let n = xs.len(); let mut nodes = vec![T::default(); 2 * n]; nodes[n..].copy_from_slice(xs); for i in (1..n).rev() { nodes[i] = merge(nodes[2 * i], nodes[2 * i + 1]); } Tree { nodes, merge } }
+    pub fn all(&self, r: Range<usize>) -> Option<T> { let mut out = None; for i in r { let x = self.nodes[i % (self.nodes.len() + 1)]; out = Some(match out { None => x, Some(y) => (self.merge)(y, x) }); } out }
+}
+pub fn cut(r: Range<usize>, by: usize) -> Range<usize> { let r = r.start..r.end.min(by); if r.is_empty() { 0..by } else { r.start..r.start + r.len() } }
+pub fn inside(rs: &[Range<i32>], x: i32) -> usize { rs.iter().filter(|r| r.contains(&x)).count() }
+pub fn blocks(xs: &mut [u8], n: usize) { for (i, b) in xs.chunks_mut(n % 5 + 1).enumerate() { b.reverse(); b[0] ^= i as u8; for x in b.iter_mut() { *x = x.wrapping_add(1); } } }
+pub fn queue(q: &mut LinkedList<i32>, x: i32) -> Option<i32> { q.push_back(x); if q.len() > 3 { q.pop_front() } else { q.front().copied() } }
+pub fn placed(xs: &mut Vec<i32>, x: i32) -> bool { xs.sort(); match xs.binary_search(&x) { Ok(_) => true, Err(i) => { xs.insert(i, x); false } } }
+pub fn rank(xs: &[i32], x: i32) -> (usize, usize) { let mut v = xs.to_vec(); v.sort(); (v.partition_point(|y| *y < x), v.binary_search_by(|y| y.cmp(&x)).unwrap_or_else(|i| i)) }
+pub fn halves(xs: &mut Vec<i32>, i: usize) -> Vec<i32> { let mut back = xs.split_off(i % 9); back.append(&mut vec![7; xs.len() % 3]); back }
+pub fn strict(a: u8, b: i64) -> Result<u8, (String, u8)> { let mut n = 250; n += a % 9; if b < 0 { return Err((format!("bad {}", 100 / (b + 3)), n)); } Ok(n) }
+pub fn either(a: Option<i64>, b: i64) -> i64 { a.map_or(100 / b, |x| x / 2) + a.unwrap_or(b - 1) % 5 }
+pub fn room(n: usize) -> Vec<u8> { let mut v = Vec::with_capacity(n - 1); v.push(1); v }
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Key(u32);
+impl From<u32> for Key { fn from(n: u32) -> Self { Key(n % 50) } }
+pub fn keyed(xs: &[u32], k: Key) -> bool { let mut seen: HashSet<Key> = HashSet::new(); for x in xs { seen.insert((*x).into()); } seen.contains(&k) }
+pub fn lowest(s: &mut BTreeSet<(i32, i32)>) -> Option<i32> { let (a, _) = s.pop_first()?; Some(a / 2 + s.last().map_or(0, |p| p.0 % 5)) }
+pub fn turned(m: &HashMap<String, u32>) -> HashMap<String, u32> { m.iter().map(|(k, v)| (k.clone(), v / 2)).collect() }
+pub fn tallied(m: &HashMap<u32, Vec<u32>>) -> (BTreeMap<u32, u32>, u64, bool) { let mut out = BTreeMap::new(); let mut n = 0u64; let mut big = false; for (k, vs) in m { let mut t = 0; for v in vs { t += v % 9; } out.insert(*k, t); if t > 20 { big = true; } n += t as u64; } (out, n, big) }
+pub fn marked(s: &HashSet<usize>) -> Vec<bool> { let mut v = vec![false; 2000]; for i in s { v[*i] = true; } v }
+pub fn every(s: &HashSet<i32>) -> bool { for x in s { if x % 3 == 1 { return false; } } true }
+pub fn flags(a: bool, b: bool, xs: &[bool]) -> bool { (a ^ true) & b | xs[0] }
+#[derive(Clone)]
+pub struct Moves { all: Vec<u8>, side: u8 }
+pub fn moved(m: &mut Option<Moves>, x: u8) -> usize { if m.is_none() { *m = Some(Moves { all: vec![x], side: 1 }); return 0; } let own = m.as_mut().unwrap(); if own.side > 100 { own.all.clear(); return 1; } own.all.push(x); own.side += 1; own.all.len() }
+'''
+
 REFUSED = r'''
 #[derive(Clone, Copy)]
 pub enum Side { Left(i64), Right(i64), Both }
 pub fn mixed(xs: &[i32]) -> i32 { let s: std::collections::HashSet<i32> = xs.iter().copied().collect(); let mut n = 0; for x in &s { n = n / 2 + x / 9 } n / 9 * 0 } // going over a hash table, whose order varies
 pub fn waves(x: f64) -> f64 { x.sin() } // sin(), whose last digit may differ, without a tolerance
-pub fn wide(a: u64, b: u64) -> u64 { (a as u128 * b as u128 % 97) as u64 } // the type u128
-pub fn either(s: Side) -> i64 { match s { Side::Left(n) | Side::Right(n) => n / 2, Side::Both => 0 } } // a pattern with | that names a value
+pub fn listed(s: &std::collections::HashSet<i32>) -> usize { let mut v = vec![]; for x in s { v.push(*x) } v.len() } // going over a hash table, whose order varies
+pub fn either(s: Side) -> i64 { if let Side::Left(n) | Side::Right(n) = s { n / 2 } else { 0 } } // a pattern with | that names a value
 pub fn pushed(s: &mut Side, by: i64) { if let Side::Left(n) = s { *n ^= by } } // a change through a pattern
 '''
 
@@ -492,6 +707,45 @@ class DraftRust(unittest.TestCase):
         # What it is handed is changed in place, so a call that changes one more item doesn't copy the rest.
         self.assertRegex((port / "src/changing.blood").read_text(), r"walk_in_place\(n, [^,]+, k, mut cur, mut all\)\?")
 
+    def all_of(self, name, source):
+        """Every function of a source is drafted and matches, also with another seed."""
+        port, out = self.draft(name, source, "--seed", 5)
+        names = re.findall(r"\bfn (\w+)[(<]", source)
+        self.assertIn(f"{len(names)} of {len(names)} unwritten functions drafted and matching", out, "\n".join(l for l in out.splitlines() if "█" not in l))
+        done = run("check", port, "--all", "--seed", 6)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return port
+
+    def test_more_types(self):
+        port = self.all_of("more", MORE)
+        self.assertIn("pub fn told", (port / "src/more.blood").read_text())
+
+    def test_integers_of_128_bits(self):
+        port = self.all_of("broad", BROAD)
+        # A wrong digit in a long number is found.
+        path = port / "src/broad.blood"
+        path.write_text(path.read_text().replace(".wrapping_mul(wide.U128.of(3))", ".wrapping_mul(wide.U128.of(5))"))
+        self.assertRegex(run("check", port, "--seed", 6).stdout, r"broad\.adds +differs")
+
+    def test_types_that_contain_themselves(self):
+        port = self.all_of("rounds", ROUNDS)
+        self.assertIn("left: Option<Box<rounds.Node>>", (port / "src/paint.blood").read_text())
+
+    def test_heaps_searches_and_functions_in_values(self):
+        port = self.all_of("heaps", HEAPS)
+        # A heap that prefers the greatest instead of the least is told apart by what its function gives.
+        path = port / "src/heaps.blood"
+        text = path.read_text()
+        self.assertIn("{ a, b => a < b }", text)
+        path.write_text(text.replace("{ a, b => a < b }", "{ a, b => a > b }"))
+        self.assertRegex(run("check", port, "--seed", 6).stdout, r"heaps\.Heap_least +differs")
+
+    def test_small_inputs_for_what_grows_fast(self):
+        _, out = self.draft("grow", "pub fn moves(n: u32) -> u64 { if n == 0 { 0 } else { moves(n - 1) + 1 + moves(n - 1) } }\npub fn unit(s: &str) -> Option<u32> { match s { \"furlong\" => Some(220), \"chain\" => Some(22), _ => None } }\n", "--timeout", 5)
+        self.assertRegex(out, r"█ grow\.moves +drafted, .*with small numbers and short lists")
+        # The words that it looks for are in its own text.
+        self.assertRegex(out, r"█ grow\.unit +drafted, \d+ inputs, 3 distinct")
+
     def test_structs_and_methods(self):
         port, out = self.draft("shapes", SHAPES, "--seed", 5)
         self.assertRegex(out, r"(\d+) of \1 unwritten functions drafted")
@@ -523,13 +777,9 @@ class DraftRust(unittest.TestCase):
 
     def test_enums_without_a_kind(self):
         source = """
-pub enum Tree { Leaf(i64), Node(Vec<Tree>) }
-pub enum Many<T> { One(T), Nothing }
 pub enum Lent { Text(&'static str) }
 pub enum Hand { A(i64), B }
 impl Clone for Hand { fn clone(&self) -> Self { Hand::B } }
-pub fn tree(t: Tree) -> i64 { match t { Tree::Leaf(n) => n, _ => 0 } }
-pub fn many(t: Many<i64>) -> i64 { match t { Many::One(n) => n, _ => 0 } }
 pub fn lent(t: Lent) -> usize { match t { Lent::Text(s) => s.len() } }
 pub fn hand(t: Hand) -> i64 { match t { Hand::A(n) => n, _ => 0 } }
 """
@@ -537,7 +787,7 @@ pub fn hand(t: Hand) -> i64 { match t { Hand::A(n) => n, _ => 0 } }
             path = pathlib.Path(d, "odd.rs")
             path.write_text(source)
             out = run("scan", path).stdout
-        for name in ["tree", "many", "lent", "hand"]: self.assertIn(f"odd.{name}: argument t has a missing or unsupported type", out)
+        for name in ["lent", "hand"]: self.assertIn(f"odd.{name}: argument t has a missing or unsupported type", out)
 
     def test_files_that_use_each_other(self):
         with tempfile.TemporaryDirectory() as d:

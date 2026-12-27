@@ -209,11 +209,15 @@ In Rust, with `draft PORT --seed 5`; the last three with `--cases 100 --timeout 
 - A method is a function with its type in front: `fn area(&self)` of `Rect` is `rect_area(this: Rect)`.
 - One with `&mut` arguments gives what it changed back: `fn sort<T: Ord>(xs: &mut [T])` is `sort(xs: Vec<i64>) -> Vec<i64>`, around a
   function that sorts in place, which other drafts call without a copy.
-- A generic function is taken for `i64` when that type has all it asks for.
+- A generic function or type is taken for `i64` when that type has all it asks for, for `f64` when it asks for `Into<f64>`, and for `String` when it
+  asks for `AsRef<str>`. Methods of generic types are ones like any other.
+- `fn fmt(&self, f)` of `Display` is `rect_fmt(this: Rect, f: str) -> str`: it gives `f` with the text at its end.
+- A function that takes a function is tried with a few simple ones that both sides have, in `given.blood`.
+- 128-bit integers are structs in `wide.blood`. The project's own `macro_rules!` are written out.
 - `use`, `crate::` and `super::` are followed through the crate, and `#[cfg]` is what `cargo build` gives by default.
 
-Two more seeds with 300 inputs found no difference in any of them. Methods of generic types and traits aren't in the first column. Most of a real crate still has no stub: generic types, trait objects, enums that contain themselves, references kept in structs and `unsafe` are left out.
-Types are worked out from the source, so a function that leaves one unclear is left out too, and so are 128-bit integers.
+Most of a real crate still has no stub: traits, trait objects, const generics, references kept in structs, raw pointers and `unsafe` are left out.
+Types are worked out from the source, so a function that leaves one unclear is left out too.
 
 In Python, `draft` also reads dataclasses, `NamedTuple` and `TypedDict`, and a function may use the functions, records and simple
 constants of another module of the project. Records from Go and TypeScript aren't read yet, nor tuples and maps from TypeScript.
@@ -263,7 +267,7 @@ on 3, with a median of 1.3x. Run it yourself with `ports/es-toolkit/run.sh`.
 | Python 3.10+ | `int`, `float`, `str`, `bool`, `list`, `dict`, `tuple`, `set`, `Sequence`, `Iterable`, optional, string `Literal`, type variables, dataclasses, `NamedTuple`, `TypedDict` | the exception's class | `python3` |
 | Go | all integers, floats, `string`, `bool`, slices, maps, `...T`, several results, structs with exported fields, generic functions | `error`, or a panic | `go` |
 | TypeScript | `number`, `string`, `boolean`, arrays, tuples, `Record`, `Map`, object types, string unions, `null` and `undefined` | the error's class | `node` 20+ |
-| Rust | all integers but 128-bit, floats, `&str`, `String`, `char`, `bool`, `Vec`, slices, tuples, `HashMap`, `BTreeMap`, structs, enums, `Option`, `Result` | `Err`, or a panic | `cargo` |
+| Rust | all integers, floats, `&str`, `String`, `char`, `bool`, `Vec`, `VecDeque`, slices, arrays, tuples, ranges, maps, sets, structs, enums, `Box`, `Option`, `Result`, `Ordering` | `Err`, or a panic | `cargo` |
 
 How much of a real project that covers, from `scan`:
 
@@ -298,7 +302,9 @@ Blood from another language costs extra and isn't included. For larger pieces of
 
 - `check` runs the current original each time, so a change there shows up as a difference.
 - Inputs come from the types: edge cases first, then random values with a new seed every run. A third of those fit each other: lists of
-  one length, and numbers that are places in them. An input that hangs or stops the original is left out, twice at most. `--seed` repeats a run.
+  one length, and numbers that are places in them. For Rust, some are made from the texts and numbers in the original's own source.
+- An input that hangs or stops the original is left out, twice at most. After that the function is tried again with small numbers and short lists
+  only, and its line says so. `--seed` repeats a run.
 - Failures count: if Python raises `ValueError`, the port must fail with `ValueError`. Messages aren't compared. A panic in Go or Rust matches a trap in Blood.
 - A crash or a hang is reported with the input that caused it.
 - Fewer than 16 usable inputs, or the same answer for all of them, isn't called painted. A function without input needs only its one

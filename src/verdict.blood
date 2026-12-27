@@ -96,7 +96,10 @@ pub fn fits_kind(k: kinds.Kind, v: std.json.Value) -> bool {
         },
         .Box => return fits_kind(k.parts[0], v),
         .Again => return false,
-        .Choice => return k.names.contains(v.as_str() ?? "") && v.is_str(),
+        .Choice => if k.name.starts_with("fn(") {
+            // In a result it is told by what it gives.
+            return v.is_array() || k.names.contains(v.as_str() ?? "")
+        } else { return k.names.contains(v.as_str() ?? "") && v.is_str() },
         .Scalar => {},
     }
     let kind = k.name.clone()

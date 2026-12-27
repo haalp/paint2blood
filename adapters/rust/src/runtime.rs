@@ -104,8 +104,26 @@ mod p2b {
     impl<T: Arg> Arg for Box<T> { fn arg(v: &Json) -> Self { Box::new(T::arg(v)) } }
     impl<T: Arg> Arg for std::rc::Rc<T> { fn arg(v: &Json) -> Self { std::rc::Rc::new(T::arg(v)) } }
     impl<T: Arg> Arg for std::sync::Arc<T> { fn arg(v: &Json) -> Self { std::sync::Arc::new(T::arg(v)) } }
+    impl<T: Arg> Arg for std::collections::LinkedList<T> { fn arg(v: &Json) -> Self { items(v) } }
+    impl<T: Arg> Arg for std::ops::Range<T> { fn arg(v: &Json) -> Self { T::arg(v.at(0))..T::arg(v.at(1)) } }
     impl Arg for std::cmp::Ordering {
         fn arg(v: &Json) -> Self { match v.text() { "Less" => std::cmp::Ordering::Less, "Equal" => std::cmp::Ordering::Equal, _ => std::cmp::Ordering::Greater } }
+    }
+    /// Functions for those that take one, the same as in helpers/src/given.blood.
+    macro_rules! functions { ($($t:ty: $($name:literal $f:expr),+;)*) => { $(
+        impl Arg for $t { fn arg(v: &Json) -> $t { match v.text() { $($name => $f,)+ _ => panic!() } } }
+    )* } }
+    functions! {
+        fn(f64) -> f64: "half" |x| x / 2.0, "bowl" |x| x * x - 2.0, "down" |x| 3.0 - x, "hill" |x| 1.5 - (x - 1.0) * (x - 1.0);
+        fn(f32) -> f32: "half" |x| x / 2.0, "bowl" |x| x * x - 2.0, "down" |x| 3.0 - x, "hill" |x| 1.5 - (x - 1.0) * (x - 1.0);
+        fn(&[f64]) -> Vec<f64>: "half" |x| x.iter().map(|v| v / 2.0).collect(), "bowl" |x| x.iter().map(|v| v * v - 2.0).collect(),
+            "down" |x| x.iter().map(|v| 3.0 - v).collect(), "hill" |x| x.iter().map(|v| 1.5 - (v - 1.0) * (v - 1.0)).collect();
+        fn(i64) -> i64: "half" |x| x / 2, "bowl" |x| x.wrapping_mul(x).wrapping_sub(2), "down" |x| 3i64.wrapping_sub(x);
+        fn(i64, i64) -> i64: "least" |x, y| x.min(y), "most" |x, y| x.max(y), "sum" |x, y| x.wrapping_add(y);
+        fn(i64, i64) -> bool: "less" |x, y| x < y, "more" |x, y| x > y;
+        fn(&i64, &i64) -> bool: "less" |x, y| x < y, "more" |x, y| x > y;
+        fn(i64) -> bool: "even" |x| x % 2 == 0, "above" |x| x > 3;
+        fn(&i64) -> bool: "even" |x| x % 2 == 0, "above" |x| *x > 3;
     }
     fn pairs<K: Arg, V: Arg, M: std::iter::FromIterator<(K, V)>>(v: &Json) -> M {
         match v { Json::List(l) => l.iter().map(|p| (K::arg(p.at(0)), V::arg(p.at(1)))).collect(), _ => panic!() }
@@ -158,6 +176,24 @@ mod p2b {
     impl<T: Reply + ?Sized> Reply for std::rc::Rc<T> { fn put(&self, out: &mut String) -> bool { (**self).put(out) } }
     impl<T: Reply + ?Sized> Reply for std::sync::Arc<T> { fn put(&self, out: &mut String) -> bool { (**self).put(out) } }
     impl Reply for std::cmp::Ordering { fn put(&self, out: &mut String) -> bool { format!("{self:?}").put(out) } }
+    impl<T: Reply> Reply for std::collections::LinkedList<T> { fn put(&self, out: &mut String) -> bool { put_items(self.iter(), out) } }
+    impl<T: Reply> Reply for std::ops::Range<T> { fn put(&self, out: &mut String) -> bool { put_items([&self.start, &self.end].into_iter(), out) } }
+    // A function in a result is told by what it gives for a few numbers.
+    const TRIED: [i64; 5] = [-7, 0, 1, 2, 40];
+    macro_rules! tried { ($($t:ty: |$f:ident, $x:ident, $y:ident| $call:expr;)*) => { $(
+        impl Reply for $t {
+            fn put(&self, out: &mut String) -> bool {
+                let $f = self;
+                let all: Vec<_> = TRIED.iter().flat_map(|$x| TRIED.iter().map(move |$y| $call)).collect();
+                all.put(out)
+            }
+        }
+    )* } }
+    tried! {
+        fn(i64, i64) -> i64: |f, x, y| f(*x, *y);
+        fn(i64, i64) -> bool: |f, x, y| f(*x, *y);
+        fn(&i64, &i64) -> bool: |f, x, y| f(x, y);
+    }
     impl Reply for () { fn put(&self, out: &mut String) -> bool { out.push_str("[]"); true } }
     fn put_pairs<'a, K: Reply + 'a, V: Reply + 'a>(all: impl Iterator<Item = (&'a K, &'a V)>, out: &mut String) -> bool {
         out.push('[');

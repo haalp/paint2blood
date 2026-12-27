@@ -98,6 +98,12 @@ fn adapter(language: str) -> Vec<str> needs { std.sys.Env } fails { Stop } {
     }
 }
 
+/// The same once it has run: Rust's is built then, and starting it through cargo each time takes long.
+fn ready(language: str) -> Vec<str> needs { std.sys.Env } fails { Stop } {
+    if language == "rust" { return ["${env_or("PAINT2BLOOD_CACHE", "/tmp/paint2blood")}/rust/release/paint2blood-rust"] }
+    adapter(language)?
+}
+
 /// Build whatever is needed to call the originals, and set aside functions that can't be built alone.
 fn prepare(mut items: Vec<rules.Item>, language: str, root: str, scratch: str)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.json.Bad, Stop } {
@@ -332,7 +338,7 @@ fn ask_original(item: rules.Item, inputs: Vec<Vec<str>>, language: str, root: st
     needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Stop } {
     // Random inputs can ask for any amount of memory or output. Node sets aside far more than it uses, so only its output is held.
     let argv: Vec<str> = ["sh", "-c", "ulimit -f 200000 2>/dev/null; ${if language == "typescript" { "" } else { "ulimit -v 4000000 2>/dev/null; " }}exec \"$@\"", "sh"]
-    for a in adapter(language)? { argv.push(a.clone()) }
+    for a in ready(language)? { argv.push(a.clone()) }
     for a in ["run", root.clone(), "$scratch/original"] { argv.push(a.clone()) }
     let out = Asked { replies: [], problem: "" }
     let stops: u64 = 0
@@ -608,7 +614,8 @@ fn familiar(k: kinds.Kind, language: str) -> bool {
         .Scalar | .List | .Maybe => true,
         .Tuple => language != "typescript",
         .Table => language != "typescript",
-        .Record | .Choice | .Set => language == "python" || language == "rust",
+        .Choice => language == "rust" || (language == "python" && !k.name.starts_with("fn(")),
+        .Record | .Set => language == "python" || language == "rust",
         .Union | .Box | .Again => language == "rust",
     }
     if !known { return false }

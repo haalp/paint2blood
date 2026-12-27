@@ -65,7 +65,7 @@ pub fn module_namespace(module: str) -> str {
         else { out.push("_") }
     }
     let name = safe(out)
-    if name == "app" || name == "std" || name == "paint" || name == "py" || name == "golang" || name == "ecma" || name == "rust" || name == "libm" || name == "wide" { return "${name}_" }
+    if name == "app" || name == "std" || name == "paint" || name == "py" || name == "golang" || name == "ecma" || name == "rust" || name == "libm" || name == "wide" || name == "given" { return "${name}_" }
     // Blood keeps files with these endings out of a build.
     if name.ends_with("_test") || name.ends_with("_tests") { return "${name}_" }
     name
@@ -99,7 +99,7 @@ fn stub(item: rules.Item) -> str {
 
 /// Whether `std.Json` can read a type.
 fn simple(k: kinds.Kind) -> bool {
-    if k.shape == .Tuple || k.shape == .Table || k.shape == .Record || k.shape == .Union || k.shape == .Set || k.shape == .Box || k.shape == .Again || k.name == "Ordering" || fuzz.broad(k.name) { return false }
+    if k.shape == .Tuple || k.shape == .Table || k.shape == .Record || k.shape == .Union || k.shape == .Set || k.shape == .Box || k.shape == .Again || k.name == "Ordering" || k.name.starts_with("fn(") || fuzz.broad(k.name) { return false }
     for p in k.parts { if !simple(p) { return false } }
     true
 }
@@ -111,6 +111,18 @@ fn special(k: kinds.Kind) -> bool {
     if k.shape == .Maybe && k.parts[0].name.starts_with("f") { return true }
     for p in k.parts { if special(p) { return true } }
     false
+}
+
+/// Where given.blood has the functions of a type: `fn(f64) -> f64` is `f64_f64`.
+fn given_name(t: str) -> str {
+    let words: Vec<str> = [""]
+    for i in 3..t.len() {
+        let c = t.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { words[words.len() - 1].push_byte(c) }
+        else if c == 'V' { words[words.len() - 1].push("v") }
+        else if !words[words.len() - 1].is_empty() { words.push("") }
+    }
+    std.text.join([w.clone() for w in words if !w.is_empty()], "_")
 }
 
 /// Functions that read and write the types `std.Json` can't, one pair per type, numbered as in `made`.
@@ -144,7 +156,13 @@ fn codec(mut c: Codec, k: kinds.Kind) -> u64 {
             read = "    let p2b_x: $name = Set.new()\n    for p2b_i in 0..p2b_v.len() { p2b_x.insert(${reading(mut c, k.parts[0], "(p2b_v.at(p2b_i) ?? .Null)")}) }\n    p2b_x\n"
             write = "    p2b_out.push(\"[\")\n    let p2b_all = p2b_x.items()\n    for p2b_i in 0..p2b_all.len() {\n        if p2b_i > 0 { p2b_out.push(\",\") }\n        ${writing(mut c, k.parts[0], "p2b_all[p2b_i]")}\n    }\n    p2b_out.push(\"]\")\n"
         },
-        .Choice => {
+        .Choice => if k.name.starts_with("fn(") {
+            read = "    match p2b_v.as_str() ?? \"\" { ${std.text.join(["\"$n\" => given.${given_name(k.name)}_$n" for n in k.names], ", ")}, _ => fail std.json.Bad { at: 0, expected: \"a function\", found: .Other } }\n"
+            // Told by what it gives for a few numbers, as in runtime.rs. An argument is never written.
+            write = if k.name.starts_with("fn(i64, i64)") {
+                "    let p2b_tried: [i64; 5] = [-7, 0, 1, 2, 40]\n    for p2b_i in 0..25 {\n        p2b_out.push(if p2b_i == 0 { \"[\" } else { \",\" })\n        p2b_out.push(std.json.encode(p2b_x(p2b_tried[p2b_i / 5], p2b_tried[p2b_i % 5])))\n    }\n    p2b_out.push(\"]\")\n"
+            } else { "    p2b_out.push(\"null\")\n" }
+        } else {
             read = "    match p2b_v.as_str() ?? \"\" { \"Less\" => .Less, \"Greater\" => .Greater, _ => .Equal }\n"
             write = "    p2b_out.push(match p2b_x { .Less => \"\\\"Less\\\"\", .Equal => \"\\\"Equal\\\"\", .Greater => \"\\\"Greater\\\"\" })\n"
         },
@@ -302,6 +320,9 @@ fn decoding(f: rules.Function, i: u64, body: str) -> str {
     "std.json.decode($body)?"
 }
 
+/// What a type can do: be compared, unless there is a function in it, and be the key of a map when everything in it can.
+fn derived(k: kinds.Kind) -> str { if kinds.calls(k) { "" } else if kinds.hashes(k) { "@derive(Eq, Hash)\n" } else { "@derive(Eq)\n" } }
+
 /// paint.blood: how a port fails, and the original's records.
 fn shared(items: Vec<rules.Item>) -> str {
     let out = GENERATED.clone()
@@ -317,7 +338,7 @@ fn shared(items: Vec<rules.Item>) -> str {
         let name = kinds.record_name(r.name)
         if !seen.insert(name.clone()) { continue }
         if r.shape == .Union {
-            out.push("\n// ${r.name} of the original\n@derive(Eq)\npub enum $name {\n")
+            out.push("\n// ${r.name} of the original\n${derived(r)}pub enum $name {\n")
             for v in r.parts {
                 let fields = std.text.join(["${function_name(v.names[i])}: ${kinds.blood(v.parts[i])}" for i in 0..v.names.len()], ", ")
                 out.push("    ${v.name}${if v.names.is_empty() { "" } else { " { $fields }" }},\n")
@@ -325,7 +346,8 @@ fn shared(items: Vec<rules.Item>) -> str {
             out.push("}\n")
             continue
         }
-        out.push("\n// ${r.name} of the original\n@derive(Eq)\npub struct $name {\n")
+        // Functions can't be compared.
+        out.push("\n// ${r.name} of the original\n${derived(r)}pub struct $name {\n")
         for i in 0..r.names.len() { out.push("    pub ${function_name(r.names[i])}: ${kinds.blood(r.parts[i])},\n") }
         out.push("}\n")
     }
@@ -374,8 +396,9 @@ pub fn write_port(port: str, items: Vec<rules.Item>) -> u64 needs { std.sys.Fs, 
     std.sys.write_text("$port/src/paint.blood", shared(items))?
     let text = shared(items)
     for i in items { text.push(stub(i)) }
-    if text.contains("wide.U128") || text.contains("wide.I128") {
-        std.sys.write_text("$port/src/wide.blood", std.sys.Fs.read_text("${std.sys.Env.var("PAINT2BLOOD_HOME") ?? "."}/adapters/helpers/src/wide.blood")?)?
+    let needs_ = [("wide", text.contains("wide.U128") || text.contains("wide.I128")), ("given", text.contains(": fn(") || text.contains("given."))]
+    for (name, needed) in needs_ {
+        if needed { std.sys.write_text("$port/src/$name.blood", std.sys.Fs.read_text("${std.sys.Env.var("PAINT2BLOOD_HOME") ?? "."}/adapters/helpers/src/$name.blood")?)? }
     }
     let owners: Map<str, str> = Map.new()
     let texts: Map<str, str> = Map.new()
