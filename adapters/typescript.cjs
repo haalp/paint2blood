@@ -6,6 +6,7 @@
 const fs = require("node:fs"), path = require("node:path"), os = require("node:os")
 const { execFileSync } = require("node:child_process")
 const Module = require("node:module")
+const { uncurry } = require("./typescript_curried.cjs")
 
 const SKIP = new Set(["node_modules", "dist", "build", "coverage", "test", "tests", "__tests__", "vendor"])
 const GLOBALS_BY_MEMBER = new Set(["Math", "Object", "Array", "Number", "String", "JSON", "Symbol", "Reflect"])
@@ -123,11 +124,21 @@ function load(src) {
     target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.Preserve, moduleResolution: ts.ModuleResolutionKind.Bundler,
     allowImportingTsExtensions: true, composite: false, incremental: false, declaration: false }
   const host = ts.createCompilerHost(options, true), read = host.readFile, given = new Set(files.map(f => path.resolve(f)))
+  const written = new Map(), split = new Map()
+  /** A file of the project as it is written, also for its path without the ending. */
+  const parsed = name => {
+    const file = [name, name + ".ts", name + ".tsx", name + ".mts", name + ".cts", path.join(name, "index.ts")].find(f => given.has(f))
+    if (file && !written.has(file)) written.set(file, ts.createSourceFile(file, read(file), options.target, true))
+    return written.get(file)
+  }
   host.getSourceFile = (name, version) => {
     const text = read(name)
     if (text === undefined) return
     const sf = ts.createSourceFile(name, text, version, true)
-    return given.has(path.resolve(name)) ? withTypes(ts, sf, version) : sf
+    if (!given.has(path.resolve(name))) return sf
+    const one = uncurry(ts, sf, declaredIn, parsed)
+    split.set(path.resolve(name), one.split)
+    return withTypes(ts, one.split.size ? ts.createSourceFile(name, one.text, version, true) : sf, version)
   }
   const program = ts.createProgram(files, options, host)
   const checker = program.getTypeChecker()
@@ -137,7 +148,7 @@ function load(src) {
     const sf = program.getSourceFile(file)
     const module = moduleOf(root, file)
     for (const s of sf.statements) {
-      for (const [name, node] of declaredIn(ts, s)) functions.push({ module, name, node, whole: s, sf })
+      for (const [name, node] of declaredIn(ts, s)) functions.push({ module, name, node, whole: s, sf, split: split.get(path.resolve(file)).get(name) })
     }
   }
   return { ts, root, files, program, checker, functions, own }
@@ -305,7 +316,7 @@ function changesOf(p) {
   const target = e => {
     let s = checker.getSymbolAtLocation(e)
     if (s && s.flags & ts.SymbolFlags.Alias) s = checker.getAliasedSymbol(s)
-    const d = s?.valueDeclaration
+    const d = s && declarationOf(s)
     return d && p.functions.find(g => g.whole === d || g.node === d || (ts.isVariableDeclaration(d) && g.node === d.initializer))
   }
   // What a call hands on is changed as well.
@@ -355,6 +366,9 @@ function withChanges(p, f, signature) {
 }
 
 const MUTATORS = new Set(["add", "push", "pop", "shift", "unshift", "splice", "sort", "reverse", "fill", "copyWithin", "set", "delete", "clear"])
+
+/** Where something is declared; for a function with several signatures, the one with the body. */
+const declarationOf = symbol => symbol.declarations?.find(d => d.body && d.parameters) ?? symbol.valueDeclaration ?? symbol.declarations?.[0]
 
 /** What a body touches outside itself, in reading order. */
 function uses(p, f, all = false) {
@@ -412,7 +426,7 @@ function uses(p, f, all = false) {
     if (ts.isPropertyAccessExpression(up) && up.name === id) return
     if ((ts.isPropertyAssignment(up) || ts.isMethodDeclaration(up) || ts.isBindingElement(up)) && (up.name === id || up.propertyName === id)) return
     if (id.text === "undefined") return
-    const symbol = symbolOf(id), d = symbol?.valueDeclaration ?? symbol?.declarations?.[0]
+    const symbol = symbolOf(id), d = symbol && declarationOf(symbol)
     if (!d) return note("module", id.text, "an unknown name " + id.text)
     if (inside(d)) return
     const file = d.getSourceFile()
@@ -479,7 +493,7 @@ function prepare(src, work) {
     const mine = p.functions.filter(f => f.module === module && wanted.has(f.module + "." + f.name))
     for (const f of mine) {
       const signature = signatureOf(p, f), { params } = signature, returns = withChanges(p, f, signature), c = changesOf(p).get(f)
-      shapes[f.module + "." + f.name] = { changes: c.trouble ? [] : c.names, own: !c.silent && !c.gives, rest: !!f.node.parameters.at(-1)?.dotDotDotToken, names: params.map(x => x.name), params: params.map(x => x.shape), returns: returns.shape }
+      shapes[f.module + "." + f.name] = { changes: c.trouble ? [] : c.names, own: !c.silent && !c.gives, rest: !!f.node.parameters.at(-1)?.dotDotDotToken, split: f.split, names: params.map(x => x.name), params: params.map(x => x.shape), returns: returns.shape }
     }
     const text = ts.transpileModule(fs.readFileSync(file, "utf8"), { fileName: file, compilerOptions: { module: ts.ModuleKind.CommonJS,
       target: ts.ScriptTarget.ES2022, esModuleInterop: true, jsx: ts.JsxEmit.ReactJSX } }).outputText
@@ -546,7 +560,11 @@ function opener(src, work) {
   }
   const shapes = JSON.parse(fs.readFileSync(path.join(work, "shapes.json"), "utf8"))
   return r => {
-    const call = require(path.join(out, r.module + ".js")).__paint2blood[r.name], shape = shapes[r.module + "." + r.name]
+    const shape = shapes[r.module + "." + r.name], split = shape.split, original = require(path.join(out, r.module + ".js")).__paint2blood[r.name]
+    const call = !split ? original : (...args) => {
+      const first = args.slice(0, split.at)
+      return original(...(split.rest ? [...first.slice(0, -1), ...first.at(-1)] : first))(...args.slice(split.at))
+    }
     return { call: shape.rest ? (...args) => call(...args.slice(0, -1), ...args.at(-1)) : call, ...shape, build: args => args.map((a, i) => build(shape.params[i], a)) }
   }
 }
@@ -588,7 +606,7 @@ function time(src, work) {
   fs.writeSync(1, JSON.stringify({ ns: best }) + "\n")
 }
 
-const trees = src => require("./typescript_trees.cjs").trees({ ...load(src), signatureOf, changesOf })
+const trees = src => require("./typescript_trees.cjs").trees({ ...load(src), signatureOf, changesOf, declarationOf })
 
 const commands = { facts, prepare, run, time, trees }
 const [command, ...args] = process.argv.slice(2)

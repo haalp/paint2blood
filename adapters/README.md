@@ -58,6 +58,7 @@ Its name has only letters, digits, `_`, `$`, `.`, `/` and `-`. What each adapter
 - TypeScript: interfaces and object types, not classes. One without a name is named after the function and argument. An enum of strings
   counts by its values. A function as an argument is one that takes and gives numbers, strings and booleans; the last arguments may
   be left out when they are something else, such as the whole array. The key of an object is taken for a string.
+  `typescript_curried.cjs` shows the compiler a function that gives back a function as one with the arguments of both; `run` calls the original twice.
 - Rust: structs, enums, and `type` names. A generic one is taken for one type, mostly `i64`. An enum is a union when any of its variants has values, and those can't
   be references. A field without a name is `f0`. Their methods are functions of
   their module, named `Type_method`, with `this` for `self`. A function that changes what it is handed gives that back, after its own result.

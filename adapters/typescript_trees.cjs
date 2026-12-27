@@ -393,7 +393,7 @@ function lower(p, f, tools) {
     (ts.isIfStatement(s) && s.elseStatement && always([s.thenStatement]) && always([s.elseStatement])))
 
   const ownFunction = e => {
-    const d = symbolOf(e)?.valueDeclaration
+    const s = symbolOf(e), d = s && p.declarationOf(s)
     return d && p.functions.find(g => g.whole === d || g.node === d || (ts.isVariableDeclaration(d) && g.node === d.initializer))
   }
   const isFunction = t => t.startsWith("fn(")
@@ -405,12 +405,14 @@ function lower(p, f, tools) {
   }
   /** `e`: whether it is called for what it does. */
   const own = (target, args, e = false) => {
+    if (target.split) cannot(`a call to ${target.name}, which gives back a function`)
     const params = target.node.parameters
+    if (args.slice(0, params.at(-1)?.dotDotDotToken ? params.length - 1 : args.length).some(x => x?.k === "spread")) cannot("a call with ...")
     if (params.at(-1)?.dotDotDotToken) {
       const t = kind(p, checker.getTypeAtLocation(params.at(-1))), first = params.length - 1
       if (!isVec(t) || args.length < first && !params.slice(args.length, first).every(x => x.initializer)) cannot(`a call to ${target.name}`)
       while (args.length < first) args.push(undefined)
-      args = [...args.slice(0, first), node("list", "", t, args.slice(first).map(n => fit(sure(n), inner(t))))]
+      args = [...args.slice(0, first), node("list", "", t, args.slice(first).map(n => (n.k === "spread" ? node("spread", "", t, [fit(n.a[0], t)]) : fit(sure(n), inner(t)))))]
     }
     if (args.length > params.length) cannot("a call with too many arguments")
     const all = params.map((x, i) => {
@@ -640,10 +642,14 @@ function lower(p, f, tools) {
     asin: 1, acos: 1, atan: 1, atan2: 2, cbrt: 1, log1p: 1, expm1: 1, sinh: 1, cosh: 1, tanh: 1 }
   const call = (e, mode) => {
     const f = strip(e.expression), args = [...e.arguments]
-    if (args.some(ts.isSpreadElement) && !(ts.isPropertyAccessExpression(f) && ["max", "min", "push"].includes(f.name.text))) cannot("a call with ...")
+    const target = ts.isIdentifier(f) && ownFunction(f)
+    if (args.some(ts.isSpreadElement) && !target && !(ts.isPropertyAccessExpression(f) && ["max", "min", "push"].includes(f.name.text))) cannot("a call with ...")
     if (ts.isIdentifier(f)) {
-      const target = ownFunction(f)
-      if (target) return own(target, args.map(x => (nullable(x) ? maybe(x) : ex(x))))
+      if (target) return own(target, args.map(x => {
+        if (!ts.isSpreadElement(x)) return nullable(x) ? maybe(x) : ex(x)
+        const xs = ex(x.expression)
+        return isVec(xs.t) ? node("spread", "", xs.t, [xs]) : cannot("a call with ...")
+      }))
       if (inner_functions.has(symbolOf(f))) return callInner(inner_functions.get(symbolOf(f)), args, e)
       if (variables.has(symbolOf(f))) {
         const v = variables.get(symbolOf(f))
@@ -1016,7 +1022,8 @@ function lower(p, f, tools) {
       }
       case "join": {
         if (!basic || args.length > 1) fail()
-        const gap = args.length ? string(ex(args[0])) : node("str", ",", "str")
+        const comma = node("str", ",", "str"), given = args.length && nullable(args[0]) && !has(args[0], F.Null) ? maybe(args[0]) : undefined
+        const gap = given?.t === "Option<str>" ? node("orelse", "", "str", [given, comma]) : given?.t === "none" || !args.length ? comma : string(ex(args[0]))
         const wide = of === "text" || gap.t === "text"
         const x = node("name", `item_${++temporaries}_`, of)
         const strings = isString(of) ? it : node("each", "map", "Vec<str>", [it, x, node("skip"), shown(x)])
@@ -1269,7 +1276,13 @@ function lower(p, f, tools) {
       }
       return call(e, mode)
     }
-    if (ts.isFunctionLike(e)) cannot("a function as a value")
+    if (ts.isFunctionLike(e)) {
+      // (x, i) => f(x, i) does what f does.
+      const b = ts.isArrowFunction(e) && strip(e.body), f = b && ts.isCallExpression(b) && ts.isIdentifier(strip(b.expression)) && variables.get(symbolOf(strip(b.expression)))
+      if (f && isFunction(f.type) && b.arguments.length === e.parameters.length && e.parameters.every((x, i) => ts.isIdentifier(x.name) && !x.initializer && !x.dotDotDotToken
+        && ts.isIdentifier(b.arguments[i]) && b.arguments[i].text === x.name.text)) return node("name", f.name, f.type)
+      cannot("a function as a value")
+    }
     if (ts.isRegularExpressionLiteral(e)) cannot("a regular expression")
     cannot(ts.SyntaxKind[e.kind])
   }

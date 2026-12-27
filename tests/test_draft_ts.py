@@ -268,6 +268,52 @@ export function field<T extends object>(x: T): number { return Object.keys(x).le
 export function read<T, K extends keyof T>(x: T, key: K): T[K] { return x[key] }
 '''
 
+# A function that gives back a function takes the arguments of both in a port.
+BOTH = r'''
+type Paint = (text: string) => string
+export const plus = (a: number) => (b: number) => a + b
+export function colour(r: number, g: number): Paint {
+  const head = `<${r},${g}>`
+  return text => head + text
+}
+export function times<T extends number>(n: T): (xs: readonly T[]) => number[] {
+  function eager(xs: readonly T[]): number[] { return xs.map(x => x * n) }
+  const lazy = (x: number) => x
+  return both(eager, lazy)
+}
+function both<F extends (x: any) => any>(f: F, lazy: unknown): F {
+  return Object.assign(f, { lazy })
+}
+export function calls(a: number): number { return plus(a)(3) }
+export const multi = (
+  sep: string,
+) => (
+  a: string,
+  b: string,
+): string => {
+  return a + sep + b
+}
+export function without(...gone: number[]): (xs: number[]) => number[] { return xs => xs.filter(x => !gone.includes(x)) }
+export function most(xs: number[]): number
+export function most(xs: number[], or: number): number
+export function most(xs: number[], or = 0): number { let m = or; for (const x of xs) if (x > m) m = x; return m }
+export function useMost(xs: number[]): number { return most(xs) + most(xs, 3) }
+export function gone(...all: number[]): (xs: number[]) => number[] { return xs => dropAll(xs, ...all) }
+function dropAll(xs: number[], ...all: number[]): number[] { return xs.filter(x => !all.includes(x)) }
+export function around(xs: number[], ys: number[]): number[] { return dropAll(xs, 1, ...ys, xs[0] ?? 0, ...xs.slice(3)) }
+export function glued(by?: string): (xs: number[]) => string { return xs => xs.join(by) }
+function firstFrom(xs: number[], f: (x: number, i: number) => boolean): number { return xs.findIndex((x, i) => f(x, i)) }
+export function from(f: (x: number, i: number) => boolean): (xs: number[]) => number { return xs => firstFrom(xs, (x, i) => f(x, i)) }
+'''
+
+# These give another result the second time that the function given back is called.
+KEPT = '''
+export function counted(n: number): () => number { let i = n; return () => i++ }
+export function before(n: number): () => number { return () => n-- }
+export function seen(): (x: number) => boolean { const all: number[] = []; return x => { const old = all.includes(x); all.push(x); return old } }
+export function once(xs: number[]): (x: number) => number { return x => xs.push(x) }
+'''
+
 REFUSED = r'''
 export function alias(n: number): number { // arrays that may be the same one and change
   const a = [1, 2, 3], b = a
@@ -425,6 +471,23 @@ class DraftTypeScript(unittest.TestCase):
             out = run("scan", d).stdout
             self.assertIn("closed.field: is generic", out)
             self.assertIn("closed.read: is generic", out)
+
+    def test_functions_that_give_back_a_function(self):
+        port, out = self.draft("both", BOTH, "--seed", 5)
+        self.assertIn("13 of 14 unwritten functions drafted", out)
+        self.assertRegex(out, r"░ both\.calls +can't translate")
+        self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+        text = (port / "src/both.blood").read_text()
+        for line in ["plus(a: f64, b: f64) -> f64", "colour(r: f64, g: f64, text: str) -> str", "multi(sep: str, a: str, b: str) -> str", "// both.multi, line 17 of the original"]:
+            self.assertIn(line, text)
+        self.assertEqual(run("bench", port).returncode, 0)
+
+    def test_what_is_kept_between_two_calls_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            pathlib.Path(d, "kept.ts").write_text(KEPT)
+            out = run("scan", d).stdout
+        for name in re.findall(r"function (\w+)", KEPT):
+            self.assertIn(f"· kept.{name}: return type is missing or unsupported", out)
 
     def test_shorter_ways_to_write_it(self):
         source = r'''
