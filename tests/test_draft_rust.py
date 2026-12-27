@@ -1022,7 +1022,7 @@ pub fn inside(t: Tone) -> bool { use super::tone::Tone::Grey as Mid; use super::
 PICS = {
     "lib.rs": r"""pub mod buffer; pub mod color; pub mod dynamic;
 """,
-    "color.rs": r"""pub trait Blank { const NONE: Self; }
+    "color.rs": r"""pub trait Blank: Copy { const NONE: Self; }
 impl Blank for u8 { const NONE: u8 = 0; }
 impl Blank for u16 { const NONE: u16 = 0; }
 impl Blank for f32 { const NONE: f32 = 0.0; }
@@ -1030,10 +1030,12 @@ pub trait Pixel { type Part: Copy; const PARTS: u8; }
 macro_rules! colors { {$( $(#[$doc:meta])* pub struct $n:ident<T: $($b:ident)*>([T; $k:expr]) = $s:literal; )*} => { $( $(#[$doc])* #[derive(PartialEq, Eq, Clone, Debug, Copy, Hash)] #[repr(transparent)] #[allow(missing_docs)] pub struct $n<T>(pub [T; $k]); impl<T: $($b+)*> Pixel for $n<T> { type Part = T; const PARTS: u8 = $k; } )* } }
 colors! {
     /// Grey.
-    pub struct Luma<T: Copy>([T; 1]) = "Y";
+    pub struct Luma<T: Blank>([T; 1]) = "Y";
     /// Three.
-    pub struct Rgb<T: Copy>([T; 3]) = "RGB";
+    pub struct Rgb<T: Blank>([T; 3]) = "RGB";
 }
+impl<T: Blank + PartialEq> Luma<T> { pub fn blank(&self) -> bool { self.0[0] == T::NONE } }
+pub fn dark(x: &Luma<u8>) -> bool { x.0[0] < 9 }
 """,
     "buffer.rs": r"""use std::marker::PhantomData;
 use crate::color::{Luma, Blank, Pixel, Rgb};
@@ -1045,12 +1047,15 @@ impl<P, C> Clone for Buffer<P, C> where P: Pixel, C: Clone { fn clone(&self) -> 
 pub type GreyImage = Buffer<Luma<u8>, Vec<u8>>;
 pub(crate) type Grey16Image = Buffer<Luma<u16>, Vec<u16>>;
 pub(crate) type Rgb32FImage = Buffer<Rgb<f32>, Vec<f32>>;
+pub(crate) type Grey32FImage = Buffer<Luma<f32>, Vec<f32>>;
+pub fn brightest(b: &Grey32FImage) -> f32 { b.data.iter().fold(0.0, |m, x| if *x > m { *x } else { m }) }
+impl<P, C> Buffer<P, C> where P: Pixel, C: std::ops::Deref<Target = [P::Part]> { pub fn first(&self) -> Option<P::Part> { self.data.first().copied() } }
 """,
-    "dynamic.rs": r"""use crate::buffer::{Buffer, Grey16Image, GreyImage, Rgb32FImage};
+    "dynamic.rs": r"""use crate::buffer::{Buffer, Grey16Image, Grey32FImage, GreyImage, Rgb32FImage};
 #[derive(Debug, PartialEq)]
 #[non_exhaustive]
-pub enum Dynamic { L8(GreyImage), L16(Grey16Image), F(Rgb32FImage) }
-macro_rules! dynamic_map { ($dynimage: expr, $image: pat => $action: expr) => ({ use Dynamic::*; match $dynimage { L8($image) => L8($action), L16($image) => L16($action), F($image) => F($action) } }); ($dynimage: expr, $image:pat_param, $action: expr) => ( match $dynimage { Dynamic::L8($image) => $action, Dynamic::L16($image) => $action, Dynamic::F($image) => $action } ); }
+pub enum Dynamic { L8(GreyImage), L16(Grey16Image), F(Rgb32FImage), G(Grey32FImage) }
+macro_rules! dynamic_map { ($dynimage: expr, $image: pat => $action: expr) => ({ use Dynamic::*; match $dynimage { L8($image) => L8($action), L16($image) => L16($action), F($image) => F($action), G($image) => G($action) } }); ($dynimage: expr, $image:pat_param, $action: expr) => ( match $dynimage { Dynamic::L8($image) => $action, Dynamic::L16($image) => $action, Dynamic::F($image) => $action, Dynamic::G($image) => $action } ); }
 impl Clone for Dynamic { fn clone(&self) -> Self { dynamic_map!(*self, ref p => p.clone()) } }
 impl Dynamic {
     pub fn new_grey(w: u32, h: u32) -> Dynamic { Dynamic::L8(Buffer::new(w, h)) }
@@ -1327,8 +1332,8 @@ pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_al
             crate.mkdir()
             for name, text in PICS.items():
                 (crate / name).write_text(text)
-            self.assertIn("Wrote 7 stubs", run("prime", crate, port).stdout)
-            self.assertIn("7 of 7 unwritten functions drafted and matching", run("draft", port, "--seed", 5).stdout)
+            self.assertIn("Wrote 10 stubs", run("prime", crate, port).stdout)
+            self.assertIn("10 of 10 unwritten functions drafted and matching", run("draft", port, "--seed", 5).stdout)
 
     def test_traits_of_other_crates_and_writers(self):
         with tempfile.TemporaryDirectory() as d:

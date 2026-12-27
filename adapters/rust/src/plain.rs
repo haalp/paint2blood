@@ -472,7 +472,14 @@ fn listed(file: &mut File, made: &mut HashMap<String, Made>, homes: &mut HashMap
             _ => true,
         };
         if !open { all.visit_item_mut(i) }
-    } }
+    }
+        // What the types themselves are taken for has the same names: `Buffer<Luma<f32>, Vec<f32>>` when `Luma` is a `Luma<u8>`.
+        let own: Vec<(String, Vec<Type>)> = all.made.iter().filter(|(n, m)| m.of == **n).map(|(n, m)| (n.clone(), m.args.clone())).collect();
+        for (n, mut args) in own {
+            for t in &mut args { Taken(all.made).visit_type_mut(t); all.visit_type_mut(t) }
+            all.made.get_mut(&n).unwrap().args = args;
+        }
+    }
     // One can have others in it.
     let mut at = 0;
     while at < all.new.len() {
