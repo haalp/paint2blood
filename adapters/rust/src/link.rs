@@ -202,14 +202,6 @@ impl Project {
         self.uses[n].iter().filter(|(as_, to)| as_ == "*" && is_std(&to[0])).map(|(_, to)| to.iter().chain(&path[used..]).cloned().collect()).next()
     }
 
-    /// Whether a path in file `m` leads to another crate, which isn't there when the original is built.
-    fn foreign(&self, m: usize, path: &Path0) -> bool {
-        let parts: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
-        let whole = match self.uses[m].iter().find(|(name, _)| *name == parts[0]) { Some((_, to)) => to, None if parts.len() > 1 => &parts, None => return false };
-        let first = whole[0].as_str();
-        !is_std(first) && !["crate", "self", "super", "Self"].contains(&first) && self.find(m, &parts, 0).is_none() && self.outside(m, &parts, 0).is_none()
-    }
-
     /// `use crate::io::Write;` as `use std::io::Write;`, when that is what `crate::io` passes on.
     fn passed_on(&self, m: usize, u: &ItemUse) -> Option<Item> {
         let mut all = vec![];
@@ -500,13 +492,6 @@ impl Short<'_> {
 }
 
 impl VisitMut for Short<'_> {
-    /// A trait goes without what another crate asks of its types: what needs that isn't built, and the rest is the same.
-    fn visit_item_trait_mut(&mut self, t: &mut ItemTrait) {
-        t.supertraits = std::mem::take(&mut t.supertraits).into_iter().filter(|b| !matches!(b, TypeParamBound::Trait(b) if self.project.foreign(self.m, &b.path))).collect();
-        if t.supertraits.is_empty() { t.colon_token = None }
-        visit_mut::visit_item_trait_mut(self, t);
-    }
-
     /// `W: Write` tells which of the two it is.
     fn visit_trait_bound_mut(&mut self, b: &mut TraitBound) {
         if b.path.is_ident("Write") && self.project.outside(self.m, &["Write".into()], 0).is_some_and(|p| p[1..] == ["io", "Write"]) { b.path = parse_quote!(std::io::Write) }

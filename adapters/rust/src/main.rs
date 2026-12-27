@@ -1042,6 +1042,35 @@ impl Counted {
     }
 }
 
+/// A trait in parts that are lines of their own, so that one that can't be built leaves the others: what it asks for,
+/// which the types that have it do without, and its methods. A part without a name is needed for all.
+fn trait_parts(t: &ItemTrait) -> Vec<(String, String)> {
+    fn asks(of: &str, all: &punctuated::Punctuated<TypeParamBound, Token![+]>, out: &mut Vec<(String, String)>) {
+        out.push((String::new(), ":".into()));
+        for (i, b) in all.iter().enumerate() { out.push((format!("{of}: {i}"), format!("{} +", b.to_token_stream()))) }
+    }
+    let (name, generics, whole, r#unsafe) = (&t.ident, &t.generics, &t.generics.where_clause, &t.unsafety);
+    let mut out = vec![(String::new(), quote::quote!(pub #r#unsafe trait #name #generics).to_string())];
+    asks("", &t.supertraits, &mut out);
+    out.push((String::new(), quote::quote!(#whole).to_string() + " {"));
+    for x in &t.items {
+        match x {
+            TraitItem::Fn(f) => out.push((format!(".{}", f.sig.ident), f.to_token_stream().to_string())),
+            TraitItem::Type(x) if x.generics.params.is_empty() && x.default.is_none() => {
+                out.push((String::new(), format!("type {}", x.ident)));
+                asks(&format!(".{}", x.ident), &x.bounds, &mut out);
+                out.push((String::new(), ";".into()));
+            }
+            x => out.push((String::new(), x.to_token_stream().to_string())),
+        }
+    }
+    out.push((String::new(), "}".into()));
+    out
+}
+
+/// Whether a key is that of what a trait asks for.
+fn is_ask(key: &str) -> bool { key.starts_with('#') && key.contains(".trait ") && key.contains(": ") }
+
 /// Write the copied functions. Also returns each function's lines in the result. What only helps them has a key that
 /// starts with `#`, and stays out when it is in `dropped`.
 fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<String>) -> (String, Vec<(String, usize, usize)>) {
@@ -1122,7 +1151,18 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
                 }
                 Item::Const(c) => if let Some(text) = m.constants.get(&c.ident.to_string()) { extras.push((format!("const {}", c.ident), text.clone())) }
                     else if own && !is_test(&c.attrs) { extras.push((format!("const {}", c.ident), ItemConst { attrs: vec![], vis: parse_quote!(pub), ..c.clone() }.to_token_stream().to_string())) },
-                Item::Trait(t) if own && !is_test(&t.attrs) => extras.push((format!("trait {}", t.ident), ItemTrait { attrs: vec![], vis: parse_quote!(pub), ..t.clone() }.to_token_stream().to_string())),
+                Item::Trait(t) if own && !is_test(&t.attrs) => {
+                    let whole = format!("#{}.trait {}", m.name, t.ident);
+                    if dropped.contains(&whole) { continue }
+                    for (part, text) in trait_parts(t) {
+                        let key = format!("{whole}{part}");
+                        if dropped.contains(&key) { continue }
+                        let start = on.lines(&out) + 1;
+                        out += &text;
+                        out += "\n";
+                        places.push((key, start, on.lines(&out)));
+                    }
+                }
                 Item::Struct(ItemStruct { ident, attrs, .. }) | Item::Enum(ItemEnum { ident, attrs, .. }) | Item::Type(ItemType { ident, attrs, .. }) if own && !is_test(attrs) => {
                     let name = ident.to_string();
                     let users = passed.get(&(n, name.clone())).filter(|_| s.data.contains_key(&name));
@@ -1252,7 +1292,10 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
 #[derive(PartialEq)]
 enum Build { Look, Checked, Release }
 
-fn rustc(file: &Path, out: &Path, src: &str, how: Build) -> std::result::Result<(), Vec<(usize, String)>> {
+/// The line of an error, what it says, and the lines of what asked for something that isn't there.
+type Problem = (usize, String, Vec<usize>);
+
+fn rustc(file: &Path, out: &Path, src: &str, how: Build) -> std::result::Result<(), Vec<Problem>> {
     let mut cmd = Command::new("rustc");
     let mut features: Vec<String> = cfg::Build::of(Path::new(src)).features.into_iter().collect();
     features.sort();
@@ -1281,10 +1324,12 @@ fn rustc(file: &Path, out: &Path, src: &str, how: Build) -> std::result::Result<
         if lines.is_empty() { lines = spans.iter().filter_map(|s| line_of(s, &own)).collect() }
         // Line 0 is an error that isn't tied to any line.
         if lines.is_empty() { lines.push(0) }
-        errors.extend(lines.into_iter().map(|l| (l, message.clone())));
+        let asked: Vec<usize> = v["children"].as_array().into_iter().flatten().filter(|c| c["message"].as_str().is_some_and(|m| m.starts_with("required by a bound")))
+            .flat_map(|c| c["spans"].as_array().into_iter().flatten()).filter(|s| s["is_primary"] == true).filter_map(|s| line_of(s, &own)).collect();
+        errors.extend(lines.into_iter().map(|l| (l, message.clone(), asked.clone())));
     }
     // A compiler that crashes doesn't say on what.
-    if errors.is_empty() && done.status.code() == Some(101) { return Err(vec![(0, "the compiler crashes on it".into())]) }
+    if errors.is_empty() && done.status.code() == Some(101) { return Err(vec![(0, "the compiler crashes on it".into(), vec![])]) }
     if errors.is_empty() { fail(format!("rustc: {} {}", done.status, said.lines().last().unwrap_or(""))) }
     Err(errors)
 }
@@ -1370,7 +1415,11 @@ fn prepare(src: &str, work: &str) {
         let whole = looked.is_ok();
         let Err(errors) = looked.and_then(|_| rustc(&file, &Path::new(work).join("original"), src, Build::Checked)) else { break };
         let before = (wanted.len(), dropped.len());
-        for (line, message) in &errors {
+        for (line, message, asked) in &errors {
+            // A type that lost what a trait asks for can have the trait all the same.
+            let mut free: Vec<&String> = asked.iter().flat_map(|l| places.iter().filter(move |(k, from, to)| is_ask(k) && (*from..=*to).contains(l))).map(|(k, _, _)| k).collect();
+            free.dedup();
+            if !free.is_empty() { dropped.extend(free.into_iter().cloned()); continue }
             for (k, _, _) in places.iter().filter(|(_, from, to)| (*from..=*to).contains(line)) {
                 if k.starts_with('#') { dropped.insert(k.clone()); }
                 if wanted.remove(k) { dropped.insert(format!("#{k}")); problem(k, message) }
@@ -1384,7 +1433,7 @@ fn prepare(src: &str, work: &str) {
                 std::fs::write(&file, &text).unwrap_or_else(|e| fail(e));
                 let built = if whole { rustc(&file, &Path::new(work).join("original"), src, Build::Checked) } else { rustc(&file, &look, src, Build::Look) };
                 // An error with a place is for the next round.
-                !built.is_err_and(|e| e.iter().any(|(line, _)| !places.iter().any(|(_, from, to)| (*from..=*to).contains(line))))
+                !built.is_err_and(|e| e.iter().any(|(line, ..)| !places.iter().any(|(_, from, to)| (*from..=*to).contains(line))))
             };
             let mut keys: Vec<String> = wanted.iter().cloned().collect();
             keys.sort();

@@ -1067,10 +1067,18 @@ INKS = {
     "lib.rs": r"""pub mod kinds; pub mod inks; pub mod io; pub mod notes; pub mod marks;
 """,
     "kinds.rs": r"""use elsewhere::{Bounded, Num};
-pub trait Part: Copy + Num + Bounded + PartialOrd<Self> + elsewhere::Cast { const MOST: Self; }
+pub trait Part: Copy + Num + Bounded + PartialOrd<Self> + Wide { const MOST: Self; }
 impl Part for u8 { const MOST: u8 = 255; }
 impl Part for f32 { const MOST: f32 = 1.0; }
+pub trait Wide: Sized {
+    type More: Copy + Num;
+    fn more(self) -> Self::More;
+    fn half(self) -> Self { use elsewhere::Cast; Cast::from(self.more()).unwrap() }
+}
+impl Wide for u8 { type More = u32; fn more(self) -> u32 { elsewhere::cast(self) } }
+impl Wide for f32 { type More = f64; fn more(self) -> f64 { self as f64 } }
 pub trait Ink { type Part: Part; const PARTS: u8; }
+pub fn doubled(x: f32) -> f64 { x.more() + x.more() }
 """,
     "inks.rs": r"""use std::marker::PhantomData;
 use crate::kinds::{Ink, Part};
@@ -1317,8 +1325,8 @@ pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_al
             crate.mkdir()
             for name, text in INKS.items():
                 (crate / name).write_text(text)
-            self.assertIn("Wrote 6 stubs", run("prime", crate, port).stdout)
-            self.assertIn("6 of 6 unwritten functions drafted and matching", run("draft", port, "--seed", 5).stdout)
+            self.assertIn("Wrote 7 stubs", run("prime", crate, port).stdout)
+            self.assertIn("7 of 7 unwritten functions drafted and matching", run("draft", port, "--seed", 5).stdout)
 
     def test_results_without_fields(self):
         # Two of these always give the same but for how many there are.
