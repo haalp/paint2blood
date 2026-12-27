@@ -63,7 +63,8 @@ Its name has only letters, digits, `_`, `$`, `.`, `/` and `-`. What each adapter
   `typescript_curried.cjs` shows the compiler a function that gives back a function as one with the arguments of both; `run` calls the original twice.
 - Rust: structs, enums, and `type` names. A generic one is taken for one type, mostly `i64`. An enum is a union when any of its variants has values, and those can't
   be references. A field without a name is `f0`. An iterator that goes in is a list, `I: Iterator` one of whole numbers, and
-  one that comes back is the list of what it gives, up to a million items; one that a struct holds is what is left of it. Lifetimes make no
+  one that comes back is the list of what it gives, up to a million items; one that a struct holds is what is left of it. A field like
+  `Option<Finder>`, when `Finder` has no kind, is left out and always `None`; functions that name such a field or its type aren't taken. Lifetimes make no
   difference: a port has its own copy of what a type borrows. Their methods are functions of
   their module, named `Type_method`, with `this` for `self`. A function that changes what it is handed gives that back, after its own result.
 

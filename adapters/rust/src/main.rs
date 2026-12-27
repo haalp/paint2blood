@@ -157,7 +157,8 @@ impl Place<'_> {
             }
             Item::Enum(e) => format!("str{{{}}}", e.variants.iter().map(|v| format!("{:?}", v.ident.to_string())).collect::<Vec<_>>().join(", ")),
             Item::Struct(s) => {
-                let fields: Vec<(String, String)> = s.fields.iter().enumerate().filter(|(_, f)| !hollow(f)).map(|(i, f)| (field_name(i, f), self.kind(&f.ty, &open))).collect();
+                let fields: Vec<(String, String)> = s.fields.iter().enumerate().filter(|(_, f)| !hollow(f)).map(|(i, f)| (field_name(i, f), self.kind(&f.ty, &open), can_be_unseen(f)))
+                    .filter(|(_, k, optional)| !k.is_empty() || !optional).map(|(n, k, _)| (n, k)).collect();
                 if fields.iter().any(|(_, k)| k.is_empty()) {
                     return String::new();
                 }
@@ -220,7 +221,11 @@ fn ok_type(t: &Type) -> Option<&Type> {
 }
 
 /// A field that holds nothing, which a port leaves out.
-pub fn hollow(f: &Field) -> bool { is_unit(&f.ty) || type_name(&f.ty) == "PhantomData" }
+pub fn hollow(f: &Field) -> bool { is_unit(&f.ty) || type_name(&f.ty) == "PhantomData" || f.attrs.iter().any(|a| a.path().is_ident("p2b_unseen")) }
+
+/// An optional field whose type has no kind is left out as well, and is always None. Functions that name it, or its type,
+/// aren't taken: to the others it makes no difference.
+fn can_be_unseen(f: &Field) -> bool { f.ident.is_some() && type_name(&f.ty) == "Option" }
 
 pub fn is_unit(t: &Type) -> bool { matches!(t, Type::Tuple(t) if t.elems.is_empty()) }
 
@@ -257,6 +262,10 @@ fn owned(t: &Type, scope: &Scope, ns: &str) -> String {
             "str" => "String".into(),
             n if scope.data.contains_key(n) => format!("{ns}::{}", scope.shown(n)),
             n @ ("HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "VecDeque" | "LinkedList") => format!("std::collections::{n}<{}>", inner(t)),
+            n @ ("Rc" | "Arc" | "Box") if matches!(arguments(t)[..], [Type::Slice(_)]) || matches!(&arguments(t)[..], [x] if type_name(x) == "str") => {
+                let of = match arguments(t)[0] { Type::Slice(s) => format!("[{}]", owned(&s.elem, scope, ns)), _ => "str".into() };
+                format!("std::{}::{n}<{of}>", match n { "Rc" => "rc", "Arc" => "sync", _ => "boxed" })
+            }
             n @ ("Rc" | "Arc") => format!("std::{}::{n}<{}>", if n == "Rc" { "rc" } else { "sync" }, inner(t)),
             "Ordering" => "std::cmp::Ordering".into(),
             "IntoIter" => format!("std::vec::IntoIter<{}>", inner(t)),
@@ -474,6 +483,7 @@ struct Scope {
     homes: HashMap<String, String>, // what isn't from this file, as `file.name`
     sizes: HashMap<String, u64>, // the constants that can be the length of an array
     rounds: HashSet<String>, // the types that contain themselves
+    unseen: HashSet<String>, // the names of fields that are left out, and of their types
     made: HashMap<String, String>, // how the types that are generic are written outside their module: `Heap::<i64>`
 }
 
@@ -539,7 +549,7 @@ fn lasting(m: &Module) -> impl Iterator<Item = (String, String)> + '_ { m.lifeti
 fn scope(m: &Module) -> Scope {
     let (module, file) = (m.name.as_str(), &m.file);
     let mut s = Scope { imports: HashMap::new(), functions: HashSet::new(), constants: HashSet::new(), statics: HashSet::new(), types: HashSet::new(),
-        data: HashMap::new(), idle: HashSet::new(), traits: HashSet::new(), methods: HashSet::new(), homes: m.linked.homes.clone(), sizes: HashMap::new(), rounds: HashSet::new(),
+        data: HashMap::new(), idle: HashSet::new(), traits: HashSet::new(), methods: HashSet::new(), homes: m.linked.homes.clone(), sizes: HashMap::new(), rounds: HashSet::new(), unseen: HashSet::new(),
         made: m.made.iter().map(|(n, x)| { let args = &x.args; (n.clone(), format!("{n}::<{}>", quote::quote!(#(#args),*))) }).chain(lasting(m)).collect() };
     // One can be made from others that come later.
     loop {
@@ -609,6 +619,19 @@ fn scope(m: &Module) -> Scope {
     let gone: Vec<&String> = names.iter().filter(|n| place.declared(n, &s.data[*n], &[]).is_empty()).collect();
     let mut data = s.data.clone();
     gone.iter().for_each(|n| drop(data.remove(*n)));
+    let mut unseen = HashSet::new();
+    for item in data.values_mut() {
+        let Item::Struct(x) = item else { continue };
+        for f in x.fields.iter_mut().filter(|f| can_be_unseen(f)) {
+            if !place.kind(&f.ty, &[]).is_empty() { continue }
+            let mut names = HashSet::new();
+            link::words(f.ty.to_token_stream(), &mut names);
+            unseen.extend(names.into_iter().filter(|n| s.types.contains(n) || s.imports.get(n).is_some_and(|p| !is_std(p))));
+            unseen.insert(f.ident.as_ref().unwrap().to_string());
+            f.attrs.push(parse_quote!(#[p2b_unseen]));
+        }
+    }
+    s.unseen = unseen;
     s.data = data;
     for item in &file.items {
         let Item::Impl(i) = item else { continue };
@@ -829,6 +852,10 @@ fn describe(m: &Module, s: &Scope, f: &ItemFn) -> Value {
     if !attributes_ok(&f.attrs) {
         trouble = "has an attribute that changes how it's built";
     }
+    let mut named = HashSet::new();
+    link::words(f.to_token_stream(), &mut named);
+    let unseen = named.iter().filter(|n| s.unseen.contains(*n)).min().map(|n| format!("uses {n}, whose type has no equal in Blood")).unwrap_or_default();
+    if trouble.is_empty() { trouble = &unseen }
     let output = m.changes.get(&f.sig.ident.to_string()).and_then(|c| c.output.clone()).or(match &f.sig.output { ReturnType::Type(_, t) => Some((**t).clone()), _ => None });
     let faults = output.iter().filter(|t| ok_type(t).is_some()).filter_map(|t| arguments(t).get(1).map(|e| type_name(e))).filter(|n| s.types.contains(n)).collect();
     let mut uses = Uses { scope: s, local: local.0, data: !mentions(f, s).is_empty(), faults, out: vec![] };
@@ -969,7 +996,7 @@ fn listed(all: &[String]) -> String { all.iter().map(|x| format!("{x},")).collec
 /// Write the copied functions. Also returns each function's lines in the result. What only helps them has a key that
 /// starts with `#`, and stays out when it is in `dropped`.
 fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<String>) -> (String, Vec<(String, usize, usize)>) {
-    let mut out = String::from("#![allow(warnings)]\n");
+    let mut out = String::from("#![allow(warnings)] extern crate alloc;\n");
     let (mut calls, mut times, mut places) = (String::new(), String::new(), vec![]);
     let (mut glue, mut glue_places, mut keys) = (String::new(), vec![], vec![]);
     for (i, text) in modules.first().map(|m| &m.macros[..]).unwrap_or_default().iter().enumerate() {
@@ -1112,7 +1139,10 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
                 None if f.sig.unsafety.is_some() => format!("unsafe {{ {path}({}) }}", a.join(", ")),
                 None => format!("{path}({})", a.join(", ")),
             };
-            let lets: String = decode.iter().enumerate().map(|(i, d)| format!("let mut a{i} = {d}; ")).collect();
+            // What a value with lifetimes refers to has to stay.
+            let stays = |i: usize| !m.lifetimes.is_empty() && !m.changes.get(&name).is_some_and(|c| c.at.contains(&i));
+            let lets: String = decode.iter().enumerate().map(|(i, d)| if stays(i) { format!("let a{i}: &'static {} = Box::leak(Box::new({d})); ", types[i]) } else { format!("let mut a{i} = {d}; ") }).collect();
+            let pass: Vec<String> = pass.into_iter().enumerate().map(|(i, p)| if stays(i) { p.replace(&format!("(&a{i})"), &format!("a{i}")) } else { p }).collect();
             let gives = Place { module: &m.name, scope: s };
             let list = m.changes.get(&name).is_none() && matches!(&f.sig.output, ReturnType::Type(_, t) if ok_type(t).is_none() && gives.kind(t, &[]).is_empty() && !gives.given(t).is_empty());
             let failing = match m.changes.get(&name) {

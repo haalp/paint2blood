@@ -89,6 +89,38 @@ pub fn evens(xs: &[i64]) -> impl Iterator<Item = i64> + '_ { xs.iter().copied().
 pub fn filled(f: impl Fn() -> i64, n: u8) -> Vec<i64> { (0..n).map(|_| f()).collect() }
 '''
 
+# A field that can't be written down, texts and lists that are shared, and an iterator of the project's own.
+HELD = r'''use std::sync::Arc;
+
+pub trait Finder: Send + Sync + std::fmt::Debug { fn find(&self, s: &[u8]) -> Option<usize>; }
+
+/// Something with a function inside that nobody can write down.
+#[derive(Clone, Debug)]
+pub struct Quick { by: Arc<dyn Finder> }
+
+#[derive(Clone, Debug, Default)]
+pub struct Config { quick: Option<Quick>, limit: Option<usize>, #[cfg(test)] seen: bool }
+
+impl Config {
+    pub fn limit(mut self, n: usize) -> Config { self.limit = Some(n); self }
+    pub fn has_quick(&self) -> bool { self.quick.is_some() }
+    pub fn most(&self) -> usize { self.limit.unwrap_or(10) }
+    pub fn told(&self) -> usize { if self.has_quick() { 1 } else { self.most() } }
+}
+
+/// Texts and lists that are shared.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Names { all: Arc<[u32]>, first: Arc<str> }
+
+pub fn total(n: &Names) -> usize { n.all.len() + n.first.len() }
+pub fn boxed(xs: Box<[i32]>) -> usize { xs.len() }
+
+#[derive(Clone)]
+pub struct Steps { at: u32, end: u32 }
+impl Iterator for Steps { type Item = u32; fn next(&mut self) -> Option<u32> { if self.at < self.end { self.at += 1; Some(self.at) } else { None } } }
+pub fn steps(n: u8) -> Vec<u32> { let mut out = vec![]; for x in (Steps { at: 3, end: n as u32 }) { out.push(x) } out }
+'''
+
 GOING_PORT = {
     "turns": "Turns { i: i.clone(), j: j.clone(), second: false }",
     "largest": "if it.is_empty() { return .None }\n    let most = it[0]\n    for x in it { if x > most { most = x } }\n    .Some(most)",
@@ -131,6 +163,15 @@ class RustReach(unittest.TestCase):
         self.assertIn("pub fn spaced(s: str) -> str", text)
         done = run("check", port, "--seed", 6)
         self.assertIn("9 painted, 0 differ", done.stdout)
+
+    def test_a_field_without_a_kind_is_left_out(self):
+        port = self.primed(HELD)
+        said = run("scan", port.parent / "src").stdout
+        self.assertIn("lib.Config_has_quick: uses quick, whose type has no equal in Blood", said)
+        self.assertIn("lib.Config_told: calls Config_has_quick, which can't be painted", said)
+        self.assertIn("6 of 8 functions can be painted", said)
+        done = run("draft", port, "--seed", 5)
+        self.assertIn("5 of 6 unwritten functions drafted and matching the original", done.stdout, done.stdout + done.stderr)
 
     def written(self, bodies):
         port = self.primed(GOING)

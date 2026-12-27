@@ -141,10 +141,11 @@ impl VisitMut for Only<'_> {
         e.variants = std::mem::take(&mut e.variants).into_iter().filter_map(|mut v| self.0.keeps(&mut v.attrs).then_some(v)).collect();
     }
     fn visit_fields_unnamed_mut(&mut self, f: &mut FieldsUnnamed) {
-        f.unnamed = std::mem::take(&mut f.unnamed).into_iter().filter_map(|mut x| self.0.keeps(&mut x.attrs).then_some(x)).collect();
+        f.unnamed = std::mem::take(&mut f.unnamed).into_iter().filter_map(|mut x| (!is_test(&x.attrs) && self.0.keeps(&mut x.attrs)).then_some(x)).collect();
     }
     fn visit_expr_struct_mut(&mut self, s: &mut ExprStruct) {
-        s.fields = std::mem::take(&mut s.fields).into_iter().filter_map(|mut x| self.0.keeps(&mut x.attrs).then_some(x)).collect();
+        s.fields = std::mem::take(&mut s.fields).into_iter().filter_map(|mut x| (!is_test(&x.attrs) && self.0.keeps(&mut x.attrs)).then_some(x)).collect();
+        if s.rest.is_some() && !s.fields.empty_or_trailing() { s.fields.push_punct(Default::default()) }
         visit_mut::visit_expr_struct_mut(self, s);
     }
     fn visit_expr_match_mut(&mut self, m: &mut ExprMatch) {
@@ -152,6 +153,6 @@ impl VisitMut for Only<'_> {
         visit_mut::visit_expr_match_mut(self, m);
     }
     fn visit_fields_named_mut(&mut self, f: &mut FieldsNamed) {
-        f.named = std::mem::take(&mut f.named).into_iter().filter_map(|mut x| self.0.keeps(&mut x.attrs).then_some(x)).collect();
+        f.named = std::mem::take(&mut f.named).into_iter().filter_map(|mut x| (!is_test(&x.attrs) && self.0.keeps(&mut x.attrs)).then_some(x)).collect();
     }
 }

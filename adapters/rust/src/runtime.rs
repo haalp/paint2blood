@@ -109,6 +109,13 @@ mod p2b {
     impl<T: Arg> Arg for Box<T> { const MAYBE: bool = T::MAYBE; fn arg(v: &Json) -> Self { Box::new(T::arg(v)) } }
     impl<T: Arg> Arg for std::rc::Rc<T> { const MAYBE: bool = T::MAYBE; fn arg(v: &Json) -> Self { std::rc::Rc::new(T::arg(v)) } }
     impl<T: Arg> Arg for std::sync::Arc<T> { const MAYBE: bool = T::MAYBE; fn arg(v: &Json) -> Self { std::sync::Arc::new(T::arg(v)) } }
+    macro_rules! held { ($($t:ident)::+) => {
+        impl<T: Arg> Arg for $($t)::+<[T]> { fn arg(v: &Json) -> Self { Vec::<T>::arg(v).into() } }
+        impl Arg for $($t)::+<str> { fn arg(v: &Json) -> Self { v.text().into() } }
+    } }
+    held!(std::boxed::Box);
+    held!(std::rc::Rc);
+    held!(std::sync::Arc);
     impl<T: Arg> Arg for std::collections::LinkedList<T> { fn arg(v: &Json) -> Self { items(v) } }
     // What is left to go over is a list, also when it was looked ahead.
     impl<T: Arg> Arg for std::vec::IntoIter<T> { fn arg(v: &Json) -> Self { Vec::<T>::arg(v).into_iter() } }
