@@ -1,7 +1,7 @@
 """Which arguments the functions of a Python project change, for python.py. A port gives those back, next to its result."""
 import ast, builtins
 
-MUTATORS = {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse", "update", "setdefault", "popitem", "add", "discard"}
+MUTATORS = {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse", "update", "setdefault", "popitem", "add", "discard", "popleft", "appendleft", "extendleft", "rotate"}
 # Functions of the standard library that change their first argument.
 HELPERS = {("heapq", x) for x in ("heappush", "heappop", "heapify", "heapreplace", "heappushpop")} \
     | {("bisect", x) for x in ("insort", "insort_left", "insort_right")} | {("random", "shuffle")}

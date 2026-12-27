@@ -21,6 +21,8 @@ struct Code { t: str, kind: str, place: bool, loose: bool }
 
 struct Maker {
     item: rules.Item,
+    /// The body being written, and `tree` that of the whole function around it.
+    body: Node,
     tree: Node,
     /// The signatures of the project's own functions.
     known: Map<str, rules.Function>,
@@ -49,6 +51,8 @@ struct Maker {
     inner: Map<str, Inner>,
     /// The names that are assigned to, so that they are variables here.
     locals: Set<str>,
+    /// The one of them that is being written, or `?name?` for each whose result is being found.
+    part_of: str,
 }
 
 /// A function inside another becomes one next to it, which is handed what it used from outside: `captures`.
@@ -75,6 +79,47 @@ fn changed(n: Node, name: str, all: Map<str, Inner>) -> bool {
     false
 }
 
+/// The start of a reason to try again: a type of a function inside this one became clear, for one of its arguments or "return".
+const LEARNED: str = " learned|"
+
+fn learned(name: str, what: str, kind: str) -> Cannot { Cannot { why: "$LEARNED$name|$what|$kind" } }
+
+/// The types of a function inside this one that aren't clear yet, from its body and what is known at a call. The one found
+/// is the failure's reason; it goes on when there is nothing to find.
+fn look_inside(f: Inner, name: str, mut m: Maker) fails { Cannot } {
+    let params = f.params.clone()
+    for c in f.captures { params.push(rules.Param { name: c.clone(), kind: m.kinds.lookup(c) ?? "" }) }
+    let made = m.item.clone()
+    made.f.params = params
+    made.f.returns = f.returns.clone()
+    made.f.changes = f.changes.clone()
+    let why = try { attempt(made, f.body, m.known, m.records, m.digits, m.floats, m.tree, m.inner, "${if m.part_of.starts_with("?") { m.part_of.clone() } else { "" }}?$name?")? } catch { Cannot { why: reason } => reason }
+    if why.starts_with("$LEARNED?||") { fail learned(name, "return", why[LEARNED.len() + 3..why.len()]) }
+    if why.starts_with(LEARNED) { fail Cannot { why } }
+}
+
+/// The clear type of argument `i` in some call to `name`, inside it or anywhere else, where that begins like `kind`; or "".
+fn other_calls(n: Node, name: str, i: u64, kind: str, mut m: Maker) -> str {
+    let before = m.kinds.clone()
+    if n.k == "def" && m.inner.lookup(n.v) is .Some(f) {
+        for p in f.params { m.kinds.insert(p.name.clone(), if n.v == name && f.params[i].name == p.name { kind.clone() } else { p.kind.clone() }) }
+    }
+    let found = ""
+    if n.k == "inner" && n.v == name {
+        let of = try { expr(n.a[i], "", mut m)?.kind.clone() } catch { Cannot { .. } => "" }
+        if of.len() > 4 && !of.contains("?") && of[0..4] == kind[0..4] { found = of }
+    }
+    for x in n.a { if found.is_empty() { found = other_calls(x, name, i, kind, mut m) } }
+    m.kinds = before
+    found
+}
+
+fn returns_none(n: Node) -> bool {
+    if n.k == "return" { return n.a[0].k == "none" }
+    for x in n.a { if returns_none(x) { return true } }
+    false
+}
+
 fn work_out_changes(mut all: Map<str, Inner>) {
     let names = [n.clone() for n in all.keys_view()]
     for _round in 0..names.len() + 1 {
@@ -96,6 +141,25 @@ fn answers_kind(f: Inner) -> str fails { Cannot } {
 
 fn call_inner(n: Node, mut m: Maker) -> Code fails { Cannot } {
     let .Some(f) = m.inner.lookup(n.v) else { fail Cannot { why: "a call to ${n.v}" } }
+    for i in 0..f.params.len() {
+        let known = f.params[i].kind.clone()
+        if !known.contains("?") { continue }
+        let kind = expr(n.a[i], "", mut m)?.kind.clone()
+        // An empty list says that much; another call may say what is in it.
+        if kind == "Vec<?>" || kind == "Map<?>" || kind == "Set<?>" {
+            let other = other_calls(m.tree.clone(), n.v, i, kind, mut m)
+            if !other.is_empty() { kind = other }
+        }
+        if kind != known && kind != "none" && kind != "?" && (known == "?" || !kind.contains("?")) { fail learned(n.v, f.params[i].name, kind) }
+        if known == "?" { fail Cannot { why: "a function inside it, ${n.v}, called with a value of no clear type" } }
+    }
+    let inside_it = m.part_of.contains("?${n.v}?")
+    for p in f.params { if p.kind.contains("?") && !inside_it { look_inside(f, n.v, mut m)? } }
+    if f.returns == "?" {
+        if inside_it { return code("0", "?") }
+        look_inside(f, n.v, mut m)?
+        fail Cannot { why: "a function inside it, ${n.v}, whose result has no clear type" }
+    }
     let args: Vec<str> = []
     for c in f.captures {
         if (m.kinds.lookup(c) ?? "").is_empty() { fail Cannot { why: "$c inside ${n.v}, before it has a value" } }
@@ -103,7 +167,7 @@ fn call_inner(n: Node, mut m: Maker) -> Code fails { Cannot } {
     }
     for i in 0..f.params.len() {
         let p = f.params[i].clone()
-        let given = expr(n.a[i], p.kind, mut m)?
+        let given = expr(n.a[i], if p.kind.contains("?") { "" } else { p.kind }, mut m)?
         if f.changes.contains(p.name) {
             if n.a[i].k != "name" || given.kind != p.kind { fail Cannot { why: "a value that ${n.v} changes" } }
             args.push("mut ${m.names.lookup(n.a[i].v) ?? ""}")
@@ -467,9 +531,14 @@ fn compare(n: Node, mut m: Maker) -> Code fails { Cannot } {
     loose("${tight(a)} $op ${tight(b)}", "bool")
 }
 
+/// `?` is the result of a function inside this one while its type is being found: it goes by what is next to it.
 fn arithmetic(op: str, left: Code, right: Code, power: str, digits: Digits) -> Code fails { Cannot } {
     let a = sure(left)?
     let b = sure(right)?
+    if a.kind == "?" { a.kind = b.kind.clone() }
+    if b.kind == "?" { b.kind = a.kind.clone() }
+    if a.kind == "Vec<?>" && b.kind.starts_with("Vec<") { a.kind = b.kind.clone() }
+    if b.kind == "Vec<?>" && a.kind.starts_with("Vec<") { b.kind = a.kind.clone() }
     if is_set(a.kind) && a.kind == b.kind && !a.kind.contains("?") {
         if op == "-" { return code("Set.difference(${tight(a)}.clone(), ${b.t})", a.kind) }
         for (sign, does) in [("|", "union"), ("&", "intersection"), ("^", "symmetric_difference")] {
@@ -996,6 +1065,8 @@ fn plain(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
             let c = condition(n.a[0], mut m)?
             let a = expr(n.a[1], want, mut m)?
             let b = expr(n.a[2], want, mut m)?
+            if a.kind == "?" { a.kind = b.kind.clone() }
+            if b.kind == "?" { b.kind = a.kind.clone() }
             if a.kind != b.kind {
                 if number(a.kind) && number(b.kind) {
                     // Only a literal may change type: a computed integer could lose digits.
@@ -1339,10 +1410,13 @@ fn appended(n: Node, name: str, mut m: Maker) -> str {
     if !kind.is_empty() && !kind.contains("?") && !kind.contains("none") { return kind }
     // Inside another function its arguments are known too.
     let before = m.kinds.clone()
-    if n.k == "def" { for p in n.a[4].a { m.kinds.insert(p.v.clone(), kinds.blood(kinds.read(p.a[0].v))) } }
+    if n.k == "def" && m.inner.lookup(n.v) is .Some(f) { for p in f.params { m.kinds.insert(p.name.clone(), p.kind.clone()) } }
     for x in n.a {
         let below = appended(x, name, mut m)
-        if !below.is_empty() { return below }
+        if !below.is_empty() {
+            if n.k == "def" { m.kinds = before }
+            return below
+        }
     }
     if n.k == "def" { m.kinds = before }
     ""
@@ -1395,12 +1469,86 @@ fn has_break(n: Node) -> bool {
     false
 }
 
+/// The part of a statement that is worked out first and is a `.pop()`, by its place in the node, or .None.
+fn first_pop(n: Node) -> Option<u64> {
+    let at: u64 = match n.k {
+        "unpack" => 0,
+        "put" => 2,
+        "do" => {
+            let c = n.a[0].clone()
+            if c.k != "method" || c.a.len() < 2 || c.a[0].k != "name" { return .None }
+            for i in 1..c.a.len() - 1 { if !plain_value(c.a[i]) { return .None } }
+            return if c.a[c.a.len() - 1].k == "method" && c.a[c.a.len() - 1].v == "pop" { .Some(c.a.len() - 1) } else { .None }
+        },
+        _ => return .None,
+    }
+    if n.a[at].k == "method" && n.a[at].v == "pop" { .Some(at) } else { .None }
+}
+
+/// A call to a function inside this one that changes an argument, where that is a value of its own such as `[]`: the same
+/// call with a name for each of those, and the values.
+fn new_arguments(c: Node, mut m: Maker) -> Option<(Node, Vec<(str, str)>)> fails { Cannot } {
+    if c.k != "inner" { return .None }
+    let .Some(f) = m.inner.lookup(c.v) else { return .None }
+    let call = c.clone()
+    let made: Vec<(str, str)> = []
+    for i in 0..f.params.len() {
+        let kind = f.params[i].kind.clone()
+        if !f.changes.contains(f.params[i].name) || kind.contains("?") || c.a[i].k == "name" || !fresh(m.records, c.a[i]) { continue }
+        let value = owned(expr(c.a[i], kind, mut m)?)
+        m.temporaries += 1
+        let name = " made ${m.temporaries}"
+        m.kinds.insert(name.clone(), kind)
+        m.names.insert(name.clone(), "made_${m.temporaries}")
+        call.a[i] = Node { k: "name", v: name.clone(), a: [] }
+        made.push((name, value))
+    }
+    if made.is_empty() { .None } else { .Some((call, made)) }
+}
+
+/// The name of a value that was popped before the statement that uses it.
+const POPPED: str = " popped"
+
 fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
     let gap = pad(depth)
+    if first_pop(n) is .Some(at) {
+        let on = if n.k == "do" { n.a[0].clone() } else { n.clone() }
+        let before = ""
+        if popped(on.a[at], depth, mut before, mut m)? is .Some(last) {
+            m.temporaries += 1
+            let id = m.temporaries
+            m.kinds.insert(POPPED.clone(), last.kind.clone())
+            m.names.insert(POPPED.clone(), "popped_$id")
+            on.a[at] = Node { k: "name", v: POPPED, a: [] }
+            let done = statement(if n.k == "do" { Node { a: [on], ..n.clone() } } else { on }, depth, mut m)?
+            m.kinds.remove(POPPED)
+            return "$before${gap}let popped_$id = ${last.t}\n$done"
+        }
+    }
+    if n.k == "do" || n.k == "return" || n.k == "set" {
+        let at: u64 = if n.k == "set" { 1 } else { 0 }
+        if new_arguments(n.a[at], mut m)? is .Some(lifted) {
+            let all = n.a.clone()
+            all[at] = lifted.0
+            let gives = ""
+            for (name, value) in lifted.1 { gives.push("${gap}let ${m.names.lookup(name) ?? ""}: ${m.kinds.lookup(name) ?? ""} = $value\n") }
+            let done = statement(Node { a: all, ..n.clone() }, depth, mut m)?
+            for (name, _value) in lifted.1 { m.kinds.remove(name) }
+            return "$gives$done"
+        }
+    }
     match n.k {
         "block" => part(n, depth, false, mut m)?,
         "return" => {
             let out = ""
+            if m.item.f.returns == "?" {
+                let kind = try { expr(n.a[0], "", mut m)?.kind.clone() } catch { Cannot { why } => {
+                    if why.starts_with(LEARNED) { fail Cannot { why } }
+                    ""
+                } }
+                if kind.is_empty() || kind.contains("?") || kind == "none" { return "" }
+                fail learned("?", "", if returns_none(m.body) && !kind.starts_with("Option<") { "Option<$kind>" } else { kind })
+            }
             if m.item.f.returns.is_empty() { return "${gap}return\n" }
             if popped(n.a[0], depth, mut out, mut m)? is .Some(last) { return "$out${gap}return ${fit(last, m.item.f.returns)?.t}\n" }
             let c = expr(n.a[0], m.item.f.returns.clone(), mut m)?
@@ -1843,11 +1991,23 @@ pub fn body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, recor
 
 fn whole_body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, records: Map<str, Vec<(str, str)>>, digits: Digits) -> str fails { Cannot } {
     let floats: Vec<str> = []
+    let clear: Vec<(str, str, str)> = []
     loop {
         let inner: Map<str, Inner> = Map.new()
         inner_functions(tree, prime.function_name(item.f.name), mut inner)
+        for l in clear {
+            let .Some(f) = inner.lookup(l.0) else { continue }
+            if l.1 == "return" { f.returns = l.2.clone() }
+            for i in 0..f.params.len() { if f.params[i].name == l.1 { f.params[i].kind = l.2.clone() } }
+            inner.insert(l.0.clone(), f)
+        }
         work_out_changes(mut inner)
         let why = try { return attempt(item, tree, known, records, digits, floats, tree, inner, "")? } catch { Cannot { why: reason } => reason }
+        if why.starts_with(LEARNED) {
+            let parts = why.split("|")
+            clear.push((parts[1].clone(), parts[2].clone(), parts[3].clone()))
+            continue
+        }
         // Python lets `total = 0` become a float; here it has to start as one.
         let late = why.strip_suffix(TURNS_FLOAT) ?? ""
         if late.is_empty() || floats.contains(late) { fail Cannot { why } }
@@ -1860,10 +2020,11 @@ const TURNS_FLOAT: str = " changes from int to float"
 /// `whole` is the tree of the outermost function: what happens to a list anywhere in it counts.
 /// `part_of_it` is the name of the function inside it that this is, if any.
 fn attempt(item: rules.Item, tree: Node, known: Map<str, rules.Function>, records: Map<str, Vec<(str, str)>>, digits: Digits, floats: Vec<str>, whole: Node, inner: Map<str, Inner>, part_of_it: str) -> str fails { Cannot } {
-    let m = Maker { item: item.clone(), tree: whole.clone(), inner: inner.clone(), known: known.clone(), kinds: Map.new(), names: Map.new(), lifted: [], temporaries: 0,
+    let m = Maker { part_of: part_of_it.clone(), item: item.clone(), body: tree.clone(), tree: whole.clone(), inner: inner.clone(), known: known.clone(), kinds: Map.new(), names: Map.new(), lifted: [], temporaries: 0,
         digits: digits.clone(), floats: floats.clone(), flag: "", pending: "", here: tree.clone(), at: 0, looping: false, records: records.clone(), asking: "", locals: Set.new() }
     let out = ""
     let this_changes = if part_of_it.is_empty() { item.f.changes.clone() } else { [] }
+    if part_of_it.starts_with("?") { this_changes = item.f.changes.clone() }
     if inner.lookup(part_of_it) is .Some(f) { this_changes = f.changes.clone() }
     for p in item.f.params {
         let shown = prime.function_name(p.name)
@@ -1889,6 +2050,8 @@ fn attempt(item: rules.Item, tree: Node, known: Map<str, rules.Function>, record
     if !part_of_it.is_empty() { return out }
     for name in inner.keys_view() {
         let .Some(f) = inner.lookup(name) else { continue }
+        if !called(tree, name) { continue }
+        for q in f.params { if q.kind.contains("?") { fail Cannot { why: "a function inside it, $name, called with a value of no clear type" } } }
         out.push(write_inner(item, f, m.kinds, known, records, digits, floats, whole, inner, name)?)
     }
     out
@@ -1930,6 +2093,14 @@ fn write_inner(item: rules.Item, f: Inner, outside: Map<str, str>, known: Map<st
     let keys = [prime.function_name(p.name) for p in f.params]
     let key = if keys.len() == 1 { keys[0].clone() } else { "(${std.text.join(keys, ", ")})" }
     "$head${f.shown}(${std.text.join(takes, ", ")})$returns fails { paint.Raise } {\n    if ${f.shown}_known.lookup($key) is .Some(answer) { return answer.clone() }\n    let answer = ${f.shown}_anew(${std.text.join(gives, ", ")})?\n    ${f.shown}_known.insert($key, answer.clone())\n    answer\n$head${f.shown}_anew(${std.text.join(takes, ", ")})$returns fails { paint.Raise } {\n$body"
+}
+
+/// Whether anything but the function itself calls it.
+fn called(n: Node, name: str) -> bool {
+    if n.k == "def" && n.v == name { return false }
+    if n.k == "inner" && n.v == name { return true }
+    for x in n.a { if called(x, name) { return true } }
+    false
 }
 
 fn calls_inner(n: Node, name: str) -> bool {

@@ -166,11 +166,24 @@ def shared(xs: list[int]) -> list[list[int]]:
         cur.append(x)
     return out
 """,
-    "can't translate a function inside it whose types aren't written": """
-def untyped(xs: list[int]) -> int:
+    "can't translate TABLE before it has a value": """
+TABLE = [1, 1]
+for _ in range(5):
+    TABLE.append(TABLE[-1] + TABLE[-2])
+def filled(i: int) -> int:
+    return TABLE[i]
+""",
+    "can't translate a value of type f64 where i64 is needed": """
+def two_types(n: int) -> float:
     def f(x):
-        return x + 1
-    return f(len(xs))
+        return x * 2
+    return f(n) + f(0.5)
+""",
+    "can't translate a function inside it with types it doesn't know": """
+def unknown(n: int) -> int:
+    def f(x: bytes) -> int:
+        return len(x)
+    return f(b"a" * n)
 """,
     "can't translate try": """
 def fin(s: str) -> int:
@@ -180,6 +193,224 @@ def fin(s: str) -> int:
         pass
 """,
 }
+
+
+# Types that aren't written, queues and infinities. Every function here must be drafted and match too.
+UNTYPED = '''
+import math
+import collections
+from collections import deque
+
+def powers(n: int) -> list[int]:
+    known: dict[tuple[int, int], int] = {}
+    def power(digit, times):
+        if (times, digit) not in known:
+            known[(times, digit)] = digit ** times
+        return known[(times, digit)]
+    out = []
+    for i in range(n % 50):
+        digit = i % 10
+        out.append(power(digit, 3))
+    return out
+
+def bfs(g: dict[int, list[int]], s: int) -> list[int]:
+    q = deque([s])
+    seen = {s}
+    out = []
+    while q:
+        x = q.popleft()
+        out.append(x)
+        for y in g.get(x, []):
+            if y not in seen:
+                seen.add(y)
+                q.append(y)
+    return out
+
+def dist(g: dict[int, list[int]], s: int, t: int) -> int:
+    q = collections.deque()
+    q.append((s, 0))
+    seen = set()
+    while len(q) > 0:
+        x, d = q.popleft()
+        if x == t:
+            return d
+        if x in seen:
+            continue
+        seen.add(x)
+        for y in g.get(x, []):
+            q.append((y, d + 1))
+    return -1
+
+def rot(xs: list[int]) -> list[int]:
+    q = deque(xs)
+    if q:
+        q.appendleft(q.pop())
+    return list(q)
+
+def best(xs: list[float]) -> float:
+    b = float('inf')
+    for x in xs:
+        if x < b:
+            b = x
+    return b if b != math.inf else 0.0
+
+def worst(xs: list[float]) -> float:
+    b = float('-inf')
+    for x in xs:
+        b = max(b, x)
+    return b if b > float('-Infinity') else 0.0
+
+def fib(n: int) -> int:
+
+    def go(k):
+        if k < 2:
+            return k
+        return go(k - 1) + go(k - 2)
+    return go(n % 12)
+
+def perms(xs: list[int]) -> list[list[int]]:
+    out = []
+
+    def go(k, cur):
+        if k == len(xs) or k == 4:
+            out.append(cur[:])
+            return
+        go(k + 1, cur)
+        go(k + 1, cur + [xs[k]])
+    go(0, [])
+    return out
+
+def find(xs: list[int], x: int) -> int | None:
+
+    def look(lo, hi):
+        if lo >= hi:
+            return None
+        if xs[lo] == x:
+            return lo
+        return look(lo + 1, hi)
+    return look(0, len(xs))
+
+def sib(n: int) -> bool:
+
+    def even(k):
+        return True if k == 0 else odd(k - 1)
+
+    def odd(k):
+        return False if k == 0 else even(k - 1)
+    return even(abs(n) % 50)
+
+def two(s: str) -> str:
+
+    def clean(t: str):
+        return t.strip().lower()
+
+    def twice(t):
+        return clean(t) + clean(t)
+    return twice(s)
+
+def mix2(n: int) -> float:
+
+    def f(x):
+        return x * 2
+    return f(0.5) + f(n)
+
+def rec1(n: int) -> int:
+
+    def g(k):
+        r = g(k - 1) if k > 0 else 0
+        return r + k
+    return g(n % 30)
+
+def unused(n: int) -> int:
+
+    def g(k):
+        return k
+    return n
+
+def swapin(xs: list[int]) -> list[int]:
+    ys = list(xs)
+
+    def sw(i, j):
+        ys[i], ys[j] = (ys[j], ys[i])
+    for i in range(len(ys) // 2):
+        sw(i, len(ys) - 1 - i)
+    return ys
+
+def inplace(xs: list[int]) -> None:
+
+    def sw(i, j):
+        xs[i], xs[j] = (xs[j], xs[i])
+    for i in range(len(xs) // 2):
+        sw(i, len(xs) - 1 - i)
+
+def sorter(xs: list[int]) -> list[int]:
+
+    def qs(arr):
+        if len(arr) <= 1:
+            return arr
+        p = arr[0]
+        return qs([x for x in arr[1:] if x < p]) + [p] + qs([x for x in arr[1:] if x >= p])
+    return qs(xs)
+
+def changesarg(xs: list[int]) -> list[int]:
+    ys = list(xs)
+
+    def add(a, v):
+        a.append(v)
+    add(ys, 3)
+    return ys
+
+def lst(n: int) -> list[int]:
+
+    def mk(k: int) -> list:
+        return [k, k + 1]
+    return mk(n)
+
+def moves(xs: list[int]) -> list[int]:
+    a = list(xs)
+    b = []
+    while a:
+        b.append(a.pop())
+    return b
+
+def puts(xs: list[int]) -> list[int]:
+    a = list(xs)
+    b = [0, 0]
+    b[1] = a.pop(0)
+    return b
+
+def empties(n: int) -> list[int]:
+    return [] + [n]
+
+def combos(n: int, k: int) -> list[list[int]]:
+    out = []
+
+    def go(start, cur):
+        if len(cur) == k:
+            out.append(cur[:])
+            return
+        for i in range(start, n + 1):
+            cur.append(i)
+            go(i + 1, cur)
+            cur.pop()
+    if 0 <= n < 8 and 0 <= k < 6:
+        go(1, [])
+    return out
+
+def subs(xs: list[int]) -> list[list[int]]:
+    out: list[list[int]] = []
+
+    def back(i: int, cur: list[int]) -> None:
+        if i == len(xs):
+            out.append(cur.copy())
+            return
+        back(i + 1, cur)
+        cur.append(xs[i])
+        back(i + 1, cur)
+        cur.pop()
+    back(0, [])
+    return out
+'''
 
 
 def run(*args):
@@ -247,6 +478,17 @@ class DraftInside(unittest.TestCase):
         before = (root / "port/src/m.blood").read_text()
         run("draft", root / "port", "--seed", 7)
         self.assertEqual((root / "port/src/m.blood").read_text(), before)
+
+    def test_types_that_calls_tell(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            (root / "m.py").write_text(UNTYPED)
+            run("prime", root / "m.py", root / "port")
+            out = run("draft", root / "port", "--seed", 5).stdout
+            for name in re.findall(r"^def (\w+)", UNTYPED, re.M):
+                with self.subTest(name):
+                    self.assertRegex(out, rf"█ m\.{name} +drafted, \d+ inputs")
+            self.assertIn(" 0 differ", run("check", root / "port", "--seed", 6).stdout)
 
     def test_tables_are_not_made_again(self):
         with tempfile.TemporaryDirectory() as d:

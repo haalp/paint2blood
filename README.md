@@ -136,8 +136,8 @@ Your files stay as they are, and an annotation in the source always wins. A type
 numbers and floats both came in, the function is called again with floats only, and has to give equal results. An empty list says
 nothing about its items. It looks at the first 200 calls of a function and at 100 items of a long list, so a rarer type can be missed; `types.json` is
 plain text, and you can correct it. A bare `list`, `dict[str, Any]` and the like count as missing too, and what is learned has to go with them.
-In 10 folders of TheAlgorithms/Python, 225 functions lack some of their types. The doctests made 64 more functions paintable, and `draft`
-matched 37 of the functions it learned types for. Code that passes objects, functions or iterators around gains little.
+In 10 folders of TheAlgorithms/Python, 224 functions lack some of their types. The doctests made 75 more functions paintable, and `draft`
+matched 45 of the functions it learned types for. Code that passes objects, functions or iterators around gains little.
 
 `prime` turns `func ParsePort(s string) (int, error)` into this, and you fill it in:
 
@@ -173,7 +173,7 @@ with 300 inputs and two other seeds found three functions, all in `maths`, that 
 Floats have to match to the last digit. For `**`, `math.exp` and `math.log`, `draft` uses the same steps as the C library Python
 gets them from on Linux ([`libm.blood`](adapters/helpers/src/libm.blood): no difference in 18 million inputs), after testing that your machine's
 library gives those digits. If it doesn't, as with other C libraries, and for sines and the like, a function is left out unless `paint.json` sets a
-`tolerance`. Sums follow your Python, as 3.12 and later round them better. A function inside another is written next to it, with its cache if it has one. Classes and regular
+`tolerance`. Sums follow your Python, as 3.12 and later round them better. A function inside another is written next to it, with its cache if it has one; when its types aren't written, its calls tell. A `deque` is a list, so taking from its front costs more. Classes and regular
 expressions aren't translated.
 
 On folders of [TheAlgorithms/Go](https://github.com/TheAlgorithms/Go) at commit

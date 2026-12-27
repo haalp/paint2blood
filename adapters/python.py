@@ -14,7 +14,7 @@ profile SRC SCRIPT ARG...   run a script, and print how long the functions under
 observe SRC [SCRIPT ARG...]   run a script, or else the doctests under SRC, and print the types that functions without annotations were used with
 """
 import ast, builtins, contextlib, copy, dis, importlib, importlib.util, inspect, itertools, json, math, os, pathlib, re, signal, string, sys, time
-from python_changes import HELPERS, MUTATORS, Changes, given_to, is_new, owner
+from python_changes import MUTATORS, Changes, direct, given_to, is_new, owner
 
 SCALARS = {"int": "i64", "float": "f64", "str": "str", "bool": "bool"}
 # A wired project calls Blood. Everything here is about the originals, so its marks do nothing in this process.
@@ -565,10 +565,12 @@ class Trees:
         if a.vararg or a.kwarg or a.posonlyargs or a.kwonlyargs or any(isinstance(x, (ast.FunctionDef, ast.Yield, ast.YieldFrom)) for y in n.body for x in ast.walk(y)):
             self.no(n)
         gives = any(isinstance(x, ast.Return) and x.value and not (isinstance(x.value, ast.Constant) and x.value.value is None) for x in ast.walk(n))
-        returns = self.types.kind(module, n.returns) if gives else ""
-        kinds = [self.types.kind(module, x.annotation) for x in a.args]
+        def kind(annotation):
+            return self.types.kind(module, annotation) or ("?" if self.types.lacks(module, annotation) else "")
+        returns = kind(n.returns) if gives else ""
+        kinds = [kind(x.annotation) for x in a.args]
         if gives and not returns or not all(kinds):
-            self.no(n, "a function inside it whose types aren't written")
+            self.no(n, "a function inside it with types it doesn't know")
         before, self.local = self.local, self.local | {x.arg for x in ast.walk(n) if isinstance(x, ast.arg)}
         body = self.block(n.body)
         self.local = before
@@ -852,9 +854,14 @@ class Trees:
                 if all(isinstance(x, ast.Name) and isinstance(getattr(builtins, x.id, None), type) for x in kinds):
                     return tree("isa", " ".join(x.id for x in kinds), self.expr(n.args[0]))
             args = [self.expr(x) for x in n.args]
+            if isinstance(n.func, ast.Name) and n.func.id not in self.local and known == "float" and len(args) == 1 and args[0]["k"] == "str" \
+                    and args[0]["v"].strip().lower().lstrip("+-") in ("inf", "infinity"):
+                return tree("neg", "", tree("float", "inf")) if "-" in args[0]["v"] else tree("float", "inf")
             if self.maths(n.func):
                 return tree("call", "math." + self.maths(n.func), *args)
             made = self.member(n.func, "collections")
+            if made == "deque" and len(args) < 2:  # a list, as far as anything here can tell
+                return tree("call", "list", *args)
             if made == "Counter" and len(args) == 1:
                 return tree("call", "Counter", *args)
             if made in ("Counter", "defaultdict") and self.missing(n):
@@ -864,7 +871,12 @@ class Trees:
             if isinstance(n.func, ast.Name) and n.func.id not in self.local and known:
                 return tree("call", known, *args)
             if isinstance(n.func, ast.Attribute) and not (isinstance(n.func.value, ast.Name) and n.func.value.id not in self.local | set(self.constants)):
-                return tree("method", n.func.attr, self.expr(n.func.value), *args)
+                on = self.expr(n.func.value)
+                if n.func.attr == "popleft" and not args:
+                    return tree("method", "pop", on, tree("int", "0"))
+                if n.func.attr == "appendleft" and len(args) == 1:
+                    return tree("method", "insert", on, tree("int", "0"), *args)
+                return tree("method", n.func.attr, on, *args)
             self.no(n, "a call to " + ast.unparse(n.func))
         if isinstance(n, ast.Attribute) and self.constant(n):
             return self.constant(n)
@@ -1113,6 +1125,10 @@ def modules(src, skipped, paths=None):
                     if x not in variables and (x.isupper() or like_a_type(n.value)) and not isinstance(n, ast.AugAssign) and values.get(x):
                         constants[x] = values[x]
                 variables |= stored
+        # A table that the module goes on to fill isn't what it was first set to.
+        for n in direct([n for n in parsed.body if not isinstance(n, ast.ClassDef)]):
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in MUTATORS or isinstance(n, ast.Subscript) and isinstance(n.ctx, (ast.Store, ast.Del)):
+                constants.pop(owner(n.func.value if isinstance(n, ast.Call) else n), None)
         package = module.split(".") if parts[-1] == "__init__" and len(parts) > 1 else list(parts[:-1])
         homes = {}
         for name, (origin, own) in names.items():
