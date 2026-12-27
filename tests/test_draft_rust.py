@@ -846,6 +846,14 @@ pub fn converted<F, T>(x: f64, from: F, to: T) -> Result<f64, String> where F: I
     let (a, b) = (from.into_unit()?, to.into_unit()?);
     Ok(match (a, b) { (Unit::Bar, Unit::Pascal) => x * 100000.0, (Unit::Pascal, Unit::Bar) => x / 100000.0, _ => x })
 }
+pub trait Loud { fn loud(&self) -> String; fn twice(&self) -> usize { self.loud().len() * 2 } }
+impl Loud for String { fn loud(&self) -> String { format!("{}!", self) } }
+impl Loud for i64 { fn loud(&self) -> String { format!("{}.", self) } }
+pub fn shout(s: &str) -> usize { s.to_string().twice() + s.to_string().loud().len() }
+pub fn number(n: i64) -> usize { n.twice() }
+pub struct Grid { cells: Vec<i64>, wide: usize }
+impl std::ops::Index<[usize; 2]> for Grid { type Output = i64; fn index(&self, at: [usize; 2]) -> &i64 { let [i, j] = at; if j >= self.wide { panic!("outside") } &self.cells[i * self.wide + j] } }
+pub fn corner(g: &Grid) -> i64 { g[[0, 0]].wrapping_sub(1) }
 """
 
 PICTURES = """use std::marker::PhantomData;
@@ -1126,7 +1134,7 @@ pub fn hand(t: Hand) -> i64 { match t { Hand::A(n) => n, _ => 0 } }
 
     def test_other_names_of_types_and_traits_of_types(self):
         _, out = self.draft("names", ALIASES, "--seed", 5)
-        self.assertIn("5 of 5 unwritten functions drafted and matching", out)
+        self.assertIn("9 of 9 unwritten functions drafted and matching", out)
 
     def test_a_generic_type_with_many_arguments(self):
         _, out = self.draft("pictures", PICTURES, "--seed", 5)

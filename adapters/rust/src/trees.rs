@@ -947,6 +947,8 @@ impl Walk<'_> {
                 match self.see(&on.t) {
                     List(x) => { let at = self.typed(&i.index, &size())?; Ok(node("index", "", *x, vec![on, at])) }
                     Map(_, k, v) => { let at = self.typed(&i.index, &k)?; Ok(node("index", "", *v, vec![on, at])) }
+                    // `impl Index for Grid`.
+                    Record(of) if self.scope.functions.contains(&format!("{of}_index")) => self.own(&format!("{of}_index"), &[&*i.expr, &*i.index]),
                     _ => no("an index into this type"),
                 }
             }
@@ -2040,7 +2042,7 @@ impl Walk<'_> {
     fn known_method(&mut self, on: Node, name: &str, args: &[&Expr], m: Option<&ExprMethodCall>) -> Out<Node> {
         let (vars, used, places, constants) = (self.vars.clone(), self.used.clone(), self.places.clone(), self.constants.clone());
         let why = match self.std_method(on.clone(), name, args, m) { Ok(n) => return Ok(n), Err(why) => why };
-        if !matches!(self.see(&on.t), Num(_) | Bool | Char) { return Err(why) }
+        if !matches!(self.see(&on.t), Num(_) | Bool | Char | Str) { return Err(why) }
         (self.vars, self.used, self.places, self.constants) = (vars, used, places, constants);
         let t = on.t.clone();
         self.given_function(&t, name, None, Some(on), args)?.ok_or(why)
