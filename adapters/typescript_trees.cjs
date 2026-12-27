@@ -452,8 +452,8 @@ function lower(p, f, tools, linked = false) {
   /** `e`: whether it is called for what it does. */
   const own = (target, args, e = false) => {
     // It works on the lists of objects too, or it takes and gives objects by their fields.
-    const shares = tools.heap.get(`${target.module}.${target.name}`)
-    if (shares && !linked) cannot(`a call to ${target.name}, which works on objects`)
+    const key = `${target.module}.${target.name}`, shares = linked ? tools.heap.get(key) : undefined
+    if (!linked && tools.heap.has(key) && !tools.both.has(key)) cannot(`a call to ${target.name}, which works on objects`)
     if (target.split) cannot(`a call to ${target.name}, which gives back a function`)
     const params = target.node.parameters
     if (args.slice(0, params.at(-1)?.dotDotDotToken ? params.length - 1 : args.length).some(x => x?.k === "spread")) cannot("a call with ...")
@@ -465,13 +465,18 @@ function lower(p, f, tools, linked = false) {
     }
     if (args.length > params.length) cannot("a call with too many arguments")
     const all = params.map((x, i) => {
-      const t = kind(p, checker.getTypeAtLocation(x)) || handed(p.signatureOf(p, target).params[i].kind)
+      const whole = !linked && args[i]?.t.startsWith("R:") && args[i].t === `R:${p.objects.get(checker.getTypeAtLocation(x))?.name}` ? args[i].t : ""
+      const t = whole || kind(p, checker.getTypeAtLocation(x)) || handed(p.signatureOf(p, target).params[i].kind)
       if (!t) cannot(`a call to ${target.name}`)
       let given = args[i]
       if (given && x.initializer && (given.k === "none" || isOption(given.t))) cannot("undefined given for a default")
       if (!given && x.initializer) given = apart(() => ex(x.initializer))
       let n = fit(given ? sure(given) : node("none", "", "none"), t)
-      if (isObject(n.t) && !shares) n = spread(n)
+      if (isObject(n.t) && !shares) {
+        // The next time it is read as one that works on the lists as well.
+        if (!tools.single.has(key)) tools.both.add(key)
+        n = spread(n)
+      }
       // Defaults further on can use this one.
       if (i + 1 < params.length && ts.isIdentifier(x.name)) stands.set(checker.getSymbolAtLocation(x.name), n)
       return n
@@ -560,8 +565,9 @@ function lower(p, f, tools, linked = false) {
     }
     if (!g || g.method.how === "get") return
     if (e.questionDotToken || f.questionDotToken) cannot("?. on a method")
-    if (g.method.how !== "static" && !linked) cannot("a method of an object")
-    return own(g, [...(g.method.how === "static" ? [] : [led(f.expression)]), ...passed([...e.arguments])], forEffect)
+    const object = linked || g.method.how === "static" ? undefined : ts.isIdentifier(strip(f.expression)) && ex(f.expression)
+    if (object === false || object && !object.t.startsWith("R:")) cannot("a method of an object")
+    return own(g, [...(g.method.how === "static" ? [] : [object ?? led(f.expression)]), ...passed([...e.arguments])], forEffect)
   }
 
   const shown = n => (isString(n.t) ? n : ["f64", "bool"].includes(n.t) ? node("concat", "", "str", [n]) : cannot(`${n.t || n.k} as a string`))
@@ -1405,6 +1411,8 @@ function lower(p, f, tools, linked = false) {
       }
       const n = ts.isIdentifier(on) && variables.has(symbolOf(on)) || e.name.text === "size" ? receiver(on) : node("none")
       if (e.name.text === "size" && (isSet(n.t) || isMap(n.t))) return node("call", "size", "f64", [n])
+      const read = n.t.startsWith("R:") && p.methodOf(p, e)
+      if (read) return read.method.how === "get" ? own(read, [n]) : cannot("a method as a value")
       const field = fields.get(n.t)?.get(e.name.text)
       if (field) return node("field", e.name.text, field, [n])
       if (isDict(n.t)) {
@@ -1870,7 +1878,7 @@ function lower(p, f, tools, linked = false) {
   gives = result
   const opened = [] // what { a, b = 1 } takes out of an argument
   const params = f.node.parameters.map((x, i) => {
-    const type = checker.getTypeAtLocation(x), t = kind(p, type) || handed(signature.params[i].kind) || objectType(type, signature.params[i].kind, plainField)
+    const type = checker.getTypeAtLocation(x), t = kind(p, type) || handed(signature.params[i].kind) || i >= p.fieldsOf(f).length && objectType(type, signature.params[i].kind, t => plainField(t) || !mine.names.includes(signature.params[i].name) && /^(Option<)?(Vec|Set|Map|Dict)</.test(t))
     if (!t) cannot("a parameter of another type")
     if (x.name.text === "this_self") {
       const v = { name: "this", type: t }
@@ -1947,6 +1955,9 @@ exports.trees = p => {
   tools.holey = new Set()
   // Those that work on lists of objects: which fields they change, and whose arrays they read.
   tools.heap = new Map()
+  // Those that only read objects, and are written both ways: on an object as it is, and on the lists for others that work there.
+  tools.both = new Set()
+  tools.single = new Set()
   for (const f of p.functions) {
     // One that changes an object can't do that to a copy of it.
     const c = p.changesOf(p).get(f), kinds = p.signatureOf(p, f).params.filter(x => c.names.includes(x.name)).map(x => x.kind ?? "")
@@ -1958,18 +1969,21 @@ exports.trees = p => {
       return { problem: process.env.PAINT2BLOOD_DEBUG ? String(error.stack) : "something its adapter doesn't expect" }
     }
   }
-  const state = () => tools.holey.size + JSON.stringify([...tools.heap].map(([key, x]) => [key, [...x.writes].sort(), [...x.arrays].sort()]))
+  const state = () => tools.holey.size + tools.both.size * 1e6 + JSON.stringify([...tools.heap].map(([key, x]) => [key, [...x.writes].sort(), [...x.arrays].sort()]))
   let lines, known
   do {
     known = state()
     lines = p.functions.map(f => {
       const key = `${f.module}.${f.name}`
-      let made = tools.heap.has(key) ? { problem: "objects" } : attempt(f, false)
+      const direct = tools.both.has(key) ? attempt(f, false) : undefined
+      let made = direct || tools.heap.has(key) ? { problem: "objects" } : attempt(f, false)
       if (made.problem && p.objects.size) {
         const again = attempt(f, true)
         if (again.body) { tools.heap.set(key, touched(again.body)); made = again }
+        else if (direct?.body) { made = direct; tools.both.delete(key); tools.single.add(key); tools.heap.delete(key) }
         else if (/object|propert|new |missing|parameter|type it returns/.test(made.problem) || made.problem === "objects") made = again
       }
+      if (direct?.body && made.body && made !== direct) made.body.a[0].a.push(node("direct", "", direct.body.t, direct.body.a))
       const clean = n => ({ k: n.k, v: n.v, t: n.t, a: n.a.map(clean) })
       return JSON.stringify({ key, problem: made.problem, body: made.problem ? node("block") : clean(made.body) }) + "\n"
     })

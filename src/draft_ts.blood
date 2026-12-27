@@ -1360,8 +1360,12 @@ fn method(item: rules.Item, tree: Node, known: Map<str, rules.Function>, toleran
 /// A function that works on objects with a place in a list: next to it the one that does it, which other drafts call. This one
 /// puts its arguments in the lists, and takes what comes back out of them. The first statement is `heap`, around `fields` for a method.
 fn with_objects(item: rules.Item, tree: Node, known: Map<str, rules.Function>, tolerant: bool) -> str fails { draft.Cannot } {
-    let fields: Vec<Node> = if tree.a[0].a.is_empty() { [] } else { [x.clone() for x in tree.a[0].a[0].a] }
-    let apart = if tree.a[0].a.is_empty() { "" } else { tree.a[0].a[0].v.clone() }
+    let of_method = !tree.a[0].a.is_empty() && tree.a[0].a[0].k == "fields"
+    let fields: Vec<Node> = if of_method { [x.clone() for x in tree.a[0].a[0].a] } else { [] }
+    let apart = if of_method { tree.a[0].a[0].v.clone() } else { "" }
+    // One that only reads its objects can also do that where they are, without the lists.
+    let direct: Option<Node> = .None
+    for x in tree.a[0].a { if x.k == "direct" { direct = .Some(Node { k: "block", ..x.clone() }) } }
     let whole: Vec<kinds.Kind> = [kinds.read(p.kind) for p in item.f.params]
     // The arguments as the function next to it takes them: a name, where it comes from, its kind and its type there.
     let given: Vec<(str, str, kinds.Kind, str)> = []
@@ -1376,6 +1380,7 @@ fn with_objects(item: rules.Item, tree: Node, known: Map<str, rules.Function>, t
     let (takes, gives, out) = (Vec.new<str>(), Vec.new<str>(), "    let lists__ = linked.empty()\n")
     let flat = item.f.clone()
     flat.params = [rules.Param { name: x.0.clone(), kind: x.3.clone() } for x in given]
+    let unseen_ones: Vec<str> = []
     // An object that changes keeps its place, so only what isn't one is changed itself.
     flat.changes = []
     for i in 0..given.len() {
@@ -1391,6 +1396,13 @@ fn with_objects(item: rules.Item, tree: Node, known: Map<str, rules.Function>, t
             if i >= fields.len() && draft_ts.given(tree, x.0) > 0 { fail cannot("another value for ${x.0}, which also changes") }
         }
         takes.push("${if changes { "mut " } else { "" }}$name: ${x.3}")
+        // What it never looks at stays outside.
+        let unseen = !changes && links.holds(x.2) && !mentions(tree, x.0) && (x.3 == "u64" || x.3.starts_with("Option<") || x.3.starts_with("Vec<"))
+        if unseen {
+            unseen_ones.push(x.0.clone())
+            gives.push(if x.3 == "u64" { "0" } else { default(x.3) })
+            continue
+        }
         let kept = changes || links.holds(x.2)
         gives.push("${if changes { "mut " } else { "" }}${if kept { name.clone() } else { x.1.clone() }}")
         if kept { out.push("    let $name = ${if links.holds(x.2) { links.enter_all(x.2, x.1, "linked.") } else { "${x.1}.clone()" }}\n") }
@@ -1411,15 +1423,23 @@ fn with_objects(item: rules.Item, tree: Node, known: Map<str, rules.Function>, t
             for k in 0..fields.len() {
                 let f = given[k].clone()
                 let from = if changed.contains(f.0) || links.holds(f.2) { prime.function_name(f.0) } else { f.1.clone() }
+                if unseen_ones.contains(f.0) {
+                    parts.push("${prime.function_name(whole[0].names[k])}: ${f.1}.clone()")
+                    continue
+                }
                 parts.push("${prime.function_name(whole[0].names[k])}: ${if links.holds(f.2) { links.leave_all(f.2, from, "0", "linked.") } else { "$from.clone()" }}")
             }
             back.push("${kinds.record_name(whole[0].name)} { ${std.text.join(parts, ", ")} }")
             continue
         }
-        for i in 0..given.len() { if given[i].0 == x { back.push(if links.holds(given[i].2) { links.leave_all(given[i].2, prime.function_name(x), "0", "linked.") } else { prime.function_name(x) }) } }
+        for i in 0..given.len() { if given[i].0 == x { back.push(if unseen_ones.contains(x) { "${given[i].1}.clone()" } else if links.holds(given[i].2) { links.leave_all(given[i].2, prime.function_name(x), "0", "linked.") } else { prime.function_name(x) }) } }
     }
-    out.push("    ${if nothing { "" } else { "let given = " }}${name}_linked(${std.text.join(gives, ", ")})?\n")
-    out.push("    ${if back.len() == 1 { back[0].clone() } else { "(${std.text.join(back, ", ")})" }}\n}\n\n/// Part of $name.\n")
+    if direct is .Some(body) {
+        out = "${whole_body(rules.Item { f: rules.Function { name: "${item.f.name}_direct", ..item.f.clone() }, ..item.clone() }, body, known, tolerant, false)?}}\n\n/// Part of $name.\n"
+    } else {
+        out.push("    ${if nothing { "" } else { "let given = " }}${name}_linked(${std.text.join(gives, ", ")})?\n")
+        out.push("    ${if back.len() == 1 { back[0].clone() } else { "(${std.text.join(back, ", ")})" }}\n}\n\n/// Part of $name.\n")
+    }
     out.push("pub fn ${name}_linked(${std.text.join(takes, ", ")})${if nothing { "" } else { " -> ${shown(tree.t)}" }} fails { paint.Raise } {\n")
     let rest = Node { a: [tree.a[i].clone() for i in 1..tree.a.len()], ..tree.clone() }
     out.push(whole_body(rules.Item { f: flat, ..item.clone() }, rest, known, tolerant, true)?)

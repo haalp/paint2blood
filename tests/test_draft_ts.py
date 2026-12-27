@@ -453,6 +453,9 @@ export function shared(a: Item, b: Item): number { a.tags = b.tags; a.tags?.push
 export function order(x: Item): number { return x.price + bump(x) + x.price } // read before and after it changes
 function bump(x: Item): number { x.price += 1; return x.price }
 export function pairs(xs: Item[]): [Item, number][] { return xs.map((x, i) => [x, i]) }
+export function tagCount(x: Item): number { return x.tags ? x.tags.length : 0 }
+export function viaTags(xs: Item[]): number { let n = 0; for (const x of xs) { x.price++; n += tagCount(x) } return n }
+export function through(x: { xs: number[] }): number { const c = x.xs; c.push(1); return c.length } // changes what it was given by another name
 '''
 
 # What is inherited works on an object of the class itself, with that class's methods.
@@ -736,11 +739,16 @@ class DraftTypeScript(unittest.TestCase):
 
     def test_objects_in_arrays(self):
         port, out = self.draft("objs", OBJECTS, "--seed", 5)
-        self.assertIn("24 of 28 unwritten functions drafted and matching the original, 0 drafted but not checked", out)
+        self.assertIn("26 of 31 unwritten functions drafted and matching the original, 0 drafted but not checked", out)
         for name, why in [("tagged", "an expression whose value isn't used"), ("sortEdges", "such a sort"), ("order", "L:objs.Item.price used and changed in one statement")]:
             with self.subTest(name):
                 self.assertRegex(out, rf"░ objs\.{name} +can't translate {why}")
+        self.assertRegex(out, r"░ objs\.through ")
         self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+        # What only reads an object does that without the lists; others that have them call the other one.
+        text = (port / "src/objs.blood").read_text()
+        self.assertRegex(text, r"pub fn tag_count\(x: Item\) -> f64 fails \{ paint\.Raise \} \{\n    return if x\.tags")
+        self.assertIn("pub fn tag_count_linked(x: u64, mut lists__: linked.Heap) -> f64", text)
 
     def test_classes_that_extend_another(self):
         port, out = self.draft("ext", EXTENDS, "--seed", 5)

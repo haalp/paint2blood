@@ -51,6 +51,8 @@ fn sources(n: draft_ts.Node) -> Vec<Source> {
     if d == 0 { return out }
     if n.k == "name" || n.k == "get" { return [Source { name: draft_ts.root(n), up: 0, down: 0, from: 0 }] }
     if n.k == "at" || (n.k == "call" && (n.v == "map.get" || n.v == "dict.get")) { return deeper(sources(n.a[0])) }
+    // An array in an object that is only read: whoever changes it changes the argument.
+    if n.k == "field" { return if n.a[0].k == "name" { [Source { name: "${n.a[0].v}.${n.v}", up: 0, down: 0, from: 0 }] } else { [] } }
     if n.k == "list" {
         for x in n.a { for s in (if x.k == "spread" { copied(sources(x.a[0])) } else { wrapped(sources(x)) }) { out.push(s.clone()) } }
         return out
