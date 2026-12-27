@@ -99,6 +99,10 @@ fn matched(want: &[Piece], all: &[TokenTree], out: &mut HashMap<String, Bound>) 
                     "ty" => whole(parsed(rest, |p| p.parse::<Type>())?),
                     "path" => parsed(rest, |p| p.parse::<Path0>())?,
                     "block" => parsed(rest, |p| p.parse::<Block>())?,
+                    "meta" => parsed(rest, |p| p.parse::<Meta>())?,
+                    "item" => parsed(rest, |p| p.parse::<Item>())?,
+                    "vis" => { let vis = parsed(rest, |p| p.parse::<Visibility>()); vis.unwrap_or_default() }
+                    "lifetime" => (rest.get(..2)?.iter().cloned().collect(), 2),
                     "pat" | "pat_param" => parsed(rest, Pat::parse_multi)?,
                     _ => return None,
                 };
@@ -188,18 +192,48 @@ fn names(all: TokenStream, out: &mut HashSet<String>) {
     }
 }
 
-pub struct Macros { all: HashMap<String, Rules>, depth: usize }
+pub struct Macros<'b> { all: HashMap<String, Rules>, depth: usize, build: &'b cfg::Build }
 
-impl Macros {
-    pub fn of<'a>(files: impl Iterator<Item = &'a File>) -> Macros {
+/// Tokens as text, where an argument that is a calculation gets brackets.
+fn flat(all: TokenStream, out: &mut TokenStream) {
+    for t in all {
+        let TokenTree::Group(g) = &t else { out.extend([t]); continue };
+        let mut inside = TokenStream::new();
+        flat(g.stream(), &mut inside);
+        let bare = g.delimiter() == Delimiter::None && (inside.clone().into_iter().count() == 1 || parse2::<Type>(inside.clone()).is_ok());
+        if bare { out.extend(inside); continue }
+        let around = if g.delimiter() == Delimiter::None { Delimiter::Parenthesis } else { g.delimiter() };
+        out.extend([TokenTree::Group(proc_macro2::Group::new(around, inside))]);
+    }
+}
+
+impl<'b> Macros<'b> {
+    pub fn of<'a>(files: impl Iterator<Item = &'a File>, build: &'b cfg::Build) -> Macros<'b> {
         let mut all = HashMap::new();
         for m in files.flat_map(|f| &f.items).filter_map(|i| if let Item::Macro(m) = i { Some(m) } else { None }) {
             if let (Some(name), Some(r)) = (&m.ident, rules(m)) { all.insert(name.to_string(), r); }
         }
-        Macros { all, depth: 0 }
+        Macros { all, depth: 0, build }
     }
 
-    fn write_out(&self, m: &Macro) -> Option<TokenStream> {
+    /// A file's text with the macros between its items written out, on the lines that they are on. Nothing if there are none.
+    pub fn items(&self, file: &File, text: &str) -> Option<String> {
+        let mut out = text.to_string();
+        for i in file.items.iter().rev() {
+            let Item::Macro(m) = i else { continue };
+            if m.ident.is_some() { continue }
+            let Some(new) = self.write_out(&m.mac, false) else { continue };
+            if parse2::<File>(new.clone()).is_err() { continue }
+            let mut bare = TokenStream::new();
+            flat(new, &mut bare);
+            let at = m.span().byte_range();
+            let lines = "\n".repeat(text[at.clone()].matches('\n').count());
+            out.replace_range(at, &format!("{bare}{lines}"));
+        }
+        (out != text).then_some(out)
+    }
+
+    fn write_out(&self, m: &Macro, inside: bool) -> Option<TokenStream> {
         let rules = self.all.get(&m.path.segments.last()?.ident.to_string())?;
         let given: Vec<TokenTree> = m.tokens.clone().into_iter().collect();
         for (want, right) in rules {
@@ -210,7 +244,7 @@ impl Macros {
             own_names(right, &mut own);
             names(m.tokens.clone(), &mut theirs);
             let keyword = |n: &str| parse_str::<Ident>(n).is_err() || ["Some", "None", "Ok", "Err", "Self", "self"].contains(&n);
-            if own.intersection(&theirs).any(|n| !keyword(n)) { return None }
+            if inside && own.intersection(&theirs).any(|n| !keyword(n)) { return None }
             let mut out = TokenStream::new();
             written(right, &with, &mut out)?;
             return Some(out);
@@ -219,11 +253,11 @@ impl Macros {
     }
 }
 
-impl VisitMut for Macros {
+impl VisitMut for Macros<'_> {
     fn visit_item_mut(&mut self, i: &mut Item) { if !self.all.is_empty() { visit_mut::visit_item_mut(self, i) } }
     fn visit_expr_mut(&mut self, e: &mut Expr) {
         if let Expr::Macro(m) = e {
-            if self.depth < 16 { if let Some(new) = self.write_out(&m.mac).and_then(|t| parse2::<Expr>(t.clone()).or_else(|_| parse2::<Expr>(quote::quote!({ #t }))).ok()) {
+            if self.depth < 16 { if let Some(new) = self.write_out(&m.mac, true).and_then(|t| parse2::<Expr>(t.clone()).or_else(|_| parse2::<Expr>(quote::quote!({ #t }))).ok()) {
                 *e = Expr::Paren(ExprParen { attrs: vec![], paren_token: Default::default(), expr: Box::new(new) });
                 self.depth += 1;
                 self.visit_expr_mut(e);
@@ -236,7 +270,7 @@ impl VisitMut for Macros {
     fn visit_stmt_mut(&mut self, s: &mut Stmt) {
         if let Stmt::Macro(m) = s {
             // A name that it declares would be seen after it.
-            let new = self.write_out(&m.mac).and_then(|t| parse2::<Block>(quote::quote!({ #t })).ok()).filter(|b| !b.stmts.iter().any(|s| matches!(s, Stmt::Local(_))));
+            let new = self.write_out(&m.mac, true).and_then(|t| parse2::<Block>(quote::quote!({ #t })).ok()).map(|mut b| { cfg::Only(self.build).visit_block_mut(&mut b); b }).filter(|b| !b.stmts.iter().any(|s| matches!(s, Stmt::Local(_))));
             if let (Some(b), true) = (new, self.depth < 16) {
                 *s = match (&b.stmts[..], m.semi_token) {
                     ([Stmt::Expr(e, _)], semi) => Stmt::Expr(e.clone(), semi),

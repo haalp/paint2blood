@@ -55,6 +55,7 @@ impl Build {
                     "target_family" => Some(s == std::env::consts::FAMILY),
                     "target_pointer_width" => Some(s == usize::BITS.to_string()),
                     "target_endian" => Some((s == "little") == cfg!(target_endian = "little")),
+                    "target_feature" if cfg!(target_arch = "x86_64") => Some(["fxsr", "sse", "sse2"].contains(&s.as_str())),
                     _ => None,
                 }
             }
@@ -62,7 +63,8 @@ impl Build {
                 "test" | "doc" | "doctest" | "miri" | "docsrs" => Some(false),
                 "debug_assertions" => Some(true),
                 "unix" | "windows" => Some(name == std::env::consts::FAMILY),
-                _ => None,
+                // A flag that only a build script sets, and none runs here.
+                _ => Some(false),
             },
         }
     }

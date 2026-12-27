@@ -353,8 +353,15 @@ fn load(src: &str) -> (Vec<Module>, Vec<String>) {
         Item::Macro(m) if m.ident.is_some() && !is_test(&m.attrs) => Some(source(&s.text, m.mac.path.span().join(m.span()).unwrap_or(m.span())).to_string()),
         _ => None,
     })).collect();
-    let mut all = macros::Macros::of(sources.iter().map(|s| &s.file));
+    let texts: Vec<File> = sources.iter().map(|s| s.file.clone()).collect();
+    let mut all = macros::Macros::of(texts.iter(), &build);
     for s in &mut sources {
+        // What a macro writes can have macros too.
+        for _ in 0..8 {
+            let Some((text, mut file)) = all.items(&s.file, &s.text).and_then(|t| parse_file(&t).ok().map(|f| (t, f))) else { break };
+            syn::visit_mut::VisitMut::visit_file_mut(&mut cfg::Only(&build), &mut file);
+            (s.text, s.file) = (text, file);
+        }
         syn::visit_mut::VisitMut::visit_file_mut(&mut all, &mut s.file);
         for i in &mut s.file.items { if let Item::Static(x) = i { if let Some(c) = fixed(x) { *i = Item::Const(c) } } }
     }
