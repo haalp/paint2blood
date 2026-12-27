@@ -347,6 +347,8 @@ impl Project {
         let of = type_name(match &*i.self_ty { Type::Reference(r) => &*r.elem, t => t });
         if i.trait_.is_some() { out.impls.push(i.to_token_stream().to_string()); }
         if plain::is_operator(&i) { return }
+        // Nothing can be put on a number but by a trait.
+        if number(&of) || i.generics.params.iter().any(|p| matches!(p, GenericParam::Type(t) if t.ident == of)) { return }
         given(&mut i);
         let hidden = i.trait_.is_some();
         for x in &i.items {

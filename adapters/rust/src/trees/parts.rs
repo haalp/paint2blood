@@ -87,6 +87,12 @@ impl<'b> Walk<'b> {
         self.scope.data.get(name).cloned().or_else(|| self.special.borrow().iter().find(|s| s.name == name).map(|s| s.item.clone()))
     }
 
+    /// The function that a method of a type is: its own, or that of the generic type that it comes from.
+    pub fn own_name(&self, of: &str, name: &str) -> String {
+        let own = format!("{of}_{name}");
+        if self.scope.functions.contains(&own) { own } else { format!("{}_{name}", self.base(of)) }
+    }
+
     /// The generic type that `name` comes from.
     pub fn base(&self, name: &str) -> String {
         if let Some(m) = self.made.get(name) { return m.of.clone() }

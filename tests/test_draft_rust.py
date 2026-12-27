@@ -882,6 +882,13 @@ impl Picture {
     pub fn as_rgb(&self) -> Option<&Buffer<Rgb<u8>, Vec<u8>>> { match *self { Picture::Rgb8(ref p) => Some(p), _ => None } }
     pub fn into_grey(self) -> Option<Buffer<Grey<u8>, Vec<u8>>> { match self { Picture::Grey8(p) => Some(p), _ => None } }
 }
+/// Methods that only one form of a type has.
+pub struct Sums<T>(PhantomData<T>);
+impl Sums<f32> { pub fn add(x: f32, y: f32) -> f32 { x + y } }
+impl Sums<f64> { pub fn add(x: f64, y: f64) -> f64 { x + y } pub fn half(x: f64) -> f64 { Self::add(x, 0.0) / 2.0 } }
+impl Buffer<Rgb<u16>, Vec<u16>> { pub fn wide(&self) -> bool { self.width > self.height } }
+pub struct Words<'a> { text: &'a str }
+impl Words<'_> { pub fn long(&self) -> bool { self.text.len() > 3 } }
 """
 
 WRITES = """use std::collections::BTreeMap;
@@ -1138,7 +1145,7 @@ pub fn hand(t: Hand) -> i64 { match t { Hand::A(n) => n, _ => 0 } }
 
     def test_a_generic_type_with_many_arguments(self):
         _, out = self.draft("pictures", PICTURES, "--seed", 5)
-        self.assertIn("6 of 6 unwritten functions drafted and matching", out)
+        self.assertIn("11 of 11 unwritten functions drafted and matching", out)
 
     def test_bytes_that_are_written_to_and_borrowed_keys(self):
         with tempfile.TemporaryDirectory() as d:

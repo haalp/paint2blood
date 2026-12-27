@@ -1116,7 +1116,7 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
                 _ => {}
             }
         }
-        let freed: HashSet<(&str, &str)> = m.methods.values().map(|x| (x.of.as_str(), x.name.as_str())).collect();
+        let freed: HashSet<(&str, &str)> = m.methods.values().map(|x| (m.made.get(&x.of).map_or(x.of.as_str(), |f| f.of.as_str()), x.name.as_str())).collect();
         for (i, text) in m.linked.impls.iter().enumerate() { extras.push((format!("impl {i}"), text.clone())) }
         for (i, (of, name, text)) in m.linked.methods.iter().enumerate() { if !freed.contains(&(of, name)) { extras.push((format!("method {i}"), text.clone())) } }
         for (what, text) in extras {

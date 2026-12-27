@@ -1701,7 +1701,7 @@ impl Walk<'_> {
         }
         if self.scope.functions.contains(&name) && (parts.len() == 1 || (parts.len() == 2 && parts[0] == "self")) { return self.own(&name, &args) }
         if parts.len() == 2 && self.item(&parts[0]).is_some() {
-            let method = format!("{}_{name}", self.base(&parts[0]));
+            let method = self.own_name(&parts[0], &name);
             if self.scope.functions.contains(&method) { return self.own(&method, &args) }
             if name == "default" && args.is_empty() { let t = self.ty(&parse_str::<Type>(&parts[0]).unwrap())?; return self.default(&t) }
         }
@@ -1967,7 +1967,7 @@ impl Walk<'_> {
         let on = if name == "clone" && args.is_empty() { on } else { self.unboxed(on) };
         if on.k == "written" && ["unwrap", "expect", "ok"].contains(&name.as_str()) { return Ok(node("method", "push_str", Unit, on.a)) }
         if let Record(of) | Choice(of) | Union(of) = self.see(&on.t) {
-            let method = format!("{}_{name}", self.base(&of));
+            let method = self.own_name(&of, &name);
             if self.scope.functions.contains(&method) {
                 let all: Vec<&Expr> = std::iter::once(&*m.receiver).chain(args.iter().copied()).collect();
                 return self.own(&method, &all);

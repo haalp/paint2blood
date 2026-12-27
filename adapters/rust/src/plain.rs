@@ -347,7 +347,7 @@ fn settle_lifetimes(file: &mut File) -> (HashMap<String, usize>, HashMap<usize, 
     for (at, item) in file.items.iter_mut().enumerate() {
         match item {
             Item::Struct(ItemStruct { ident, generics, .. }) | Item::Enum(ItemEnum { ident, generics, .. }) if all.contains_key(&ident.to_string()) => generics.params.clear(),
-            Item::Impl(i) if only(&i.generics) => {
+            Item::Impl(i) if only(&i.generics) || i.generics.params.is_empty() && i.self_ty.to_token_stream().to_string().contains("'_") => {
                 let on = match &*i.self_ty { Type::Reference(r) => &*r.elem, t => t };
                 if !all.contains_key(&type_name(on)) { continue }
                 whole.insert(at, i.clone());
@@ -417,19 +417,28 @@ impl VisitMut for Listed<'_> {
     }
 }
 
-fn listed(file: &mut File, made: &mut HashMap<String, Made>, homes: &mut HashMap<String, String>) {
-    let mut generic: HashMap<String, Item> = made.iter().map(|(n, m)| (n.clone(), m.item.clone())).collect();
+/// `own`: only what is implemented for one form of a type, which `whole` then has as it was.
+fn listed(file: &mut File, made: &mut HashMap<String, Made>, homes: &mut HashMap<String, String>, own: Option<&mut HashMap<usize, ItemImpl>>) {
+    let mut generic: HashMap<String, Item> = made.iter().filter(|(n, m)| m.of == **n).map(|(n, m)| (n.clone(), m.item.clone())).collect();
     for i in &file.items { if let Some((n, g)) = generics(i) { if g.params.iter().any(|p| matches!(p, GenericParam::Type(_))) { generic.insert(n.to_string(), i.clone()); } } }
     if generic.is_empty() { return }
     let mut all = Listed { generic, known: simple(file), made, new: vec![], homes };
-    for i in &mut file.items {
+    if let Some(whole) = own {
+        for (at, i) in file.items.iter_mut().enumerate() {
+            let Item::Impl(i) = i else { continue };
+            if i.generics.params.iter().any(|p| !matches!(p, GenericParam::Lifetime(_))) { continue }
+            let before = i.clone();
+            all.visit_type_mut(&mut i.self_ty);
+            if *i.self_ty != *before.self_ty { whole.insert(at, before); }
+        }
+    } else { for i in &mut file.items {
         let open = match i {
             Item::Fn(f) => f.sig.generics.params.iter().any(|p| matches!(p, GenericParam::Type(_))),
             Item::Struct(ItemStruct { generics, .. }) | Item::Enum(ItemEnum { generics, .. }) | Item::Type(ItemType { generics, .. }) => !generics.params.is_empty(),
             _ => true,
         };
         if !open { all.visit_item_mut(i) }
-    }
+    } }
     // One can have others in it.
     let mut at = 0;
     while at < all.new.len() {
@@ -517,6 +526,9 @@ fn settle_types(file: &mut File, traits: &Traits, everywhere: &dyn Fn(&str) -> O
                 let on = match &*i.self_ty { Type::Reference(r) => &*r.elem, t => t };
                 let Some((of, args)) = parameters(on) else { continue };
                 let Some(made) = made.get(&of) else { continue };
+                // `impl Libm<f32>` is only there for that form of the type.
+                let open = |n: &String| i.generics.params.iter().any(|p| matches!(p, GenericParam::Type(t) if t.ident == n));
+                if args.iter().zip(&made.args).any(|(n, t)| !open(n) && t.to_token_stream().to_string() != *n) { continue }
                 let Some(mut all) = others(i, &args, traits) else { continue };
                 all.extend(args.into_iter().zip(made.args.iter().cloned()));
                 let all = with_parts(all);
@@ -1122,6 +1134,7 @@ pub fn plain(file: &mut File, name: &str, text: &str, linked: &mut link::Linked,
     let (mut made, mut whole) = settle_types(file, &own, &|n| args.get(linked.homes.get(n).unwrap_or(&format!("{name}.{n}"))).cloned());
     if !made.is_empty() { Taken(&made).visit_file_mut(file) }
     whole.extend(lasting);
+    listed(file, &mut made, &mut linked.homes, Some(&mut whole));
     let methods = free_methods(file, linked, &whole);
     let constants = free_constants(file, text, linked, &whole);
     lift(file, &mut linked.homes);
@@ -1149,7 +1162,7 @@ pub fn plain(file: &mut File, name: &str, text: &str, linked: &mut link::Linked,
         for t in used.1.iter_mut().flatten() { Full(&made).visit_type_mut(t) }
         found.insert(linked.homes.get(&of.to_string()).cloned().unwrap_or(format!("{name}.{of}")), used.1);
     }
-    listed(file, &mut made, &mut linked.homes);
+    listed(file, &mut made, &mut linked.homes, None);
     let mut out = HashMap::new();
     for item in &mut file.items {
         let Item::Fn(f) = item else { continue };
