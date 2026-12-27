@@ -1086,7 +1086,7 @@ fn trait_parts(t: &ItemTrait) -> Vec<(String, String)> {
     out.push((String::new(), quote::quote!(#whole).to_string() + " {"));
     for x in &t.items {
         match x {
-            TraitItem::Fn(f) => out.push((format!(".{}", f.sig.ident), f.to_token_stream().to_string())),
+            TraitItem::Fn(f) => out.push((format!(".{}", f.sig.ident), if f.default.is_some() { or_missing(&f.sig, f) } else { f.to_token_stream().to_string() })),
             TraitItem::Type(x) if x.generics.params.is_empty() && x.default.is_none() => {
                 out.push((String::new(), format!("type {}", x.ident)));
                 asks(&format!(".{}", x.ident), &x.bounds, &mut out);
@@ -1097,6 +1097,30 @@ fn trait_parts(t: &ItemTrait) -> Vec<(String, String)> {
     }
     out.push((String::new(), "}".into()));
     out
+}
+
+/// An implementation of a trait in parts, in the same way.
+fn impl_parts(i: &ItemImpl) -> Vec<(String, String)> {
+    let text = ItemImpl { items: vec![], ..i.clone() }.to_token_stream().to_string();
+    let mut out = vec![(String::new(), text.trim_end().trim_end_matches('}').to_string())];
+    for x in &i.items {
+        out.push(match x {
+            ImplItem::Fn(f) => (format!(".{}", f.sig.ident), or_missing(&f.sig, f)),
+            x => (String::new(), x.to_token_stream().to_string()),
+        });
+    }
+    out.push((String::new(), "}".into()));
+    out
+}
+
+/// Between the two forms of a method.
+const MISSING: &str = "\0";
+
+fn or_missing(sig: &Signature, whole: &impl ToTokens) -> String {
+    let mut sig = sig.clone();
+    // A body has no use for `mut`, and some patterns can't be left without one.
+    for (i, a) in sig.inputs.iter_mut().enumerate() { if let FnArg::Typed(a) = a { *a.pat = Pat::Ident(PatIdent { attrs: vec![], by_ref: None, mutability: None, ident: Ident::new(&format!("a{i}"), proc_macro2::Span::call_site()), subpat: None }) } }
+    format!("{}{MISSING}{}", whole.to_token_stream(), quote::quote!(#sig { crate::p2b::missing() }))
 }
 
 /// Whether a key is that of what a trait asks for.
@@ -1185,14 +1209,7 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
                 Item::Trait(t) if own && !is_test(&t.attrs) => {
                     let whole = format!("#{}.trait {}", m.name, t.ident);
                     if dropped.contains(&whole) { continue }
-                    for (part, text) in trait_parts(t) {
-                        let key = format!("{whole}{part}");
-                        if dropped.contains(&key) { continue }
-                        let start = on.lines(&out) + 1;
-                        out += &text;
-                        out += "\n";
-                        places.push((key, start, on.lines(&out)));
-                    }
+                    for (part, text) in trait_parts(t) { extras.push((format!("trait {}{part}", t.ident), text)) }
                 }
                 Item::Struct(ItemStruct { ident, attrs, .. }) | Item::Enum(ItemEnum { ident, attrs, .. }) | Item::Type(ItemType { ident, attrs, .. }) if own && !is_test(attrs) => {
                     let name = ident.to_string();
@@ -1211,10 +1228,20 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
             }
         }
         let freed: HashSet<(&str, &str)> = m.methods.values().map(|x| (m.made.get(&x.of).map_or(x.of.as_str(), |f| f.of.as_str()), x.name.as_str())).collect();
-        for (i, text) in m.linked.impls.iter().enumerate() { extras.push((format!("impl {i}"), text.clone())) }
+        for (i, x) in m.linked.impls.iter().enumerate() {
+            if dropped.contains(&format!("#{}.impl {i}", m.name)) { continue }
+            for (part, text) in impl_parts(x) { extras.push((format!("impl {i}{part}"), text)) }
+        }
         for (i, (of, name, text)) in m.linked.methods.iter().enumerate() { if !freed.contains(&(of, name)) { extras.push((format!("method {i}"), text.clone())) } }
         for (what, text) in extras {
-            let key = format!("#{}.{what}", m.name);
+            let mut key = format!("#{}.{what}", m.name);
+            // A method of a trait has two forms: as it is, and one that only says that it's missing.
+            let mut text = text;
+            if let Some((as_is, missing)) = text.split_once(MISSING) {
+                let gone = dropped.contains(&key);
+                if gone { key.push('!') }
+                text = if gone { missing } else { as_is }.to_string();
+            }
             if dropped.contains(&key) { continue }
             let start = on.lines(&out) + 1;
             out += text.trim_end();
@@ -1453,6 +1480,8 @@ fn prepare(src: &str, work: &str) {
             if !free.is_empty() { dropped.extend(free.into_iter().cloned()); continue }
             for (k, _, _) in places.iter().filter(|(_, from, to)| (*from..=*to).contains(line)) {
                 if k.starts_with('#') { dropped.insert(k.clone()); }
+                // An implementation needs all of its methods, if only by name.
+                if let Some((whole, _)) = k.strip_suffix('!').and_then(|k| k.rsplit_once('.')).filter(|(k, _)| k.contains(".impl ")) { dropped.insert(whole.into()); }
                 if wanted.remove(k) { dropped.insert(format!("#{k}")); problem(k, message) }
             }
         }

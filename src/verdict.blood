@@ -245,6 +245,12 @@ pub fn judge(item: rules.Item, inputs: Vec<Vec<str>>, wants: Vec<str>, gots: Vec
             row.detail = "changes its argument ${name.as_str() ?? ""}"
             return row
         }
+        // It isn't known what the original does there, so what other inputs give isn't enough.
+        if field(std.json.Value.parse(w)?, "missing").is_some() {
+            row.status = .No
+            row.detail = "needs a method that can't be built on its own"
+            return row
+        }
         if field(std.json.Value.parse(w)?, "differs") is .Some(with) {
             row.status = .No
             row.detail = "takes int or float and treats them differently: ${item.f.name}(${with.as_str() ?? ""})"

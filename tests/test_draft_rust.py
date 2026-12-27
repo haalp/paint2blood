@@ -1091,6 +1091,17 @@ pub struct Sheet<P: Ink, C> { wide: u32, kind: PhantomData<P>, data: C }
 impl<P: Ink, C> Sheet<P, C> { pub fn wide(&self) -> u32 { self.wide / P::PARTS as u32 } }
 pub type GreySheet = Sheet<Grey<u8>, Vec<u8>>;
 pub fn full(s: &GreySheet) -> bool { s.wide() > 3 && s.data.iter().all(|x| *x == <u8 as Part>::MOST) }
+pub trait Mixed { fn dark(&self) -> bool; fn mixed(&self) -> Self; }
+impl Mixed for Grey<u8> {
+    fn dark(&self) -> bool { self.0[0] < 9 }
+    fn mixed(&self) -> Self { Grey([elsewhere::zero()]) }
+}
+pub fn darkest(a: &Grey<u8>, b: &Grey<u8>) -> bool { a.dark() && b.dark() }
+#[derive(Clone, Debug)]
+pub struct Tone { pub v: u8 }
+impl PartialEq for Tone { fn eq(&self, other: &Tone) -> bool { elsewhere::same(self.v, other.v) } }
+pub fn alike(a: Tone, b: Tone) -> bool { a == b }
+pub fn rarely(a: Tone, b: Tone) -> u8 { if a.v > 250 && a == b { 1 } else { b.v / 2 } }
 """,
     "io.rs": r"""use std::io as imp;
 pub use self::imp::{Result, Write};
@@ -1325,8 +1336,18 @@ pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_al
             crate.mkdir()
             for name, text in INKS.items():
                 (crate / name).write_text(text)
-            self.assertIn("Wrote 7 stubs", run("prime", crate, port).stdout)
-            self.assertIn("7 of 7 unwritten functions drafted and matching", run("draft", port, "--seed", 5).stdout)
+            self.assertIn("Wrote 11 stubs", run("prime", crate, port).stdout)
+            self.assertIn("9 of 11 unwritten functions drafted and matching", run("draft", port, "--seed", 5).stdout)
+            # One that needs a method that isn't there never counts, not even when most inputs go without it.
+            file = port / "src/inks.blood"
+            for name, body in {"alike": "a.v == b.v", "rarely": "if a.v > 250 && a.v == b.v { 1 } else { b.v / 2 }"}.items():
+                text = re.sub(rf"(pub fn {name}\(.*\{{\n)[^}}]*(\}}[^}}]*)?\n\}}", lambda m: m[1] + f"    {body}\n}}", file.read_text(), count=1)
+                self.assertIn(body, text)
+                file.write_text(text)
+            done = run("check", port, "--seed", 6).stdout
+            for name in ("alike", "rarely"):
+                self.assertRegex(done, rf"· inks\.{name} +can't be painted +needs a method that can't be built on its own")
+            self.assertIn("9 painted, 0 differ", done)
 
     def test_results_without_fields(self):
         # Two of these always give the same but for how many there are.

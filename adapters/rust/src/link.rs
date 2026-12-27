@@ -17,7 +17,7 @@ pub struct Linked {
     pub types: HashMap<String, Item>,
     /// The file's own methods, by type and name, and its implementations of traits, as text for the copy of the original.
     pub methods: Vec<(String, String, String)>,
-    pub impls: Vec<String>,
+    pub impls: Vec<ItemImpl>,
     /// Functions of the file whose paths were shortened, by where they start.
     pub sources: HashMap<usize, String>,
     /// The types that a list can be indexed with, and the method that gives the number.
@@ -367,7 +367,7 @@ impl Project {
         let mut i = i.clone();
         NoDocs.visit_item_impl_mut(&mut i);
         let of = type_name(match &*i.self_ty { Type::Reference(r) => &*r.elem, t => t });
-        if i.trait_.is_some() { out.impls.push(i.to_token_stream().to_string()); }
+        if i.trait_.is_some() { out.impls.push(i.clone()); }
         if plain::is_operator(&i) { return }
         // Nothing can be put on a number but by a trait.
         if number(&of) || i.generics.params.iter().any(|p| matches!(p, GenericParam::Type(t) if t.ident == of)) { return }
