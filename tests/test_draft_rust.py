@@ -559,6 +559,9 @@ pub fn zipped(a: &[i32], b: &[i32]) -> Vec<i32> {
 }
 
 pub fn compound(p: f64, r: f64, n: u32) -> f64 { p * (1.0 + r / 100.0).powf(n as f64) + r.abs().powf(2.0) }
+pub fn squares(xs: &[f64]) -> Vec<f64> { xs.iter().map(|x| x.powf(2f64)).collect() }
+pub fn inverses(xs: &[f64]) -> Vec<f64> { xs.iter().map(|x| x.powf(-1.0)).collect() }
+pub fn roots(xs: &[f64]) -> Vec<f64> { xs.iter().map(|x| x.abs().powf(0.5)).collect() }
 pub fn entropy(xs: &[f64]) -> f64 { let mut s = 0.0; for x in xs { let a = x.abs() + 1.0; s += a.ln() * (-a).exp(); } s }
 '''
 

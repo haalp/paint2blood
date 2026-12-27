@@ -196,6 +196,8 @@ pub fn signum(x: f64) -> f64 { if x != x { x } else { std.f64.copysign(1.0, x) }
 pub fn to_radians(x: f64) -> f64 { x * (PI / 180.0) }
 pub fn to_degrees(x: f64) -> f64 { x * (180.0 / PI) }
 pub fn square(x: f64) -> f64 { x * x }
+/// x to the power 0.5, which isn't the root for -0.0 and for minus infinity.
+pub fn half_power(x: f64) -> f64 { if x == std.f64.NEG_INFINITY { std.f64.INFINITY } else { std.f64.abs(std.f64.sqrt(x)) } }
 /// The products are made in the order the compiler's own library makes them.
 pub fn powi(x: f64, n: i32) -> f64 {
     let left = distance(n.to_i64(), 0)

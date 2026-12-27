@@ -1229,8 +1229,18 @@ fn on_float(n: Node, depth: u64, mut m: Maker) -> Code fails { draft.Cannot } {
         "is_sign_negative" => code("(std.f64.to_bits($x) >> 63 == 1)"),
         "is_sign_positive" => code("(std.f64.to_bits($x) >> 63 == 0)"),
         "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "exp" | "ln" | "log2" | "log10" | "cbrt" | "powf" | "atan2" | "hypot" => {
-            // Compilers make a square of a power of 2.0.
-            if name == "powf" && n.a[1].k == "float" && (n.a[1].v == "2.0" || n.a[1].v == "2.") { return code("rust.square($x)") }
+            // The compiler has its own way for some powers that are written out, and the last digit shows it.
+            if name == "powf" && n.a[1].k == "float" {
+                match float_text(n.a[1].v) {
+                    "2.0" => { return code("rust.square($x)") },
+                    "0.5" => { return code("rust.half_power($x)") },
+                    _ => {},
+                }
+            }
+            if name == "powf" && n.a[1].k == "neg" && n.a[1].a[0].k == "float" && float_text(n.a[1].a[0].v) == "1.0" { return code("(1.0 / $x)") }
+            if name == "powf" && n.a[0].k == "float" && two_power(float_text(n.a[0].v)) && !m.digits.tolerant {
+                fail cannot("powers of ${float_text(n.a[0].v)}, whose last digit may differ, without a tolerance")
+            }
             if m.digits.powers && (name == "powf" || name == "exp" || name == "ln" || name == "log2" || name == "log10") {
                 return code("libm.${if name == "powf" { "pow" } else if name == "ln" { "log" } else { name.clone() }}($x${if n.a.len() > 1 { ", ${typed(n.a[1], depth, mut m)?}" } else { "" }})")
             }
@@ -1241,6 +1251,8 @@ fn on_float(n: Node, depth: u64, mut m: Maker) -> Code fails { draft.Cannot } {
         _ => fail cannot("$name() on a float"),
     }
 }
+
+fn two_power(v: str) -> bool { v == "2.0" || v == "4.0" || v == "8.0" || v == "16.0" || v == "0.5" || v == "0.25" }
 
 fn on_char(n: Node, depth: u64, mut m: Maker) -> Code fails { draft.Cannot } {
     let x = typed(n.a[0], depth, mut m)?
