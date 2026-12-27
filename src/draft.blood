@@ -1350,7 +1350,8 @@ fn method(n: Node, mut m: Maker) -> Code fails { Cannot } {
         let before = ""
         if popped(n, 1, mut before, mut m)? is .Some(c) {
             m.temporaries += 1
-            return code("$ONCE${m.temporaries}@${if before.is_empty() { c.t.clone() } else { "{\n$before${c.t}\n}" }}", c.kind)
+            // `out.shift_remove(k) ?? 5` still needs its parentheses inside a sum.
+            return Code { t: "$ONCE${m.temporaries}@${if before.is_empty() { c.t.clone() } else { "{\n$before${c.t}\n}" }}", loose: c.loose && before.is_empty(), ..code("", c.kind) }
         }
     }
     let on = sure(expr(row(n.a[0]), "", mut m)?)?

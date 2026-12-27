@@ -241,11 +241,7 @@ def scaled(k: str, x: float) -> float:
     if k not in SCALE:
         raise ValueError("no")
     return x * SCALE[k] / SCALE["b"]
-'''
 
-# Name, source and reason of functions that must be left alone.
-REFUSED = {
-    '.pop() on a value of type Map<str, i64>': r"""
 def dropped(d: dict[str, int], k: str) -> dict[str, int]:
     out = dict(d)
     if k in out:
@@ -254,7 +250,17 @@ def dropped(d: dict[str, int], k: str) -> dict[str, int]:
         out.pop(x)
     out["z"] = out.pop("z", 5) + 1
     return out
-""",
+
+def odd_read(words: list[str]) -> int:
+    out = defaultdict(int)
+    for w in words:
+        out[w[:1]] += 3
+    n = out["a"] + out[words[-1]] * 10
+    return n * 100 + len(out)
+'''
+
+# Name, source and reason of functions that must be left alone.
+REFUSED = {
     'two names for the value row, which changes': r"""
 def shared(xs: list[int]) -> dict[str, list[int]]:
     row = [0]
@@ -268,12 +274,6 @@ def over(xs: list[int]) -> int:
     for x in set(xs):
         n = n // 2 + x
     return n
-""",
-    'reading a defaultdict, which adds the key': r"""
-def odd_read(words: list[str]) -> int:
-    out = defaultdict(int)
-    n = out["a"]
-    return n + len(out)
 """,
 }
 
