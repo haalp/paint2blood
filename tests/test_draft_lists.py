@@ -103,6 +103,7 @@ def forever(n: int) -> int:
     while 1:
         n += 3 * 4
         if n > 0: return n + (2 ** 5) * (10 * 10)
+def rowof(i: int) -> int: return [((1, 2), 3), ((4, 5), 6)][i][1]
 def mk(n: int) -> dict[int, int]: return {i * j: i for i in range(n % 6) for j in range(3) if i != j}
 '''
 REFUSED = {"gr": None, "Point_move": None, "samep": "comparing values that may be records without equality"}

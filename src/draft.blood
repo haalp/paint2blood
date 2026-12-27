@@ -1417,7 +1417,7 @@ fn plain(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
             // A row is looked into where it is, not copied first.
             if on.place && of.starts_with("Vec<") { return Code { t: "${on.t}[py.position(${at.t}, ${on.t}.len())?]", kind: of, place: true, loose: false } }
             if table(n.a[0]) && on.t.starts_with("py.") { return code("py.entry(${literal(on.t)}, ${at.t})?", of) }
-            code("py.at(${on.t}, ${at.t})?", of)
+            code("py.${if on.t.starts_with("[") { "entry" } else { "at" }}(${on.t}, ${at.t})?", of)
         },
         "slice" => {
             let on = sure(expr(n.a[0], "", mut m)?)?
