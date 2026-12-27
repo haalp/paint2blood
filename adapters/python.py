@@ -1,7 +1,7 @@
 """Python adapter for paint2blood. See adapters/README.md for the protocol. Standard library only.
 
 facts SRC [TYPES]   describe every top-level function under SRC, as JSON on stdout; TYPES is a file with observed types
-trees SRC   the bodies of those functions as plain trees, for `draft`
+trees SRC [TYPES]   the bodies of those functions as plain trees, for `draft`
 prepare ROOT WORK   nothing to build for Python; reports the modules that can't be imported
 run ROOT WORK       call the original functions: one JSON request per line in, one reply per line out
 time ROOT WORK      call one function on all requests, over and over; print its best time per call
@@ -14,9 +14,9 @@ profile SRC SCRIPT ARG...   run a script, and print how long the functions under
 observe SRC [SCRIPT ARG...]   run a script, or else the doctests under SRC, and print the types that functions without annotations were used with
 """
 import ast, builtins, copy, dis, importlib, importlib.util, inspect, itertools, json, math, os, pathlib, re, signal, string, sys, time
+from python_changes import HELPERS, MUTATORS, Changes, given_to, is_new, owner
 
 SCALARS = {"int": "i64", "float": "f64", "str": "str", "bool": "bool"}
-MUTATORS = {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse", "update", "setdefault", "popitem", "add", "discard"}
 # A wired project calls Blood. Everything here is about the originals, so its marks do nothing in this process.
 os.environ["PAINT2BLOOD"] = "off"
 SKIP_DIRS = {"tests", "test", "venv", "node_modules", "build", "dist"}
@@ -362,15 +362,8 @@ def root_name(n):
     return n.id if isinstance(n, ast.Name) else None
 
 
-def owner(n):
-    """The name at the start of x[0].y, or None."""
-    while isinstance(n, (ast.Subscript, ast.Attribute)):
-        n = n.value
-    return n.id if isinstance(n, ast.Name) else None
-
-
-def uses(node, params, imports, variables, functions, module, types):
-    """What the body touches outside itself, in reading order."""
+def uses(node, params, imports, variables, functions, module, types, changes):
+    """What the body touches outside itself, in reading order. Arguments that are given back changed aren't noted."""
     stored = {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
     inner = {name for n in ast.walk(node) if n is not node for name in ([n.arg] if isinstance(n, ast.arg) else [n.name] if isinstance(n, ast.FunctionDef) else [])}
     local, out, seen = set(params) | stored | inner, [], set()
@@ -388,6 +381,12 @@ def uses(node, params, imports, variables, functions, module, types):
         if types.find(module, n, types.constants):
             note("constant", ast.unparse(n))
             return True
+    def outside(n):
+        return owner(n) in variables and owner(n) not in local
+    key = f"{module}.{node.name}"
+    for x in params:
+        if x in changes.found[key] and x not in changes.names[key]:
+            note("mutates", x)
     # Annotations do nothing when the function is called.
     for n in ast.walk(node):
         for kept in (getattr(n, "annotation", None), getattr(n, "returns", None), *getattr(n, "type_params", [])):
@@ -401,14 +400,9 @@ def uses(node, params, imports, variables, functions, module, types):
             note("generator")
         elif isinstance(n, (ast.Import, ast.ImportFrom)):
             note("import")
-        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in MUTATORS \
-                and owner(n.func.value) in params:
-            note("mutates", owner(n.func.value))
-        elif isinstance(n, (ast.Subscript, ast.Attribute)) and isinstance(n.ctx, (ast.Store, ast.Del)) and owner(n) in params:
-            note("mutates", owner(n))
-        elif isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name) \
-                and re.match(r"(Option<)?(Vec<|Map<|Set<|[^<(]*{)", params.get(n.target.id, "")):
-            note("mutates", n.target.id)
+        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in MUTATORS and outside(n.func.value) \
+                or isinstance(n, (ast.Subscript, ast.Attribute)) and isinstance(n.ctx, (ast.Store, ast.Del)) and outside(n):
+            note("outer")
         elif isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Load) and owner(n) not in local and project(n):
             seen |= {id(x) for x in ast.walk(n)}
         elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id not in local:
@@ -445,10 +439,12 @@ def tree(kind_, value="", *parts):
 class Trees:
     """Turns one function's body into the trees described in adapters/README.md."""
 
-    def __init__(self, module, names, functions, constants, classes, node, types):
+    def __init__(self, module, names, functions, constants, classes, node, types, changes):
         self.module, self.names, self.functions, self.constants, self.classes, self.types = module, names, functions, constants, classes, types
         self.local = {x.arg for x in ast.walk(node.args) if isinstance(x, ast.arg)} \
             | {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+        self.changes, self.key = changes, f"{module}.{node.name}"
+        self.whole = None  # the call that is all of a statement's value, so that it may change its arguments
         # Names that only go into an exception's message, which isn't compared.
         messages = {id(x) for n in ast.walk(node) if isinstance(n, ast.Raise) for x in ast.walk(n)}
         reads = [n for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)]
@@ -568,6 +564,31 @@ class Trees:
         if len(out) != len(names):
             self.no(n, "the arguments of a call to " + ast.unparse(n.func))
         return [out[name] for name in names]
+
+    def own_call(self, n, key, function):
+        """A call to a function of the project. What it changes has to be a name here, or a value made just for it."""
+        args = self.own_args(n, function)
+        _, handed = self.changes.handed(self.key, n) or ("", {})
+        if not handed or all(is_new(x) for name, x in given_to(n, function).items() if name in handed) and set(handed) <= set(given_to(n, function)):
+            return tree("own", key, *args)
+        if n is not self.whole or None in handed.values() or len(set(handed.values())) < len(handed):
+            self.no(n, f"a call to {ast.unparse(n.func)}, which changes its argument, in this place")
+        names = [x.arg for x in function.args.posonlyargs + function.args.args]
+        return tree("own", key, *(tree("handed", "", x) if name in handed else x for name, x in zip(names, args)))
+
+    def alone(self, n):
+        """The value of a statement, as `expr` gives it. A call in it that changes an argument is all there is."""
+        before, self.whole = self.whole, n
+        out = self.expr(n)
+        self.whole = before
+        return out
+
+    def given_back(self, n):
+        """The name here of the argument that a call changes and gives back as its result, "" when it gives nothing, None for any other value."""
+        to, handed = self.changes.handed(self.key, n) or ("", {})
+        if not handed or None in handed.values():
+            return None
+        return handed.get(self.changes.gives[to], "" if self.changes.silent[to] else None)
 
     def constant(self, n):
         """The value of a constant of another module, or None. One that depends on that module's names isn't read."""
@@ -743,7 +764,7 @@ class Trees:
                 return tree("inner", n.func.id, *self.own_args(n, self.inner[n.func.id][0]))
             own = self.project(n.func, self.types.functions)
             if own:
-                return tree("own", ".".join(own), *self.own_args(n, self.types.functions[own[0]][own[1]]))
+                return self.own_call(n, ".".join(own), self.types.functions[own[0]][own[1]])
             if isinstance(n.func, ast.Name) and n.func.id not in self.local:
                 known = n.func.id if hasattr(builtins, n.func.id) and n.func.id not in self.names else ""
                 if known == "zip" and [getattr(v, "value", None) for v in named.values()] == [False]:
@@ -825,7 +846,12 @@ class Trees:
         if isinstance(n, ast.Pass) or isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant):
             return None
         if isinstance(n, ast.Return):
-            return tree("return", "", self.expr(n.value) if n.value else tree("none"))
+            back = self.given_back(n.value)
+            if back is not None:
+                return tree("block", "", tree("do", "", self.alone(n.value)), tree("return", "", tree("name", back) if back else tree("none")))
+            if isinstance(n.value, ast.IfExp) and any(self.changes.handed(self.key, x) for x in ast.walk(n.value)):
+                return tree("if", "", self.expr(n.value.test), *(tree("block", "", self.stmt(ast.Return(x))) for x in (n.value.body, n.value.orelse)))
+            return tree("return", "", self.alone(n.value) if n.value else tree("none"))
         if isinstance(n, ast.Expr):
             c = n.value
             if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute):
@@ -835,10 +861,10 @@ class Trees:
                     made = tree("method", "setdefault", self.expr(on.value), self.expr(on.slice), self.expr(self.defaults[on.value.id]))
                     return tree("do", "", tree("method", c.func.attr, made, *map(self.expr, c.args)))
                 if c.func.attr == "sort" and c.keywords and not c.args and isinstance(on, ast.Name):
-                    return tree("set", "", self.expr(on), self.expr(ast.Call(ast.Name("sorted", ast.Load()), [on], c.keywords)))
-            return tree("do", "", self.expr(c))
+                    return tree("refill", "", self.expr(on), self.expr(ast.Call(ast.Name("sorted", ast.Load()), [on], c.keywords)))
+            return tree("do", "", self.alone(c))
         if isinstance(n, ast.If):
-            return tree("if", "", self.expr(n.test), self.block(n.body), self.block(n.orelse))
+            return tree("if", "", self.alone(n.test), self.block(n.body), self.block(n.orelse))
         if isinstance(n, (ast.While, ast.For)) and n.orelse:
             alone = type(n)(**{**dict(ast.iter_fields(n)), "orelse": []})
             return tree("else", "", self.stmt(alone), self.block(n.orelse))
@@ -848,7 +874,9 @@ class Trees:
             targets = n.target.elts if isinstance(n.target, ast.Tuple) else [n.target]
             return tree("for", "", self.expr(n.iter), self.block(n.body), *map(self.name, targets))
         if isinstance(n, ast.AnnAssign) and n.value:
-            return tree("set", self.types.kind(self.module, n.annotation), self.name(n.target), self.expr(n.value))
+            if self.given_back(n.value):
+                return self.stmt(ast.Assign([n.target], n.value))
+            return tree("set", self.types.kind(self.module, n.annotation), self.name(n.target), self.alone(n.value))
         if isinstance(n, ast.AnnAssign):
             return None  # only a type, no value
         if isinstance(n, ast.AugAssign) and type(n.op) in BINARY:
@@ -861,7 +889,17 @@ class Trees:
             calls = ["str" if getattr(x.func, "attr", "") == "join" else ast.unparse(x.func) for x in ast.walk(n.value) if isinstance(x, ast.Call)]
             if all(isinstance(x, ast.Name) and x.id in self.messages for x in n.targets) and set(calls) <= {"type", "str", "repr", "len"}:
                 return None
-            sets = [self.assign(n.targets[0], n.value)]
+            to = n.targets[0]
+            back = self.given_back(n.value)
+            if back and len(n.targets) == 1:
+                first = tree("do", "", self.alone(n.value))
+                if isinstance(to, ast.Name) and to.id == back:
+                    return first
+                return tree("block", "", first, self.assign(to, ast.Name(back, ast.Load())))
+            if isinstance(to, ast.Subscript) and isinstance(to.slice, ast.Slice) and isinstance(to.value, ast.Name) and len(n.targets) == 1 \
+                    and not to.slice.step:
+                return self.refill(to, tree("call", "list", self.expr(n.value)))
+            sets = [self.assign(to, n.value)]
             for to in n.targets[1:]:
                 # a = b = value: the others take the first one's value.
                 sets.append(self.assign(to, n.targets[0] if isinstance(n.targets[0], ast.Name) else self.no(n)))
@@ -887,6 +925,9 @@ class Trees:
                 return tree("raise", made.id)
         if isinstance(n, ast.Assert):
             return tree("if", "", tree("not", "", self.expr(n.test)), tree("block", "", tree("raise", "AssertionError")), tree("block"))
+        if isinstance(n, ast.Delete) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Subscript) and isinstance(n.targets[0].slice, ast.Slice) \
+                and isinstance(n.targets[0].value, ast.Name) and not n.targets[0].slice.step:
+            return self.refill(n.targets[0], None)
         if isinstance(n, ast.Delete) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Subscript) and not isinstance(n.targets[0].slice, ast.Slice) \
                 and root_name(n.targets[0]):
             return tree("do", "", tree("method", "pop", self.expr(n.targets[0].value), self.expr(n.targets[0].slice)))
@@ -901,6 +942,22 @@ class Trees:
         if isinstance(n, (ast.Break, ast.Continue)):
             return tree(type(n).__name__.lower())
         self.no(n)
+
+    def refill(self, to, value):
+        """`xs[a:b] = value`, or `del xs[a:b]`: the list becomes what is before a, the value, and what is after b, or after a when that is later."""
+        xs, a, b, none = self.name(to.value), to.slice.lower, to.slice.upper, tree("none")
+        before = tree("slice", "", xs, none, self.expr(a)) if a else None
+        after = None
+        if b:
+            ends = [tree("call", "len", x) for x in (before, tree("slice", "", xs, none, self.expr(b))) if x]
+            after = tree("slice", "", xs, ends[0] if len(ends) == 1 else tree("call", "max", *ends), none)
+        parts = [x for x in (before, value, after) if x]
+        if not parts:
+            return tree("do", "", tree("method", "clear", xs))
+        out = parts[0]
+        for x in parts[1:]:
+            out = tree("bin", "+", out, x)
+        return tree("refill", "", xs, out)
 
     def pattern(self, p, subject):
         """A pattern of plain values as a condition, or None when it takes anything."""
@@ -924,18 +981,19 @@ class Trees:
                     and len(value.args) == 2 and not value.keywords and "divmod" not in {*self.local, *self.functions, *self.names}:
                 a, b = map(self.expr, value.args)
                 return tree("swap", "", *targets, tree("bin", "//", a, b), tree("bin", "%", a, b))
-            return tree("unpack", "", self.expr(value), *targets)
+            return tree("unpack", "", self.alone(value), *targets)
         to = self.target(to)
-        return tree("put", "", *to["a"], self.expr(value)) if to["k"] == "index" else tree("set", "", to, self.expr(value))
+        return tree("put", "", *to["a"], self.expr(value)) if to["k"] == "index" else tree("set", "", to, self.alone(value))
 
 
-def trees(src):
+def trees(src, observed=None):
     project = list(modules(src, []))
-    types = Types(project)
+    types = Types(project, observed and json.loads(pathlib.Path(observed).read_text(encoding="utf-8")))
+    changes = Changes(project, types, shape)
     for module, _, functions, _, constants, names, classes, _ in project:
         for name, node in functions.items():
             types.enter(module, node)
-            maker = Trees(module, names, functions, constants, classes, node, types)
+            maker = Trees(module, names, functions, constants, classes, node, types, changes)
             try:
                 reply = {"key": f"{module}.{name}", "problem": "", "body": maker.block(node.body)}
             except Untranslatable as error:
@@ -1006,13 +1064,24 @@ def root_of(src):
     return src.parent if src.is_file() else src
 
 
+def combined(result, key, changes):
+    """The kind of everything a port gives back: the result, and then the arguments that changed."""
+    back = [changes.kinds[key][x] for x in changes.names[key]]
+    if not back:
+        return result
+    if not changes.gives[key] and not changes.silent[key]:
+        back.insert(0, result)
+    return "" if not all(back) else back[0] if len(back) == 1 else f"({', '.join(back)})"
+
+
 def facts(src, observed=None):
     found, skipped = [], []
     project = list(modules(src, skipped))
     types = Types(project, observed and json.loads(pathlib.Path(observed).read_text(encoding="utf-8")))
+    changes = Changes(project, types, shape)
     for module, imports, functions, variables, *_ in project:
         for name, node in functions.items():
-            a = node.args
+            a, key = node.args, f"{module}.{name}"
             types.enter(module, node)
             trouble = ""
             if isinstance(node, ast.AsyncFunctionDef):
@@ -1022,12 +1091,13 @@ def facts(src, observed=None):
             elif a.vararg or a.kwarg or a.kwonlyargs:
                 trouble = "uses *args, **kwargs or keyword-only arguments"
             else:
-                trouble = types.refused(module, node)
+                trouble = types.refused(module, node) or changes.problems[key]
             params = [{"name": x.arg, "kind": types.place(module, name, x.arg, x.annotation)} for x in a.posonlyargs + a.args]
             found.append({"module": module, "name": name, "line": node.lineno, "trouble": trouble,
                           "lines": node.end_lineno - node.lineno + 1, "params": params,
-                          "returns": types.place(module, name, "return", node.returns),
-                          "uses": uses(node, {p["name"]: p["kind"] for p in params}, imports, variables, functions, module, types)})
+                          "changes": changes.names[key], "gives": changes.gives[key],
+                          "returns": combined(types.place(module, name, "return", node.returns), key, changes),
+                          "uses": uses(node, {p["name"]: p["kind"] for p in params}, imports, variables, functions, module, types, changes)})
     json.dump({"root": str(root_of(src)), "functions": found, "skipped": skipped}, sys.stdout)
 
 def find_modules(root):
@@ -1059,7 +1129,8 @@ def prepare(root, work):
     channel = os.fdopen(os.dup(1), "w", encoding="utf-8")
     os.dup2(2, 1)
     functions, problems = [json.loads(line) for line in sys.stdin], {}
-    kinds = {f"{f['module']}.{f['name']}": {"params": [[p["name"], p["kind"]] for p in f["params"]], "returns": f["returns"]} for f in functions}
+    kinds = {f"{f['module']}.{f['name']}": {"params": [[p["name"], p["kind"]] for p in f["params"]], "returns": f["returns"],
+                                              "changes": f.get("changes", []), "gives": f.get("gives", "")} for f in functions}
     pathlib.Path(work, "kinds.json").write_text(json.dumps(kinds))
     find_modules(root)
     for module in dict.fromkeys(f["module"] for f in functions):
@@ -1077,6 +1148,25 @@ def signature(work, request):
     """The shapes of a function's arguments, by name, and of its result."""
     found = json.loads(pathlib.Path(work, "kinds.json").read_text())[f"{request['module']}.{request['name']}"]
     return [(name, shape(k)) for name, k in found["params"]], shape(found["returns"])
+
+
+def handed_back(work, request):
+    """The names of the arguments that a function gives back changed, the one of them that is its result too, or "", and the
+    shape of its own result, None when it has none."""
+    found = json.loads(pathlib.Path(work, "kinds.json").read_text())[f"{request['module']}.{request['name']}"]
+    names, returns = found["changes"], shape(found["returns"])
+    if not names:
+        return names, "", returns
+    apart = returns[0] == "()" and len(returns) - 1 > len(names)
+    return names, found["gives"], returns[1] if apart else None
+
+
+def inside(v):
+    """Every list, dict, set and record in a value."""
+    if isinstance(v, (list, tuple, set, dict)):
+        more = [y for x in (v.values() if isinstance(v, dict) else v) for y in inside(x)]
+        return more if isinstance(v, tuple) else [v, *more]
+    return [v, *(y for x in vars(v).values() for y in inside(x))] if hasattr(v, "__dict__") else []
 
 
 def original(request):
@@ -1175,20 +1265,30 @@ def run(root, work, wired=None):
     for line in sys.stdin.buffer:
         request = json.loads(line)
         if params is None:  # all requests are for one function
-            params, returns = signature(work, request)
+            params, _ = signature(work, request)
+            changed, gives, returns = handed_back(work, request)
             call = original(request)
         args = [build(k, v) for (_, k), v in zip(params, request["args"])]
         before = [json.dumps(flat(k, v)) for (_, k), v in zip(params, args)]
         try:
             value = call(*args)
+            back = [(k, v) for (name, k), v in zip(params, args) if name in changed]
             try:
-                reply = json.dumps({"ok": flat(returns, value)}, allow_nan=False)
+                if gives and value is not dict(zip([name for name, _ in params], args))[gives] or not gives and not returns and value is not None:
+                    raise ValueError(value)
+                out = ([flat(returns, value)] if returns else []) + [flat(k, v) for k, v in back]
+                reply = json.dumps({"ok": out if len(out) > 1 else out[0]}, allow_nan=False)
             except (TypeError, ValueError):
                 reply = json.dumps({"skip": repr(value)[:80]})
         except Exception as error:
             reply = json.dumps({"error": type(error).__name__})
+        else:
+            of = {id(x) for x in inside(value)} if changed and returns else ()
+            for (name, _), v in zip(params, args):
+                if name in changed and any(id(x) in of for x in inside(v)):
+                    reply = json.dumps({"shares": name})
         for (name, k), v, sent in zip(params, args, before):
-            if not same_text(k, v, sent):
+            if name not in changed and not same_text(k, v, sent):
                 reply = json.dumps({"changes": name})
         channel.write(reply + "\n")
         channel.flush()
@@ -1210,8 +1310,13 @@ def clock(root, work, wired=None):
         spied.__closure__[spied.__code__.co_freevars.index("p2b_original")].cell_contents = call
         call = spied
     params, _ = signature(work, requests[0])
-    inputs, best, began, passes = [[build(k, v) for (_, k), v in zip(params, r["args"])] for r in requests], float("inf"), time.perf_counter(), 0
+    changed, *_ = handed_back(work, requests[0])
+    def made():
+        return [[build(k, v) for (_, k), v in zip(params, r["args"])] for r in requests]
+    inputs, best, began, passes = made(), float("inf"), time.perf_counter(), 0
     while passes < 5 or time.perf_counter() - began < 0.2:
+        if changed:
+            inputs = made()  # the last pass changed them
         start = time.perf_counter_ns()
         kept = [call(*args) for args in inputs]
         best, passes = min(best, (time.perf_counter_ns() - start) / len(kept)), passes + 1
@@ -1325,12 +1430,15 @@ def keep(v, room, depth=0):
 class Watched:
     """A function that lacks annotations, or what is inside them: all its arguments, and its calls."""
 
-    def __init__(self, module, name, node, types):
+    def __init__(self, module, name, node, types, changes):
         self.module, self.name, self.key = module, name, f"{module}.{name}"
         self.args = {x.arg: x.annotation for x in node.args.posonlyargs + node.args.args}
         self.node = node
+        self.changes = bool(changes.found[self.key])
         types.enter(module, node)
         self.missing = [x for x, annotation in [*self.args.items(), ("return", node.returns)] if types.lacks(module, annotation)]
+        if changes.silent[self.key] or len(changes.returned[self.key]) and all(isinstance(v, ast.Name) and v.id in changes.found[self.key] for v in changes.returned[self.key]):
+            self.missing = [x for x in self.missing if x != "return"]  # nothing, or an argument again
         self.calls, self.open, self.ends, self.done, self.code, self.globals = [], {}, 0, False, None, None
 
 
@@ -1537,7 +1645,7 @@ def learn(f, types, pure):
         except Unclear as why:
             problems.append(f"{what} was {why}")
             return
-        if among and (x == "return" or f.key not in pure):
+        if among and (x == "return" or f.key not in pure or f.changes):
             problems.append(f"{what} was int and float")
             return
         annotation = f.node.returns if x == "return" else f.args[x]
@@ -1557,7 +1665,7 @@ def learn(f, types, pure):
     results = [c.result for c in f.calls if c.returned]
     if any(repr(as_floats(kinds[x], v)) != repr(v) for c in f.calls for x, v in c.args.items()):
         # Only a function whose arguments all have a type, and that touches nothing else, can be asked.
-        asked = f.key in pure and all(k != [""] for k in kinds.values())
+        asked = f.key in pure and not f.changes and all(k != [""] for k in kinds.values())
         results = with_floats(f, kinds) if asked else None
     if results is None:
         for x in mixed:
@@ -1580,9 +1688,10 @@ def observe(src, script=None, *args):
     os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
     project = list(modules(src, [], paths))
     types, out = Types(project), []
+    changes = Changes(project, types, shape)
     for module, _, functions, *_ in project:
         for name, node in functions.items():
-            f = Watched(module, name, node, types)
+            f = Watched(module, name, node, types, changes)
             if f.missing:
                 wanted[os.path.realpath(paths[module]), node.first, name] = f
     if script and wanted:

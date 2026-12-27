@@ -19,6 +19,8 @@ reason) and `functions`. Each function has:
 | `trouble` | why the signature can't be ported, or `""` |
 | `uses` | what the body touches outside itself, in reading order |
 | `hints` | texts and numbers that are written in the body, each as JSON. Inputs are made from them too. It can be left out |
+| `changes` | arguments that the function changes and a port gives back. They come after its own result in `returns`, as a tuple when there are several values. Leave it out when there are none |
+| `gives` | the one of `changes` that is the result itself, which is then in `returns` only once |
 
 A kind is a Blood type, or `""` when nothing fits. The third column is how its values are written in requests and replies:
 
@@ -77,7 +79,8 @@ For each line `{"module": .., "name": .., "args": [..]}` on stdin, call the func
 - `{"skip": "why"}` when the result can't be written as JSON, or isn't of the kind `facts` gave: an object with another field, a list
   where a tuple should be
 - `{"changes": "name"}` when the call changed that argument. Write the arguments down before the call and compare them after it.
-  Rust doesn't need this. `check` then sets the function aside, also when `facts` saw nothing
+  Rust doesn't need this. `check` then sets the function aside, also when `facts` saw nothing. The arguments in `changes` are part of the value instead
+- `{"shares": "name"}` when such an argument, or something in it, is also in the result, where a port would have two copies
 
 The order of a map's keys isn't compared, in any language, but a port gets the keys in the same order as the original, except that JavaScript
 puts keys that look like whole numbers first, and Go and Rust's `HashMap` have no fixed order. Two results that differ only
@@ -141,7 +144,7 @@ input: those may be called again to see whether whole numbers and floats are the
 
 `facts SRC TYPES` takes a file with those `types` by key, and uses them where the source has no annotation.
 
-## `trees SRC`
+## `trees SRC [TYPES]`
 
 Print one line per function: `{"key": "module.name", "problem": "", "body": NODE}`. When the body uses something that has no
 node, `problem` names it (`"a lambda"`) and `body` is an empty block. `src/draft.blood` turns the nodes into Blood and refuses
@@ -181,6 +184,7 @@ A node is `{"k": kind, "v": text, "a": [nodes]}`. Values:
 | `call` | a builtin or `math.name`; also `commas`, `max_length`, `min_length` | arguments |
 | `method` | its name | the object, then arguments |
 | `own` | the key of a function of the project | every argument in order, defaults filled in |
+| `handed` | | the name of an argument that the `own` around it changes. Only a statement's whole value has one |
 
 Statements:
 
@@ -191,6 +195,7 @@ Statements:
 | `raise` | the exception's class | |
 | `set` | the annotated kind, or empty | name, value |
 | `put` | | list, position, value |
+| `refill` | | a name, and what its list has from now on: the list itself stays the same one |
 | `change` | the operator of `+=` and the like | name, value |
 | `swap` | | the targets, then as many values, all worked out before anything is set |
 | `unpack` | | one value, then the targets |

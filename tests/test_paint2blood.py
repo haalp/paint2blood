@@ -401,13 +401,13 @@ for i in range(1000): m.flag(1)
                      r"· m\.ratio +the result was int and float", r"░ m\.first +xs: list\[int\], default: int \| None, return: int; from 3 calls",
                      r"· m\.size +return: int; argument xs was only an empty list", r"░ m\.pick +table: dict\[str, float\], key: str, return: float",
                      r"· m\.flag +return: bool; argument on was bool and int; from the first 200 calls", r"· m\.noisy +n: int, return: int; can't be painted: uses print",
-                     r"· m\.grow +.*can't be painted: changes its argument xs", r"· m\.unused +it wasn't called", r"· m\.odd +.*argument f was a value of class builtin_function_or_method",
+                     r"░ m\.grow +xs: list\[int\]; from 1 call", r"· m\.unused +it wasn't called", r"· m\.odd +.*argument f was a value of class builtin_function_or_method",
                      r"░ m\.half_written +n: int; from 1 call\n", r"░ m\.ends +xs: list\[int\], return: tuple\[int, int\]", r"· m\.nobody +x: str; none of its calls returned",
                      r"· m\.refuses +return: int; argument n was int and str"):
             self.assertRegex(out, line)
         self.assertNotIn("noise", out)
         self.assertNotIn("m.written", out)
-        self.assertRegex(out, r"9 of 19 functions can be painted with them, 1 without")
+        self.assertRegex(out, r"10 of 19 functions can be painted with them, 1 without")
         kept = json.loads(self.out.read_text())["observed types"]
         self.assertEqual(kept["m.half"], {"n": "int", "return": "int"})
         self.assertNotIn("m.unused", kept)
@@ -477,12 +477,12 @@ m.real(1, [1.5]); m.wrong(1); m.closed(["a"]); m.pushes([1])
         out = done.stdout
         for line in (r"░ m\.total +xs: list\[int\]; from", r"░ m\.ends +xs: list\[float\], sizes: dict\[str, str\], return: tuple\[float, str\]", r"░ m\.rows +m: list\[list\[int\]\], return: list\[int\]",
                      r"░ m\.both +a: set\[int\], return: set\[int\]", r"░ m\.count +xs: str;", r"· m\.nothing +argument xs was list\[int\] \| None, which doesn't go with list;",
-                     r"░ m\.real +xs: list\[float\]", r"· m\.wrong +x: int; the result was tuple\[int, int\], which doesn't go with list;", r"· m\.pushes .*changes its argument xs"):
+                     r"░ m\.real +xs: list\[float\]", r"· m\.wrong +x: int; the result was tuple\[int, int\], which doesn't go with list;", r"░ m\.pushes +xs: list\[int\];"):
             self.assertRegex(out, line, done.stderr)
         self.assertNotIn("m.closed", out)
-        self.assertIn("Wrote 8 stubs", run("prime", self.source, self.port, "--types", self.out).stdout)
+        self.assertIn("Wrote 9 stubs", run("prime", self.source, self.port, "--types", self.out).stdout)
         drafted = run("draft", self.port, "--seed", 5).stdout
-        for name in ("total", "ends", "rows", "both", "count", "real", "closed"):
+        for name in ("total", "ends", "rows", "both", "count", "real", "closed", "pushes"):
             self.assertRegex(drafted, rf"█ m\.{name} ")
         self.assertRegex(drafted, r"░ m\.order +can't translate going over a set, whose order varies")
 

@@ -21,6 +21,10 @@ pub struct Function {
     pub uses: Vec<Use>,
     /// Texts and numbers that are written in the body, as JSON. Inputs are made from them too.
     pub hints: Vec<str> = [],
+    /// Arguments that the function changes: `returns` has them after its own result, if it has any. `gives` is one of
+    /// them that is also its result, which is then there only once.
+    pub changes: Vec<str> = [],
+    pub gives: str = "",
 }
 
 @derive(std.Json)

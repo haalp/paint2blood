@@ -226,7 +226,9 @@ Most of a real crate still has no stub: traits, trait objects, const generics, r
 Types are worked out from the source, so a function that leaves one unclear is left out too.
 
 In Python, `draft` also reads dataclasses, `NamedTuple` and `TypedDict`, and a function may use the functions, records and simple
-constants of another module of the project. Records from TypeScript aren't read yet, nor tuples and maps from TypeScript.
+constants of another module of the project. A function that changes a list, dict or set it was given gives that back, after its result if it
+has one: `def drop(xs: list[int]) -> int` is `drop(xs: Vec<i64>) -> (i64, Vec<i64>)`, and `bubble_sort(xs)` that ends with `return xs` gives the list once. It is
+left out when two arguments could be the same list, or when the result only sometimes is the argument. When it raises, only the exception is compared. Records from TypeScript aren't read yet, nor tuples and maps from TypeScript.
 Those functions get stubs, and `check` compares them like the rest.
 
 ## Use it from a coding agent
@@ -258,7 +260,7 @@ errors keep their messages and large numbers stay exact. If a source file change
 Calling into Blood costs up to a few microseconds, so short functions lose and are left alone. Of the drafted functions in the Python
 table above, `wire` found 23 worth it in `maths` (1.1x to 25.1x), 7 in `dynamic_programming` (1.4x to 22.4x) and 2 in `strings` (1.2x).
 The doctests of the wired files gave the same result as before. Recursive ports, tuples,
-maps and records aren't wired yet, and neither are Go, TypeScript and Rust.
+maps, records and functions that change an argument aren't wired yet, and neither are Go, TypeScript and Rust.
 
 ## A real library
 
@@ -317,8 +319,8 @@ Blood from another language costs extra and isn't included. For larger pieces of
 - A crash or a hang is reported with the input that caused it.
 - Fewer than 16 usable inputs, or the same answer for all of them, isn't called painted. A function without input needs only its one
   result to match; 34 of those counted above are like that.
-- The order of a map's keys isn't compared. A Python or TypeScript function that changes its argument is set aside, and so is one
-  where that only shows while it runs.
+- The order of a map's keys isn't compared. What a Python, Go or Rust function changes in its arguments is compared too. A TypeScript function
+  that changes one is set aside, also when that only shows while it runs.
 - `check --all` also fails on functions that aren't written yet, for CI.
 
 Narrow an argument in the port's `paint.json`, for example where results would outgrow 64 bits:

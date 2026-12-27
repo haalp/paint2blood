@@ -320,6 +320,7 @@ fn wire(port: str, names: Vec<str>, o: Options, w: WireOptions, temporary: str) 
     for i in p.items {
         if !asked.is_empty() && !asked.contains(i.key) && !before.contains(i.key) { continue }
         let why = i.reason.clone()
+        if why.is_empty() && !i.f.changes.is_empty() { why = "it changes its argument ${i.f.changes[0]}, which wire can't do yet" }
         if why.is_empty() {
             let kinds_ = [q.kind.clone() for q in i.f.params]
             kinds_.push(i.f.returns.clone())

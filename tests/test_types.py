@@ -311,13 +311,15 @@ class Types(unittest.TestCase):
         chars = "let out: Map<str, i64> = Map.new()\n    for c in s.chars() {\n        let w = \"\"\n        w.push_char(c)\n        out.insert(w.clone(), (out.lookup(w) ?? 0) + 1)\n    }\n    "
         invert = "let out: Map<str, Vec<i64>> = Map.new()\n    for k in d.keys_view() {\n        let v = d.lookup(k) ?? \"\"\n        let all = out.lookup(v) ?? []\n        all.push(k)\n        out.insert(v, all)\n    }\n    out"
         pick = "let out: Vec<(str, Option<Point>)> = []\n    for k in d.keys_view() {\n        if d.get_view(k) is .Some(v) { out.push((k.clone(), if v.0 % 2 != 0 { .Some(v.1.clone()) } else { .None })) }\n    }\n    out"
+        changed = "let out = d.clone()\n    out.insert(\"a\", 1)\n    (1, out)"
         self.painted({"geo": {
             "flip": "Point { x: 0.0 - p.x, y: p.y, label: p.label.clone() }", "swap": "(t.1, t.0)", "pair": "Pair { a: p.a + 1, b: p.b.clone() }",
             "moved": "Point { x: p.x + 1.0, y: p.y, label: p.label.clone() }",
             "conf": 'Conf { name: "${c.name}${c.name}", size: c.size }', "count": chars + "out", "invert": invert,
             "turn": "(b.w * b.h, shapes.Size { w: b.h, h: b.w })", "step": 'if way == "up" { n + 1 } else { n - 1 }', "pick": pick,
-            "hidden_change": "d.len().to_i64()", "not_a_tuple": "(n, n)",
+            "hidden_change": "d.len().to_i64()", "not_a_tuple": "(n, n)", **dict.fromkeys(("sets_key", "updates", "merges"), changed),
         }}, {"geo": {
+            **dict.fromkeys(("sets_key", "updates", "merges"), ["(1, d.clone())"]),
             "flip": ["Point { x: 0.0 - p.x, y: p.y, label: .None }", "Point { x: p.x, y: p.y, label: p.label.clone() }"],
             "swap": ["t"], "pair": ["Pair { a: p.a, b: p.b.clone() }"], "conf": ["Conf { name: c.name.clone(), size: c.size }"],
             "count": [chars + self.LOSE + "\n    out", chars.replace("+ 1)", "+ 2)") + "out", chars + 'out.insert("zz", 1)\n    out'],
@@ -325,7 +327,6 @@ class Types(unittest.TestCase):
             "step": ["n + 1"], "pick": [pick.replace("v.0 % 2 != 0", "v.0 % 2 == 0")],
         }}, {
             "hidden_change": "can't be painted +changes its argument d", "not_a_tuple": "too few inputs", "sets_field": "changes its argument p",
-            "sets_key": "changes its argument d", "updates": "changes its argument d", "merges": "changes its argument d",
             "checked": "missing or unsupported type", "by_float": "missing or unsupported type",
         })
         out = run("scan", self.src).stdout

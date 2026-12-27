@@ -419,7 +419,7 @@ pub fn pad(text: str, width: u64) -> str {
 /// A port with its original, ready to compare.
 struct Project {
     port: str, scratch: str, language: str, origin: str, root: str,
-    items: Vec<rules.Item>, domains: std.json.Value, tolerance: f64,
+    items: Vec<rules.Item>, domains: std.json.Value, tolerance: f64, types: str,
 }
 
 fn open_port(port: str) -> Project needs { std.sys.Host }
@@ -442,7 +442,7 @@ fn open_port(port: str) -> Project needs { std.sys.Host }
     check_domains(domains, ready)?
     let tolerance = (config.get("tolerance") ?? .Null).as_f64() ?? 0.0
     prime.write_port(port, ready)?
-    Project { port: port.clone(), scratch, language, origin, root: found.root.clone(), items, domains, tolerance }
+    Project { port: port.clone(), scratch, language, origin, root: found.root.clone(), items, domains, tolerance, types: stored_types(config)? }
 }
 
 /// Build the port; what the compiler said, or "" when it worked.
@@ -680,6 +680,10 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     let argv = adapter(p.language)?
     argv.push("trees")
     argv.push(p.origin.clone())
+    if !p.types.is_empty() {
+        std.sys.write_text("${p.scratch}/types.json", p.types)?
+        argv.push("${p.scratch}/types.json")
+    }
     let ran = child.run(argv, "", p.scratch, 900)?
     if !ran.ok { fail Stop { message: "the adapter failed on ${p.origin}\n${ran.err.trim()}" } }
     let trees: Map<str, draft.Body> = Map.new()
@@ -798,6 +802,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     for r in rows { 
         if !d.bodies.contains(r.key) { continue }
         if r.status == .Wrong { drop_draft(mut d, tried.items, r.key, "translated, but it differs: ${r.detail}") }
+        if r.status == .No { drop_draft(mut d, tried.items, r.key, "translated, but it ${r.detail}") }
         if r.status == .Bare { drop_draft(mut d, tried.items, r.key, "calls a function that isn't written yet") }
     }
     for r in rows {
