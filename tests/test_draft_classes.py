@@ -241,7 +241,11 @@ class Open:
         return len(self.items)
 '''
 
-LEARNED = '''class Node:
+LEARNED = '''from collections.abc import Iterator
+from dataclasses import dataclass
+from typing import Any
+
+class Node:
     def __init__(self, data):
         self.data = data
         self.next = None
@@ -276,6 +280,28 @@ class Chain:
         while at is not None:
             n, at = n + 1, at.next
         return n + len(self.seen)
+
+@dataclass
+class Leaf:
+    data: Any
+    next: "Leaf | None" = None
+
+class Row:
+    """
+    >>> r = Row()
+    >>> r.put(3)
+    >>> list(r)
+    [3]
+    """
+    def __init__(self) -> None:
+        self.first: Leaf | None = None
+    def put(self, x: Any) -> None:
+        self.first = Leaf(x, self.first)
+    def __iter__(self) -> Iterator[Any]:
+        at = self.first
+        while at:
+            yield at.data
+            at = at.next
 '''
 
 
@@ -328,9 +354,12 @@ class DraftClasses(unittest.TestCase):
         self.assertRegex(out, r"m\.Chain +head: m\.Node \| None, seen: list\[int\]; from 5 calls")
         self.assertRegex(out, r"m\.Chain_add +data: int; from 3 calls")
         (self.root / "seen.json").write_text(json.dumps(json.loads(types.read_text())["observed types"]))
-        self.assertEqual(self.facts(LEARNED, self.root / "seen.json")["Chain_count"]["returns"], "i64")
+        found = self.facts(LEARNED, self.root / "seen.json")
+        self.assertEqual((found["Chain_count"]["returns"], found["Row___iter__"]["returns"]), ("i64", "Vec<i64>"))
         run("prime", self.root / "lib", port, "--types", types)
-        self.assertRegex(run("draft", port, "--seed", 5).stdout, r"█ m\.Chain_count +drafted")
+        out = run("draft", port, "--seed", 5).stdout
+        for name in ("Chain_count", "Chain_add", "Row_put", "Row___iter__"):
+            self.assertRegex(out, rf"█ m\.{name} +drafted")
 
 
 if __name__ == "__main__":

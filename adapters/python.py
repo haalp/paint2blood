@@ -126,7 +126,7 @@ class Types:
         if found in self.fields:
             return self.fields[found].kind(name)
         node = self.classes[found[0]][found[1]]
-        return next((self.kind(found[0], n.annotation) for n in plain_fields(node) or node.body if isinstance(n, ast.AnnAssign) and getattr(n.target, "id", "") == name), "")
+        return next((self.place(*found, name, n.annotation) for n in plain_fields(node) or node.body if isinstance(n, ast.AnnAssign) and getattr(n.target, "id", "") == name), "")
 
     def kind(self, module, node):
         node = written(node)
@@ -2097,6 +2097,7 @@ class Made:
 
 
 CLASSES = {}  # the project's own, by the name that Python has for them
+KEPT = {}  # what is known of those whose fields aren't all clear
 
 
 def keep(v, room, depth=0):
@@ -2113,7 +2114,10 @@ def keep(v, room, depth=0):
     if made is collections.deque:
         v, made = list(v), list
     if made.__module__ + "." + made.__qualname__ in CLASSES:
-        return Made(CLASSES[made.__module__ + "." + made.__qualname__])
+        name = CLASSES[made.__module__ + "." + made.__qualname__]
+        if name in KEPT:
+            KEPT[name].meets(v)
+        return Made(name)
     if made not in (list, tuple, dict, set) or depth > 8 or made is tuple and len(v) > ITEMS:
         room.append("part")
         return Odd(made.__name__)
@@ -2158,8 +2162,13 @@ class Kept:
         else:
             self.missing = {n.target.id: n.annotation for n in node.body if isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name) and types.lacks(module, n.annotation)}
 
+    def meets(self, made):
+        """Remember an object, to look at it in the end: others may set its fields too."""
+        if len(self.made) < CALLS:
+            self.made.setdefault(id(made), made)
+
     def look(self, made):
-        self.made[id(made)] = made
+        self.meets(made)
         try:
             have = vars(made)
             self.states.append({x: keep(have[x], [ROOM]) for x in self.missing if x in have})
@@ -2167,10 +2176,7 @@ class Kept:
             pass
 
     def learn(self, types):
-        found, problems, count = {}, [], len(self.states)
-        for made in list(self.made.values()):  # others may have set a field since
-            self.look(made)
-        del self.states[count + CALLS:]
+        found, problems = {}, []
         for x, annotation in self.missing.items():
             values, mixed = [s[x] for s in self.states if x in s], []
             try:
@@ -2483,6 +2489,8 @@ def observe(src, script=None, *args):
             for prefix in {"", whole}:
                 CLASSES[f"{prefix}{module}.{name}"] = f"{module}.{name}"
             kept = Kept(module, name, types)
+            if kept.missing:
+                KEPT[kept.key] = kept
             for n in node.body if kept.missing else []:
                 if isinstance(n, ast.FunctionDef) and not is_static(n):
                     looked[os.path.realpath(paths[module]), min([n.lineno, *(d.lineno for d in n.decorator_list)]), n.name] = kept
@@ -2505,10 +2513,15 @@ def observe(src, script=None, *args):
                     skipped.append(f"{module}: {type(error).__name__}: {error}".replace("\n", " "))
                 if os.getpid() != process:
                     return
-    for kept in dict.fromkeys(looked.values()):
-        calls = len(kept.states)
+    # The objects themselves lead to more of them.
+    calls, done = {name: len(kept.states) for name, kept in KEPT.items()}, set()
+    while todo := [(kept, made) for kept in KEPT.values() for made in kept.made.values() if id(made) not in done]:
+        for kept, made in todo:
+            done.add(id(made))
+            kept.look(made)
+    for name, kept in KEPT.items():
         found, problems = kept.learn(types)
-        out.append({"key": kept.key, "calls": calls, "more": calls >= CALLS, "types": found, "problems": problems})
+        out.append({"key": kept.key, "calls": calls[name] or len(kept.made), "more": calls[name] >= CALLS, "types": found, "problems": problems})
     for f in wanted.values():
         found, problems = learn(f, types, pure)
         out.append({"key": f.key, "calls": len(f.calls), "more": len(f.calls) >= CALLS, "types": found, "problems": problems})

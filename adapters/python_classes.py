@@ -540,7 +540,7 @@ def add_methods(project, types, every=False):
             behaves = (module, name) in types.fields
             for n in node.body:
                 static = isinstance(n, ast.FunctionDef) and is_static(n)
-                if not isinstance(n, ast.FunctionDef) or n.name.startswith("__") and not (behaves and n.name in SPECIAL) or not n.args.args and not static or n.args.posonlyargs or function_name(name, n.name) in functions \
+                if not isinstance(n, ast.FunctionDef) or n.name.startswith("__") and (n.name not in SPECIAL or n.name == "__init__" and not behaves) or not n.args.args and not static or n.args.posonlyargs or function_name(name, n.name) in functions \
                         or [ast.unparse(d) for d in n.decorator_list] not in ([], ["property"], ["staticmethod"]) or any(getattr(x, "id", getattr(x, "arg", "")) == "this" for x in ast.walk(n)):
                     continue
                 if n.name == "__init__":
