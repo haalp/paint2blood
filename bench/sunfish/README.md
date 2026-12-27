@@ -1,5 +1,7 @@
 # sunfish in Blood
 
+**[Play it in your browser](https://paint2blood.dev/chess).**
+
 [Sunfish](https://github.com/thomasahle/sunfish) is a chess engine in Python, known for being small and easy to read. This is the same
 engine in Blood, and the two played each other.
 
@@ -24,6 +26,14 @@ entries instead of a million, so that old ones are dropped all the time, another
 
 `./run.sh` builds the engine, compares it with the original and plays the match, which takes about 15 minutes. The engine speaks UCI,
 so you can also play it in any chess program: build it with `blood build --release -o sunfish` in `engine/`.
+
+[paint2blood.dev/chess](https://paint2blood.dev/chess) runs the same engine as WebAssembly. Build it in `engine/`, with `wasm-ld` on your PATH, whose missing clock
+the page brings along:
+
+```sh
+printf '#!/bin/sh\nexec wasm-ld --allow-undefined "$@"\n' > ld.sh && chmod +x ld.sh
+BLOOD_WASM_LD=$PWD/ld.sh blood build --release --target wasm32-wasip1 -o sunfish.wasm
+```
 
 Derived from sunfish, copyright Thomas Dybdahl Ahle and contributors. This folder is under the GNU GPL v3, as sunfish is, and not the
 MIT license of the rest of the repository. See [LICENSE.md](LICENSE.md).

@@ -1,0 +1,44 @@
+.game{display:grid;grid-template-columns:minmax(0,auto) minmax(18rem,1fr);gap:clamp(1.5rem,4vw,4rem);align-items:start;padding-block:.5rem 2rem}
+.table{position:relative;display:flex;gap:.75rem}
+.board{position:relative;display:grid;grid-template-columns:repeat(8,1fr);width:min(calc(100vh - 7rem),52rem,58vw);aspect-ratio:1;touch-action:none;user-select:none;-webkit-user-select:none}
+.sq{position:relative;background:#241917;display:block;width:100%;height:100%}
+.sq.light{background:#4a3733}
+.sq .stain{position:absolute;inset:-16%;z-index:1;pointer-events:none;opacity:0;transform:scale(.3);animation:splat .38s cubic-bezier(.1,1.4,.4,1) forwards}
+.still .stain{animation-duration:.001s}
+@keyframes splat{to{opacity:1;transform:none}}
+.sq .stain path{fill:#8b1723}
+.sq svg.piece{position:absolute;inset:3%;width:94%;height:94%;pointer-events:none;z-index:2;overflow:visible}
+.piece .f{fill:var(--bone);stroke:#120c0c;stroke-width:1.6;stroke-linejoin:round}.piece .l{fill:none;stroke:#120c0c;stroke-width:1.5;stroke-linecap:round}
+.piece.red .f{fill:#ef3b4c;stroke:#170506}.piece.red .l{stroke:#170506}
+.sq.last::before{content:"";position:absolute;inset:0;border:3px solid #b3525b;z-index:1}
+.sq.pick{background:#8f7a70}
+.sq.can{cursor:pointer}
+.sq.can::after{content:"";position:absolute;z-index:3;inset:36%;border-radius:50%;background:var(--bone);opacity:.75}
+.sq.can.takes::after{inset:3%;background:none;border:4px solid var(--bone);border-radius:50%}
+.sq.mine{cursor:grab}
+.sq:focus-visible{outline-offset:-3px;z-index:4}
+.sq.check{background:#c22a39}
+.sq small{position:absolute;font-size:.625rem;line-height:1;color:var(--ash);z-index:1}.sq .r{left:4px;top:5px}.sq .c{right:5px;bottom:4px}
+.piece.held{transition:none;z-index:9!important}
+.vial{width:12px;background:var(--bone);position:relative;overflow:hidden}
+.vial i{position:absolute;left:0;right:0;top:0;height:50%;background:var(--red);transition:height .5s cubic-bezier(.2,.8,.2,1)}
+.side h1{font:400 clamp(3rem,6.4vw,6rem)/.95 Anton,Impact,sans-serif;text-transform:uppercase}.side h1 span{color:var(--red)}
+.side .lead{margin-top:1rem}
+.state{margin-top:1.25rem;font-weight:700;min-height:1.65em}
+.levels,.acts{display:flex;flex-wrap:wrap;gap:.5rem 1.25rem;margin-top:1.25rem}
+.levels button{color:var(--ash);padding:.35rem 0;border-bottom:3px solid transparent}.levels button:hover{color:var(--bone)}
+.levels [aria-pressed=true]{color:var(--bone);border-color:var(--red)}
+.facts{display:flex;gap:2.5rem;margin:1.75rem 0 0}.facts div{display:flex;flex-direction:column-reverse}
+.facts dt{color:var(--ash);font-size:.8125rem}.facts dd{margin:0;font:400 2.25rem/1.15 Anton,Impact,sans-serif;font-variant-numeric:tabular-nums}
+.moves{list-style:none;display:flex;flex-wrap:wrap;gap:.1rem .9rem;margin-top:1.5rem;max-height:7.5rem;overflow:auto;font-size:.875rem;color:var(--ash)}
+.moves li:last-child{color:var(--bone)}
+.acts button{border-bottom:2px solid var(--line);padding:.25rem 0}.acts button:hover{border-color:var(--red)}
+.acts #share{background:var(--red);color:var(--night);font-weight:700;padding:.4rem .9rem;border:0}
+dialog{background:var(--clot);border:2px solid var(--bone);padding:.5rem;color:inherit}dialog::backdrop{background:#0009}
+dialog button{width:4.5rem;height:4.5rem;position:relative}dialog button:hover{background:var(--line)}dialog svg{width:100%;height:100%}
+.about{width:min(100% - 2.5rem,78rem);margin-inline:auto;border-top:1px solid var(--line)}
+.about p{margin-top:1.25rem}
+.score{width:auto;border-collapse:collapse;margin-top:1.75rem;font-variant-numeric:tabular-nums}.score th,.score td{padding:.45rem 2.5rem .45rem 0;text-align:right;font-weight:400}.score th:first-child{text-align:left;color:var(--ash)}.score td:last-child{color:var(--wet);font-weight:700}.score tr+tr{border-top:1px solid var(--line)}
+.more a{font-weight:700}
+@media (max-width:860px){.game{grid-template-columns:minmax(0,1fr);width:100%;padding-top:0}.board{width:calc(100vw - 12px)}.table{gap:0}.side{width:min(100% - 2.5rem,40rem);margin-inline:auto}.side .lead{display:none}.side h1{font-size:2.75rem}.state{margin-top:.5rem}.sq small{display:none}}
+@media (prefers-reduced-motion:reduce){.sq .stain{animation-duration:.001s}.vial i{transition:none}}

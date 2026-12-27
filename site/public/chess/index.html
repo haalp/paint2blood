@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Blood Chess: play a chess engine written in Blood</title>
+<meta name="description" content="A chess engine ported from Python to Blood, running in your browser. Every piece that falls leaves its mark on the board.">
+<link rel="canonical" href="https://paint2blood.dev/chess">
+<meta property="og:title" content="Blood Chess">
+<meta property="og:description" content="A Python chess engine, ported to Blood. It won 19 of 20 games against the original and lost none. Play it in your browser.">
+<meta property="og:image" content="https://paint2blood.dev/chess/og.png">
+<meta property="og:url" content="https://paint2blood.dev/chess">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0e0b0b">
+<link rel="icon" href="/icon.png">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/chess/chess.css">
+<link rel="modulepreload" href="/chess/rules.js">
+</head>
+<body>
+<header class="bar">
+  <nav aria-label="Main"><a href="/">paint2blood</a></nav>
+  <a href="https://github.com/haalp/paint2blood">Star it on GitHub</a>
+</header>
+<main class="game">
+  <div class="table">
+    <div class="board" id="board" role="grid" aria-label="Chess board"></div>
+    <div class="vial" aria-hidden="true"><i id="level"></i></div>
+    <dialog id="prom" aria-label="Choose a piece"></dialog>
+  </div>
+  <div class="side">
+    <h1><span>Blood</span> Chess</h1>
+    <p class="lead">You have the white pieces. Blood has the red ones.</p>
+    <p class="state" id="state" role="status">Your move.</p>
+    <div class="levels" role="group" aria-label="How strong Blood plays" id="levels">
+      <button type="button" data-go="depth 1">First drop</button>
+      <button type="button" data-go="depth 4">Bleeding</button>
+      <button type="button" data-go="movetime 1000">Full blood</button>
+    </div>
+    <dl class="facts">
+      <div><dt>positions it looked at</dt><dd id="nodes">0</dd></div>
+      <div><dt>half-moves ahead</dt><dd id="depth">0</dd></div>
+    </dl>
+    <ol class="moves" id="moves" aria-label="Moves"></ol>
+    <div class="acts">
+      <button type="button" id="new">New game</button>
+      <button type="button" id="back">Take back</button>
+      <button type="button" id="share" hidden>Share this board</button>
+    </div>
+  </div>
+</main>
+<section class="about">
+  <h2>Python went in. Blood came out.</h2>
+  <p>The engine is <a href="https://github.com/thomasahle/sunfish">sunfish</a>, a small chess engine in Python, ported to <a href="https://github.com/anomalyco/blood">Blood</a>. paint2blood translated the rules by itself, and a coding agent wrote the faster engine you play against. It gives the same best move, score and count of positions as the original, over 1,019 searches. Then the two played 20 games at half a second a move.</p>
+  <table class="score">
+    <tr><th></th><th scope="col">Python</th><th scope="col">Blood</th></tr>
+    <tr><th scope="row">won</th><td>0</td><td>19</td></tr>
+    <tr><th scope="row">positions a move</th><td>13,241</td><td>683,828</td></tr>
+  </table>
+  <p class="fine">One game was a draw. Measured on a server with CPython 3.13; in your browser the engine is slower than that. It is 92 KB of WebAssembly and nothing you play leaves this page. <a href="https://github.com/haalp/paint2blood/tree/main/bench/sunfish">Source, numbers and how to run them again</a>. The engine is under the GPL v3, as sunfish is.</p>
+  <p class="more"><a href="/">See 4,395 more functions that turned to Blood</a></p>
+</section>
+<script type="module" src="/chess/chess.js"></script>
+</body>
+</html>
