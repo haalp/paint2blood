@@ -1,6 +1,9 @@
 [
   {"name": "python-algorithms", "repository": "TheAlgorithms/Python", "commit": "9059f70e80e3be3c987b9e7c20d63f5053b0d440", "folder": ".", "options": "--seed 5 --cases 100 --timeout 2", "split": "1", "doctests": "1"},
   {"name": "python-keon", "repository": "keon/algorithms", "commit": "bd1d152f9ec7331c69be662831610b003b10fc7a", "folder": "algorithms", "options": "--seed 5 --cases 100 --timeout 2", "split": "1", "doctests": "1"},
+  {"name": "python-more-itertools", "repository": "more-itertools/more-itertools", "commit": "a49d0c5db3087f8788b0c0c9cf11769e1240850d", "folder": "more_itertools", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": "1"},
+  {"name": "python-humanize", "repository": "python-humanize/humanize", "commit": "5455ef847853c62582bcb03092e85b042ab45ad8", "folder": "src/humanize", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": "1"},
+  {"name": "python-inflection", "repository": "jpvanhal/inflection", "commit": "1d1699df2a988bc3038326d1663ee2510df33a69", "folder": "inflection", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": "1"},
   {"name": "go-algorithms", "repository": "TheAlgorithms/Go", "commit": "5ba447ec5ff3d1213de65b92e726ee74c5d5cc19", "folder": ".", "options": "--seed 11 --timeout 5", "split": "", "doctests": ""},
   {"name": "go-semver", "repository": "Masterminds/semver", "commit": "dd2b995c61c39ddd668b23ac919b04d607be35ab", "folder": ".", "options": "--seed 11 --timeout 5", "split": "", "doctests": ""},
   {"name": "go-humanize", "repository": "dustin/go-humanize", "commit": "40bf541cde2525d6f62c860877790fbe918b67e1", "folder": ".", "options": "--seed 11 --timeout 5", "split": "", "doctests": ""},
