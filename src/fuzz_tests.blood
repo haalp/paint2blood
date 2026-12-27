@@ -66,6 +66,18 @@ fn problem(kind: str, domain: str) -> str {
     domain_problem(kinds.read(kind), std.json.Value.parse(domain) catch { std.json.Bad { .. } => .Null })
 }
 
+test "small whole numbers are places in the lists" (seed: u64) {
+    let domains = std.json.Value.parse("{\"Vec<f64>\":{\"near\":true},\"f64\":{\"near\":true}}")?
+    let last = false
+    for args in cases(item(["Vec<f64>", "f64"]), domains, 60, seed) {
+        let size = std.json.Value.parse(args[0])?.len()
+        let at = std.json.Value.parse(args[1])?.as_f64() ?? -1.0
+        assert size >= 5 && size <= 8 && at >= 0.0 && at < size.to_f64() && std.f64.floor(at) == at
+        if at == size.to_f64() - 1.0 { last = true }
+    }
+    assert last
+}
+
 const BAG: str = "m.Bag{xs: Vec<f64>}"
 
 fn method(name: str, params: Vec<str>, returns: str) -> rules.Item {

@@ -301,7 +301,8 @@ fn sample(k: kinds.Kind, mut rng: std.rand.Rng, domain: std.json.Value, n: u64) 
         let edges: Vec<f64> = []
         for x in [0.0f64, 1.0, -1.0, 0.5, 0.1, low, high] { if x >= low && x <= high { edges.push(x) } }
         let x = if n < edges.len() { edges[n] } else { low + (high - low) * rng.unit() }
-        if (domain.get("whole") ?? .Null).as_bool() ?? false { x = std.f64.floor(x) }
+        // The highest one too.
+        if (domain.get("whole") ?? .Null).as_bool() ?? false { x = if n < edges.len() { std.f64.floor(x) } else { std.num.min(std.f64.floor(low + (high - low + 1.0) * rng.unit()), std.f64.floor(high)) } }
         return float(x)
     }
     if kind == "char" {
@@ -359,12 +360,21 @@ fn small(hints: Vec<str>, most: u64, only: bool) -> std.json.Value {
 /// Whether only small whole numbers are wanted, which are places in what a constructor made.
 fn near(domain: std.json.Value) -> bool { (domain.get("near") ?? .Null).as_bool() ?? false }
 
-/// The domain for objects made with small whole numbers, as `paint.json` writes it, or "" when no argument is of a class.
-pub fn near_domain(item: rules.Item, items: Vec<rules.Item>) -> str {
+/// A narrower domain for a function that takes JavaScript's numbers, as `paint.json` writes it, and what it says: whole numbers up to `most`,
+/// or for 0 small ones and lists that they are places in, or objects made with them. "" when there is nothing to narrow.
+pub fn whole_domain(item: rules.Item, items: Vec<rules.Item>, most: u64) -> (str, str) {
     let made = made_kinds(item, items)
-    for p in item.f.params { if made.contains(p.kind) { return "{${std.json.encode(p.name)}: {\"near\": true}}" } }
-    ""
+    for p in item.f.params {
+        if !made.contains(p.kind) { continue }
+        return (if most > 0 { "" } else { "{${std.json.encode(p.name)}: {\"near\": true}}" }, "objects made with small whole numbers")
+    }
+    let least = if most == WHOLE { "-$most" } else { "0" }
+    let one = if most == 0 { "{\"near\": true}" } else { "{\"range\": [$least, $most], \"whole\": true}" }
+    let parts = ["${std.json.encode(p.name)}: $one" for p in item.f.params if (p.kind.contains("f64") || (most == 0 && p.kind.starts_with("Vec<"))) && !p.kind.starts_with("fn(")]
+    (if parts.is_empty() { "" } else { "{${std.text.join(parts, ", ")}}" }, if most == 0 { "small whole numbers, with lists that they are places in" } else { "whole numbers from $least to $most" })
 }
+/// The largest of ordinary numbers.
+pub const WHOLE: u64 = 1000
 
 /// Whether the domain of an argument asks for objects that were made with small whole numbers.
 pub fn wants_near(item: rules.Item, domains: std.json.Value) -> bool {
@@ -547,12 +557,14 @@ pub fn cases(item: rules.Item, domains: std.json.Value, count: u64, seed: u64, m
     for n in 0..count * 4 {
         if chosen.len() == count { break }
         let args: Vec<str> = []
+        let size = between(mut rng, 5, 8)
+        let places = std.json.Value.parse("{\"range\": [0, ${size - 1}], \"whole\": true, \"length\": [$size, $size], \"near\": true}") ?? .Null
         let together: std.json.Value = if n > 40 && n % 3 == 0 { close(mut rng, n) } else if most > 0 { small(item.f.hints, most, n % 4 == 1) } else { with_hints(item.f.hints, n % 4 == 1) }
         for i in 0..item.f.params.len() {
             // Shift the edge cases per argument, so they meet each other in different pairs.
             let at = if i == 0 { n } else { (n * (i + 2) + i) % (count + 1) }
             let domain = domains.get(item.f.params[i].name) ?? together
-            args.push(sample(types[i], mut rng, domain, at))
+            args.push(sample(types[i], mut rng, if near(domain) { places } else { domain }, at))
         }
         if seen.insert(std.text.join(args, ", ")) { chosen.push(args) }
     }

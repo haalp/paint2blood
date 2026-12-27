@@ -754,7 +754,7 @@ fn narrow(f: rules.Function, most: u64) -> str {
 /// What a row says when a method was only right for objects that its class makes.
 const OWN: str = ", on objects as the class makes them"
 
-/// Those that more of such objects show a difference for after all, or that have too few to be sure of that.
+/// Those that more of such objects show a difference for after all, or that then have too few.
 fn doubtful(tried: Project, o: Options, seed: u64, rows: Vec<verdict.Row>) -> Map<str, verdict.Row> needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, Stop } {
     let out: Map<str, verdict.Row> = Map.new()
     let only = [r.key.clone() for r in rows if r.detail.ends_with(OWN)]
@@ -762,35 +762,39 @@ fn doubtful(tried: Project, o: Options, seed: u64, rows: Vec<verdict.Row>) -> Ma
     let some = Project { items: [i.clone() for i in tried.items if only.contains(i.key)], ..tried.clone() }
     let timings = ""
     let speeds: Vec<f64> = []
-    for r in rows { if only.contains(r.key) && (std.num.parse_u64(r.detail.split(" ")[0]) catch { _ => 0 }) < 100 { out.insert(r.key.clone(), r.clone()) } }
     for more in [seed + 1, seed + 2, seed + 3, seed + 4] { for r in compare(some, o, more, mut timings, mut speeds)? { if r.status != .Painted { out.insert(r.key.clone(), r.clone()) } } }
     out
 }
 
-/// Compare the drafts that outgrow 64 bits again on smaller numbers, and TypeScript's methods on objects made with small whole
-/// numbers, which are places in them. Those that then match, also on two more rounds of inputs,
+/// Compare the drafts that outgrow 64 bits again on smaller numbers, and TypeScript's on whole ones, up to small ones that are places in
+/// lists and in objects made with them. Those that then match, also on two more rounds of inputs,
 /// keep that as their domain.
 fn narrow_down(tried: Project, o: Options, seed: u64, mut rows: Vec<verdict.Row>) -> Map<str, str> needs { std.sys.Host }
     fails { std.sys.IoError, std.json.Bad, Stop } {
     let kept: Map<str, str> = Map.new()
     let python = tried.language == "python"
     let doubts: Map<str, verdict.Row> = if python { Map.new() } else { doubtful(tried, o, seed, rows)? }
-    let levels: Vec<u64> = if python { [100, 20, 8] } else { [0] }
+    let levels: Vec<u64> = if python { [100, 20, 8] } else { [fuzz.WHOLE, 30, 0] }
     for most in levels {
         let again: Vec<rules.Item> = []
         let domains: Vec<str> = []
+        let says: Map<str, str> = Map.new()
         for i in tried.items {
             let outgrown = false
             for r in rows { if r.key == i.key && (if python { r.status == .Wrong && r.detail.contains("integer_overflow") } else { r.status == .Wrong || r.status == .Weak || doubts.contains(r.key) }) { outgrown = true } }
-            let domain = if python { narrow(i.f, most) } else { fuzz.near_domain(i, tried.all) }
-            if !outgrown || domain.is_empty() || !(tried.domains.get(i.key) ?? .Null).is_null() { continue }
+            let domain = if python { narrow(i.f, most) } else {
+                let (whole, said) = fuzz.whole_domain(i, tried.all, most)
+                says.insert(i.key.clone(), said)
+                whole
+            }
+            if !outgrown || kept.contains(i.key) || domain.is_empty() || !(tried.domains.get(i.key) ?? .Null).is_null() { continue }
             again.push(i.clone())
             domains.push("${std.json.encode(i.key)}: $domain")
         }
-        if again.is_empty() { break }
+        if again.is_empty() { continue }
         let timings = ""
         let speeds: Vec<f64> = []
-        let smaller = Project { items: again, domains: std.json.Value.parse("{${std.text.join(domains, ", ")}}")?, ..tried.clone() }
+        let smaller = Project { items: again.clone(), domains: std.json.Value.parse("{${std.text.join(domains, ", ")}}")?, ..tried.clone() }
         let found = compare(smaller, o, seed, mut timings, mut speeds)?
         let sure: Set<str> = Set.new()
         for r in found { if r.status == .Painted { let _new = sure.insert(r.key.clone()) } }
@@ -800,10 +804,11 @@ fn narrow_down(tried: Project, o: Options, seed: u64, mut rows: Vec<verdict.Row>
         }
         for made in found {
             if !sure.contains(made.key) { continue }
+            let said = if python { "numbers from -$most to $most, as larger ones outgrow 64 bits" } else { says.lookup(made.key) ?? "" }
             for k in 0..rows.len() {
                 if rows[k].key != made.key { continue }
                 rows[k] = made.clone()
-                rows[k].detail = if !python { "only for objects made with small whole numbers: ${made.detail}" } else { "only for numbers from -$most to $most, as larger ones outgrow 64 bits: ${made.detail}" }
+                rows[k].detail = "only for $said: ${made.detail}"
             }
             kept.insert(made.key.clone(), (smaller.domains.get(made.key) ?? .Null).encode())
         }
