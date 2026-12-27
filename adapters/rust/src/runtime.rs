@@ -95,7 +95,6 @@ mod p2b {
     impl<T: Arg> Arg for &'static [T] { fn arg(v: &Json) -> &'static [T] { Vec::<T>::arg(v).leak() } }
     impl Arg for &'static str { fn arg(v: &Json) -> &'static str { String::arg(v).leak() } }
     impl<T: Arg> Arg for &'static T { const MAYBE: bool = T::MAYBE; fn arg(v: &Json) -> &'static T { Box::leak(Box::new(T::arg(v))) } }
-    impl<T: Arg> Arg for &'static [T] { fn arg(v: &Json) -> &'static [T] { Vec::<T>::arg(v).leak() } }
     impl<T: ToOwned + ?Sized> Arg for std::borrow::Cow<'static, T> where T::Owned: Arg { fn arg(v: &Json) -> Self { std::borrow::Cow::Owned(T::Owned::arg(v)) } }
     impl<T: Arg> Arg for Vec<T> { fn arg(v: &Json) -> Vec<T> { match v { Json::List(l) => l.iter().map(T::arg).collect(), _ => panic!() } } }
     impl<T: Arg> Arg for Option<T> { const MAYBE: bool = true; fn arg(v: &Json) -> Option<T> { match v { Json::Null => None, _ => Some(T::arg(if T::MAYBE { v.at(0) } else { v })) } } }

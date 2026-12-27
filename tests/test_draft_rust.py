@@ -1028,7 +1028,8 @@ pub fn hand(t: Hand) -> i64 { match t { Hand::A(n) => n, _ => 0 } }
             path = pathlib.Path(d, "odd.rs")
             path.write_text(source)
             out = run("scan", path).stdout
-        for name in ["lent", "hand"]: self.assertIn(f"odd.{name}: argument t has a missing or unsupported type", out)
+        self.assertIn("odd.hand: argument t has a missing or unsupported type", out)
+        self.assertIn("░ odd.lent(odd.Lent) -> u64", out)
 
     def test_files_that_use_each_other(self):
         with tempfile.TemporaryDirectory() as d:
