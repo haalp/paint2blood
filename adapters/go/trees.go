@@ -212,6 +212,9 @@ type maker struct {
 	mixed   map[types.Object]bool // arguments that aren't pointers and are given back
 	firm    map[types.Object]bool // pointers that are never nil
 	breaks  []string              // what an unlabelled break would leave
+	decl    *ast.FuncDecl
+	late    *types.Var // a named result that the first statement sets
+	once    map[types.Object]ast.Expr // what a variable is set to that is never set again
 }
 
 // blood is the Blood type for a Go type, or "". Arrays keep their length, because Go copies them.
@@ -365,6 +368,9 @@ func (m *maker) expr(e ast.Expr) Node {
 		if v, ok := o.(*types.Var); ok {
 			if v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
 				no("the module variable %s", e.Name)
+			}
+			if m.buffer(e) {
+				return node("name", m.name(o), "builder")
 			}
 			k := m.kind(e)
 			if k == "error" {
@@ -590,7 +596,12 @@ func (m *maker) call(e *ast.CallExpr) Node {
 	d := m.c.bodies[f]
 	if signature.Recv() != nil && d == nil {
 		s, ok := ast.Unparen(e.Fun).(*ast.SelectorExpr)
-		if !ok || m.c.blood(m.typeOf(s.X)) != "builder" {
+		if ok {
+			if made, ok := m.matched(e, s, f); ok {
+				return made
+			}
+		}
+		if !ok || !m.builder(s.X) {
 			no("the method %s", f.Name())
 		}
 		t := ""
@@ -781,7 +792,7 @@ func (m *maker) failure(e ast.Expr) bool {
 		return true // a value of the project's own error type
 	}
 	if c, ok := e.(*ast.CallExpr); ok {
-		if f := m.function(c); f != nil && (f.FullName() == "errors.New" || f.FullName() == "fmt.Errorf") && m.harmless(e) {
+		if m.words(c) && m.harmless(e) {
 			return true
 		}
 	}
@@ -948,6 +959,9 @@ func (m *maker) target(e ast.Expr, tok token.Token) Node {
 			if of, ok := strings.CutPrefix(k, "maybe "); ok && m.firm[o] {
 				k = "pointer " + of
 			}
+			if m.buffer(id) {
+				k = "builder"
+			}
 			if k == "" {
 				no("a variable of type %s", types.TypeString(o.Type(), func(p *types.Package) string { return p.Name() }))
 			}
@@ -959,6 +973,10 @@ func (m *maker) target(e ast.Expr, tok token.Token) Node {
 		if v, ok := m.c.info.ObjectOf(id).(*types.Var); ok && isErrorType(v.Type()) && v.Pkg() != nil && v.Parent() != v.Pkg().Scope() {
 			return node("name", m.name(v), "error")
 		}
+	}
+	if id := asIdent(e); id != nil && m.late != nil && m.c.info.ObjectOf(id) == m.late {
+		m.late = nil
+		return node("new", m.name(m.c.info.ObjectOf(id)), m.kind(id))
 	}
 	m.notOwn(e)
 	return m.expr(e)
@@ -1023,13 +1041,27 @@ func (m *maker) returned(s *ast.ReturnStmt) Node {
 		m.c.info.Types[plain.Results[count]] = nilValue
 		return node("block", "", "", node("if", "", "", test, node("block", "", "", node("fail", "error", "")), node("block", "", "")), m.returned(&plain))
 	}
-	if m.fails && m.failure(s.Results[count]) {
-		for _, x := range s.Results[:count] {
-			if !m.harmless(x) {
-				no("a value that may panic beside an error")
-			}
+	if m.fails {
+		// What is given beside an error, or put into its words, is only looked at when it may panic.
+		risky, last := slices.Clone(s.Results[:count]), ast.Unparen(s.Results[count])
+		if c, ok := last.(*ast.CallExpr); ok && m.words(c) {
+			risky = append(risky, c.Args...)
+		} else if !m.failure(last) {
+			risky = nil
+			last = nil
 		}
-		return node("fail", "error", "")
+		if last != nil {
+			out := []Node{}
+			for _, x := range risky {
+				if !m.harmless(x) {
+					out = append(out, node("run", "", "", m.one(x)))
+				}
+			}
+			if len(out) == 0 {
+				return node("fail", "error", "")
+			}
+			return node("seq", "", "", append(out, node("fail", "error", ""))...)
+		}
 	}
 	if count == 0 {
 		return node("return", "", "")
@@ -1051,6 +1083,13 @@ func (m *maker) returned(s *ast.ReturnStmt) Node {
 func (m *maker) optional(e ast.Expr, t string) Node {
 	if m.c.info.Types[e].IsNil() {
 		return node("zero", "", t)
+	}
+	if u, ok := ast.Unparen(e).(*ast.UnaryExpr); ok && u.Op == token.AND && m.ends(u.X) {
+		n := m.pointTo(m.expr(u.X), m.typeOf(u.X)) // nothing can reach it by its own name any more
+		if strings.HasPrefix(t, "maybe ") {
+			return node("some", "", t, n)
+		}
+		return n
 	}
 	return m.value(e, t)
 }
@@ -1178,6 +1217,12 @@ func (m *maker) assigned(s *ast.AssignStmt) Node {
 		value := m.flag(s.Rhs[0])
 		return node("set", "", "", m.target(s.Lhs[0], s.Tok), value)
 	}
+	if id := asIdent(s.Lhs[0]); id != nil && m.buffer(id) {
+		return node("set", "", "", m.target(id, s.Tok), node("zero", "", "builder"))
+	}
+	if m.pattern(s.Rhs[0]) != "" && s.Tok == token.DEFINE && (len(s.Lhs) == 1 || asIdent(s.Lhs[1]) != nil && asIdent(s.Lhs[1]).Name == "_") && m.once[m.c.info.ObjectOf(asIdent(s.Lhs[0]))] != nil {
+		return node("seq", "", "") // it is read where it is used
+	}
 	if id := asIdent(s.Lhs[0]); id != nil && len(s.Lhs) == 1 && m.inners[m.c.info.ObjectOf(id)] != nil {
 		return node("seq", "", "") // it is translated where it is called
 	}
@@ -1215,7 +1260,11 @@ func (m *maker) assigned(s *ast.AssignStmt) Node {
 					want = ""
 				}
 			}
-			values = append(values, m.value(s.Rhs[i], want))
+			value := m.value(s.Rhs[i], want)
+			if value.K == "index" && m.onlyRead(s.Lhs[i]) {
+				value.S = "read"
+			}
+			values = append(values, value)
 		}
 	}
 	for i := range s.Lhs {
@@ -1290,7 +1339,7 @@ func (m *maker) effect(s *ast.ExprStmt) Node {
 		}
 		if f.Type().(*types.Signature).Recv() != nil {
 			x := ast.Unparen(call.Fun).(*ast.SelectorExpr).X
-			if m.c.blood(m.typeOf(x)) == "builder" {
+			if m.builder(x) {
 				return node("do", f.Name(), "", append([]Node{m.expr(x)}, m.all(call.Args)...)...)
 			}
 		}
@@ -1386,6 +1435,8 @@ func (m *maker) body(d *ast.FuncDecl) (made Node, problem string) {
 		m.firm[vars[i]] = isPointer(x.kind) && !isLink(m.c.blood(vars[i].Type()))
 		m.mixed[vars[i]] = !isPointer(x.kind) && slices.Contains(m.c.p.changed(d), i)
 	}
+	m.decl = d
+	m.settled(d)
 	m.firmly(d)
 	m.lifted(d)
 	return m.whole(signature, d.Body), ""
@@ -1403,6 +1454,10 @@ func (m *maker) whole(signature *types.Signature, body *ast.BlockStmt) Node {
 		if k := m.c.blood(v.Type()); v.Name() != "" && v.Name() != "_" {
 			if k == "" {
 				no("a result of an unknown type")
+			}
+			if m.c.setFirst(body, v) {
+				m.late = v
+				continue
 			}
 			first = append(first, node("set", "", "", node("new", m.name(v), k), node("zero", "", k)))
 		}

@@ -209,9 +209,8 @@ fn convert(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     if whole(from) && (whole(to) || floating(to)) || floating(from) && floating(to) { return code("${tight(x)}.to_$to()") }
     if floating(from) && whole(to) {
         let wide = if from == "f32" { "${tight(x)}.to_f64()" } else { x.t.clone() }
-        if to == "i64" || to == "u64" { return code("golang.to_$to($wide)") }
-        let (low, high) = fuzz.limits(to)
-        return code("golang.within($wide, $low, $high).to_$to()")
+        if to == "i64" || to == "u64" || to == "i32" { return code("golang.to_$to($wide)") }
+        return code("golang.${if to == "u32" { "to_i64" } else { "to_i32" }}($wide).to_$to()")
     }
     if whole(from) && to == "str" { return code("golang.char(${as_i64(n.a[0], mut m)?})") }
     if from == "str" && to == "Vec<u8>" { return code("std.bytes.of_str(${x.t})") }
@@ -282,6 +281,14 @@ fn sprintf(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
             precision = (format.byte(i + 1) - '0').to_i64()
             i += 2
         }
+        // A precision that is worked out: the value before says it.
+        let given = ""
+        if i + 1 < format.len() && format.byte(i) == '.' && format.byte(i + 1) == '*' {
+            if next + 1 >= n.a.len() || n.a[next + 1].t != "f64" || i + 2 >= format.len() || format.byte(i + 2) != 'f' || width > 0 || left { fail cannot("the format $format") }
+            given = as_i64(n.a[next], mut m)?
+            next += 1
+            i += 2
+        }
         if i >= format.len() || width > 99 || (left && zeros) { fail cannot("the format $format") }
         let verb = format.byte(i)
         i += 1
@@ -293,6 +300,10 @@ fn sprintf(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         let x = n.a[next].clone()
         next += 1
         let c = expr(x, mut m)?
+        if !given.is_empty() {
+            out.push("$${golang.fixed_to(${c.t}, $given)}")
+            continue
+        }
         if verb == 'v' && whole(x.t) { verb = 'd' }
         if (left || precision >= 0 || width > 0) && (x.t == "str" || floating(x.t) || left) {
             // A text that is made on its own, and then filled up.
@@ -343,6 +354,15 @@ fn sprintf(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     code("\"$out\"")
 }
 
+/// A map that is only looked into, so that one that is nil can be an empty one.
+fn reading(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
+    let before = m.empties
+    m.empties = before || n.k == "index"
+    let c = expr(n, mut m)?
+    m.empties = before
+    c
+}
+
 /// Go's library, where Blood or a helper does exactly the same.
 fn library(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     let name = n.v.clone()
@@ -354,6 +374,7 @@ fn library(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     let direct = match name {
         "strings.Map" => "map_text",
         "strings.IndexFunc" => "index_where",
+        "regexp.ReplaceAllString" => "replaced_where",
         "strings.LastIndexFunc" => "last_index_where",
         "strings.ContainsFunc" => "contains_where",
         "strings.FieldsFunc" => "fields_where",
@@ -619,7 +640,12 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
             let c = expr(n.a[0], mut m)?
             m.empties = before
             if on == "str" { return code("${tight(c)}.byte(${as_u64(n.a[1], mut m)?})") }
-            if on.starts_with("Map<") { return loose("${tight(c)}.lookup(${expr(n.a[1], mut m)?.t}) ?? ${zero(n.t, m)?}") }
+            if on.starts_with("Map<") { 
+                m.empties = before || n.s == "read"
+                let nothing = zero(n.t, m)?
+                m.empties = before
+                return loose("${tight(c)}.lookup(${expr(n.a[1], mut m)?.t}) ?? $nothing")
+            }
             Code { t: "${tight(c)}[${as_u64(n.a[1], mut m)?}]", place: true, loose: false }
         },
         "slice" => {
@@ -1322,10 +1348,10 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
         },
         "lookup" => {
             let found = fresh("found", mut m)
-            let out = "${gap}let $found = ${tight(expr(n.a[2], mut m)?)}.lookup(${expr(n.a[3], mut m)?.t})\n"
+            let out = "${gap}let $found = ${tight(reading(n.a[2], mut m)?)}.lookup(${expr(n.a[3], mut m)?.t})\n"
             if n.a[2].t.starts_with("Set<") {
                 if n.a[0].k != "skip" { fail cannot("a value of a set") }
-                return put(n.a[1], "${tight(expr(n.a[2], mut m)?)}.contains(${expr(n.a[3], mut m)?.t})", "bool", false, depth, mut m)?
+                return put(n.a[1], "${tight(reading(n.a[2], mut m)?)}.contains(${expr(n.a[3], mut m)?.t})", "bool", false, depth, mut m)?
             }
             let of = element(n.a[2].t)
             if n.a[1].k != "skip" { out.push(put(n.a[1], "$found.is_some()", "bool", false, depth, mut m)?) }
@@ -1358,6 +1384,7 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
             if n.v == "WriteString" { return "${gap}golang.write(mut $on, ${expr(n.a[1], mut m)?.t})\n" }
             if n.v == "WriteByte" { return "$gap$on.push(${expr(n.a[1], mut m)?.t})\n" }
             if n.v == "WriteRune" { return "${gap}golang.write_char(mut $on, ${as_i64(n.a[1], mut m)?})\n" }
+            if n.v == "Truncate" { return "${gap}golang.shorten(mut $on, ${as_i64(n.a[1], mut m)?})\n" }
             if n.v == "Reset" { return "$gap$on = []\n" }
             fail cannot("${n.v}() for its effect")
         },

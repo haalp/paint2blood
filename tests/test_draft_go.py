@@ -1541,6 +1541,97 @@ type errBad struct{}
 func (errBad) Error() string { return "bad" }
 '''
 
+# What depends on how a variable was set: formats, regular expressions, buffers, maps that are only read.
+WORKED = r'''package worked
+
+import (
+	"bytes"
+	"fmt"
+	"math"
+	"regexp"
+	"strings"
+)
+
+func I64(x float64, k uint8) int64   { return int64(x * float64(int64(1)<<(k%63))) }
+func I32(x float64, k uint8) int32   { return int32(x * float64(int64(1)<<(k%63))) }
+func I16(x float64, k uint8) int16   { return int16(x * float64(int64(1)<<(k%63))) }
+func I8(x float64, k uint8) int8     { return int8(x * float64(int64(1)<<(k%63))) }
+func U64(x float64, k uint8) uint64  { return uint64(x * float64(int64(1)<<(k%63))) }
+func U32(x float64, k uint8) uint32  { return uint32(x * float64(int64(1)<<(k%63))) }
+func U16(x float64, k uint8) uint16  { return uint16(x * float64(int64(1)<<(k%63))) }
+func U8(x float32, k uint8) uint8    { return uint8(x * float32(int64(1)<<(k%63))) }
+func Decimals(x float64, n int) string {
+	digits := max(n%7, 0)
+	f := fmt.Sprintf("%%.%df %%s%%%%", digits)
+	return fmt.Sprintf(f, x, "ok")
+}
+func Digit(s string) bool   { return regexp.MustCompile(`\d`).MatchString(s) }
+func Hex(s string) bool     { return regexp.MustCompile("^[0-9A-Fa-f]{1,}$").MatchString(s) }
+func Letters(s string) bool { re := regexp.MustCompile(`^\p{L}+$`); return re.MatchString(s) }
+func Words(s string) string {
+	re, _ := regexp.Compile(`[^\p{L}\p{N} ]+`)
+	return re.ReplaceAllString(s, "-") + regexp.MustCompile(`[a-c\s]`).ReplaceAllString(s, "_")
+}
+func Joined(xs []string) string {
+	b := &bytes.Buffer{}
+	sep := new(strings.Builder)
+	for _, x := range xs {
+		b.WriteString(x)
+		b.Write([]byte{','})
+		sep.WriteByte('.')
+	}
+	if b.Len() > 0 {
+		b.Truncate(b.Len() - 1)
+	}
+	return b.String() + sep.String()
+}
+
+type Point struct{ x, y int; name string }
+
+func (p Point) String() string { return p.name }
+func Made(x int) *Point {
+	p := Point{x: x}
+	p.y = x * 2
+	p.name = p.String() + "!"
+	return &p
+}
+func Checked(xs []int, i int) (int, error) {
+	if len(xs) > 4 {
+		return xs[i], fmt.Errorf("at %d of %v", xs[i+1], xs[1:])
+	}
+	return i, nil
+}
+func Counts(xs []rune) (res map[rune]int) {
+	res = make(map[rune]int)
+	for _, x := range xs {
+		res[x]++
+	}
+	return res
+}
+func Reach(edges map[int]map[int]int, seen map[int]bool, v int) int {
+	next := edges[v]
+	total := len(next)
+	for _, w := range next {
+		total += w
+	}
+	if _, ok := edges[v][v]; ok {
+		seen[v] = true
+	}
+	return total
+}
+
+func Exact(m uint64, e uint64, n int) string {
+	digits := max(n%400, 0)
+	f := fmt.Sprintf("%%.%df", digits)
+	return fmt.Sprintf(f, math.Float64frombits(m%4503599627370496 | (e%2047)<<52 | (m>>63)<<63))
+}
+func Exact2(x float64, n int) string {
+	digits := max(n%80, 0)
+	f := fmt.Sprintf("%%.%df", digits)
+	return fmt.Sprintf(f, x)
+}
+'''
+
 # Loops over maps where no order gives another result, and those where one may.
 MAPS = r'''package bag
 
@@ -1819,6 +1910,9 @@ class DraftGo(unittest.TestCase):
         # The tables of characters come along only for those that need them.
         self.assertTrue((port / "src/runes.blood").exists())
         self.refuses_all("held", HELD)
+
+    def test_what_was_worked_out_before(self):
+        self.drafts_all("worked", WORKED)
 
     def test_loops_over_maps(self):
         port = self.drafts_all("bag", MAPS)

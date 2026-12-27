@@ -20,19 +20,16 @@ pub fn count(n: i64) -> u64 {
     n.to_u64()
 }
 
-/// Go leaves the result open when the number doesn't fit, so there is nothing right to give back.
+/// Go leaves the result open when the number doesn't fit. These are the ones that it gives on x86-64.
 pub fn to_i64(x: f64) -> i64 {
-    assert x >= -9_223_372_036_854_775_808.0 && x < 9_223_372_036_854_775_808.0
-    x.to_i64()
+    if x >= -9_223_372_036_854_775_808.0 && x < 9_223_372_036_854_775_808.0 { x.to_i64() } else { std.i64.MIN }
 }
 pub fn to_u64(x: f64) -> u64 {
-    assert x > -1.0 && x < 18_446_744_073_709_551_616.0
-    x.to_u64()
+    if x >= 9_223_372_036_854_775_808.0 && x < 18_446_744_073_709_551_616.0 { x.to_u64() } else { to_i64(x).to_u64() }
 }
-pub fn within(x: f64, low: i64, high: i64) -> i64 {
-    let n = to_i64(x)
-    assert n >= low && n <= high
-    n
+/// The same for the smaller types, which take the lower bits of one of these.
+pub fn to_i32(x: f64) -> i32 {
+    if x > -2_147_483_649.0 && x < 2_147_483_648.0 { x.to_i32() } else { std.i32.MIN }
 }
 
 /// math.Max and math.Min: an infinity wins over NaN.
@@ -547,6 +544,10 @@ pub fn map_text(s: str, f: i32 -> i32 fails E) -> str fails E {
     }
     text(out)
 }
+pub fn shorten(mut xs: Vec<u8>, size: i64) {
+    assert size >= 0 && size <= xs.len().to_i64()
+    xs.truncate(size.to_u64())
+}
 pub fn index_where(s: str, f: i32 -> bool fails E) -> i64 fails E {
     for (at, c) in s.char_indices() { if f(c.to_i32())? { return at.to_i64() } }
     -1
@@ -568,6 +569,17 @@ pub fn last_index_where(s: str, f: i32 -> bool fails E) -> i64 fails E {
     -1
 }
 pub fn contains_where(s: str, f: i32 -> bool fails E) -> bool fails E { index_where(s, f)? >= 0 }
+/// The text with those characters changed to another text; `runs`: those that follow each other count as one.
+pub fn replaced_where(s: str, to: str, runs: bool, f: i32 -> bool fails E) -> str fails E {
+    let out = ""
+    let inside = false
+    for c in s.chars() {
+        let fits = f(c.to_i32())?
+        if !fits { out.push(std.text.from_scalar(c)) } else if !runs || !inside { out.push(to) }
+        inside = fits
+    }
+    out
+}
 pub fn fields_where(s: str, f: i32 -> bool fails E) -> Vec<str> fails E {
     let out: Vec<str> = []
     let from: u64 = 0
@@ -850,7 +862,53 @@ pub fn float_short(x: f64) -> str {
 }
 pub fn fixed(x: f64, decimals: u64) -> str {
     if !std.f64.is_finite(x) { return odd_float(x) }
-    std.text.fmt_f64_fixed_ties_even(x, decimals)
+    if decimals > 18 { exactly(x, decimals) } else { std.text.fmt_f64_fixed_ties_even(x, decimals) }
+}
+/// With more decimals than Blood writes: the fraction, in pieces of 32 bits, is multiplied by ten for each.
+fn exactly(x: f64, decimals: u64) -> str {
+    let raw = std.f64.to_bits(x)
+    let power = (raw >> 52 & 0x7ff).to_i64()
+    let bits = raw & 0xf_ffff_ffff_ffff | if power == 0 { 0u64 } else { 1u64 << 52 }
+    let below = 1075 - std.num.max(power, 1)
+    let whole = "${if raw >> 63 == 1 { "-" } else { "" }}${std.text.fmt_f64_fixed_ties_even(std.f64.floor(std.f64.abs(x)), 0)}"
+    if below <= 0 { return "$whole.${"0".repeat(decimals)}" }
+    let size = (below.to_u64() + 31) / 32
+    let rest: Vec<u64> = Vec.filled(size + 2, 0)
+    let shift = size * 32 - below.to_u64()
+    let from = shift % 32
+    rest[0] = ((bits & 0xffff_ffff) << from) & 0xffff_ffff
+    rest[1] = bits >> (32 - from) & 0xffff_ffff
+    rest[2] = bits >> (32 - from) >> 32
+    // What stands above the point is in `whole`.
+    let digits: Vec<u8> = Vec.with_capacity(decimals)
+    for i in size..size + 2 { rest[i] = 0 }
+    for _ in 0..decimals {
+        let carry: u64 = 0
+        for i in 0..size {
+            let step = rest[i] * 10 + carry
+            rest[i] = step & 0xffff_ffff
+            carry = step >> 32
+        }
+        digits.push('0' + carry.to_u8())
+    }
+    let low = false
+    for i in 0..size - 1 { if rest[i] > 0 { low = true } }
+    let top = rest[size - 1]
+    // The last digit is never the first after the point, so a carry ends before the whole part: 18 nines or more need a tiny float.
+    if top > 0x8000_0000 || (top == 0x8000_0000 && (low || digits[digits.len() - 1] % 2 == 1)) {
+        let i = digits.len() - 1
+        while digits[i] == '9' && i > 0 {
+            digits[i] = '0'
+            i -= 1
+        }
+        digits[i] += 1
+    }
+    "$whole.${text(digits)}"
+}
+/// The same for a number of decimals that is worked out. Go writes something else when there are too many or fewer than none.
+pub fn fixed_to(x: f64, decimals: i64) -> str {
+    assert decimals >= 0 && decimals <= 1000000
+    fixed(x, decimals.to_u64())
 }
 /// A text of at least this many characters. Zeros go after the sign.
 pub fn filled_up(s: str, width: u64, zeros: bool, left: bool) -> str {

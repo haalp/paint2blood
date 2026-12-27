@@ -64,6 +64,13 @@ func (m *maker) special(e *ast.CallExpr, f *types.Func, t string) (Node, bool) {
 		return node("call", name, t, on, m.closure(e.Args[at], kind)), true
 	}
 	switch name {
+	case "fmt.Sprintf":
+		if e.Ellipsis.IsValid() || m.c.info.Types[e.Args[0]].Value != nil {
+			break
+		}
+		if format, first := m.format(e.Args[0]); format != "" && !slices.ContainsFunc(e.Args[1:], func(x ast.Expr) bool { return ownFormat(m.typeOf(x)) }) {
+			return node("call", name, t, append(append([]Node{node("const", format, "str")}, first...), m.all(e.Args[1:])...)...), true
+		}
 	case "strconv.AppendInt", "strconv.AppendUint":
 		if m.c.info.Types[e.Args[0]].IsNil() {
 			no("append to nil")
@@ -336,9 +343,23 @@ func (p *project) leavesNil(d *ast.FuncDecl) bool {
 	p.nilMaps[d] = false
 	c, found := p.check(), false
 	l := &leads{c: c}
+	filled := map[*ast.CompositeLit]bool{} // the maps it lacks are made by the next statements
+	ast.Inspect(d, func(n ast.Node) bool {
+		if b, ok := n.(*ast.BlockStmt); ok {
+			for i := range b.List {
+				if made := c.filledNext(b.List[i:]); made != nil {
+					filled[made] = true
+				}
+			}
+		}
+		return true
+	})
 	ast.Inspect(d, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.CompositeLit:
+			if filled[n] {
+				return true
+			}
 			t := c.info.TypeOf(n)
 			if t == nil {
 				return true
@@ -366,7 +387,7 @@ func (p *project) leavesNil(d *ast.FuncDecl) bool {
 				}
 			}
 		case *ast.Ident:
-			if v, ok := c.info.Defs[n].(*types.Var); ok && d.Type.Results != nil && d.Type.Results.Pos() <= v.Pos() && v.Pos() < d.Type.Results.End() {
+			if v, ok := c.info.Defs[n].(*types.Var); ok && d.Type.Results != nil && d.Type.Results.Pos() <= v.Pos() && v.Pos() < d.Type.Results.End() && !c.setFirst(d.Body, v) {
 				found = found || holdsMap(v.Type())
 			}
 			found = found || n.Name == "nil" && c.info.Types[n].IsNil() && d.Type.Results != nil && slices.ContainsFunc(d.Type.Results.List, func(f *ast.Field) bool {

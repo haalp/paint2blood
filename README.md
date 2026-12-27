@@ -180,7 +180,7 @@ In Go:
 | [Masterminds/semver](https://github.com/Masterminds/semver) at `dd2b995` | 62 | 48 | 40 | 3 |
 | [dustin/go-humanize](https://github.com/dustin/go-humanize) at `40bf541` | 40 | 19 | 12 | 0 |
 
-`math.Log`, `Exp` and `Pow` take the same steps as Go on x86-64. Sines and the like, regular expressions, `any`, functions that arrive as arguments or in fields, and slices shared under two names are left out.
+`math.Log`, `Exp` and `Pow` take the same steps as Go on x86-64. Sines and the like, regular expressions for more than one kind of character, `any`, functions that arrive as arguments or in fields, and slices shared under two names are left out.
 
 - A method is a function with its type in front: `func (v *Version) Compare(o *Version) int` is `version_compare(this: Version, o: Version) -> i64`.
 - What a function changes behind a pointer, or inside a slice or map it is given, it gives back: `func (s *Stack) Pop() (int, error)` is
