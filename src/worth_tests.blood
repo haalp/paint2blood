@@ -1,0 +1,54 @@
+namespace worth
+
+fn used(key: str, calls: u64, total: f64) -> Used {
+    Used { key: key.clone(), top: true, calls, entries: calls, own: total / 2.0, total }
+}
+
+fn item(key: str, reason: str) -> rules.Item {
+    let f = rules.Function { module: "m", name: key.clone(), line: 1, trouble: "", lines: 2, params: [], returns: "i64", uses: [] }
+    rules.Item { f, key: key.clone(), reason: reason.clone(), calls: [] }
+}
+
+fn advised(functions: Vec<Used>) -> str {
+    advice(rows(Profile { seconds: 10.0, functions: functions.clone() }, [item("m.a", ""), item("m.b", ""), item("m.io", "uses open")]))
+}
+
+test "the limit is what is left without the function" {
+    assert limit(0.0) == "1.00x"
+    assert limit(0.05) == "1.05x"
+    assert limit(0.25) == "1.3x"
+    assert limit(0.5) == "2.0x"
+    assert limit(0.9) == "10.0x"
+    assert limit(1.0) == "over 1000x"
+}
+
+test "times get a unit that fits" {
+    assert [time(2.5), time(0.0125), time(0.0000042)] == ["2.50 s", "12.5 ms", "4.2 us"]
+}
+
+test "the largest that can be painted comes first" {
+    assert advised([used("m.a", 10, 2.0), used("m.b", 10, 5.0), used("m.io", 1, 9.0)]).starts_with("Start with m.b: if it took no time at all, the whole run would be at most 2.0x faster.")
+}
+
+test "small shares and short calls aren't worth it" {
+    assert advised([used("m.a", 10, 0.2)]).contains("without m.a, the largest, the run would be only 1.02x faster")
+    assert advised([used("m.a", 5_000_000, 5.0)]).contains("m.a is 50.0% of the run, but one call takes 1.0 us")
+    assert advised([used("m.a", 5_000_000, 5.0), used("m.b", 10, 2.0)]).contains("1.3x faster; m.a takes more, but its calls are too short")
+    assert advised([used("m.io", 1, 9.0)]).contains("no function that can be painted was called")
+    assert advised([]).contains("called no function of this project")
+}
+
+test "calls from inside a function don't make its calls short" {
+    let deep = Used { entries: 1, ..used("m.a", 5_000_000, 5.0) }
+    assert advised([deep]).starts_with("Start with m.a")
+}
+
+test "the table is sorted and leaves out what is under 1%" {
+    let method = Used { top: false, ..used("m.Box.a", 3, 1.0) }
+    let p = Profile { seconds: 10.0, functions: [used("m.b", 1, 0.01), method, used("m.io", 1, 9.0), used("m.a", 2, 5.0)] }
+    let lines = report(p, [item("m.a", ""), item("m.b", ""), item("m.io", "uses open")]).lines()
+    assert lines[3] == "m.io     90.0%      1          4.50 s     uses open"
+    assert lines[4] == "m.a      50.0%      2          2.50 s     can be painted: at most 2.0x faster overall"
+    assert lines[5] == "m.Box.a  10.0%      3          500.0 ms   isn't at the top level of its file"
+    assert lines[6] == "and 1 more under 1%"
+}

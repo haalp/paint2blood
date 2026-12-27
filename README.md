@@ -86,6 +86,7 @@ By hand:
 
 ```sh
 paint2blood scan  src/mylib          # what can be painted, and why the rest can't
+paint2blood worth src/mylib -- app.py   # run your own Python script: which functions are worth it
 paint2blood prime src/mylib blood/   # typed stubs and all the JSON glue
 paint2blood draft blood/             # write the simple bodies, keep what matches
 paint2blood check blood/             # build, compare, redraw blood/map.svg and card.png
@@ -96,6 +97,21 @@ paint2blood wire  blood/             # make a Python project call the painted fu
 `check` and `bench` also draw `card.png`, a picture of your project to share. This one is the `strings` folder of TheAlgorithms, after `bench`:
 
 <img src="assets/card.png" width="600" alt="49 of 69 Python functions painted in Blood, median 2.2 times faster, with a wall of blocks, most of them red">
+
+`worth` runs a Python script of yours under a profiler and shows where its time goes. "At most" is what you would get if that function
+took no time at all, so a real port gives less. Here with a small script that counts chess positions:
+
+```text
+$ paint2blood worth bench/sunfish/src -- perft.py
+function           of the run calls      own time
+rules.king_capture 76.9%      9322       10.0 ms    can be painted: at most 4.3x faster overall
+rules.gen_moves    63.8%      9743       423.5 ms   can be painted: at most 2.8x faster overall
+...
+Start with rules.king_capture: if it took no time at all, the whole run would be at most 4.3x faster.
+```
+
+A function's share includes what it calls. Give the script a job like your real one. What it prints isn't shown, it gets no input, and work in other
+processes or threads isn't counted reliably. The profiler slows down short calls most, so their share looks larger than it is.
 
 `prime` turns `func ParsePort(s string) (int, error)` into this, and you fill it in:
 

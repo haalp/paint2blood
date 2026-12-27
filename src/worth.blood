@@ -1,0 +1,84 @@
+/// Which functions are worth porting, from a profile of the user's own script.
+namespace worth
+
+/// One function of the project in the run. `top` is false for methods and functions inside others.
+/// `entries` are the calls that don't come from inside itself; `own` and `total` are seconds.
+@derive(std.Json)
+pub struct Used { pub key: str, pub top: bool, pub calls: u64, pub entries: u64, pub own: f64, pub total: f64 }
+
+@derive(std.Json)
+pub struct Profile { pub seconds: f64, pub functions: Vec<Used> }
+
+/// `reason` is empty when it can be painted; `each` is the seconds one call takes, with what it calls.
+struct Row { key: str, share: f64, calls: u64, own: f64, each: f64, reason: str }
+
+/// Below this share of the run, a port isn't worth the work.
+const ENOUGH: f64 = 0.05
+/// A call from Python into Blood costs up to this many seconds.
+const CROSSING: f64 = 0.000003
+
+/// The functions that ran, the largest share first.
+fn rows(p: Profile, items: Vec<rules.Item>) -> Vec<Row> {
+    let reasons: Map<str, str> = Map.new()
+    for i in items { reasons.insert(i.key.clone(), i.reason.clone()) }
+    let out: Vec<Row> = []
+    for f in p.functions {
+        let reason = if f.top { reasons.lookup(f.key) ?? "isn't in the scan" } else { "isn't at the top level of its file" }
+        let share = if p.seconds > 0.0 { f.total / p.seconds } else { 0.0 }
+        out.push(Row { key: f.key.clone(), share, calls: f.calls, own: f.own, each: f.total / std.num.max(f.entries, 1).to_f64(), reason })
+    }
+    out.sort_by { a, b => if a.share > b.share { .Less } else if a.share < b.share { .Greater } else { a.key.cmp(b.key) } }
+    out
+}
+
+fn decimal(x: f64, places: u8) -> str {
+    let out = ""
+    out.push_f64(x, places)
+    out
+}
+
+fn percent(share: f64) -> str { "${decimal(share * 100.0, 1)}%" }
+
+fn time(seconds: f64) -> str {
+    if seconds >= 1.0 { return "${decimal(seconds, 2)} s" }
+    if seconds >= 0.001 { "${decimal(seconds * 1000.0, 1)} ms" } else { "${decimal(seconds * 1_000_000.0, 1)} us" }
+}
+
+/// How much faster the whole run gets if this share of it takes no time at all.
+fn limit(share: f64) -> str {
+    if share > 0.999 { return "over 1000x" }
+    let times = 1.0 / (1.0 - share)
+    "${decimal(times, if times < 1.1 { 2 } else { 1 })}x"
+}
+
+/// The one to start with, or why there is none.
+fn advice(all: Vec<Row>) -> str {
+    let ready = [r.clone() for r in all if r.reason.is_empty()]
+    if all.is_empty() { return "None is worth porting: the script called no function of this project." }
+    if ready.is_empty() { return "None is worth porting: no function that can be painted was called." }
+    let best = ready[0].clone()
+    for r in ready {
+        if r.share < ENOUGH || r.each < CROSSING { continue }
+        let passed = if r.key == best.key { "" } else { "; ${best.key} takes more, but its calls are too short to gain from calling Blood" }
+        return "Start with ${r.key}: if it took no time at all, the whole run would be at most ${limit(r.share)} faster$passed."
+    }
+    if best.share < ENOUGH { return "None is worth porting: without ${best.key}, the largest, the run would be only ${limit(best.share)} faster." }
+    "None is worth porting: ${best.key} is ${percent(best.share)} of the run, but one call takes ${time(best.each)}, and calling Blood from Python can cost as much."
+}
+
+/// The table and the advice. Functions under 1% are only counted.
+pub fn report(p: Profile, items: Vec<rules.Item>) -> str {
+    let all = rows(p, items)
+    let shown = [r.clone() for r in all if r.share >= 0.01]
+    let width: u64 = 8
+    for r in shown { width = std.num.max(width, std.text.char_count(r.key)) }
+    let out = "The script took ${time(p.seconds)} under the profiler, which makes short calls look slower than they are.\n"
+    if !shown.is_empty() { out.push("\n${app.pad("function", width)} ${app.pad("of the run", 10)} ${app.pad("calls", 10)} own time\n") }
+    for r in shown {
+        let what = if r.reason.is_empty() { "can be painted: at most ${limit(r.share)} faster overall" } else { r.reason.clone() }
+        out.push("${app.pad(r.key, width)} ${app.pad(percent(r.share), 10)} ${app.pad("${r.calls}", 10)} ${app.pad(time(r.own), 10)} $what\n")
+    }
+    if all.len() > shown.len() { out.push("and ${all.len() - shown.len()} more under 1%\n") }
+    out.push("\n${advice(all)}")
+    out
+}

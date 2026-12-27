@@ -5,6 +5,7 @@ namespace app
 pub struct Stop { pub message: str }
 
 const HELP: str = r#"usage: paint2blood scan SRC          list what can be painted, and why the rest can't
+       paint2blood worth SRC -- SCRIPT [ARG...]   run your script and say which functions are worth porting (Python)
        paint2blood prime SRC PORT    write typed Blood stubs and the JSON glue
        paint2blood draft PORT        translate what it can by itself, and keep only what matches
        paint2blood check PORT        build, compare with the original, draw PORT/map.svg and card.png
@@ -137,6 +138,26 @@ fn scan(src: str, language: str, scratch: str) needs { std.sys.Env, std.sys.Fs, 
         }
     }
     say("\n${paintable(items).len()} of ${items.len()} functions can be painted.")?
+}
+
+/// Run the user's own script under a profiler, and say what porting each function could give at most.
+fn weigh(src: str, language: str, command: Vec<str>, scratch: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError, std.json.Bad, Stop } {
+    if language != "python" { fail Stop { message: "worth is only for Python for now, and $src is $language" } }
+    if command.is_empty() { fail Stop { message: "worth needs a script to run: paint2blood worth SRC -- SCRIPT [ARG...]" } }
+    if !std.sys.Fs.exists(command[0])? || std.sys.Fs.stat(command[0])?.kind == std.sys.FileKind.Dir {
+        fail Stop { message: "there is no script ${command[0]}; after -- comes a Python file and its arguments, without python" }
+    }
+    let items = rules.judge(facts(src, language, scratch)?, language)
+    rules.refuse(mut items, prime.clashes(items))
+    let argv = adapter(language)?
+    for a in ["profile", src.clone()] { argv.push(a.clone()) }
+    for a in command { argv.push(a.clone()) }
+    let ran = child.run(argv, "", scratch, 0)?
+    if !ran.ok { fail Stop { message: "${std.text.join(command, " ")} failed\n${ran.err.trim()}" } }
+    if ran.out.is_empty() { fail Stop { message: "${std.text.join(command, " ")} stopped its process before it could be measured" } }
+    let profile: worth.Profile = std.json.decode(ran.out)?
+    say(worth.report(profile, items))?
 }
 
 fn start(src: str, port: str, language: str, scratch: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
@@ -302,7 +323,7 @@ fn ask_port(binary: str, item: rules.Item, inputs: Vec<Vec<str>>, wants: Vec<str
     replies
 }
 
-fn pad(text: str, width: u64) -> str {
+pub fn pad(text: str, width: u64) -> str {
     let out = text.clone()
     for _i in std.text.char_count(text)..width { out.push(" ") }
     out
@@ -704,6 +725,7 @@ fn run(args: Vec<str>) -> u8 needs { std.sys.Host }
     let o = Options { seed: .None, cases: 300, timeout: 20, all: false, bench: false }
     let w = WireOptions { dry: false, slower: false }
     let words: Vec<str> = []
+    let command: Vec<str> = []
     let chosen = ""
     let i: u64 = 0
     while i < args.len() {
@@ -711,6 +733,10 @@ fn run(args: Vec<str>) -> u8 needs { std.sys.Host }
         if a == "-h" || a == "--help" {
             std.sys.Stdio.write_out(HELP)?
             return 0
+        }
+        if a == "--" && !words.is_empty() && words[0] == "worth" {
+            command = [args[k].clone() for k in i + 1..args.len()]
+            break
         }
         if a == "--all" { o.all = true }
         else if a == "--dry-run" { w.dry = true }
@@ -733,6 +759,11 @@ fn run(args: Vec<str>) -> u8 needs { std.sys.Host }
     if words.len() == 2 && words[0] == "scan" {
         let src = std.sys.Fs.resolve(words[1])?
         scan(src, if chosen.is_empty() { detect(src)? } else { chosen.clone() }, scratch)?
+        return 0
+    }
+    if words.len() == 2 && words[0] == "worth" {
+        let src = std.sys.Fs.resolve(words[1])?
+        weigh(src, if chosen.is_empty() { detect(src)? } else { chosen.clone() }, command, scratch)?
         return 0
     }
     if words.len() == 3 && words[0] == "prime" {

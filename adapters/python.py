@@ -10,6 +10,7 @@ root SRC            the directory that module names start from
 homes ROOT          the file of each module named on stdin
 wire                what to write to make the project call Blood, from a plan on stdin
 proof ROOT          which of the functions named on stdin don't call Blood when the project is used
+profile SRC SCRIPT ARG...   run a script, and print how long the functions under SRC took
 """
 import ast, builtins, copy, importlib, importlib.util, json, math, os, pathlib, re, string, sys, time
 
@@ -825,10 +826,10 @@ def trees(src):
             print(json.dumps(reply))
 
 
-def modules(src, skipped):
+def modules(src, skipped, paths=None):
     """Each module under SRC: name, imports, functions, variables, constants with one simple value,
     and what each imported name is (its module, and its name there or ""), its classes by name, and the imported
-    names again with relative imports resolved."""
+    names again with relative imports resolved. `paths` gets the file of each module."""
     src = pathlib.Path(src).resolve()
     root = root_of(src)
     files = [src] if src.is_file() else sorted(
@@ -846,6 +847,8 @@ def modules(src, skipped):
             continue
         parts = path.relative_to(root).with_suffix("").parts
         module = ".".join(parts[:-1] if parts[-1] == "__init__" else parts) or "__init__"
+        if paths is not None:
+            paths[module] = path
         imports, variables, functions, constants, names = {}, set(), {}, {}, {}
         for n in parsed.body:
             if isinstance(n, ast.Import):
@@ -856,6 +859,7 @@ def modules(src, skipped):
                 imports.update({x.asname or x.name: origin.split(".")[0] or origin for x in n.names})
                 names.update({x.asname or x.name: (origin, x.name) for x in n.names})
             elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                n.first = min([n.lineno, *(d.lineno for d in n.decorator_list)])  # where Python says it starts
                 # The mark of `wire` isn't part of the original.
                 n.decorator_list = [d for d in n.decorator_list if not (isinstance(d, ast.Call) and ast.unparse(d.func) == "_p2b.wired")]
                 functions[n.name] = n
@@ -1106,6 +1110,54 @@ def digits():
     print(json.dumps({"tolerant": False, "powers": seen.hexdigest() == POWERS, "carries": sum([1.0, 1e100, 1.0, -1e100]) == 2.0}))
 
 
+def profile(src, script, *args):
+    """Run a script as Python would, without its output, and print the time of each function under SRC that it called."""
+    import cProfile, traceback, types
+    channel = os.fdopen(os.dup(1), "w", encoding="utf-8")
+    os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+    paths, top, found, process = {}, {}, {}, os.getpid()
+    for module, _, functions, *_ in modules(src, [], paths):
+        for name, node in functions.items():
+            top[os.path.realpath(paths[module]), node.first, name] = f"{module}.{name}"
+    files = {os.path.realpath(path): module for module, path in paths.items()}
+    main = types.ModuleType("__main__")
+    main.__file__ = os.path.abspath(script)
+    sys.modules["__main__"], sys.argv, sys.path[0] = main, [script, *args], os.path.dirname(os.path.realpath(script))
+    profiler, began = cProfile.Profile(), time.perf_counter()
+    try:
+        with open(script, "rb") as f:
+            code = compile(f.read(), main.__file__, "exec", dont_inherit=True)
+        try:
+            profiler.enable()
+            exec(code, main.__dict__)
+        finally:
+            profiler.disable()
+            seconds = time.perf_counter() - began
+    except SystemExit as error:
+        if isinstance(error.code, int) and error.code:
+            print(f"it ended with exit code {int(error.code)}", file=sys.stderr)
+        if error.code:
+            raise
+    except BaseException as error:
+        traceback.print_exception(type(error), error, error.__traceback__.tb_next)
+        sys.exit(1)
+    if os.getpid() != process:  # a copy that the script made of itself
+        return
+    for e in profiler.getstats():
+        file = "" if isinstance(e.code, str) else os.path.realpath(e.code.co_filename)
+        if file not in files or e.code.co_name.startswith("<"):
+            continue
+        key = top.get((file, e.code.co_firstlineno, e.code.co_name))
+        inside = getattr(e.code, "co_qualname", e.code.co_name).replace(".<locals>", "")  # Python 3.10 has only the last part
+        one = found.setdefault((file, e.code.co_firstlineno, e.code.co_name),
+                               {"key": key or f"{files[file]}.{inside}", "top": bool(key), "calls": 0, "entries": 0, "own": 0.0, "total": 0.0})
+        # A call from inside itself is no new entry, and its time is already counted.
+        for name, more in (("calls", e.callcount), ("entries", e.callcount - e.reccallcount), ("own", e.inlinetime), ("total", e.totaltime)):
+            one[name] += more
+    channel.write(json.dumps({"seconds": seconds, "functions": list(found.values())}))
+    channel.close()
+
+
 def homes(root):
     import python_wire
     for line in sys.stdin:
@@ -1119,4 +1171,4 @@ def wire():
 
 if __name__ == "__main__":
     {"facts": facts, "trees": trees, "digits": digits, "prepare": prepare, "run": run, "time": clock, "homes": homes, "root": lambda src: print(root_of(src)), "wire": wire,
-     "proof": proof}[sys.argv[1]](*sys.argv[2:])
+     "proof": proof, "profile": profile}[sys.argv[1]](*sys.argv[2:])

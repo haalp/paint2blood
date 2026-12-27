@@ -164,6 +164,94 @@ class Command(unittest.TestCase):
         self.assertRegex(done.stdout, r"textkit\.gcd +[\d.]+ [nu]s +[\d.]+ [nu]s +[\d.]+x")
 
 
+class Worth(unittest.TestCase):
+    LIBRARY = """import functools
+
+def slow(n: int) -> int:
+    return sum(i * i % 7 for i in range(n))
+
+def around(n: int) -> int:
+    return slow(n) + 1
+
+def shout(n: int) -> int:
+    print("noise", n)
+    return around(n)
+
+@functools.lru_cache
+def kept(n: int) -> int:
+    return slow(n)
+
+def deep(n: int) -> int:
+    return 0 if n == 0 else deep(n - 1) + slow(300)
+
+def idle(n: int) -> int:
+    return n
+
+class Box:
+    def open(self, n):
+        return slow(n)
+"""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = pathlib.Path(self.dir.name)
+        (self.root / "lib").mkdir()
+        (self.root / "lib/m.py").write_text(self.LIBRARY)
+
+    def worth(self, script, *args, src="lib"):
+        (self.root / "go.py").write_text(script)
+        return run("worth", self.root / src, "--", self.root / "go.py", *args)
+
+    def test_the_table(self):
+        done = self.worth("""import sys
+sys.path.insert(0, sys.path[0] + "/lib")
+import m
+if __name__ == "__main__":
+    assert sys.argv[1:] == ["--seed", "x"]
+    for _ in range(20): m.shout(20000)
+    m.kept(20000); m.Box().open(20000); m.deep(100)
+    sys.exit(0)
+""", "--seed", "x")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        out = done.stdout
+        self.assertNotIn("noise", out)
+        self.assertRegex(out, r"m\.slow +[\d.]+% +122 +[\d.]+ \w+ +can be painted: at most [\d.]+x faster overall")
+        self.assertRegex(out, r"m\.shout +[\d.]+% +20 .* uses print")
+        self.assertRegex(out, r"m\.kept +[\d.]+% +1 .* has a decorator")
+        self.assertRegex(out, r"m\.(Box\.)?open +[\d.]+% +1 .* isn't at the top level of its file")
+        self.assertRegex(out, r"m\.deep +[\d.]+% +101 .* can be painted")
+        self.assertNotIn("m.idle", out)
+        shares = [float(x) for x in re.findall(r"^m\.\S+ +([\d.]+)%", out, re.M)]
+        self.assertEqual(shares, sorted(shares, reverse=True))
+        self.assertLess(max(shares), 100)
+        self.assertRegex(out.splitlines()[-1], r"^Start with m\.slow: ")
+
+    def test_nothing_worth_it(self):
+        self.assertIn("None is worth porting: the script called no function", self.worth("print(1)\n").stdout)
+        out = self.worth("import sys, time\nsys.path.append(sys.path[0] + '/lib')\nimport m\nm.idle(1)\ntime.sleep(0.2)\n").stdout
+        self.assertRegex(out.splitlines()[-1], r"^None is worth porting: without m\.idle, .* only 1\.00x faster")
+
+    def test_a_script_inside_the_project(self):
+        (self.root / "lib/m.py").write_text(self.LIBRARY + "\nif __name__ == '__main__':\n    slow(200000)\n")
+        done = run("worth", self.root / "lib/m.py", "--", self.root / "lib/m.py")
+        self.assertIn("Start with m.slow", done.stdout, done.stderr)
+
+    def test_failures_are_explained(self):
+        for script, why in (("print('noise')\nraise ValueError('bad day')\n", "ValueError: bad day"), ("import sys\nsys.exit(3)\n", "exit code 3"),
+                            ("import sys\nsys.exit('no data')\n", "no data"), ("def f(:\n", "SyntaxError"),
+                            ("import os\nos._exit(0)\n", "stopped its process")):
+            with self.subTest(why):
+                done = self.worth(script)
+                self.assertEqual((done.returncode, done.stdout), (1, ""))
+                self.assertIn(why, done.stderr)
+                self.assertNotIn("noise", done.stderr)
+                self.assertNotIn("adapters/python.py", done.stderr)
+        self.assertIn("there is no script python", run("worth", self.root / "lib", "--", "python", "go.py").stderr)
+        self.assertIn("needs a script to run", run("worth", self.root / "lib").stderr)
+        self.assertIn("only for Python for now", run("worth", ROOT / "examples/go", "--", "main.go").stderr)
+
+
 class Draft(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()

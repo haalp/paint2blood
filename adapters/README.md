@@ -4,7 +4,7 @@ paint2blood is written in Blood. The one part that has to be in another language
 a small program in the source language that describes the code and calls the original functions.
 There is one each for Python, Go, TypeScript and Rust. A new language needs `facts`, `prepare`, `run` and `time`, a line in
 `language_of` and `adapter` in `src/app.blood`, and the pure part of its library in `src/rules.blood`. `trees` is only for
-`draft`. `wire` needs a few more commands, which only the Python adapter has.
+`draft`. `wire` and `worth` need a few more commands, which only the Python adapter has.
 
 ## `facts SRC`
 
@@ -106,6 +106,14 @@ What crosses, as `src/library.blood` writes it and `python_wire.py` calls it. Th
 "In the caller's memory" means two more arguments, a place and its size. The function returns the length in bytes plus one, and writes only when it
 fits; otherwise the caller comes back with more. 0 is never a result: it means the port failed or trapped, as Blood's C functions return 0 after
 a trap, and `blood_last_trap_code()` is then above 0. A 0.0 from a `double` function needs that same look. The caller then asks the original.
+
+## `profile SRC SCRIPT ARG...`
+
+For `worth`. Run the user's script under a profiler, throw away what it prints to stdout, and print
+`{"seconds": 2.5, "functions": [{"key", "top", "calls", "entries", "own", "total"}]}`: how long it all took, and each function under SRC that was
+called. `top` is false for methods and functions inside others, which `facts` doesn't list. `entries` are the calls that don't come from inside
+the function itself, `own` is the time in the function alone, and `total` includes what it calls; both are in seconds. When the script fails, print why
+to stderr and exit with an error.
 
 ## `trees SRC`
 
