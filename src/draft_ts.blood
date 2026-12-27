@@ -22,6 +22,14 @@ struct Maker {
     holes: bool,
     /// Whether results may differ in the last digit.
     tolerant: bool,
+    /// The regular expressions of the function, each written once next to it.
+    name: str,
+    patterns: Vec<str>,
+    /// How many loops are open.
+    loops: u64,
+    /// Strings that stay as they are: how often each is needed as UTF-16 units, and those that are kept that way too, with their name.
+    steady: Map<str, u64>,
+    wide: Map<str, str>,
 }
 
 fn code(t: str) -> Code { Code { t: t.clone(), place: false, loose: false } }
@@ -46,6 +54,7 @@ pub fn shown(t: str) -> str {
 
 fn copies(t: str) -> bool { t == "f64" || t == "bool" || (t.starts_with("Option<") && copies(inside(t))) }
 fn owned(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
+    if n.k == "must" { return "ecma.must(${expr(n.a[0], mut m)?.t})" }
     let c = expr(n, mut m)?
     if c.place && !copies(n.t) { "${tight(c)}.clone()" } else { c.t }
 }
@@ -100,6 +109,118 @@ fn array(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
     "{ let $held: ${shown(n.t)} = $t; $held }"
 }
 
+/// A string that is only turned into UTF-16 units here.
+fn narrow(n: Node) -> Option<Node> { if n.k == "fit" && n.t == "text" && n.a[0].t == "str" { .Some(n.a[0].clone()) } else { .None } }
+
+/// The units of a string. When its name needs them more than once, or in a loop, they are made only once.
+fn units_of(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
+    if n.k == "name" {
+        if m.wide.lookup(n.v) is .Some(w) { return Code { t: w, place: true, loose: false } }
+        if m.steady.lookup(n.v) is .Some(times) { m.steady.insert(n.v.clone(), times + (if m.loops > 0 { 2 } else { 1 })) }
+    }
+    code("ecma.units(${expr(n, mut m)?.t})")
+}
+
+/// Whether the units of a string exist, or are worth making for one element after the other.
+fn spread_out(n: Node, m: Maker) -> bool { n.k == "name" && (m.wide.contains(n.v) || (m.loops > 0 && m.steady.contains(n.v))) }
+
+/// One element of a string that is kept as units.
+fn one_char(n: Node) -> bool { n.k == "at" && n.v == "" && n.a[0].t == "text" }
+
+/// The units of a name, right after it got its value.
+fn widened(name: str, t: str, m: Maker) -> str {
+    if t != "str" { return "" }
+    if m.wide.lookup(name) is .Some(w) { "let $w: Vec<u16> = ecma.units(${prime.function_name(name)})\n" } else { "" }
+}
+
+/// String functions that have a version for text that needs no units.
+fn direct(name: str) -> str {
+    match name {
+        "str.slice" => "part",
+        "str.substring" => "substring",
+        "str.charAt" => "char_at",
+        "str.charCodeAt" => "char_code",
+        "str.indexOf" => "find",
+        "str.startsWith" => "starts_with",
+        "str.endsWith" => "ends_with",
+        "str.padStart" => "pad_start",
+        "str.padEnd" => "pad_end",
+        _ => "",
+    }
+}
+
+/// A call to one of those, when every string in it is text.
+fn direct_call(n: Node, mut m: Maker) -> Option<Code> fails { draft.Cannot } {
+    let name = direct(n.v)
+    if n.k != "call" || (name.is_empty() && n.v != "str.toWellFormed") { return .None }
+    let on = n.a[0].clone()
+    if n.v == "str.toWellFormed" && on.k == "call" && on.v == "str.slice" && narrow(on.a[0]) is .Some(s) {
+        return .Some(code("ecma.well_formed_part_str(${expr(s, mut m)?.t}, ${args([on.a[1].clone(), on.a[2].clone()], mut m)?})"))
+    }
+    if name.is_empty() { return .None }
+    let parts: Vec<str> = []
+    for x in n.a {
+        if x.t != "text" {
+            parts.push(expr(x, mut m)?.t.clone())
+            continue
+        }
+        // Padding never cuts what it pads: half a pair stays half of one, and traps early or late.
+        if name.starts_with("pad") && x.k == "call" && x.v.starts_with("str.pad") {
+            let .Some(c) = direct_call(x, mut m)? else { return .None }
+            parts.push(c.t.clone())
+            continue
+        }
+        let .Some(plain) = narrow(x) else { return .None }
+        if name == "char_code" && spread_out(plain, m) { return .None }
+        parts.push(expr(plain, mut m)?.t.clone())
+    }
+    .Some(code("ecma.${name}_str(${std.text.join(parts, ", ")})"))
+}
+
+/// The same value worked out on text alone, which is right as long as no name in `names` holds a surrogate pair.
+fn as_text(n: Node, mut names: Vec<str>) -> Option<Node> {
+    if narrow(n) is .Some(s) {
+        if s.k != "name" && s.k != "str" { return .None }
+        if s.k == "name" && !names.contains(s.v) { names.push(s.v.clone()) }
+        return .Some(s)
+    }
+    if n.k != "concat" && !one_char(n) && !(n.k == "call" && (!direct(n.v).is_empty() || n.v == "str.toUpperCase" || n.v == "str.toLowerCase")) { return .None }
+    let parts: Vec<Node> = []
+    for x in n.a {
+        if x.t == "text" { parts.push(as_text(x, mut names) ?? return .None) } else if n.k == "concat" && x.t != "str" { return .None } else { parts.push(x.clone()) }
+    }
+    .Some(Node { k: n.k.clone(), v: n.v.clone(), t: "str", a: parts })
+}
+
+/// Text made of parts of strings: a quick way when no character is a surrogate pair, and the units for the rest.
+fn two_ways(n: Node, mut m: Maker) -> Option<Code> fails { draft.Cannot } {
+    let names: Vec<str> = []
+    let .Some(quick) = as_text(n, mut names) else { return .None }
+    if names.is_empty() { return .None }
+    for x in names { if spread_out(Node { k: "name", v: x.clone(), t: "str", a: [] }, m) { return .None } }
+    let fast = owned(quick, mut m)?
+    let (steady, wide) = (m.steady.clone(), m.wide.clone())
+    let made = ""
+    for x in names {
+        if m.wide.contains(x) || !m.steady.contains(x) { continue }
+        m.wide.insert(x.clone(), "${prime.function_name(x)}_units__")
+        made.push(widened(x, "str", m))
+    }
+    let slow = expr(n, mut m)?.t
+    m.steady = steady
+    m.wide = wide
+    .Some(loose("if ${std.text.join(["ecma.single(${prime.function_name(x)})" for x in names], " && ")} { $fast } else {\n${made}ecma.text($slow)\n}"))
+}
+
+/// The name of a regular expression, which is made ready when the port is built.
+fn pattern(n: Vec<Node>, mut m: Maker) -> str {
+    let made = "ecma.program(\"${inner_text(n[0].v)}\", \"${n[1].v}\")"
+    if !m.patterns.contains(made) { m.patterns.push(made.clone()) }
+    let at: u64 = 0
+    for i in 0..m.patterns.len() { if m.patterns[i] == made { at = i + 1 } }
+    "${std.text.upper(m.name)}_PATTERN${if at == 1 { "" } else { "_$at" }}"
+}
+
 fn args(nodes: Vec<Node>, mut m: Maker) -> str fails { draft.Cannot } {
     let parts: Vec<str> = []
     for n in nodes { parts.push(array(n, mut m)?) }
@@ -129,7 +250,17 @@ fn fit(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         let to = inside(n.t)
         return code(".Some(${if from == to { typed(n.a[0], mut m)? } else { "ecma.${conversion(from, to)?}(${expr(n.a[0], mut m)?.t})" }})")
     }
-    // A string cut out of another is text already.
+    if from == "str" && n.t == "text" { return units_of(n.a[0], mut m)? }
+    let x = n.a[0].clone()
+    if (n.t == "str" || n.t == "Option<str>") && x.k == "orelse" && narrow(x.a[1]) is .Some(other) {
+        let first = fit(Node { k: "fit", v: "", t: "Option<str>", a: [x.a[0].clone()] }, mut m)?
+        return loose("${tight(first)} ?? ${tight(expr(other, mut m)?)}")
+    }
+    if n.t == "Option<str>" && x.k == "at" && x.v == "maybe" && narrow(x.a[0]) is .Some(s) {
+        if !spread_out(s, m) { return code("ecma.maybe_char_str(${expr(s, mut m)?.t}, ${expr(x.a[1], mut m)?.t})") }
+    }
+    if from == "text" && n.t == "str" && n.a[0].v != "str.charCodeAt" { if direct_call(n.a[0], mut m)? is .Some(c) { return c } }
+    if from == "text" && n.t == "str" { if two_ways(x, mut m)? is .Some(c) { return c } }
     code("ecma.${conversion(from, n.t)?}(${expr(n.a[0], mut m)?.t})")
 }
 
@@ -176,21 +307,59 @@ fn binary(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     let a = expr(n.a[0], mut m)?
     let b = expr(n.a[1], mut m)?
     if !name.is_empty() { return code("ecma.$name(${a.t}, ${b.t})") }
+    if n.v == "%" && !b.t.contains("std.") { return code("ecma.rem(${a.t}, ${b.t})") }
     loose("${tight(a)} ${n.v} ${tight(b)}")
+}
+
+/// Add a string to one that is kept as units.
+fn appended(to: str, n: Node, mut m: Maker) -> str fails { draft.Cannot } {
+    if n.k == "concat" {
+        let out = ""
+        for x in n.a { out.push(appended(to, x, mut m)?) }
+        return out
+    }
+    if narrow(n) is .Some(plain) { if !(plain.k == "name" && m.wide.contains(plain.v)) { return appended(to, plain, mut m)? } }
+    if one_char(n) { return "ecma.add_char(mut $to, ${expr(n.a[0], mut m)?.t}, ${expr(n.a[1], mut m)?.t})\n" }
+    let c = expr(n, mut m)?.t
+    if n.t == "text" { return "ecma.add(mut $to, $c)\n" }
+    "ecma.add_str(mut $to, ${if n.t == "str" { c } else if n.t == "f64" { "ecma.show($c)" } else { "\"$${$c}\"" }})\n"
+}
+
+/// The same for one that is text.
+fn grown(to: str, n: Node, mut m: Maker) -> str fails { draft.Cannot } {
+    if n.k == "str" && n.v.is_empty() { return "" }
+    if n.k != "concat" {
+        let c = expr(n, mut m)?.t
+        if !c.starts_with("if ") { return "$to.push($c)\n" }
+        let held = fresh("next", mut m)
+        return "let $held: str = ${typed(n, mut m)?}\n$to.push($held)\n"
+    }
+    let out = ""
+    for x in n.a { out.push(if x.t == "str" { grown(to, x, mut m)? } else if x.t == "f64" { "$to.push(ecma.show(${expr(x, mut m)?.t}))\n" } else { "$to.push(\"$${${expr(x, mut m)?.t}}\")\n" }) }
+    out
 }
 
 /// Several pieces as one string.
 fn concat(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     let out = ""
     if n.t == "text" {
-        let parts: Vec<str> = []
-        for x in n.a {
-            let c = expr(x, mut m)?.t
-            parts.push(if x.t == "text" { owned(x, mut m)? } else if x.t == "str" { "ecma.units($c)" } else if x.t == "f64" { "ecma.units(ecma.show($c))" }
-                else { "ecma.units(\"$${$c}\")" })
-        }
-        return code("ecma.joined([${std.text.join(parts, ", ")}], [])")
+        let held = fresh("text", mut m)
+        return code("{\nlet $held: Vec<u16> = Vec.with_capacity(32)\n${appended(held, n, mut m)?}$held\n}")
     }
+    let pieces: Vec<str> = []
+    for x in n.a {
+        if x.t != "str" && x.t != "f64" { pieces = []
+            break }
+        if x.k == "str" && x.v.is_empty() { continue }
+        let c = if x.t == "f64" { "ecma.show(${expr(x, mut m)?.t})" } else { expr(x, mut m)?.t.clone() }
+        // Only a hole takes a choice between a literal and a variable.
+        if c.starts_with("if ") { pieces = []
+            break }
+        pieces.push(c)
+    }
+    if pieces.len() == 1 && n.a.len() == 1 { return if n.a[0].t == "f64" { code(pieces[0]) } else { expr(n.a[0], mut m)? } }
+    if pieces.len() == 2 { return code("std.text.concat(${pieces[0]}, ${pieces[1]})") }
+    if pieces.len() == 3 { return code("ecma.glue(${std.text.join(pieces, ", ")})") }
     for x in n.a {
         if x.k == "str" { out.push(inner_text(x.v)) }
         else if x.t == "f64" { out.push("$${ecma.show(${expr(x, mut m)?.t})}") }
@@ -246,10 +415,6 @@ fn call(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         "is unit" => "ecma.is_unit",
         "holds" => "ecma.holds",
         "literal" => "ecma.literal",
-        "regex.test" => "ecma.tests",
-        "regex.search" => "ecma.search",
-        "regex.split" => "ecma.split_by",
-        "regex.match" => "ecma.all_found",
         "sure" => "ecma.sure",
         "plain" => "ecma.plain",
         "pick" => if numbers { "ecma.pick_number" } else { "ecma.pick" },
@@ -293,6 +458,20 @@ fn call(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         "array.flat" => "ecma.flat",
         _ => "",
     }
+    if n.v.starts_with("regex.") {
+        let last = n.v == "regex.split"
+        let p = pattern(if last { [n.a[1].clone(), n.a[2].clone()] } else { [n.a[0].clone(), n.a[1].clone()] }, mut m)
+        let on = n.a[if last { 0 } else { 2 }].clone()
+        let does = match n.v {
+            "regex.test" => "tests",
+            "regex.match" => "all_found",
+            _ => n.v[6..n.v.len()].clone(),
+        }
+        if does == "tests" && one_char(on) { return code("$p.tests_at(${args(on.a, mut m)?})") }
+        if does == "tests" { if narrow(on) is .Some(s) { if !spread_out(s, m) { return code("$p.tests_str(${expr(s, mut m)?.t})") } } }
+        return code("$p.$does${if on.t == "str" { "_str" } else { "" }}(${args([on.clone()], mut m)?})")
+    }
+    if n.t != "text" { if direct_call(n, mut m)? is .Some(c) { return c } }
     if n.v.starts_with("pick") { return code("$exact(${expr(n.a[0], mut m)?.t}, ${expr(n.a[1], mut m)?.t}, ${expr(n.a[2], mut m)?.t})") }
     if !exact.is_empty() { return code("$exact(${args(n.a, mut m)?})") }
     let failing = match n.v {
@@ -306,9 +485,17 @@ fn call(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     if n.v == "filled" { return code("ecma.filled(${expr(n.a[0], mut m)?.t}, ${typed(n.a[1], mut m)?})?") }
     if !failing.is_empty() { return code("ecma.$failing(${args(n.a, mut m)?})?") }
     if n.v == "array.at" { return code(if numbers && m.holes { "ecma.solid(ecma.at_end(${args(n.a, mut m)?}))" } else { "ecma.at_end(${args(n.a, mut m)?})" }) }
-    if n.v == "str.includes" { return loose("ecma.find(${args(n.a, mut m)?}) >= 0.0") }
+    if n.v == "str.includes" {
+        let (s, part) = (narrow(n.a[0]), narrow(n.a[1]))
+        if n.a[2].k == "num" && n.a[2].v == "0" && s.is_some() && part.is_some() {
+            if s is .Some(a) { if part is .Some(b) { return code("ecma.has_str(${expr(a, mut m)?.t}, ${expr(b, mut m)?.t})") } }
+        }
+        if part is .Some(b) { return loose("ecma.find_text(${expr(n.a[0], mut m)?.t}, ${expr(b, mut m)?.t}, ${expr(n.a[2], mut m)?.t}) >= 0.0") }
+        return loose("ecma.find(${args(n.a, mut m)?}) >= 0.0")
+    }
     if n.v == "array.includes" {
         if numbers { return code("ecma.has_number(${args(n.a, mut m)?})") }
+        if n.a[0].k == "fit" && n.a[0].a[0].t == "Vec<str>" && one_char(n.a[1]) { return code("ecma.has_char(${array(n.a[0].a[0], mut m)?}, ${args(n.a[1].a, mut m)?})") }
         return code("${tight(expr(n.a[0], mut m)?)}.contains(${expr(n.a[1], mut m)?.t})")
     }
     let near = match n.v {
@@ -340,22 +527,29 @@ fn spoken(t: str) -> str { if t.contains(" ") { "($t)" } else { t.clone() } }
 
 /// replace() with a regular expression: what lies between the matches, and something for each match.
 fn replace(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
-    let on = fresh("on", mut m)
+    let text = n.t == "str"
+    // A name that is text can be read where it is.
+    let on = if text && n.a[0].k == "name" { prime.function_name(n.a[0].v) } else { fresh("on", mut m) }
     let one = fresh("one", mut m)
     let from = fresh("from", mut m)
     let out = fresh("out", mut m)
-    let lines = "let $on: Vec<u16> = ${owned(n.a[0], mut m)?}\nlet $out: Vec<u16> = []\nlet $from: u64 = 0\n"
-    lines.push("for $one in ecma.found(${args(n.a[1].a, mut m)?}, $on) {\necma.add(mut $out, ecma.between($on, $from, $one[0]))\n")
+    let lines = if text && n.a[0].k == "name" { "" } else { "let $on: ${shown(n.t)} = ${owned(n.a[0], mut m)?}\n" }
+    lines.push(if text { "let $out = std.text.with_capacity($on.len())\n" } else { "let $out: Vec<u16> = []\n" })
+    lines.push("let $from: u64 = 0\nfor $one in ${pattern(n.a[1].a, mut m)}.found${if text { "_str" } else { "" }}($on) {\n")
+    let rest = if text { "$out.push($on[$from..@])\n" } else { "ecma.add_part(mut $out, $on, $from, @)\n" }
+    lines.push(rest.replace("@", "$one[0]"))
+    m.loops += 1
     let i: u64 = 3
     while i < n.a.len() {
-        let shown = prime.function_name(n.a[i].v)
+        let name = prime.function_name(n.a[i].v)
         let part = n.a[i + 1].clone()
-        if part.k == "group" { lines.push("let $shown: Vec<u16> = ecma.group($on, $one, ${part.a[0].v})\n") }
-        else { lines.push("let $shown = ${owned(part, mut m)?.replace(GROUP, "$on, $one")}\n") }
+        if part.k == "group" { lines.push("let $name: ${shown(part.t)} = ecma.group${if text { "_str" } else { "" }}($on, $one, ${part.a[0].v})\n") }
+        else { lines.push("let $name: ${shown(n.a[i].t)} = ${owned(part, mut m)?.replace(GROUP, "$on, $one")}\n") }
         i += 2
     }
-    let value = owned(n.a[2], mut m)?.replace(GROUP, "$on, $one")
-    code("{\n${lines}ecma.add(mut $out, $value)\n$from = $one[1]\n}\necma.add(mut $out, ecma.between($on, $from, $on.len()))\n$out\n}")
+    let value = (if text { grown(out, n.a[2], mut m)? } else { appended(out, n.a[2], mut m)? }).replace(GROUP, "$on, $one")
+    m.loops -= 1
+    code("{\n${lines}$value$from = $one[1]\n}\n${rest.replace("@", "$on.len()")}$out\n}")
 }
 /// Stands for the match in a replacement, until its names are known.
 const GROUP: str = "\u{1}match"
@@ -382,16 +576,19 @@ fn each(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         let item = if backward { "$held.len() - 1 - $at" } else { at.clone() }
         if n.a[1].k == "name" {
             let name = prime.function_name(n.a[1].v)
-            start.push("let $name: ${shown(of)} = ${reached(held, item, of, m)}\n")
+            start.push("let $name: ${shown(of)} = ${reached(held, item, of, m)}\n${widened(n.a[1].v, of, m)}")
         }
         if n.a[2].k == "name" { start.push("let ${prime.function_name(n.a[2].v)}: f64 = ${spoken(item)}.to_f64()\n") }
         at = item
     }
+    m.loops += 1
     let value = typed(n.a[3], mut m)?
+    m.loops -= 1
     let item = reached(held, at, of, m)
     match what {
         "map" | "times" => {
-            lines.push("let $out: ${shown(n.t)} = []\n$head {\n$start$out.push($value)\n}\n$out\n")
+            let size = if what == "map" { "Vec.with_capacity($held.len())" } else { "[]" }
+            lines.push("let $out: ${shown(n.t)} = $size\n$head {\n$start$out.push($value)\n}\n$out\n")
         },
         "flatMap" => {
             let one = fresh("one", mut m)
@@ -423,7 +620,7 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         "none" => code(".None"),
         "name" => Code { t: prime.function_name(n.v), place: true, loose: false },
         "fit" => fit(n, mut m)?,
-        "must" => code("ecma.must(${expr(n.a[0], mut m)?.t})"),
+        "must" => code("ecma.${if copies(n.t) { "must" } else { "there" }}(${expr(n.a[0], mut m)?.t})"),
         "bin" => binary(n, mut m)?,
         "concat" => concat(n, mut m)?,
         "neg" => loose("-${tight(expr(n.a[0], mut m)?)}"),
@@ -431,6 +628,11 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         "cmp" => {
             let b = if n.a[0].k == "num" && n.a[1].k == "num" { typed(n.a[1], mut m)? } else { tight(expr(n.a[1], mut m)?) }
             loose("${tight(expr(n.a[0], mut m)?)} ${n.v} $b")
+        },
+        "order" if narrow(n.a[0]).is_some() && narrow(n.a[1]).is_some() => {
+            let parts: Vec<str> = []
+            for x in n.a { if narrow(x) is .Some(s) { parts.push(expr(s, mut m)?.t.clone()) } }
+            loose("ecma.order_str(${std.text.join(parts, ", ")}) ${n.v} 0.0")
         },
         "order" => loose("ecma.order(${args(n.a, mut m)?}) ${n.v} 0.0"),
         "and" | "or" => {
@@ -455,10 +657,17 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         "cond" => loose("if ${expr(n.a[0], mut m)?.t} { ${typed(n.a[1], mut m)?} } else { ${typed(n.a[2], mut m)?} }"),
         "orelse" => loose("${owned(n.a[0], mut m)?} ?? ${tight(expr(n.a[1], mut m)?)}"),
         "length" => {
-            if n.a[0].t == "str" { return code("ecma.length(${expr(n.a[0], mut m)?.t})") }
+            if n.a[0].t == "str" {
+                if n.a[0].k == "name" { if m.wide.lookup(n.a[0].v) is .Some(w) { return code("$w.len().to_f64()") } }
+                return code("ecma.length(${expr(n.a[0], mut m)?.t})")
+            }
             code("${tight(expr(n.a[0], mut m)?)}.len().to_f64()")
         },
-        "unit" => code("ecma.unit(${args(n.a, mut m)?})"),
+        "unit" => {
+            if narrow(n.a[0]) is .Some(s) { if !spread_out(s, m) { return code("ecma.unit_str(${expr(s, mut m)?.t}, ${expr(n.a[1], mut m)?.t})") } }
+            code("ecma.unit(${args(n.a, mut m)?})")
+        },
+        "at" if n.t == "str" && n.a[0].t == "str" => code("ecma.char_str(${args(n.a, mut m)?})"),
         "at" => element(n, mut m)?,
         "list" => list(n, mut m)?,
         "call" => call(n, mut m)?,
@@ -468,10 +677,14 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         },
         "each" => each(n, mut m)?,
         "replace" => replace(n, mut m)?,
-        "group" => code("ecma.group_text($GROUP, ${n.a[0].v})"),
+        "group" => code("ecma.group${if n.v == "group" { "" } else { "_text" }}${if n.t == "str" { "_str" } else { "" }}($GROUP, ${n.a[0].v})"),
         "sortby" => {
             let names = "${prime.function_name(n.a[1].v)}, ${prime.function_name(n.a[2].v)}"
-            code("ecma.sorted_by(${expr(n.a[0], mut m)?.t}) { $names => ${expr(n.a[3], mut m)?.t} }")
+            let xs = expr(n.a[0], mut m)?.t
+            m.loops += 1
+            let by = expr(n.a[3], mut m)?.t
+            m.loops -= 1
+            code("ecma.sorted_by($xs) { $names => $by }")
         },
         "valued" => {
             let out = ""
@@ -515,8 +728,26 @@ fn reached(xs: str, at: str, of: str, m: Maker) -> str {
 
 fn block(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
     let out = ""
-    for s in n.a { out.push(statement(s, mut m)?) }
+    for i in 0..n.a.len() {
+        let s = n.a[i].clone()
+        // A variable of this block that nobody looks at again gives its value away.
+        if s.k == "set" && s.a[0].k == "name" && s.a[1].k == "name" && !copies(s.a[1].t) && s.a[0].v != s.a[1].v && made_in(n, i, s.a[1].v) {
+            out.push("${prime.function_name(s.a[0].v)} = ${prime.function_name(s.a[1].v)}\n")
+            continue
+        }
+        out.push(statement(s, mut m)?)
+    }
     out
+}
+
+/// Whether a block makes the variable before statement `i` and doesn't use it after that.
+fn made_in(n: Node, i: u64, name: str) -> bool {
+    let made = false
+    for k in 0..n.a.len() {
+        if k < i && n.a[k].k == "let" && n.a[k].v == name { made = true }
+        if k > i && mentions(n.a[k], name) { return false }
+    }
+    made
 }
 
 fn default(t: str) -> str {
@@ -537,8 +768,9 @@ fn set(to: Node, value: Node, mut m: Maker) -> str fails { draft.Cannot } {
         if value.k == "concat" && value.a.len() > 1 && value.a[0].k == "name" && value.a[0].v == to.v && times(value, to.v) == 1 && value.a[0].t == to.t {
             let rest = Node { k: "concat", v: "", t: to.t.clone(), a: [value.a[i].clone() for i in 1..value.a.len()] }
             let one = rest.a.len() == 1 && rest.a[0].t == to.t
+            if to.t == "text" { return appended(name, rest, mut m)? }
             let more = if one { expr(rest.a[0], mut m)?.t } else { expr(rest, mut m)?.t }
-            return if to.t == "str" { "$name.push($more)\n" } else { "ecma.add(mut $name, $more)\n" }
+            return "$name.push($more)\n"
         }
         let simple = value.v == "+" || value.v == "-" || value.v == "*" || value.v == "/"
         if value.k == "bin" && simple && value.a[0].k == "name" && value.a[0].v == to.v { return "$name ${value.v}= ${expr(value.a[1], mut m)?.t}\n" }
@@ -618,7 +850,7 @@ fn statement(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
         "block" => block(n, mut m)?,
         "let" => {
             let value = if n.a.is_empty() { default(n.t) } else { owned(n.a[0], mut m)? }
-            "let ${prime.function_name(n.v)}: ${shown(n.t)} = $value\n"
+            "let ${prime.function_name(n.v)}: ${shown(n.t)} = $value\n${widened(n.v, n.t, m)}"
         },
         "set" => set(n.a[0], n.a[1], mut m)?,
         "sets" => {
@@ -650,7 +882,12 @@ fn statement(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
             }
             "$out\n"
         },
-        "while" => "while ${condition(n.a[0], mut m)?} {\n${block(n.a[1], mut m)?}${if jumps(n.a[1]) { "" } else { block(n.a[2], mut m)? }}}\n",
+        "while" => {
+            m.loops += 1
+            let out = "while ${condition(n.a[0], mut m)?} {\n${block(n.a[1], mut m)?}${if jumps(n.a[1]) { "" } else { block(n.a[2], mut m)? }}}\n"
+            m.loops -= 1
+            out
+        },
         "for" => {
             let xs = n.a[0].clone()
             let of = inside(xs.t)
@@ -662,9 +899,12 @@ fn statement(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
             }
             let at = fresh("at", mut m)
             out.push("for $at in 0..$over.len() {\n")
-            if n.a[1].k == "name" { out.push("let ${prime.function_name(n.a[1].v)}: ${shown(n.a[1].t)} = ${reached(over, at, of, m)}\n") }
+            if n.a[1].k == "name" { out.push("let ${prime.function_name(n.a[1].v)}: ${shown(n.a[1].t)} = ${reached(over, at, of, m)}\n${widened(n.a[1].v, n.a[1].t, m)}") }
             if n.a[2].k == "name" { out.push("let ${prime.function_name(n.a[2].v)}: f64 = $at.to_f64()\n") }
-            "$out${block(n.a[3], mut m)?}}\n"
+            m.loops += 1
+            let inner = block(n.a[3], mut m)?
+            m.loops -= 1
+            "$out$inner}\n"
         },
         _ => fail cannot(n.k),
     }
@@ -686,11 +926,42 @@ fn indented(text: str) -> str {
 /// The body of a Blood function, indented, without its braces.
 pub fn body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, tolerant: bool) -> str fails { draft.Cannot } {
     aliases.check(tree, item.f.params)?
-    let m = Maker { params: [p.name.clone() for p in item.f.params], known: known.clone(), temporaries: 0, holes: gaps(tree), tolerant }
+    let steady: Map<str, u64> = Map.new()
+    for p in item.f.params { if p.kind == "str" && given(tree, p.name) == 0 { steady.insert(p.name.clone(), 0) } }
+    kept(tree, tree, mut steady)
+    let m = Maker { params: [p.name.clone() for p in item.f.params], known: known.clone(), temporaries: 0, holes: gaps(tree), tolerant,
+        name: prime.function_name(item.f.name), patterns: [], loops: 0, steady, wide: Map.new() }
     let out = block(tree, mut m)?
+    // Now it's known which strings are worth keeping as units, too.
+    for name in m.steady.keys() { if (m.steady.lookup(name) ?? 0) > 1 { m.wide.insert(name.clone(), "${prime.function_name(name)}_units__") } }
+    if m.wide.len() > 0 {
+        m.temporaries = 0
+        out = ""
+        for p in item.f.params { out.push(widened(p.name, p.kind, m)) }
+        out.push(block(tree, mut m)?)
+    }
     if !stops(tree) {
         // Only a loop that never ends by itself, or a result that may be undefined.
         out.push(if item.f.returns.starts_with("Option<") { "return .None\n" } else { "fail paint.Raise { kind: \"Unreachable\" }\n" })
     }
-    indented(out)
+    let text = indented(out)
+    for i in 0..m.patterns.len() {
+        text.push("}\n\n/// Part of ${m.name}.\nconst ${std.text.upper(m.name)}_PATTERN${if i == 0 { "" } else { "_${i + 1}" }}: ecma.Program = {\n    ${m.patterns[i]}\n")
+    }
+    text
+}
+
+/// How many statements give the name a value.
+fn given(n: Node, name: str) -> u64 {
+    let count: u64 = if n.k == "let" && n.v == name || n.k == "set" && n.a[0].k == "name" && n.a[0].v == name { 1 } else { 0 }
+    if n.k == "sets" { for i in 0..n.a.len() / 2 { if n.a[i].k == "name" && n.a[i].v == name { count += 1 } } }
+    for x in n.a { count += given(x, name) }
+    count
+}
+
+/// The strings that get one value and keep it.
+fn kept(n: Node, tree: Node, mut found: Map<str, u64>) {
+    if n.k == "let" && n.t == "str" && !n.a.is_empty() && given(tree, n.v) == 1 { found.insert(n.v.clone(), 0) }
+    if (n.k == "for" || n.k == "each") && n.a[1].k == "name" && n.a[1].t == "str" && given(tree, n.a[1].v) == 0 { found.insert(n.a[1].v.clone(), 0) }
+    for x in n.a { kept(x, tree, mut found) }
 }

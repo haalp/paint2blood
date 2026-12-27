@@ -138,7 +138,12 @@ fn shifted(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
 
 fn arithmetic(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     let op = n.v.clone()
-    if n.t == "str" { return code("\"${pieces(n, mut m)?}\"") }
+    if n.t == "str" {
+        let parts = summed(n, mut m)?
+        if parts.len() == 2 { return code("std.text.concat(${parts[0]}, ${parts[1]})") }
+        if parts.len() == 3 { return code("golang.glue(${std.text.join(parts, ", ")})") }
+        return code("\"${pieces(n, mut m)?}\"")
+    }
     if op == "<<" || op == ">>" { return shifted(n, mut m)? }
     let a = expr(n.a[0], mut m)?
     let b = expr(n.a[1], mut m)?
@@ -152,6 +157,18 @@ fn arithmetic(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         return code(resized("$name(${as_i64(n.a[0], mut m)?}, ${as_i64(n.a[1], mut m)?})", "i64", n.t))
     }
     loose("${tight(a)} $op ${tight(b)}")
+}
+
+/// What a sum of strings is made of, or nothing when a part is written out as a literal.
+fn summed(n: Node, mut m: Maker) -> Vec<str> fails { draft.Cannot } {
+    if n.k == "bin" {
+        let (a, b) = (summed(n.a[0], mut m)?, summed(n.a[1], mut m)?)
+        if a.is_empty() || b.is_empty() { return [] }
+        a.append_move(b)
+        return a
+    }
+    let c = expr(n, mut m)?.t
+    if n.k != "const" && c.starts_with("\"") { [] } else { [c] }
 }
 
 /// The inside of a string literal for a concatenation.
@@ -378,10 +395,12 @@ fn place(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
 
 /// A string's bytes: part of one needn't be UTF-8, and comparing doesn't mind.
 fn bytes(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
-    if n.k != "slice" { return "std.bytes.of_str(${expr(n, mut m)?.t})" }
+    if n.k != "slice" { return if n.k == "name" { "golang.bytes(${prime.function_name(n.v)})" } else { "std.bytes.of_str(${expr(n, mut m)?.t})" } }
     let from = if n.a[1].k == "none" { "0" } else { as_i64(n.a[1], mut m)? }
     let on = bytes(n.a[0], mut m)?
-    if n.a[2].k == "none" { "golang.part_from($on, $from)" } else { "golang.part($on, $from, ${as_i64(n.a[2], mut m)?})" }
+    // A name's bytes can be looked at where they are.
+    let how = if on.starts_with("std.") || on.starts_with("golang.part") { "part" } else { "view" }
+    if n.a[2].k == "none" { "golang.${how}_from($on, $from)" } else { "golang.$how($on, $from, ${as_i64(n.a[2], mut m)?})" }
 }
 
 fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
@@ -407,7 +426,10 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         "bin" => arithmetic(n, mut m)?,
         "cmp" => {
             if (n.v == "==" || n.v == "!=") && n.a[0].t == "str" && (n.a[0].k == "slice" || n.a[1].k == "slice") {
-                return loose("${bytes(n.a[0], mut m)?} ${n.v} ${bytes(n.a[1], mut m)?}")
+                let (a, b) = (bytes(n.a[0], mut m)?, bytes(n.a[1], mut m)?)
+                let views = !a.contains("std.bytes.of_str(") && !b.contains("std.bytes.of_str(")
+                if views { return code("${if n.v == "!=" { "!" } else { "" }}std.slice.eq($a, $b)") }
+                return loose("$a ${n.v} $b")
             }
             loose("${tight(expr(n.a[0], mut m)?)} ${n.v} ${tight(expr(n.a[1], mut m)?)}")
         },
@@ -727,6 +749,7 @@ fn change(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
     let to = n.a[0].clone()
     let op = n.v.clone()
     let within = to.k == "index" && to.a[0].t.starts_with("Map<")
+    if to.t == "str" && !within && n.a[1].k == "call" && n.a[1].v == "strconv.Itoa" { return "${gap}std.text.push_i64(mut ${place(to, mut m)?}, ${as_i64(n.a[1].a[0], mut m)?})\n" }
     if to.t == "str" && !within && !mentions(n.a[1], root(to)) { return "$gap${place(to, mut m)?}.push(${expr(n.a[1], mut m)?.t})\n" }
     let simple = op == "+" || op == "-" || op == "*" || ((op == "&" || op == "|" || op == "^") && whole(to.t)) || (op == "/" && floating(to.t))
     if simple && !within && to.t != "str" {
@@ -797,12 +820,13 @@ fn range_loop(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
             out.push("${gap}let $held = ${from.t}.clone()\n")
             from = code(held)
         } else if over.k != "name" && over.k != "const" && !live {
-            let held = fresh("over", mut m)
-            out.push("${gap}let $held${if unclear(over) { ": ${shown(over.t)}" } else { "" }} = ${owned(from, over.t)}\n")
-            from = code(held)
             if own_field(over) && stirred(body, over) && over.t != "str" { fail cannot("a loop over a part of $name, which its body replaces and changes") }
             // The copy hides later changes, which Go would see in a slice.
             if !name.is_empty() && over.t != "str" && changed(body, name, true) && !own_field(over) { fail cannot("a loop over part of $name, which its body changes") }
+            let held = fresh("over", mut m)
+            if over.k == "slice" && over.a[0].k == "name" && over.t.starts_with("Vec<") && from.t.starts_with("golang.part") { from = code("golang.view${from.t[11..from.t.len()]}") }
+            out.push("${gap}let $held${if unclear(over) { ": ${shown(over.t)}" } else { "" }} = ${owned(from, over.t)}\n")
+            from = code(held)
         }
         if over.t == "str" {
             let c = fresh("c", mut m)
@@ -958,7 +982,7 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
             if n.v == "delete" { return "${gap}let ${fresh("gone", mut m)} = $on.remove(${expr(n.a[1], mut m)?.t})\n" }
             if n.v == "WriteString" { return "${gap}golang.write(mut $on, ${expr(n.a[1], mut m)?.t})\n" }
             if n.v == "WriteByte" { return "$gap$on.push(${expr(n.a[1], mut m)?.t})\n" }
-            if n.v == "WriteRune" { return "${gap}golang.write(mut $on, golang.char(${as_i64(n.a[1], mut m)?}))\n" }
+            if n.v == "WriteRune" { return "${gap}golang.write_char(mut $on, ${as_i64(n.a[1], mut m)?})\n" }
             if n.v == "Reset" { return "$gap$on = []\n" }
             fail cannot("${n.v}() for its effect")
         },

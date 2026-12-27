@@ -188,6 +188,47 @@ def shares(xs: list[int]) -> list[int]:
     return zs[1]
 
 
+def popped(xs: list[int], n: int) -> list[int]:
+    ys = list(xs) + [n, 2]
+    last = ys.pop()
+    first = ys.pop(0)
+    ys.insert(n % 5 - 2, last)
+    ys.insert(99, first)
+    middle = ys.pop(n % 7 - 3)
+    return ys + [middle] + [n] * 3 + xs * (n % 3)
+
+
+def popped_words(s: str) -> str:
+    out = s.split()
+    out.append(s)
+    last = out.pop()
+    out.insert(1, last + "!")
+    first = out.pop(0)
+    return "-".join(out) + first
+
+
+def joined(a: str, b: str, n: int) -> str:
+    out = a + b
+    out += a + "-" + b
+    out = "<" + out + ">" + a + f"{a}{b}" + f"{a}:{n}" + f"[{out}]"
+    return ("x" if n > 3 else a) + out
+
+
+def spelled(s: str) -> str:
+    out = ""
+    for c in s:
+        out += {"a": "alpha", "b": "beta", " ": "", "9": "nine", "\u00e7": "cedilla", "a ": "?"}[c] if c in "ab 9\u00e7" else c
+    return out
+
+
+def counts(s: str, t: str) -> list[int]:
+    return [s.count(t or "a"), s.count(""), s.count("aa"), (s * 3).count(s or " "), len(s.split(t or " ")), s.find(t), len((s * 30)[:99])]
+
+
+def ends(s: str, t: str) -> str:
+    return "|".join([s.strip(t), s.lstrip(t), s.rstrip(t), s.strip(), s.rstrip(), s[::-1], s[1:-1], s[-3:], (s + t).capitalize(), (t * 40).upper()[-5:]])
+
+
 def bad_rows(n: int) -> list[list[int]]:
     grid = [[0] * 2] * 2
     grid[0][0] = n

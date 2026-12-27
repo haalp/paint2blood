@@ -242,16 +242,12 @@ pub fn fixed(x: f64, digits: u64) -> str {
 // Lists.
 
 pub fn list<T: Clone>(xs: [T]) -> Vec<T> {
-    let out: Vec<T> = []
-    for i in 0..xs.len() { out.push(xs[i].clone()) }
-    out
+    xs.to_vec()
 }
 /// xs[from..to]
 pub fn part<T: Clone>(xs: [T], from: u64, to: u64) -> Vec<T> {
     assert from <= to && to <= xs.len()
-    let out: Vec<T> = Vec.with_capacity(to - from)
-    for i in from..to { out.push(xs[i].clone()) }
-    out
+    xs[from..to].to_vec()
 }
 pub fn part_from<T: Clone>(xs: [T], from: u64) -> Vec<T> { part(xs, from, xs.len()) }
 pub fn get_part<T: Clone>(xs: [T], from: u64, to: u64) -> Option<Vec<T>> { if from <= to && to <= xs.len() { .Some(part(xs, from, to)) } else { .None } }
@@ -293,7 +289,7 @@ pub fn as_chunks<T: Clone>(xs: [T], size: u64) -> (Vec<Vec<T>>, Vec<T>) {
 pub fn chunks(len: u64, size: u64) -> u64 { div_ceil(len, size) }
 pub fn chunks_exact(len: u64, size: u64) -> u64 { len / size }
 
-pub fn extend<T: Clone>(mut xs: Vec<T>, more: Vec<T>) { for x in more { xs.push(x.clone()) } }
+pub fn extend<T: Clone>(mut xs: Vec<T>, more: Vec<T>) { xs.append_cloned(more) }
 /// Where an item is, or else where it would go. Of equal ones it finds the same as Rust.
 pub fn search<T>(xs: [T], order: (T) -> Ordering) -> (bool, u64) {
     let (size, base) = (xs.len(), 0u64)
@@ -394,47 +390,26 @@ pub fn drain<T: Clone>(mut xs: Vec<T>, from: u64, to: u64) -> Vec<T> {
     out
 }
 pub fn pop_front<T: Clone>(mut xs: Vec<T>) -> Option<T> { if xs.is_empty() { .None } else { .Some(remove(mut xs, 0)) } }
-pub fn pop<T: Clone>(mut xs: Vec<T>) -> Option<T> {
-    if xs.is_empty() { return .None }
-    let x = xs[xs.len() - 1].clone()
-    let n = xs.len() - 1
-    xs.truncate(n)
-    .Some(x)
-}
+pub fn pop<T>(mut xs: Vec<T>) -> Option<T> { xs.try_pop() }
 pub fn truncate<T>(mut xs: Vec<T>, n: u64) { if n < xs.len() { xs.truncate(n) } }
 pub fn insert<T: Clone>(mut xs: Vec<T>, i: u64, x: T) {
     assert i <= xs.len()
-    xs.push(x.clone())
-    let k = xs.len() - 1
-    while k > i {
-        xs[k] = xs[k - 1].clone()
-        k -= 1
-    }
-    xs[i] = x.clone()
+    let _done = try { xs.insert(i, x.clone())? }
 }
 pub fn remove<T: Clone>(mut xs: Vec<T>, i: u64) -> T {
     let x = xs[i].clone()
-    let n = xs.len() - 1
-    for k in i..n { xs[k] = xs[k + 1].clone() }
-    xs.truncate(n)
+    let _gone = xs.try_remove(i)
     x
 }
 pub fn swap_remove<T: Clone>(mut xs: Vec<T>, i: u64) -> T {
-    let x = xs[i].clone()
-    let n = xs.len() - 1
-    xs[i] = xs[n].clone()
-    xs.truncate(n)
+    let last = xs.len() - 1
+    xs.swap(i, last)
+    let x = xs[last].clone()
+    xs.truncate(last)
     x
 }
-pub fn swap<T: Clone>(mut xs: Vec<T>, i: u64, k: u64) {
-    let x = xs[i].clone()
-    xs[i] = xs[k].clone()
-    xs[k] = x
-}
-pub fn reverse<T: Clone>(mut xs: Vec<T>) {
-    let n = xs.len()
-    for i in 0..n / 2 { swap(mut xs, i, n - 1 - i) }
-}
+pub fn swap<T>(mut xs: Vec<T>, i: u64, k: u64) { xs.swap(i, k) }
+pub fn reverse<T>(mut xs: Vec<T>) { xs.reverse() }
 pub fn rotate_left<T: Clone>(mut xs: Vec<T>, n: u64) {
     let turned = part_from(xs, n)
     extend(mut turned, part(xs, 0, n))
@@ -604,7 +579,9 @@ pub fn is_uppercase(c: u32) -> bool {
 // Text. Positions are bytes, and must lie between characters.
 
 pub fn joined(parts: [str]) -> str {
-    let out = ""
+    let size: u64 = 0
+    for i in 0..parts.len() { size += parts[i].len() }
+    let out = std.text.with_capacity(size)
     for i in 0..parts.len() { out.push(parts[i]) }
     out
 }
@@ -615,7 +592,7 @@ pub fn get_cut(s: str, from: u64, to: u64) -> Option<str> {
     .Some(cut(s, from, to))
 }
 pub fn chars(s: str) -> Vec<u32> {
-    let out: Vec<u32> = []
+    let out: Vec<u32> = Vec.with_capacity(s.len())
     for c in s.chars() {
         let x: u32 = c
         out.push(x)
@@ -630,22 +607,21 @@ pub fn char_indices(s: str) -> Vec<(u64, u32)> {
     }
     out
 }
-pub fn from_utf8(b: Vec<u8>) -> Option<str> { try { Option.Some(std.text.from_utf8(b.clone())?) } catch { _ => Option.None } }
-pub fn is_ascii_text(s: str) -> bool {
-    for i in 0..s.len() { if s.byte(i) > 127 { return false } }
-    true
-}
+pub fn from_utf8(b: Vec<u8>) -> Option<str> { try { Option.Some(b.to_str()?) } catch { _ => Option.None } }
+pub fn is_ascii_text(s: str) -> bool { std.bytes.is_ascii(s) }
 pub fn shorten(mut s: str, n: u64) { if n < s.len() { s = cut(s, 0, n) } }
 pub fn insert_char(mut s: str, i: u64, c: u32) { s = joined([cut(s, 0, i), text(c), cut_from(s, i)]) }
 pub fn insert_text(mut s: str, i: u64, x: str) { s = joined([cut(s, 0, i), x.clone(), cut_from(s, i)]) }
 pub fn remove_char(mut s: str, i: u64) -> u32 {
-    let c = must(first(chars(cut_from(s, i))))
+    let c = std.text.decode_char(s, i).c
     s = joined([cut(s, 0, i), cut_from(s, i + text(c).len())])
     c
 }
 pub fn pop_char(mut s: str) -> Option<u32> {
-    let all = chars(s)
-    let .Some(c) = last(all) else { return .None }
+    if s.is_empty() { return .None }
+    let at = s.len() - 1
+    while !s.is_char_boundary(at) { at -= 1 }
+    let c: u32 = std.text.decode_char(s, at).c
     s = cut(s, 0, s.len() - text(c).len())
     .Some(c)
 }
@@ -659,8 +635,8 @@ fn apart(s: str) -> Vec<str> {
     out.push("")
     out
 }
-pub fn split(s: str, p: str) -> Vec<str> { if p.is_empty() { apart(s) } else { [x.clone() for x in s.split(p)] } }
-pub fn replace(s: str, p: str, to: str) -> str { std.text.join(split(s, p), to) }
+pub fn split(s: str, p: str) -> Vec<str> { if p.is_empty() { apart(s) } else { s.split(p) } }
+pub fn replace(s: str, p: str, to: str) -> str { if p.is_empty() { std.text.join(apart(s), to) } else { s.replace(p, to) } }
 pub fn strip_prefix(s: str, p: str) -> Option<str> { if s.starts_with(p) { .Some(cut_from(s, p.len())) } else { .None } }
 pub fn strip_suffix(s: str, p: str) -> Option<str> { if s.ends_with(p) { .Some(cut(s, 0, s.len() - p.len())) } else { .None } }
 pub fn split_once(s: str, p: str) -> Option<(str, str)> { if find(s, p) is .Some(i) { .Some((cut(s, 0, i), cut_from(s, i + p.len()))) } else { .None } }
@@ -703,6 +679,15 @@ pub fn split_where(s: str, f: |u32| -> bool) -> Vec<str> {
     out
 }
 pub fn trim_matches_where(s: str, f: |u32| -> bool) -> str { ends_cut(s, true, true, f) }
+/// Without the ASCII white space at the ends, or nothing when another character there could be white space too.
+fn trimmed(s: str, left: bool, right: bool) -> Option<str> {
+    let (from, to) = (0u64, s.len())
+    while left && from < to && blank(s.byte(from)) { from += 1 }
+    while right && to > from && blank(s.byte(to - 1)) { to -= 1 }
+    if from < to && (left && s.byte(from) > 127 || right && s.byte(to - 1) > 127) { return .None }
+    .Some(cut(s, from, to))
+}
+fn blank(b: u8) -> bool { b == 32 || (b >= 9 && b <= 13) }
 fn ends_cut(s: str, left: bool, right: bool, f: |u32| -> bool) -> str {
     let from = s.len()
     let to: u64 = 0
@@ -714,10 +699,20 @@ fn ends_cut(s: str, left: bool, right: bool, f: |u32| -> bool) -> str {
     if from >= to { return "" }
     cut(s, if left { from } else { 0 }, if right { to } else { s.len() })
 }
-pub fn trim(s: str) -> str { ends_cut(s, true, true) { c => is_whitespace(c) } }
-pub fn trim_start(s: str) -> str { ends_cut(s, true, false) { c => is_whitespace(c) } }
-pub fn trim_end(s: str) -> str { ends_cut(s, false, true) { c => is_whitespace(c) } }
-pub fn split_whitespace(s: str) -> Vec<str> { [x.clone() for x in split_where(s) { c => is_whitespace(c) } if !x.is_empty()] }
+pub fn trim(s: str) -> str { trimmed(s, true, true) ?? ends_cut(s, true, true) { c => is_whitespace(c) } }
+pub fn trim_start(s: str) -> str { trimmed(s, true, false) ?? ends_cut(s, true, false) { c => is_whitespace(c) } }
+pub fn trim_end(s: str) -> str { trimmed(s, false, true) ?? ends_cut(s, false, true) { c => is_whitespace(c) } }
+pub fn split_whitespace(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for (at, c) in s.char_indices() {
+        if !is_whitespace(c) { continue }
+        if at > from { out.push(cut(s, from, at)) }
+        from = at + text(c).len()
+    }
+    if from < s.len() { out.push(cut_from(s, from)) }
+    out
+}
 pub fn lines(s: str) -> Vec<str> {
     let out = split(s, "\n")
     let n = out.len() - 1
@@ -727,8 +722,8 @@ pub fn lines(s: str) -> Vec<str> {
     out
 }
 
-pub fn low_text(s: str) -> str { joined([text(low(c)) for c in s.chars()]) }
-pub fn high_text(s: str) -> str { joined([text(high(c)) for c in s.chars()]) }
+pub fn low_text(s: str) -> str { std.text.ascii_lower_str(s) }
+pub fn high_text(s: str) -> str { std.text.ascii_upper_str(s) }
 
 /// Letters whose other case is newer than Unicode 17.
 fn recent(c: u32) -> bool {
@@ -801,9 +796,10 @@ pub fn lower_char(c: u32) -> str {
     if c == 0x130 { return "i\u{307}" }
     if recent(c) { text(c) } else { text(std.text.lower_char(std.text.Char(c))) }
 }
-pub fn upper(s: str) -> str { joined([upper_char(c) for c in s.chars()]) }
+pub fn upper(s: str) -> str { if is_ascii_text(s) { high_text(s) } else { joined([upper_char(c) for c in s.chars()]) } }
 /// A capital sigma at the end of a word has a form of its own. What stands around it is looked at only roughly, so it traps.
 pub fn lower(s: str) -> str {
+    if is_ascii_text(s) { return low_text(s) }
     let out = ""
     for c in s.chars() {
         assert c != 0x3A3
@@ -823,10 +819,12 @@ fn magnitude(s: str, from: u64, base: u32, high: u64) -> Option<u64> {
     if from >= s.len() { return .None }
     let n: u64 = 0
     let b = base.to_u64()
+    let (most, rest) = (high / b, high % b)
     for i in from..s.len() {
-        let .Some(d) = to_digit(s.byte(i).to_u32(), base) else { return .None }
-        if n > (high - std.num.min(high, d.to_u64())) / b || d.to_u64() > high { return .None }
-        n = n * b + d.to_u64()
+        let c = s.byte(i)
+        let d = (if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'z' { c - 'a' + 10 } else if c >= 'A' && c <= 'Z' { c - 'A' + 10 } else { 99 }).to_u64()
+        if d >= b || n > most || (n == most && d > rest) { return .None }
+        n = n * b + d
     }
     .Some(n)
 }
@@ -847,7 +845,7 @@ fn digits_from(s: str, from: u64) -> u64 {
 pub fn parse_float(s: str) -> Option<f64> {
     let minus = s.starts_with("-")
     let from: u64 = if minus || s.starts_with("+") { 1 } else { 0 }
-    let word = low_text(s[from..s.len()])
+    let word = low_text(cut_from(s, from))
     if word == "inf" || word == "infinity" { return .Some(if minus { std.f64.NEG_INFINITY } else { std.f64.INFINITY }) }
     if word == "nan" { return .Some(std.f64.NAN) }
     let a = digits_from(s, from)
@@ -878,9 +876,8 @@ pub fn digits(n: u64, base: u64, upper_: bool) -> str {
         back.push(if d < 10 { 48 + d } else if upper_ { 55 + d } else { 87 + d })
         rest = rest / base
     }
-    let out = ""
-    for i in 0..back.len() { out.push_byte(back[back.len() - 1 - i]) }
-    out
+    back.reverse()
+    back.into_str() ?? ""
 }
 pub fn plus(s: str) -> str { if s.starts_with("-") || s == "NaN" { s.clone() } else { joined(["+", s.clone()]) } }
 /// Zeros up to a width, after the sign and after `head` characters like 0x.

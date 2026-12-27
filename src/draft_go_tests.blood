@@ -43,7 +43,7 @@ test "shifts stay plain only by a small constant" {
 test "strings are bytes, and constants keep their text" {
     assert result(node("index", "", "u8", [name("s", "str"), int("0")])) == "    return s.byte(0)\n"
     assert result(node("const", "a\"$${b}\\\n", "str", [])) == "    return \"a\\\"$$$${b}\\\\\\n\"\n"
-    assert result(binary("+", "str", name("s", "str"), node("const", "!", "str", []))) == "    return \"$${s}!\"\n"
+    assert result(binary("+", "str", name("s", "str"), node("const", "!", "str", []))) == "    return std.text.concat(s, \"!\")\n"
     assert result(node("const", "\u{1}", "str", [])) == "cannot: a control character in a string"
 }
 

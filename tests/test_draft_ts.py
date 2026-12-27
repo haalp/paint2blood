@@ -42,6 +42,32 @@ export function squeezed(s: string): string { return SPACE.test(s) + s.replace(/
 export function snake(s: string): string { return s.replace(/([a-z])([A-Z])/g, "$1_$2").replace(/[^a-z0-9_]/gi, m => `<${m.length}>`).toLowerCase() }
 export function matched(s: string): string { return `${/^\d+(?:\.\d{1,3})?$/.test(s)} ${s.search(/[aeiou]{1,2}?/)} ${(s.match(/\w+|\$/g) || []).length} ${s.split(/[,\s]/).length} ${/\bab/i.test(s)}` }
 
+export function framed(s: string, open: string): string {
+  if (s.includes("b")) s = s.replaceAll("b", `${open}b`)
+  s = s.replace(/\r?\n/g, m => open + m + open.length).replace(/[a-c]+/, m => m.toUpperCase())
+  return open + s + open
+}
+export function breaks(s: string): string { return s.replace(/\s+/g, m => `<${m}>`) + s.split(/\s/).length + (s.match(/[0-9,]+/g) ?? ["none"]).join(";") + s.replace(/(a)|(\d)/g, "[$1$2]") }
+export function around(s: string, n: number): string { const at = Math.trunc(n) % 9; return s.slice(at) + "|" + s.substring(at, 4) + "|" + s.charAt(at) + "|" + (s[at] ?? "none") + "|" + s.slice(-at, -1).toUpperCase() }
+export function places(s: string, t: string, n: number): string { const at = Math.trunc(n) % 9; return [s.indexOf(t, at), s.indexOf("", at)].join() + s.startsWith(t, at) + s.endsWith(t, at) + s.charCodeAt(at) + s.length }
+export function without(s: string, cut: string[]): string {
+  let end = s.length, from = 0
+  while (end > 0 && (cut.includes(s[end - 1]) || /\s/.test(s[end - 1]))) end--
+  while (from < end && /[^a-z]/.test(s[from])) from++
+  return s.substring(from, end)
+}
+export function away(a: string, b: string): number {
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i)
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i]
+    for (let j = 1; j <= b.length; j++) next.push(Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)))
+    row = next
+  }
+  return row[b.length]
+}
+export function wide(n: number): string { const s = "ab\u{1fa78}\u00e7\t\n9".repeat(Math.abs(Math.trunc(n)) % 40); return s.trim().toUpperCase() + s.indexOf("\t", 30) + s.padEnd(20, "xyz").length + s.replace(/\t\n/g, "").slice(3, 90).length }
+export function queue(xs: string[]): string { const all = xs.slice(); const a = all.shift(), b = all.pop(); all.unshift("x"); return `${a ?? "no"} ${b ?? "no"} ${all.join("+")}` }
+
 export function chosen(n: number): string {
   switch (Math.trunc(n) % 5) {
     case 0: return "zero"

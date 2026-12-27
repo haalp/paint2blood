@@ -29,6 +29,7 @@ test "numbers are floats, and bitwise operators go through 32 bits" {
     assert result(sum("-", x(), number("-1"))) == "    return x - (-1.0)\n"
     assert result(sum("*", x(), number("1e+21"))) == "    return x * 1e21\n"
     assert result(sum("%", x(), number("Infinity"))) == "    return x % std.f64.INFINITY\n"
+    assert result(sum("%", x(), number("2"))) == "    return ecma.rem(x, 2.0)\n"
     assert result(sum(">>>", x(), number("0"))) == "    return ecma.shr_unsigned(x, 0.0)\n"
 }
 
@@ -52,13 +53,32 @@ test "an element says what happens when it is missing" {
 test "strings are cut as UTF-16" {
     let s = node("fit", "", "text", [name("s", "str")])
     let cut = node("call", "str.slice", "text", [s, number("1"), number("Infinity")])
-    assert result(node("fit", "", "str", [cut])) == "    return ecma.text(ecma.part(ecma.units(s), 1.0, std.f64.INFINITY))\n"
+    assert result(node("fit", "", "str", [cut])) == "    return ecma.part_str(s, 1.0, std.f64.INFINITY)\n"
     assert result(node("length", "", "f64", [name("s", "str")])) == "    return ecma.length(s)\n"
+}
+
+test "units are made once where they are needed again and again" {
+    let s = node("fit", "", "text", [name("s", "str")])
+    let one = node("unit", "", "f64", [s, x()])
+    assert result(one) == "    return ecma.unit_str(s, x)\n"
+    let loops = part("while", [node("cmp", "<", "bool", [one.clone(), node("length", "", "f64", [name("s", "str")])]), part("block", []), part("block", [])])
+    assert written([loops, gives(x())], false) == "    let s_units__: Vec<u16> = ecma.units(s)\n    while ecma.unit(s_units__, x) < s_units__.len().to_f64() {\n    }\n    return x\n"
+    // A string that changes has other units each time.
+    let changes = part("set", [name("s", "str"), string("a")])
+    let changing = part("while", [node("cmp", "<", "bool", [one, x()]), part("block", [changes]), part("block", [])])
+    assert written([changing, gives(x())], false).contains("while ecma.unit_str(s, x) < x {")
+}
+
+test "a regular expression is written once, next to the function" {
+    let s = node("fit", "", "text", [name("s", "str")])
+    let found = node("call", "regex.test", "bool", [string("a+b"), string("i"), s])
+    let out = written([gives(node("and", "", "bool", [found.clone(), found.clone()]))], false)
+    assert out == "    return F_PATTERN.tests_str(s) && F_PATTERN.tests_str(s)\n}\n\n/// Part of f.\nconst F_PATTERN: ecma.Program = {\n    ecma.program(\"a+b\", \"i\")\n"
 }
 
 test "text in a template keeps its characters" {
     let all = node("concat", "", "str", [string("$${a}\"\\\n\u{200B}"), x(), name("s", "str")])
-    assert result(all) == "    return \"$$$${a}\\\"\\\\\\n\\u{200B}$${ecma.show(x)}$${s}\"\n"
+    assert result(all) == "    return ecma.glue(\"$$$${a}\\\"\\\\\\n\\u{200B}\", ecma.show(x), s)\n"
 }
 
 test "a string that grows is pushed to" {
@@ -66,7 +86,7 @@ test "a string that grows is pushed to" {
     let grown = node("concat", "", "str", [to.clone(), string("!")])
     assert written([part("set", [to.clone(), grown.clone()]), gives(x())], false) == "    s.push(\"!\")\n    return x\n"
     let twice = node("concat", "", "str", [to.clone(), to.clone()])
-    assert written([part("set", [to.clone(), twice.clone()]), gives(x())], false) == "    s = \"$${s}$${s}\"\n    return x\n"
+    assert written([part("set", [to.clone(), twice.clone()]), gives(x())], false) == "    s = std.text.concat(s, s)\n    return x\n"
 }
 
 test "a value that reads the array it goes into is worked out first" {

@@ -47,6 +47,8 @@ struct Maker {
     asking: str,
     /// The functions defined inside this one.
     inner: Map<str, Inner>,
+    /// The names that are assigned to, so that they are variables here.
+    locals: Set<str>,
 }
 
 /// A function inside another becomes one next to it, which is handed what it used from outside: `captures`.
@@ -474,7 +476,10 @@ fn arithmetic(op: str, left: Code, right: Code, power: str, digits: Digits) -> C
             if sign == op { return code("Set.$does(${tight(a)}.clone(), ${tight(b)}.clone())", a.kind) }
         }
     }
-    if op == "+" && a.kind == "str" && b.kind == "str" { return code("\"${piece(a)}${piece(b)}\"", "str") }
+    if op == "+" && a.kind == "str" && b.kind == "str" {
+        if glued([a.clone(), b.clone()]) is .Some(t) { return code(t, "str") }
+        return code("\"${piece(a)}${piece(b)}\"", "str")
+    }
     if op == "*" && a.kind == "str" && b.kind == "i64" { return code("py.repeat(${a.t}, ${b.t})", "str") }
     if op == "*" && a.kind == "i64" && (b.kind == "str" || b.kind.starts_with("Vec<")) { return arithmetic(op, b, a, "", digits)? }
     if op == "+" && a.kind == "Vec<?>" && b.kind.starts_with("Vec<") { a = fit(a, b.kind)? }
@@ -515,6 +520,35 @@ fn arithmetic(op: str, left: Code, right: Code, power: str, digits: Digits) -> C
     if op == "<<" { return code("py.shift_left(${a.t}, ${b.t})?", kind) }
     if op == ">>" { return code("py.shift_right(${a.t}, ${b.t})?", kind) }
     fail Cannot { why: op.clone() }
+}
+
+/// Two or three strings put together with room for all of them, or nothing when one is a literal with holes of its own.
+fn glued(parts: Vec<Code>) -> Option<str> {
+    for p in parts { if p.t.starts_with("\"") && p.t.contains("$") || p.t.starts_with("if ") { return .None } }
+    if parts.len() == 2 { return .Some("std.text.concat(${parts[0].t}, ${parts[1].t})") }
+    if parts.len() == 3 { return .Some("py.glue(${parts[0].t}, ${parts[1].t}, ${parts[2].t})") }
+    .None
+}
+
+/// What a sum of more than two strings adds up, or nothing for any other sum.
+fn summed(n: Node, mut m: Maker) -> Vec<Code> fails { Cannot } {
+    let parts: Vec<Code> = []
+    let all = terms(n)
+    let text = false
+    for x in all { if x.k == "str" || x.k == "concat" || (x.k == "name" && (m.kinds.lookup(x.v) ?? "") == "str") { text = true } }
+    if !text || all.len() < 3 { return [] }
+    for x in all {
+        let c = expr(x, "", mut m)?
+        if c.kind != "str" { return [] }
+        parts.push(c)
+    }
+    parts
+}
+fn terms(n: Node) -> Vec<Node> {
+    if n.k != "bin" || n.v != "+" { return [n.clone()] }
+    let out = terms(n.a[0])
+    for x in terms(n.a[1]) { out.push(x.clone()) }
+    out
 }
 
 /// A string's part of a longer literal: the text of a literal, or a hole for anything else.
@@ -755,7 +789,7 @@ fn popped(n: Node, depth: u64, mut out: str, mut m: Maker) -> Option<Code> fails
     let of = inside(on.kind, "Vec")
     if of.is_empty() || of == "?" { fail wrong(".pop()", on) }
     let at = if n.a.len() == 2 { expr(n.a[1], "i64", mut m)?.t.clone() } else { "-1" }
-    .Some(code("py.take(mut ${on.t}, $at)?", of))
+    .Some(code("py.take${if copies(of) { "_number" } else { "" }}(mut ${on.t}, $at)?", of))
 }
 
 fn method(n: Node, mut m: Maker) -> Code fails { Cannot } {
@@ -891,6 +925,9 @@ fn plain(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
             code("[${std.text.join(shown, ", ")}]", "Vec<$of>")
         },
         "concat" => {
+            let parts: Vec<Code> = []
+            for p in n.a { parts.push(expr(p, "str", mut m)?) }
+            if parts.len() == 2 || parts.len() == 3 { if glued(parts) is .Some(t) { return code(t, "str") } }
             let out = "\""
             for p in n.a {
                 let c = expr(p, "str", mut m)?
@@ -899,7 +936,14 @@ fn plain(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
             out.push("\"")
             code(out, "str")
         },
-        "bin" => arithmetic(n.v, expr(n.a[0], "", mut m)?, expr(n.a[1], "", mut m)?, exact(n.a[1]), m.digits)?,
+        "bin" => {
+            if n.v == "+" {
+                let parts = summed(n, mut m)?
+                if glued(parts) is .Some(t) { return code(t, "str") }
+                if !parts.is_empty() { return code("\"${std.text.join([piece(p) for p in parts], "")}\"", "str") }
+            }
+            arithmetic(n.v, expr(n.a[0], "", mut m)?, expr(n.a[1], "", mut m)?, exact(n.a[1]), m.digits)?
+        },
         "neg" => {
             let c = fit_number(expr(n.a[0], "", mut m)?)?
             loose("-${tight(c)}", c.kind)
@@ -972,7 +1016,7 @@ fn plain(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
             let kind = "i64"
             for x in n.a[0].a[1].a { if x.k == "float" || x.k == "str" { kind = if x.k == "float" { "f64" } else { "str" } } }
             let values = expr(n.a[0].a[1], "Vec<$kind>", mut m)?
-            code("py.lookup(${if of == "str" { "py.texts" } else { "py.ints" }}(${keys.t}), ${if kind == "str" { "py.texts" } else if kind == "f64" { "py.floats" } else { "py.ints" }}(${values.t}), ${key.t})?", kind)
+            code("py.among<$of, $kind>(${keys.t}, ${values.t}, ${key.t})?", kind)
         },
         "table" => {
             let whole_kind = if want.starts_with("Option<") { inside(want, "Option") } else { want.clone() }
@@ -1360,7 +1404,9 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
             if m.item.f.returns.is_empty() { return "${gap}return\n" }
             if popped(n.a[0], depth, mut out, mut m)? is .Some(last) { return "$out${gap}return ${fit(last, m.item.f.returns)?.t}\n" }
             let c = expr(n.a[0], m.item.f.returns.clone(), mut m)?
-            "${gap}return ${owned(c)}\n"
+            // A variable's last value is given away. One that a function inside may share is copied.
+            let mine = n.a[0].k == "name" && c.place && m.inner.len() == 0 && m.locals.contains(n.a[0].v)
+            "${gap}return ${if mine { c.t.clone() } else { owned(c) }}\n"
         },
         "raise again" => "${gap}fail paint.Raise { kind: raised.clone() }\n",
         "try" => {
@@ -1596,7 +1642,7 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
                     let at = expr(c.a[1], "i64", mut m)?
                     let x = expr(c.a[2], of, mut m)?
                     alone(c.a[2], of, m)?
-                    return "$out${gap}py.insert(mut ${target.t}, ${at.t}, ${owned(x)})?\n"
+                    return "$out${gap}py.insert${if copies(of) { "_number" } else { "" }}(mut ${target.t}, ${at.t}, ${owned(x)})?\n"
                 }
                 if c.v == "sort" && c.a.len() == 1 && (of == "i64" || of == "str") { return "$out$gap${target.t}.sort()\n" }
                 if c.v == "reverse" && c.a.len() == 1 { return "$out$gap${target.t} = py.reversed(${target.t})\n" }
@@ -1756,6 +1802,12 @@ fn rebinds(n: Node, name: str) -> bool {
     false
 }
 
+/// The names that `=` gives a value.
+fn set_names(n: Node, mut out: Set<str>) {
+    if n.k == "set" { let _new = out.insert(n.a[0].v.clone()) }
+    for x in n.a { set_names(x, mut out) }
+}
+
 /// The body of a Blood function, indented, without its braces. One that changes arguments works on them in place in a
 /// function next to it, which other drafts call without a copy, and gives them back itself.
 pub fn body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, records: Map<str, Vec<(str, str)>>, digits: Digits) -> str fails { Cannot } {
@@ -1805,7 +1857,7 @@ const TURNS_FLOAT: str = " changes from int to float"
 /// `part_of_it` is the name of the function inside it that this is, if any.
 fn attempt(item: rules.Item, tree: Node, known: Map<str, rules.Function>, records: Map<str, Vec<(str, str)>>, digits: Digits, floats: Vec<str>, whole: Node, inner: Map<str, Inner>, part_of_it: str) -> str fails { Cannot } {
     let m = Maker { item: item.clone(), tree: whole.clone(), inner: inner.clone(), known: known.clone(), kinds: Map.new(), names: Map.new(), lifted: [], temporaries: 0,
-        digits: digits.clone(), floats: floats.clone(), flag: "", pending: "", here: tree.clone(), at: 0, looping: false, records: records.clone(), asking: "" }
+        digits: digits.clone(), floats: floats.clone(), flag: "", pending: "", here: tree.clone(), at: 0, looping: false, records: records.clone(), asking: "", locals: Set.new() }
     let out = ""
     let this_changes = if part_of_it.is_empty() { item.f.changes.clone() } else { [] }
     if inner.lookup(part_of_it) is .Some(f) { this_changes = f.changes.clone() }
@@ -1815,6 +1867,7 @@ fn attempt(item: rules.Item, tree: Node, known: Map<str, rules.Function>, record
         m.names.insert(p.name.clone(), shown.clone())
         if sets(tree, p.name) && !(this_changes.contains(p.name)) { out.push("    let $shown = $shown${if copies(p.kind) { "" } else { ".clone()" }}\n") }
     }
+    set_names(tree, mut m.locals)
     let rest = block(tree, 1, mut m)?
     for name in m.lifted { out.push("    let ${m.names.lookup(name) ?? ""}: @$name@ = ${empty(m.kinds.lookup(name) ?? "")?}\n") }
     out.push(rest)

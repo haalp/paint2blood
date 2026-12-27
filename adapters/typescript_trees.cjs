@@ -72,20 +72,23 @@ const CONSTANTS = { Math, Number }
 const RESERVED = ["ecma", "std", "paint", "self"]
 const same = name => name.toLowerCase().replaceAll("_", "")
 
-/** Refuse a regular expression that the helper doesn't know; say how many groups it has, and which may repeat. */
+/** Refuse a regular expression that the helper doesn't know; say how many groups it has, which may repeat, and
+ * whether every match is a string of whole characters, never empty. */
 function readRegex(source, flags) {
   const no = why => cannot(`a regular expression with ${why}`)
   if (/[^gims]/.test(flags)) no(`the flag ${flags.match(/[^gims]/)[0]}`)
   if (flags.includes("i") && /[^\x00-\x7f]/.test(source)) no("the i flag and other letters than ASCII")
-  let i = 0, groups = 0, repeats = false
+  let i = 0, groups = 0, repeats = false, whole = true
   const escape = () => { // after the backslash
     const c = source[i++]
     if (/[1-9ckpP]/.test(c) || (c === "0" && /\d/.test(source[i] ?? ""))) no(`\\${c}`)
     if (c === "u" || c === "x") {
       const n = c === "u" ? 4 : 2, code = source.slice(i, i + n)
       if (!new RegExp(`^[0-9a-fA-F]{${n}}$`).test(code) || (flags.includes("i") && parseInt(code, 16) > 127)) no(`\\${c}`)
+      if (parseInt(code, 16) > 0xd7ff) whole = false
       i += n
     } else if (/[a-zA-Z]/.test(c) && !/[bBdDsSwWnrtfv]/.test(c)) no(`\\${c}`)
+    if (/[DSW]/.test(c)) whole = false
     return c
   }
   /** Each of these gives the shortest length it can match. */
@@ -99,11 +102,11 @@ function readRegex(source, flags) {
       if (c === "\\") { c = escape(); if (c === "b" || c === "B") continue }
       else if (c === "[") {
         const member = () => {
-          if (source[i++] !== "\\") return ""
+          if (source[i++] !== "\\") { if (source[i - 1] > "\ud7ff") whole = false; return "" }
           const c = escape()
           return c === "B" ? no("\\B in a class") : /[dswDSW]/.test(c) ? "many" : ""
         }
-        if (source[i] === "^") i++
+        if (source[i] === "^") { i++; whole = false }
         while (source[i] !== "]") {
           const many = member()
           if (source[i] === "-" && source[i + 1] !== "]") { i++; if (member() || many) no("such a range") }
@@ -114,6 +117,7 @@ function readRegex(source, flags) {
         least = choice()
         i++
       } else if (c === "{" || c === "}" || c === "]") no(`a bare ${c}`)
+      else if (c === "." || c > "\ud7ff") whole = false
       const times = /^(?:[*+?]|\{(\d+)(,(\d*))?\})\??/.exec(source.slice(i))
       if (times) {
         i += times[0].length
@@ -126,8 +130,8 @@ function readRegex(source, flags) {
     }
     return total
   }
-  choice()
-  return { groups, repeats }
+  if (choice() === 0) whole = false
+  return { groups, repeats, whole }
 }
 
 function lower(p, f, tools) {
@@ -716,26 +720,29 @@ function lower(p, f, tools) {
     return { ...readRegex(source, flags), flags, nodes: [node("str", source, "str"), node("str", flags, "str")] }
   }
   const regexMethod = (it, name, pattern, args) => {
-    const s = units(it)
-    if (name === "search" && args.length === 1) return node("call", "regex.search", "f64", [...pattern.nodes, s])
-    if (name === "split" && args.length === 1 && !pattern.groups) return node("call", "regex.split", "Vec<text>", [s, ...pattern.nodes])
-    if (name === "match" && pattern.flags.includes("g")) return node("call", "regex.match", "Option<Vec<text>>", [...pattern.nodes, s])
+    // What is cut out of text between whole characters is text.
+    const t = it.t === "str" && pattern.whole ? "str" : "text"
+    const s = fit(it, t)
+    if (name === "search" && args.length === 1) return node("call", "regex.search", "f64", [...pattern.nodes, units(it)])
+    if (name === "split" && args.length === 1 && !pattern.groups) return node("call", "regex.split", `Vec<${t}>`, [s, ...pattern.nodes])
+    if (name === "match" && pattern.flags.includes("g")) return node("call", "regex.match", `Option<Vec<${t}>>`, [...pattern.nodes, s])
     if ((name !== "replace" && name !== "replaceAll") || args.length !== 2) cannot(`.${name}() with a regular expression`)
     if (name === "replaceAll" && !pattern.flags.includes("g")) cannot("replaceAll() without the g flag")
     const whole = node("call", "regex.found", "", [...pattern.nodes])
     const to = strip(args[1])
-    const group = (n, strict) => node("group", strict ? "group" : "group_text", "text", [number(n)])
+    const group = (n, strict, of = t) => node("group", strict ? "group" : "group_text", of, [number(n)])
     if (ts.isArrowFunction(to) || ts.isFunctionExpression(to)) {
       const n = to.parameters.length
       if (n > pattern.groups + 1) cannot("a callback that asks where the match is")
       if (n > 1 && pattern.repeats) cannot("a group that repeats")
-      const g = callback(to, Array(n).fill("text"))
-      return node("replace", "", "text", [s, whole, fit(shown(g.body), "text"), ...g.names.flatMap((x, i) => [node("name", x.name, x.t), group(i, true)])])
+      const g = callback(to, Array(n).fill(t))
+      const body = shown(g.body), of = join(t, body.t)
+      return node("replace", "", of, [fit(it, of), whole, fit(body, of), ...g.names.flatMap((x, i) => [node("name", x.name, x.t), fit(group(i, true, of), x.t)])])
     }
     if (ts.isIdentifier(to) && ownFunction(to)) {
       if (ownFunction(to).node.parameters.length !== 1) cannot("a callback that takes more arguments")
       const g = callback(to, ["str"])
-      return node("replace", "", "text", [s, whole, fit(shown(g.body), "text"), node("name", g.names[0].name, "str"), fit(group(0, true), "str")])
+      return node("replace", "", t, [s, whole, fit(shown(g.body), t), node("name", g.names[0].name, "str"), fit(group(0, true), "str")])
     }
     let by = string(ex(to))
     if (by.k === "str" && by.v.includes("$")) {
@@ -751,7 +758,7 @@ function lower(p, f, tools) {
       }
       by = all.length === 1 ? all[0] : concat(all)
     } else if (by.k !== "str") by = node("call", "literal", "str", [fit(by, "str")])
-    return node("replace", "", "text", [s, whole, fit(by, "text")])
+    return node("replace", "", t, [s, whole, fit(by, t)])
   }
 
   const numberMethod = (it, name, args) => {
