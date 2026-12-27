@@ -150,6 +150,36 @@ pub fn part(k: Kind, i: u64) -> Kind {
     put(k.parts[i], k)
 }
 
+/// Whether a value of this kind can end without any of the types in `around` again.
+fn closes(k: Kind, around: Vec<str>) -> bool {
+    match k.shape {
+        .Again => false,
+        .Box | .Tuple => {
+            for p in k.parts { if !closes(p, around) { return false } }
+            true
+        },
+        .Record | .Union => {
+            if around.contains(k.name) { return false }
+            let within: Vec<str> = [k.name.clone()]
+            for a in around { within.push(a.clone()) }
+            for p in k.parts {
+                let inside: Vec<Kind> = if k.shape == .Union { p.parts.clone() } else { [p.clone()] }
+                let fine = true
+                for q in inside { if !closes(q, within) { fine = false } }
+                if fine == (k.shape == .Union) { return fine }
+            }
+            k.shape == .Record
+        },
+        _ => true,
+    }
+}
+
+/// Whether a variant of a union can end, even where every variant can contain the union again.
+pub fn ends(k: Kind, i: u64) -> bool {
+    for p in k.parts[i].parts { if !closes(p, [k.name.clone()]) { return false } }
+    true
+}
+
 /// Whether a variant of a union contains the union again.
 pub fn holds(k: Kind, i: u64) -> bool { again(k.parts[i], k.name) }
 

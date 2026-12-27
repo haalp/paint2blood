@@ -105,3 +105,10 @@ test "small inputs keep to small numbers and use the texts of the original" (see
     }
     assert found
 }
+
+test "types that contain each other in more than one way come to an end" (seed: u64) {
+    // A set of characters: every variant leads to another set, but one of them doesn't have to.
+    let set = "a.Set{Item{f0: a.Item{One{f0: u8}, Inside{f0: Box<a.Set>}, All{f0: Vec<a.Item>}}}, Both{left: Box<a.Set>, right: Box<a.Set>}}"
+    assert kinds.ends(kinds.read(set), 0) && !kinds.ends(kinds.read(set), 1)
+    for args in cases(item([set.clone()]), .Null, 200, seed) { assert verdict.fits(set, std.json.Value.parse(args[0])?) }
+}

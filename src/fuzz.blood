@@ -248,6 +248,7 @@ fn sample(k: kinds.Kind, mut rng: std.rand.Rng, domain: std.json.Value, n: u64) 
             // Every variant once, and then any of them, each with the edge cases of what is inside. In the end one that
             // doesn't contain the type again.
             let some = [i for i in 0..k.names.len() if k.deep < DEEPEST || !kinds.holds(k, i)]
+            if some.is_empty() { some = [i for i in 0..k.names.len() if kinds.ends(k, i)] }
             if some.is_empty() { some = [i for i in 0..k.names.len()] }
             let count = some.len()
             let i = some[if n < count { n } else { rng.below(count) }]
