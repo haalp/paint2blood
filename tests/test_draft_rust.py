@@ -1062,6 +1062,44 @@ impl Dynamic {
 """,
 }
 
+# A trait that asks for what is in another crate, and what is written to under names from other files.
+INKS = {
+    "lib.rs": r"""pub mod kinds; pub mod inks; pub mod io; pub mod notes; pub mod marks;
+""",
+    "kinds.rs": r"""use elsewhere::{Bounded, Num};
+pub trait Part: Copy + Num + Bounded + PartialOrd<Self> + elsewhere::Cast { const MOST: Self; }
+impl Part for u8 { const MOST: u8 = 255; }
+impl Part for f32 { const MOST: f32 = 1.0; }
+pub trait Ink { type Part: Part; const PARTS: u8; }
+""",
+    "inks.rs": r"""use std::marker::PhantomData;
+use crate::kinds::{Ink, Part};
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grey<T>(pub [T; 1]);
+impl<T: Part> Ink for Grey<T> { type Part = T; const PARTS: u8 = 1; }
+impl<T: Part> Grey<T> { pub fn brighter(&self, other: &Grey<T>) -> bool { self.0[0] > other.0[0] } }
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sheet<P: Ink, C> { wide: u32, kind: PhantomData<P>, data: C }
+impl<P: Ink, C> Sheet<P, C> { pub fn wide(&self) -> u32 { self.wide / P::PARTS as u32 } }
+pub type GreySheet = Sheet<Grey<u8>, Vec<u8>>;
+pub fn full(s: &GreySheet) -> bool { s.wide() > 3 && s.data.iter().all(|x| *x == <u8 as Part>::MOST) }
+""",
+    "io.rs": r"""use std::io as imp;
+pub use self::imp::{Result, Write};
+""",
+    "notes.rs": r"""use crate::io;
+pub struct Notes<W> { to: W, many: usize }
+impl<W> Notes<W> where W: io::Write {
+    pub fn new(to: W) -> Self { Notes { to, many: 0 } }
+    pub fn many(&self) -> usize { self.many + 1 }
+}
+""",
+    "marks.rs": r"""use std::io::Write;
+pub struct Marks<W: Write> { to: W, last: u8 }
+impl<W: Write> Marks<W> { pub fn new(to: W, last: u8) -> Marks<W> { Marks { to, last } } }
+""",
+}
+
 
 def run(*args):
     return subprocess.run([str(ROOT / "paint2blood"), *map(str, args)], capture_output=True, text=True)
@@ -1272,6 +1310,15 @@ pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_al
                 (crate / name).write_text(text)
             self.assertIn("Wrote 7 stubs", run("prime", crate, port).stdout)
             self.assertIn("7 of 7 unwritten functions drafted and matching", run("draft", port, "--seed", 5).stdout)
+
+    def test_traits_of_other_crates_and_writers(self):
+        with tempfile.TemporaryDirectory() as d:
+            crate, port = pathlib.Path(d, "crate"), pathlib.Path(d, "port")
+            crate.mkdir()
+            for name, text in INKS.items():
+                (crate / name).write_text(text)
+            self.assertIn("Wrote 6 stubs", run("prime", crate, port).stdout)
+            self.assertIn("6 of 6 unwritten functions drafted and matching", run("draft", port, "--seed", 5).stdout)
 
     def test_results_without_fields(self):
         # Two of these always give the same but for how many there are.

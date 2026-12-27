@@ -177,7 +177,7 @@ impl Project {
         let mut used = 0;
         match path[0].as_str() {
             "std" | "core" | "alloc" => return Some(path.to_vec()),
-            "crate" => { at.clear(); used = 1 }
+            "crate" => { at = self.root(m); used = 1 }
             "self" => used = 1,
             "super" => while path.get(used).is_some_and(|p| p == "super") { at.pop()?; used += 1 },
             first => {
@@ -200,6 +200,14 @@ impl Project {
         let named = self.uses[n].iter().find(|(as_, _)| as_ == name).map(|(_, to)| to.iter().chain(&path[used + 1..]).cloned().collect::<Vec<_>>());
         if let Some(whole) = named { return self.outside(n, &whole, depth + 1) }
         self.uses[n].iter().filter(|(as_, to)| as_ == "*" && is_std(&to[0])).map(|(_, to)| to.iter().chain(&path[used..]).cloned().collect()).next()
+    }
+
+    /// Whether a path in file `m` leads to another crate, which isn't there when the original is built.
+    fn foreign(&self, m: usize, path: &Path0) -> bool {
+        let parts: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+        let whole = match self.uses[m].iter().find(|(name, _)| *name == parts[0]) { Some((_, to)) => to, None if parts.len() > 1 => &parts, None => return false };
+        let first = whole[0].as_str();
+        !is_std(first) && !["crate", "self", "super", "Self"].contains(&first) && self.find(m, &parts, 0).is_none() && self.outside(m, &parts, 0).is_none()
     }
 
     /// `use crate::io::Write;` as `use std::io::Write;`, when that is what `crate::io` passes on.
@@ -249,11 +257,17 @@ impl Project {
                     short.visit_item_fn_mut(f);
                     if short.changed { let (s, b) = (&f.sig, &f.block); out.sources.insert(first_token(s).byte_range().start, quote::quote!(#s #b).to_string()); }
                 }
-                Item::Impl(x) => for f in &mut x.items {
-                    short.changed = false;
-                    short.locals = locals(|l| l.visit_impl_item(f));
-                    short.visit_impl_item_mut(f);
-                    if let (true, ImplItem::Fn(f)) = (short.changed, f) { let (s, b) = (&f.sig, &f.block); out.sources.insert(first_token(s).byte_range().start, quote::quote!(#s #b).to_string()); }
+                Item::Impl(x) => {
+                    short.locals.clear();
+                    short.visit_generics_mut(&mut x.generics);
+                    if let Some((_, t, _)) = &mut x.trait_ { short.visit_path_mut(t) }
+                    short.visit_type_mut(&mut x.self_ty);
+                    for f in &mut x.items {
+                        short.changed = false;
+                        short.locals = locals(|l| l.visit_impl_item(f));
+                        short.visit_impl_item_mut(f);
+                        if let (true, ImplItem::Fn(f)) = (short.changed, f) { let (s, b) = (&f.sig, &f.block); out.sources.insert(first_token(s).byte_range().start, quote::quote!(#s #b).to_string()); }
+                    }
                 },
                 Item::Use(u) => if let Some(new) = self.passed_on(m, u) { *i = new },
                 i => { short.locals.clear(); short.visit_item_mut(i) }
@@ -486,6 +500,19 @@ impl Short<'_> {
 }
 
 impl VisitMut for Short<'_> {
+    /// A trait goes without what another crate asks of its types: what needs that isn't built, and the rest is the same.
+    fn visit_item_trait_mut(&mut self, t: &mut ItemTrait) {
+        t.supertraits = std::mem::take(&mut t.supertraits).into_iter().filter(|b| !matches!(b, TypeParamBound::Trait(b) if self.project.foreign(self.m, &b.path))).collect();
+        if t.supertraits.is_empty() { t.colon_token = None }
+        visit_mut::visit_item_trait_mut(self, t);
+    }
+
+    /// `W: Write` tells which of the two it is.
+    fn visit_trait_bound_mut(&mut self, b: &mut TraitBound) {
+        if b.path.is_ident("Write") && self.project.outside(self.m, &["Write".into()], 0).is_some_and(|p| p[1..] == ["io", "Write"]) { b.path = parse_quote!(std::io::Write) }
+        visit_mut::visit_trait_bound_mut(self, b);
+    }
+
     /// `use super::Point;` in a function goes, and what it names is written out where it is used.
     fn visit_block_mut(&mut self, b: &mut Block) {
         let before = self.opened.len();
