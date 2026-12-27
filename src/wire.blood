@@ -350,7 +350,8 @@ fn wire(port: str, names: Vec<str>, o: Options, w: WireOptions, temporary: str) 
         if !problem.is_empty() { fail Stop { message: "blood build failed\n$problem" } }
         let timings = ""
         p.items = trying.clone()
-        let rows = compare(p, o, seed, mut timings)?
+        let speeds: Vec<f64> = []
+        let rows = compare(p, o, seed, mut timings, mut speeds)?
         for k in 0..rows.len() {
             if rows[k].status == .Painted {
                 kept.push(trying[k].clone())

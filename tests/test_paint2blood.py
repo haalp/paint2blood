@@ -81,6 +81,7 @@ class Command(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("12 painted, 0 differ", done.stdout)
         self.assertIn("93% painted", (self.port / "map.svg").read_text())
+        self.assertTrue((self.port / "card.png").read_bytes().startswith(b"\x89PNG"))
 
     def test_wrong_ports_are_caught(self):
         for name, old, new in (

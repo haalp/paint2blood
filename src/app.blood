@@ -7,7 +7,7 @@ pub struct Stop { pub message: str }
 const HELP: str = r#"usage: paint2blood scan SRC          list what can be painted, and why the rest can't
        paint2blood prime SRC PORT    write typed Blood stubs and the JSON glue
        paint2blood draft PORT        translate what it can by itself, and keep only what matches
-       paint2blood check PORT        build, compare with the original, draw PORT/map.svg
+       paint2blood check PORT        build, compare with the original, draw PORT/map.svg and card.png
        paint2blood bench PORT        check, then time both versions of every painted function
        paint2blood wire PORT [FUNCTION...]     make the project call its painted functions in Blood (Python)
        paint2blood unwire PORT [FUNCTION...]   put the project back as it was
@@ -350,7 +350,7 @@ fn build(port: str) -> str needs { std.sys.Host } fails { std.sys.IoError, Stop 
 }
 
 /// Run every built function against its original.
-fn compare(p: Project, o: Options, seed: u64, mut timings: str) -> Vec<verdict.Row> needs { std.sys.Host }
+fn compare(p: Project, o: Options, seed: u64, mut timings: str, mut speeds: Vec<f64>) -> Vec<verdict.Row> needs { std.sys.Host }
     fails { std.sys.IoError, std.json.Bad, Stop } {
     let binary = "${p.port}/painted"
     let rows: Vec<verdict.Row> = []
@@ -381,11 +381,27 @@ fn compare(p: Project, o: Options, seed: u64, mut timings: str) -> Vec<verdict.R
             let (theirs, ours) = bench_one(binary, item, calm, p.language, p.root, p.scratch)?
             let ratio = ""
             ratio.push_f64(theirs / ours, 1)
+            speeds.push(theirs / ours)
             timings.push("${pad(item.key, 32)} ${pad(duration(theirs), 12)} ${pad(duration(ours), 12)} ${ratio}x\n")
         }
         rows.push(row)
     }
     rows
+}
+
+/// What the project is called: its folder or file, or the folder above one that is only named after its place.
+fn project_name(origin: str) -> str {
+    let parts = [x.clone() for x in origin.split("/") if !x.is_empty() && x != ".."]
+    let places: Vec<str> = ["src", "lib", "pkg", "source", "python", "."]
+    let at = parts.len()
+    while at > 0 {
+        at -= 1
+        if at == 0 || !places.contains(parts[at]) { break }
+    }
+    if parts.is_empty() { return "" }
+    let name = parts[at].clone()
+    for end in [".py", ".go", ".ts", ".rs"] { if name.ends_with(end) { return name[0..name.len() - end.len()].clone() } }
+    name
 }
 
 fn seed_of(o: Options) -> u64 needs { std.sys.Host } fails { std.os.Errno } {
@@ -401,7 +417,8 @@ fn check(port: str, o: Options) -> u8 needs { std.sys.Host }
     let seed = seed_of(o)?
     let began = std.sys.Clock.now()
     let timings = ""
-    let rows = compare(p, o, seed, mut timings)?
+    let speeds: Vec<f64> = []
+    let rows = compare(p, o, seed, mut timings, mut speeds)?
     let counts = Vec.filled(5, 0u64)
     for r in rows {
         let at: u64 = match r.status { .Painted => 0, .Wrong => 1, .Weak => 2, .Bare => 3, .No => 4 }
@@ -410,6 +427,7 @@ fn check(port: str, o: Options) -> u8 needs { std.sys.Host }
         say("$mark ${pad(r.key, 32)} ${pad(verdict.label(r.status), 17)} ${r.detail}")?
     }
     std.sys.write_text("$port/map.svg", wall.draw(rows))?
+    std.sys.Fs.write("$port/card.png", card.draw(project_name(p.origin), language, rows, speeds))?
     let took = ""
     took.push_f64((std.sys.Clock.now() - began).to_f64() / 1_000_000_000.0, 1)
     say("\n${counts[0]} painted, ${counts[1]} differ, ${counts[2]} too few inputs, ${counts[3]} not written, ${counts[4]} can't be painted. Seed $seed, ${took}s.")?
@@ -644,8 +662,9 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     }
     let seed = seed_of(o)?
     let timings = ""
+    let speeds: Vec<f64> = []
     let tried = Project { port: trial.clone(), items: [i.clone() for i in p.items if d.bodies.contains(i.key)], ..p }
-    let rows = compare(tried, o, seed, mut timings)?
+    let rows = compare(tried, o, seed, mut timings, mut speeds)?
     let checked: u64 = 0
     let unchecked: u64 = 0
     for r in rows { 

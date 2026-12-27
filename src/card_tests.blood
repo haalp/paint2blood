@@ -1,0 +1,26 @@
+namespace card
+
+test "the checksums are those of zlib" {
+    assert crc(std.bytes.of_str("123456789")) == 0xCBF43926
+    let out = deflate(std.bytes.of_str("123456789"))
+    let n = out.len()
+    assert out[n - 4] == 0x09 && out[n - 3] == 0x1E && out[n - 2] == 0x01 && out[n - 1] == 0xDE
+}
+
+test "a long run takes few bytes" {
+    assert deflate(Vec.filled(100000, 0u8)).len() < 800
+}
+
+test "the median of an even count is between the two in the middle" {
+    assert median([4.0, 1.0, 3.0, 2.0]) == 2.5
+    assert median([5.0, 1.0, 3.0]) == 3.0
+    assert median([]) == 0.0
+}
+
+test "every size of project fits" {
+    for n in [1u64, 7, 60, 900, 5000] {
+        let rows = [verdict.Row { key: "m.f$i", lines: i % 90 + 1, status: if i % 3 == 0 { .Bare } else { .Painted }, detail: "" } for i in 0..n]
+        let picture = draw("a rather long name of a project", "python", rows, [])
+        assert picture[1] == 80 && picture.len() < 400000
+    }
+}

@@ -88,10 +88,14 @@ By hand:
 paint2blood scan  src/mylib          # what can be painted, and why the rest can't
 paint2blood prime src/mylib blood/   # typed stubs and all the JSON glue
 paint2blood draft blood/             # write the simple bodies, keep what matches
-paint2blood check blood/             # build, compare, redraw blood/map.svg
+paint2blood check blood/             # build, compare, redraw blood/map.svg and card.png
 paint2blood bench blood/             # check, then time both versions
 paint2blood wire  blood/             # make a Python project call the painted functions
 ```
+
+`check` and `bench` also draw `card.png`, a picture of your project to share. This one is the `strings` folder of TheAlgorithms, after `bench`:
+
+<img src="assets/card.png" width="600" alt="49 of 69 Python functions painted in Blood, median 2.2 times faster, with a wall of blocks, most of them red">
 
 `prime` turns `func ParsePort(s string) (int, error)` into this, and you fill it in:
 

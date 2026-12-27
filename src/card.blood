@@ -1,0 +1,240 @@
+/// The card: a picture to share, 1200 by 675, with one block per function. It is a PNG written here, so nothing else is needed.
+namespace card
+
+const WIDE: u64 = 1200
+const HIGH: u64 = 675
+
+/// Background, text, red, differs, too few inputs, not written, can't be painted, quiet text.
+const COLORS: [u8; 24] = [13, 11, 11, 247, 238, 227, 217, 54, 69, 232, 163, 61, 143, 74, 80, 74, 68, 66, 30, 26, 25, 160, 146, 139]
+
+/// Letters of 5 by 7 dots, a row of dots after the other.
+const LETTERS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,-+/_'"
+const DOTS: [str; 43] = [
+    "01110100011000111111100011000110001", "11110100011000111110100011000111110", "01110100011000010000100001000101110",
+    "11110100011000110001100011000111110", "11111100001000011110100001000011111", "11111100001000011110100001000010000",
+    "01110100011000010111100011000101111", "10001100011000111111100011000110001", "01110001000010000100001000010001110",
+    "00111000100001000010000101001001100", "10001100101010011000101001001010001", "10000100001000010000100001000011111",
+    "10001110111010110101100011000110001", "10001110011010110011100011000110001", "01110100011000110001100011000101110",
+    "11110100011000111110100001000010000", "01110100011000110001101011001001101", "11110100011000111110101001001010001",
+    "01111100001000001110000010000111110", "11111001000010000100001000010000100", "10001100011000110001100011000101110",
+    "10001100011000110001100010101000100", "10001100011000110101101011101110001", "10001100010101000100010101000110001",
+    "10001100010101000100001000010000100", "11111000010001000100010001000011111",
+    "01110100011001110101110011000101110", "00100011000010000100001000010001110", "01110100010000100010001000100011111",
+    "11111000100010000010000011000101110", "00010001100101010010111110001000010", "11111100001111000001000011000101110",
+    "00110010001000011110100011000101110", "11111000010001000100010000100001000", "01110100011000101110100011000101110",
+    "01110100011000101111000010001001100",
+    "00000000000000000000000000110001100", "00000000000000000000001100010001000", "00000000000000011111000000000000000",
+    "00000001000010011111001000010000000", "00001000010001000100010001000010000", "00000000000000000000000000000011111",
+    "01100001000100000000000000000000000",
+]
+
+struct Picture { dots: Vec<u8> }
+
+fn fill(mut p: Picture, x: u64, y: u64, w: u64, h: u64, color: u8) {
+    for r in y..std.num.min(y + h, HIGH) {
+        for c in x..std.num.min(x + w, WIDE) { p.dots[r * WIDE + c] = color }
+    }
+}
+
+/// How wide a text is when every dot is `size` pixels.
+fn width(text: str, size: u64) -> u64 { if text.is_empty() { 0 } else { (text.len() * 6 - 1) * size } }
+
+/// Letters it doesn't have are left blank.
+fn write(mut p: Picture, text: str, x: u64, y: u64, size: u64, color: u8) {
+    let at = x
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        for k in 0..LETTERS.len() {
+            if LETTERS.byte(k) != c { continue }
+            for d in 0..35u64 {
+                if DOTS[k].byte(d) == '1' { fill(mut p, at + d % 5 * size, y + d / 5 * size, size, size, color) }
+            }
+        }
+        at += 6 * size
+    }
+}
+
+/// Capitals, with a blank for what isn't plain text.
+fn plain(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        let n = c.to_u64()
+        out.push_byte(if n >= 97 && n <= 122 { (n - 32).to_u8() } else if n < 127 { n.to_u8() } else { ' ' })
+    }
+    out
+}
+
+fn shade(s: verdict.Status) -> u8 { match s { .Painted => 2, .Wrong => 3, .Weak => 4, .Bare => 5, .No => 6 } }
+
+/// Lays the blocks out in rows of one height, and draws them when they fit.
+fn bricks(mut p: Picture, rows: Vec<verdict.Row>, top: u64, bottom: u64, tall: u64, draw: bool) -> bool {
+    let gap: u64 = if tall > 40 { 7 } else if tall > 12 { 4 } else { 2 }
+    let x: u64 = 60
+    let y = top
+    for r in rows {
+        let w = std.num.clamp(r.lines * tall / 5, tall, tall * 6)
+        if x + w > WIDE - 60 {
+            x = 60
+            y += tall + gap
+        }
+        if y + tall > bottom { return false }
+        if draw { fill(mut p, x, y, w, tall, shade(r.status)) }
+        x += w + gap
+    }
+    true
+}
+
+/// The middle one of how many times faster each function got, or 0 when none was timed.
+pub fn median(speeds: Vec<f64>) -> f64 {
+    if speeds.is_empty() { return 0.0 }
+    let all = speeds.clone()
+    all.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let n = all.len()
+    if n % 2 == 1 { all[n / 2] } else { (all[n / 2 - 1] + all[n / 2]) / 2.0 }
+}
+
+pub fn draw(name: str, language: str, rows: Vec<verdict.Row>, speeds: Vec<f64>) -> Vec<u8> {
+    let p = Picture { dots: Vec.filled(WIDE * HIGH, 0u8) }
+    let painted: u64 = 0
+    let fit: u64 = 0
+    let left: u64 = 0
+    for r in rows {
+        if r.status == .No { left += 1 } else { fit += 1 }
+        if r.status == .Painted { painted += 1 }
+    }
+    // Biggest first: the painted ones are what the card is about.
+    let title = plain(name)
+    let size: u64 = 5
+    while width(title, size) > WIDE - 120 && size > 1 { size -= 1 }
+    write(mut p, title, 60, 52, size, 1)
+    let big = "$painted OF $fit"
+    let scale: u64 = 16
+    while width(big, scale) > WIDE - 120 { scale -= 1 }
+    write(mut p, big, 60, 120, scale, 2)
+    write(mut p, "${plain(language)} FUNCTIONS PAINTED IN BLOOD", 60, 256, 5, 1)
+
+    let tall: u64 = 111
+    while tall > 3 && !bricks(mut p, rows, 330, 560, tall, false) { tall -= 1 }
+    bricks(mut p, rows, 330, 560, tall, true)
+
+    let speed = median(speeds)
+    let notes: Vec<str> = []
+    if speed >= 1.05 {
+        let text = "MEDIAN "
+        text.push_f64(speed, 1)
+        notes.push("${text}X FASTER")
+    } else if speeds.len() > 0 { notes.push("SPEED MEASURED TOO") }
+    if left > 0 { notes.push("$left MORE CAN'T BE PAINTED") }
+    if notes.is_empty() { notes.push("CHECKED AGAINST THE ORIGINAL") }
+    write(mut p, notes[0], 60, 598, 4, 1)
+    if notes.len() > 1 { write(mut p, notes[1], 60, 638, 2, 7) }
+    let home = "PAINT2BLOOD.DEV"
+    write(mut p, home, WIDE - 60 - width(home, 4), 598, 4, 2)
+    png(p)
+}
+
+// A PNG with a palette. Rows equal to the one above become runs of zeros, which deflate stores in a few bits.
+
+struct Bits { out: Vec<u8>, held: u64, n: u64 }
+
+fn put(mut b: Bits, value: u64, n: u64) {
+    b.held |= value << b.n
+    b.n += n
+    while b.n >= 8 {
+        b.out.push((b.held & 255).to_u8())
+        b.held >>= 8
+        b.n -= 8
+    }
+}
+
+/// Huffman codes go in with their first bit first.
+fn code(mut b: Bits, value: u64, n: u64) {
+    let turned: u64 = 0
+    for i in 0..n { turned |= ((value >> i) & 1) << (n - 1 - i) }
+    put(mut b, turned, n)
+}
+
+/// One of the fixed codes of deflate.
+fn symbol(mut b: Bits, s: u64) {
+    if s < 144 { code(mut b, 48 + s, 8) } else if s < 256 { code(mut b, 400 + s - 144, 9) }
+    else if s < 280 { code(mut b, s - 256, 7) } else { code(mut b, 192 + s - 280, 8) }
+}
+
+/// Repeats the last byte `n` times, 3 to 258.
+fn again(mut b: Bits, n: u64) {
+    if n == 258 { symbol(mut b, 285) } else {
+        let k = n - 3
+        let extra: u64 = 0
+        while k >> (extra + 3) != 0 { extra += 1 }
+        if k >= 8 { symbol(mut b, 257 + (extra << 2) + (k >> extra)) } else { symbol(mut b, 257 + k) }
+        if k >= 8 { put(mut b, k & ((1 << extra) - 1), extra) }
+    }
+    code(mut b, 0, 5)  // from one byte back
+}
+
+pub fn deflate(data: Vec<u8>) -> Vec<u8> {
+    let b = Bits { out: [0x78, 1], held: 0, n: 0 }
+    put(mut b, 3, 3)
+    let i: u64 = 0
+    while i < data.len() {
+        let run: u64 = 0
+        if i > 0 { while run < 258 && i + run < data.len() && data[i + run] == data[i - 1] { run += 1 } }
+        if run >= 3 {
+            again(mut b, run)
+            i += run
+        } else {
+            symbol(mut b, data[i].to_u64())
+            i += 1
+        }
+    }
+    symbol(mut b, 256)
+    if b.n > 0 { put(mut b, 0, 8 - b.n) }
+    let low: u64 = 1
+    let high: u64 = 0
+    for x in data {
+        low = (low + x.to_u64()) % 65521
+        high = (high + low) % 65521
+    }
+    number(mut b.out, (high << 16) | low)
+    b.out
+}
+
+fn number(mut out: Vec<u8>, n: u64) { for i in 0..4u64 { out.push(((n >> (24 - 8 * i)) & 255).to_u8()) } }
+
+pub fn crc(data: Vec<u8>) -> u64 {
+    let c: u64 = 0xFFFFFFFF
+    for x in data {
+        c ^= x.to_u64()
+        for _i in 0..8 { c = if c & 1 == 1 { (c >> 1) ^ 0xEDB88320 } else { c >> 1 } }
+    }
+    c ^ 0xFFFFFFFF
+}
+
+fn chunk(mut out: Vec<u8>, kind: str, data: Vec<u8>) {
+    number(mut out, data.len())
+    let body = std.bytes.of_str(kind)
+    for x in data { body.push(x) }
+    for x in body { out.push(x) }
+    number(mut out, crc(body))
+}
+
+fn png(p: Picture) -> Vec<u8> {
+    let out: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
+    let head: Vec<u8> = []
+    number(mut head, WIDE)
+    number(mut head, HIGH)
+    for x in [8u8, 3, 0, 0, 0] { head.push(x) }
+    chunk(mut out, "IHDR", head)
+    chunk(mut out, "PLTE", [x for x in COLORS])
+    let lines: Vec<u8> = []
+    for y in 0..HIGH {
+        lines.push(2)  // the difference from the row above
+        for x in 0..WIDE {
+            let above: u8 = if y == 0 { 0 } else { p.dots[(y - 1) * WIDE + x] }
+            lines.push(p.dots[y * WIDE + x].wrapping_sub(above))
+        }
+    }
+    chunk(mut out, "IDAT", deflate(lines))
+    chunk(mut out, "IEND", [])
+    out
+}
