@@ -557,7 +557,7 @@ impl VisitMut for Aliases {
     fn visit_expr_path_mut(&mut self, e: &mut ExprPath) {
         visit_mut::visit_expr_path_mut(self, e);
         if e.path.segments.len() != 2 { return }
-        let Some(Type::Path(to)) = self.1.get(&e.path.segments[0].ident.to_string()).map(|a| &*a.ty) else { return };
+        let Some(Type::Path(to @ TypePath { qself: None, .. })) = self.1.get(&e.path.segments[0].ident.to_string()).map(|a| &*a.ty) else { return };
         let Some(last) = to.path.segments.last() else { return };
         e.path.segments[0] = PathSegment { ident: last.ident.clone(), arguments: PathArguments::None };
     }
