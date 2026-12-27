@@ -1385,7 +1385,7 @@ fn popped(n: Node, depth: u64, mut out: str, mut m: Maker) -> Option<Code> fails
         let pair = draft_rust.inside(on.kind)
         let key = expr(n.a[1], pair[0], mut m)?
         if n.a.len() == 2 { return .Some(code("py.pull(mut ${on.t}, ${key.t})?", pair[1])) }
-        if n.a[2].k == "none" { return .Some(code("${on.t}.shift_remove(${key.t})", "Option<${pair[1]}>")) }
+        if n.a[2].k == "none" { return .Some(or_none("${on.t}.shift_remove(${key.t})", pair[1])) }
         return .Some(eagerly("${on.t}.shift_remove(${key.t})", owned(expr(n.a[2], pair[1], mut m)?), pair[1], mut m))
     }
     if n.a.len() > 2 { return .None }
@@ -1409,6 +1409,11 @@ fn once_each(text: str) -> str fails { Cannot } {
         out.push(parts[i][end + 1..parts[i].len()])
     }
     out
+}
+
+/// What a dict has for a key, or None. A None that it has is the same in Python.
+fn or_none(value: str, kind: str) -> Code {
+    if maybe(kind) == kind { loose("$value ?? ${if is_link(kind) { "0" } else { ".None" }}", kind) } else { code(value, "Option<$kind>") }
 }
 
 /// `value ?? other`, with `other` worked out first where that can fail, as Python does.
@@ -1475,10 +1480,10 @@ fn method(n: Node, mut m: Maker) -> Code fails { Cannot } {
     }
     if is_table(on.kind) && !on.kind.contains("?") {
         let pair = draft_rust.inside(on.kind)
-        if n.v == "get" && count == 1 { return code("${tight(on)}.lookup(${fit(a[0], pair[0])?.t})", "Option<${pair[1]}>") }
+        if n.v == "get" && count == 1 { return or_none("${tight(on)}.lookup(${fit(a[0], pair[0])?.t})", pair[1]) }
         if n.v == "get" && count == 2 {
             let other = expr(n.a[2], if n.a[2].k == "none" { "" } else { pair[1] }, mut m)?
-            if other.kind == "none" { return code("${tight(on)}.lookup(${fit(a[0], pair[0])?.t})", "Option<${pair[1]}>") }
+            if other.kind == "none" { return or_none("${tight(on)}.lookup(${fit(a[0], pair[0])?.t})", pair[1]) }
             return eagerly("${tight(on)}.lookup(${fit(a[0], pair[0])?.t})", owned(other), pair[1], mut m)
         }
         if n.v == "keys" && count == 0 { return code("${tight(on)}.keys()", "Vec<${pair[0]}>") }

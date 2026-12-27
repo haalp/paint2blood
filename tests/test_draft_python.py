@@ -251,6 +251,17 @@ def dropped(d: dict[str, int], k: str) -> dict[str, int]:
     out["z"] = out.pop("z", 5) + 1
     return out
 
+def parent(d: dict[str, int | None], k: str) -> int:
+    for k in list(d)[:1]:
+        pass
+    found = d.get(k)
+    if found is None:
+        raise ValueError(k)
+    gone = d.copy()
+    if gone.pop(k, None) is None or gone.get(k, None) is not None:
+        return -1
+    return found + len(gone)
+
 def odd_read(words: list[str]) -> int:
     out = defaultdict(int)
     for w in words:
