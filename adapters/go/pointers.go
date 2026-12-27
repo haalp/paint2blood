@@ -9,6 +9,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -326,8 +327,56 @@ func (m *maker) lent(n Node, addressed, changes bool) Node {
 func (m *maker) certain(n Node, d *ast.FuncDecl, at int) Node {
 	if of, ok := strings.CutPrefix(n.T, "maybe "); ok && m.c.p.strict(m.c, d, at) {
 		return node("there", "", "pointer "+of, n)
+	} else if ok && m.split == nil && m.depth < 3 && m.c.p.gives[d].all() == 0 && len(m.c.p.changed(d)) == 0 {
+		m.split = &split{at, n, m.fresh("known")}
+		return node("name", m.split.name, "pointer "+of)
 	}
 	return n
+}
+
+// split is an argument that may be nil, for a function that may not look at what it points to.
+type split struct {
+	at   int
+	n    Node
+	name string
+}
+
+// either is a call where this argument isn't nil, and what the function does when it is.
+func (m *maker) either(s *split, d *ast.FuncDecl, args []Node, made Node) Node {
+	f, _ := m.c.info.Defs[d.Name].Type().(*types.Signature)
+	vars := []*types.Var{}
+	if f.Recv() != nil {
+		vars = append(vars, f.Recv())
+	}
+	vars = append(vars, slices.Collect(f.Params().Variables())...)
+	if f.Variadic() || s.at >= len(vars) || len(vars) != len(inputs(d)) {
+		no("a pointer that may be nil, given to a function")
+	}
+	sub := *m
+	sub.decl, sub.depth, sub.void, sub.split = d, m.depth+1, map[types.Object]bool{vars[s.at]: true}, nil
+	sub.inners, sub.late, sub.picks, sub.mixed = map[types.Object]*inner{}, nil, nil, map[types.Object]bool{}
+	sub.names, sub.firm = maps.Clone(m.names), maps.Clone(m.firm)
+	for _, v := range vars {
+		delete(sub.names, v)
+		sub.firm[v] = isPointerType(v.Type()) && !isLink(m.c.blood(v.Type())) && v != vars[s.at]
+	}
+	sub.settled(d)
+	sub.firmly(d)
+	sub.lifted(d)
+	lit := &ast.FuncLit{Type: d.Type, Body: d.Body}
+	left := slices.Delete(slices.Clone(vars), s.at, s.at+1)
+	m.c.info.Types[lit] = types.TypeAndValue{Type: types.NewSignatureType(nil, nil, nil, types.NewTuple(left...), f.Results(), false)}
+	g := &inner{name: m.fresh(d.Name.Name + "_nil"), lit: lit}
+	g.sets = map[*types.Var]bool{}
+	given := slices.Delete(slices.Clone(args), s.at, s.at+1)
+	if n := len(given); n > 0 && given[n-1].K == "heap" {
+		given = given[:n-1]
+	}
+	other := sub.callInner(g, given)
+	if s.n.K == "zero" {
+		return other
+	}
+	return node("either", s.name, made.T, s.n, made, other)
 }
 
 // shared is an argument that isn't a pointer. A function may still change the inside of a slice or a map.
@@ -445,6 +494,9 @@ func (m *maker) known(e ast.Expr) (value, ok bool) {
 			}
 			if m.c.info.Types[y].IsNil() && isPointerType(m.typeOf(x)) && m.solid(x) && !isLink(m.c.blood(m.typeOf(x))) {
 				return e.Op == token.NEQ, true
+			}
+			if id := asIdent(ast.Unparen(x)); id != nil && m.c.info.Types[y].IsNil() && m.void[m.c.info.ObjectOf(id)] {
+				return e.Op == token.EQL, true
 			}
 		case token.LAND, token.LOR:
 			settles := e.Op == token.LOR

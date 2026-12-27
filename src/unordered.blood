@@ -240,7 +240,7 @@ pub fn check(n: draft_go.Node, after: Option<draft_go.Node>) fails { draft.Canno
         let how = s.how.lookup(name) ?? ""
         if overlap(name, over) { fail cannot("that changes the map") }
         if how == "append" {
-            let sorted = after is .Some(next) && next.k == "do" && next.v.starts_with("sort") && !next.v.contains(" by ") && id(next.a[0]) == name && next.a[0].k != "index"
+            let sorted = after is .Some(next) && next.k == "do" && next.v.starts_with("sort") && !next.v.contains(" by ") && id(next.a[0]) == name && next.a[0].k != "index" && next.a[0].k != "slice"
             if !sorted { fail cannot("that puts its keys in a list without sorting it") }
         }
         // Leaving early is only sure to be the same when nothing else tells how far it came.

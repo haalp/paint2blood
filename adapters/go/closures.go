@@ -152,7 +152,9 @@ func (m *maker) around(f *inner) {
 			}
 			if s, ok := n.Fun.(*ast.SelectorExpr); ok {
 				if g, ok := m.c.info.Uses[s.Sel].(*types.Func); ok {
-					if g.Type().(*types.Signature).Recv() != nil {
+					if _, little := byteOrder(g); little != "" && len(n.Args) == 2 {
+						set(n.Args[0])
+					} else if g.Type().(*types.Signature).Recv() != nil {
 						set(s.X) // a strings.Builder
 					} else if path := g.Pkg().Path(); len(n.Args) > 0 && (path == "sort" || path == "slices") {
 						set(n.Args[0])

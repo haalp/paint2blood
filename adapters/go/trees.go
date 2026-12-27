@@ -213,7 +213,10 @@ type maker struct {
 	firm    map[types.Object]bool // pointers that are never nil
 	breaks  []string              // what an unlabelled break would leave
 	decl    *ast.FuncDecl
-	late    *types.Var // a named result that the first statement sets
+	void    map[types.Object]bool // pointers that are nil, in what a function does with those
+	split   *split
+	depth   int
+	late    *types.Var                // a named result that the first statement sets
 	once    map[types.Object]ast.Expr // what a variable is set to that is never set again
 }
 
@@ -372,6 +375,9 @@ func (m *maker) expr(e ast.Expr) Node {
 			if m.buffer(e) {
 				return node("name", m.name(o), "builder")
 			}
+			if m.void[o] {
+				return node("zero", "", m.kind(e))
+			}
 			k := m.kind(e)
 			if k == "error" {
 				no("an error used as a value")
@@ -410,6 +416,15 @@ func (m *maker) expr(e ast.Expr) Node {
 				}
 				if isPointerType(m.typeOf(other)) {
 					return node("isnil", e.Op.String(), "bool", m.expr(other))
+				}
+				if at, ok := ast.Unparen(other).(*ast.IndexExpr); ok && strings.HasPrefix(m.kind(at.X), "Map<") && !m.c.p.leavesNil(m.decl) {
+					if _, isMap := m.typeOf(other).Underlying().(*types.Map); isMap { // what is there isn't nil
+						there := node("has key", "", "bool", m.expr(at.X), m.expr(at.Index))
+						if e.Op == token.NEQ {
+							return there
+						}
+						return node("not", "", "bool", there)
+					}
 				}
 				no("a comparison with nil")
 			}
@@ -600,6 +615,9 @@ func (m *maker) call(e *ast.CallExpr) Node {
 			if made, ok := m.matched(e, s, f); ok {
 				return made
 			}
+			if size, little := byteOrder(f); size != "" && len(e.Args) == 1 {
+				return node("call", "binary.read", m.kind(e), m.one(e.Args[0]), node("const", size, "i64"), node("const", little, "bool"))
+			}
 		}
 		if !ok || !m.builder(s.X) {
 			no("the method %s", f.Name())
@@ -627,7 +645,11 @@ func (m *maker) call(e *ast.CallExpr) Node {
 		if d == nil {
 			no("a call to %s", f.Name())
 		}
+		before := m.split
+		m.split = nil
 		args := m.arguments(e, d)
+		apart := m.split
+		m.split = before
 		if last := len(inputs(d)) - 1; signature.Variadic() && !e.Ellipsis.IsValid() {
 			of := m.c.blood(signature.Params().At(signature.Params().Len() - 1).Type())
 			if of == "" {
@@ -668,6 +690,9 @@ func (m *maker) call(e *ast.CallExpr) Node {
 		}
 		if of, ok := strings.CutPrefix(t, "maybe "); ok && m.c.p.sure(m.c, d) {
 			return node("there", "", "pointer "+of, made)
+		}
+		if apart != nil {
+			return m.either(apart, d, args, made)
 		}
 		return made
 	}
@@ -1070,8 +1095,10 @@ func (m *maker) returned(s *ast.ReturnStmt) Node {
 	for i, x := range s.Results[:count] {
 		if isPointerType(m.results[i].Type()) {
 			values = append(values, m.optional(x, m.c.blood(m.results[i].Type())))
-		} else if t := m.c.blood(m.results[i].Type()); m.c.info.Types[x].IsNil() && strings.HasPrefix(t, "Vec<") {
-			values = append(values, node("zero", "", t)) // JSON has no nil slices, only empty ones
+		} else if t := m.c.blood(m.results[i].Type()); m.c.info.Types[x].IsNil() && (strings.HasPrefix(t, "Vec<") || strings.HasPrefix(t, "Map<") || strings.HasPrefix(t, "Set<")) {
+			nothing := node("zero", "", t) // JSON has no nil slices and maps, only empty ones
+			nothing.S = "read"
+			values = append(values, nothing)
 		} else {
 			values = append(values, m.one(x))
 		}
@@ -1336,6 +1363,9 @@ func (m *maker) effect(s *ast.ExprStmt) Node {
 				}
 				return node("do", "WriteString", "", m.expr(to.X), node("call", "fmt.Sprintf", "str", given...))
 			}
+		}
+		if size, little := byteOrder(f); size != "" && len(call.Args) == 2 {
+			return node("do", "write number", "", m.one(call.Args[0]), m.one(call.Args[1]), node("const", size, "i64"), node("const", little, "bool"))
 		}
 		if f.Type().(*types.Signature).Recv() != nil {
 			x := ast.Unparen(call.Fun).(*ast.SelectorExpr).X

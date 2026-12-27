@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 )
 
@@ -28,6 +29,8 @@ type leads struct {
 	gives map[*ast.FuncDecl]lead
 	// What a function keeps in one of its inputs, or behind a link: those of the others.
 	keeps map[*ast.FuncDecl]reach
+	// What was put into something behind a link.
+	behind reach
 }
 
 func (p *project) leadsOf(c *checker, d *ast.FuncDecl, gives map[*ast.FuncDecl]lead) *leads {
@@ -53,7 +56,7 @@ func (c *checker) given(d *ast.FuncDecl) []types.Object {
 
 // leadsFrom is the same for a body and any variables that it is given.
 func (p *project) leadsFrom(c *checker, body *ast.BlockStmt, given []types.Object, gives map[*ast.FuncDecl]lead) *leads {
-	l := &leads{c, map[types.Object]lead{}, gives, p.keeps}
+	l := &leads{c, map[types.Object]lead{}, gives, p.keeps, 0}
 	for i, o := range given {
 		if o != nil && i < 63 {
 			l.to[o] = lead{is: 1 << i}
@@ -65,6 +68,9 @@ func (p *project) leadsFrom(c *checker, body *ast.BlockStmt, given []types.Objec
 			o, deep := l.root(e)
 			if o == nil || o.Type() == nil || !refers(o.Type()) {
 				return
+			}
+			if l.crosses(e) {
+				l.behind |= r.all()
 			}
 			if _, whole := ast.Unparen(e).(*ast.Ident); !whole {
 				r = lead{has: r.all()}
@@ -96,6 +102,7 @@ func (p *project) leadsFrom(c *checker, body *ast.BlockStmt, given []types.Objec
 							kept |= l.of(x).all()
 						}
 					}
+					l.behind |= kept
 					for _, x := range args {
 						if u, ok := ast.Unparen(x).(*ast.UnaryExpr); ok {
 							x = u.X
@@ -363,7 +370,11 @@ func (l *leads) kept(given []types.Object) (out reach) {
 	}
 	for o, r := range l.to {
 		if o != nil && o.Type() != nil && holdsLinks(l.c.blood(o.Type())) {
-			out |= r.has
+			has := r.has
+			if i := slices.Index(given, o); i >= 0 && i < 63 && !isLink(l.c.blood(o.Type())) {
+				has &^= 1 << i &^ l.behind // a part of it kept in itself
+			}
+			out |= has
 		}
 	}
 	return out &^ behind

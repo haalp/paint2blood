@@ -186,7 +186,8 @@ In Go:
 - What a function changes behind a pointer, or inside a slice or map it is given, it gives back: `func (s *Stack) Pop() (int, error)` is
   `stack_pop(this: Vec<i64>) -> (i64, Vec<i64>)`, around a function that works in place, which other drafts call without a copy.
   What it changed before an error isn't compared.
-- A pointer that comes back is an `Option`. One that goes in is never nil, unless its type leads back to itself.
+- A pointer that comes back is an `Option`. One that goes in is never nil, unless its type leads back to itself. A field
+  that is nil, handed on to a function that may not look at it, gets that function a second time, as it works for nil.
 - Lists and trees, whose pointers lead to their own type, are `Option<Box<Node>>`. Inside the drafts every node has a place in one list, in the generated
   `src/linked.blood`, so two pointers to one node stay one node. Inputs are trees or nil. An input whose result leads
   back to itself is skipped, and a node that a result holds twice is compared as two.

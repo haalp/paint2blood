@@ -50,6 +50,11 @@ pub fn there<T: Clone>(x: Option<T>) -> T {
     if x is .Some(v) { found.push(v.clone()) }
     found[0].clone()
 }
+/// What a pointer that is surely nil points to.
+pub fn nobody<T>() -> T {
+    assert false
+    nobody()
+}
 /// The same, only to be looked at where it is.
 pub fn seen<T>(x: Option<T>) -> view T from { x } {
     match x {
@@ -101,6 +106,18 @@ pub fn added<T: Clone>(a: [T], b: [T]) -> Vec<T> {
 
 pub fn copy<T: Clone>(mut to: Vec<T>, from: [T]) {
     for i in 0..std.num.min(to.len(), from.len()) { to[i] = from[i].clone() }
+}
+
+/// encoding/binary.
+pub fn read_number(xs: [u8], size: u64, little: bool) -> u64 {
+    assert xs.len() >= size
+    let n: u64 = 0
+    for i in 0..size { n = n << 8 | xs[if little { size - 1 - i } else { i }].to_u64() }
+    n
+}
+pub fn write_number(mut xs: Vec<u8>, n: u64, size: u64, little: bool) {
+    assert xs.len() >= size
+    for i in 0..size { xs[if little { i } else { size - 1 - i }] = (n >> i * 8).to_u8() }
 }
 
 /// A part that was changed on its own, in its place again.
@@ -904,6 +921,37 @@ fn exactly(x: f64, decimals: u64) -> str {
         digits[i] += 1
     }
     "$whole.${text(digits)}"
+}
+/// encoding/json, which also writes what HTML would read as its own in another way.
+pub fn json(text: str) -> Vec<u8> { std.bytes.of_str(text) }
+pub fn json_text(s: str) -> str {
+    let out = "\""
+    for c in s.chars() {
+        let n = c.to_i32()
+        if c == '"' { out.push("\\\"") }
+        else if c == '\\' { out.push("\\\\") }
+        else if n == 8 { out.push("\\b") }
+        else if n == 9 { out.push("\\t") }
+        else if n == 10 { out.push("\\n") }
+        else if n == 12 { out.push("\\f") }
+        else if n == 13 { out.push("\\r") }
+        else if n < 32 || c == '<' || c == '>' || c == '&' { out.push("\\u00${hex_digit(n / 16)}${hex_digit(n % 16)}") }
+        else if n == 0x2028 { out.push("\\u2028") }
+        else if n == 0x2029 { out.push("\\u2029") }
+        else { out.push(std.text.from_scalar(c)) }
+    }
+    "$out\""
+}
+fn hex_digit(n: i32) -> str {
+    let digits = "0123456789abcdef"
+    digits[n.to_u64()..n.to_u64() + 1].clone()
+}
+pub fn json_list<T>(xs: [T], one: T -> str) -> str { "[${std.text.join([one(x) for x in xs], ",")}]" }
+/// The keys are texts there, and in the order of those.
+pub fn json_map<K: Clone, V: Clone>(xs: Map<K, V>, key: K -> str, one: V -> str) -> str {
+    let parts: Map<str, str> = Map.new()
+    for (k, v) in xs.entries() { parts.insert(key(k), one(v)) }
+    "{${std.text.join(["${json_text(k)}:${parts.lookup(k) ?? ""}" for k in sorted_keys(parts)], ",")}}"
 }
 /// The same for a number of decimals that is worked out. Go writes something else when there are too many or fewer than none.
 pub fn fixed_to(x: f64, decimals: i64) -> str {

@@ -71,6 +71,12 @@ func (m *maker) special(e *ast.CallExpr, f *types.Func, t string) (Node, bool) {
 		if format, first := m.format(e.Args[0]); format != "" && !slices.ContainsFunc(e.Args[1:], func(x ast.Expr) bool { return ownFormat(m.typeOf(x)) }) {
 			return node("call", name, t, append(append([]Node{node("const", format, "str")}, first...), m.all(e.Args[1:])...)...), true
 		}
+	case "encoding/json.Marshal":
+		x := m.one(e.Args[0])
+		if (strings.HasPrefix(x.T, "Vec<") || strings.HasPrefix(x.T, "Map<")) && !m.neverNil(e.Args[0], m.decl) {
+			no("JSON of a list or map that may be nil")
+		}
+		return node("call", name, t, x), true
 	case "strconv.AppendInt", "strconv.AppendUint":
 		if m.c.info.Types[e.Args[0]].IsNil() {
 			no("append to nil")
@@ -251,6 +257,19 @@ type picks struct {
 	names map[types.Object]string
 }
 
+// byteOrder reads binary.BigEndian.Uint32 and the like: how many bytes, and whether the lowest comes first.
+func byteOrder(f *types.Func) (size, little string) {
+	of, method, ok := strings.Cut(f.FullName(), ").")
+	if !ok || of != "(encoding/binary.littleEndian" && of != "(encoding/binary.bigEndian" {
+		return "", ""
+	}
+	size = map[string]string{"Uint16": "2", "Uint32": "4", "Uint64": "8"}[strings.TrimPrefix(method, "Put")]
+	if size == "" {
+		return "", ""
+	}
+	return size, strconv.FormatBool(of == "(encoding/binary.littleEndian")
+}
+
 // flag is an error that is kept: whether it is set.
 func (m *maker) flag(e ast.Expr) Node {
 	e = ast.Unparen(e)
@@ -269,7 +288,7 @@ func (m *maker) flag(e ast.Expr) Node {
 }
 
 // total are the library functions whose value beside an error is known.
-var total = map[string]bool{"strconv.Atoi": true, "strconv.ParseInt": true, "strconv.ParseUint": true, "strconv.ParseBool": true, "strconv.ParseFloat": true}
+var total = map[string]bool{"encoding/json.Marshal": true, "strconv.Atoi": true, "strconv.ParseInt": true, "strconv.ParseUint": true, "strconv.ParseBool": true, "strconv.ParseFloat": true}
 
 // caught reads a call whose error is kept, or thrown away: `v, err = f()`.
 func (m *maker) caught(call *ast.CallExpr, values []ast.Expr, failed ast.Expr, tok token.Token) Node {
@@ -343,8 +362,12 @@ func (p *project) leavesNil(d *ast.FuncDecl) bool {
 	p.nilMaps[d] = false
 	c, found := p.check(), false
 	l := &leads{c: c}
+	asked := map[*ast.Ident]bool{}         // the nil of a comparison
 	filled := map[*ast.CompositeLit]bool{} // the maps it lacks are made by the next statements
 	ast.Inspect(d, func(n ast.Node) bool {
+		if b, ok := n.(*ast.BinaryExpr); ok {
+			asked[asIdent(b.X)], asked[asIdent(b.Y)] = true, true
+		}
 		if b, ok := n.(*ast.BlockStmt); ok {
 			for i := range b.List {
 				if made := c.filledNext(b.List[i:]); made != nil {
@@ -390,7 +413,7 @@ func (p *project) leavesNil(d *ast.FuncDecl) bool {
 			if v, ok := c.info.Defs[n].(*types.Var); ok && d.Type.Results != nil && d.Type.Results.Pos() <= v.Pos() && v.Pos() < d.Type.Results.End() && !c.setFirst(d.Body, v) {
 				found = found || holdsMap(v.Type())
 			}
-			found = found || n.Name == "nil" && c.info.Types[n].IsNil() && d.Type.Results != nil && slices.ContainsFunc(d.Type.Results.List, func(f *ast.Field) bool {
+			found = found || n.Name == "nil" && !asked[n] && c.info.Types[n].IsNil() && d.Type.Results != nil && slices.ContainsFunc(d.Type.Results.List, func(f *ast.Field) bool {
 				t := c.info.TypeOf(f.Type)
 				return t != nil && holdsMap(t)
 			})

@@ -240,10 +240,23 @@ func (p *project) signature(k *pkg, f *ast.File, d *ast.FuncDecl, changed []int)
 	case len(kinds) == 1:
 		returns = kinds[0]
 	case slices.Contains(kinds, ""):
-	case len(kinds) > 1 || fails:
+	case len(kinds) > 1 || fails || panics(d):
 		returns = "(" + strings.Join(kinds, ", ") + ")"
 	}
 	return
+}
+
+// panics: whether it does is all that this function tells.
+func panics(d *ast.FuncDecl) bool {
+	found := false
+	ast.Inspect(d.Body, func(n ast.Node) bool {
+		if c, ok := n.(*ast.CallExpr); ok {
+			id := asIdent(c.Fun)
+			found = found || id != nil && id.Name == "panic"
+		}
+		return !found
+	})
+	return found
 }
 
 // nilable: nil is one of the inputs here. Only a list or a tree is asked for that, where it means that there is no more.

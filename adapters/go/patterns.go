@@ -151,6 +151,7 @@ func (c *checker) setFirst(body *ast.BlockStmt, v *types.Var) bool {
 	return isMap && c.makesMap(set.Rhs[0])
 }
 
+// makesMap: this is a new map or list, which isn't nil.
 func (c *checker) makesMap(e ast.Expr) bool {
 	switch e := ast.Unparen(e).(type) {
 	case *ast.CompositeLit:
@@ -212,6 +213,30 @@ func (c *checker) filledNext(list []ast.Stmt) *ast.CompositeLit {
 		return nil
 	}
 	return made
+}
+
+// neverNil: this list or map is made in the function, or by the one that it calls.
+func (m *maker) neverNil(e ast.Expr, d *ast.FuncDecl) bool {
+	if m.c.makesMap(e) {
+		return true
+	}
+	if call, ok := ast.Unparen(e).(*ast.CallExpr); ok {
+		f := m.function(call)
+		if f == nil || m.c.bodies[f] == nil || m.c.bodies[f] == d {
+			return false
+		}
+		sub, ok := maker{c: m.c}, true
+		sub.settled(m.c.bodies[f])
+		ast.Inspect(m.c.bodies[f].Body, func(n ast.Node) bool {
+			if r, is := n.(*ast.ReturnStmt); is {
+				ok = ok && len(r.Results) == 1 && sub.neverNil(r.Results[0], m.c.bodies[f])
+			}
+			return ok
+		})
+		return ok
+	}
+	id := asIdent(ast.Unparen(e))
+	return id != nil && m.once[m.c.info.ObjectOf(id)] != nil && m.c.makesMap(m.once[m.c.info.ObjectOf(id)])
 }
 
 // constantly is the text that an expression always is, also by way of a variable.

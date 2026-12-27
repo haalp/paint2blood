@@ -363,6 +363,22 @@ fn reading(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     c
 }
 
+/// The JSON text that Go writes for a value.
+fn as_json(x: str, t: str) -> str fails { draft.Cannot } {
+    if whole(t) || t == "bool" { return "\"$${$x}\"" }
+    if t == "str" { return "golang.json_text($x)" }
+    if t.starts_with("Vec<") && t != "Vec<u8>" && !element(t).contains("<") { return "golang.json_list($x, { x => ${as_json("x", element(t))?} })" }
+    if t.starts_with("Map<") && !element(t).contains("<") {
+        let key = t[4..t.find(",") ?? 4].clone()
+        return "golang.json_map($x, { x => ${if key == "str" { "x.clone()" } else { "\"$$x\"" }} }, { x => ${as_json("x", element(t))?} })"
+    }
+    fail cannot("JSON of a value of type $t")
+}
+
+fn renamed(n: Node, from: str, to: str) -> Node {
+    Node { v: if n.k == "name" && n.v == from { to.clone() } else { n.v.clone() }, a: [renamed(x, from, to) for x in n.a], ..n.clone() }
+}
+
 /// Go's library, where Blood or a helper does exactly the same.
 fn library(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     let name = n.v.clone()
@@ -478,6 +494,13 @@ fn library(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     if name.starts_with("math/bits.LeadingZeros") { return code("golang.leading(${as_u64(n.a[0], mut m)?}, ${bits(n.a[0].t)})") }
     let both = name.ends_with(", both")
     let reading = if both { name[0..name.len() - 6].clone() } else { name.clone() }
+    if name == "binary.read" { return code("golang.read_number(${expr(n.a[0], mut m)?.t}, ${n.a[1].v}, ${n.a[2].v})${if n.t == "u64" { "" } else { ".to_${n.t}()" }}") }
+    if name.starts_with("encoding/json.Marshal") {
+        let t = n.a[0].t.clone()
+        let x = expr(n.a[0], mut m)?
+        let made = as_json(x.t, t)?
+        return code(if name.ends_with(", both") { "(golang.json($made), false)" } else { "golang.sure((golang.json($made), false))?" })
+    }
     let how = match reading { "strconv.Atoi" => "atoi", "strconv.ParseInt" => "parse_int", "strconv.ParseUint" => "parse_uint", "strconv.ParseBool" => "parse_bool", "strconv.ParseFloat" => "parse_float", _ => "" }
     if !how.is_empty() {
         for i in 1..n.a.len() { if n.a[i].k != "const" { fail cannot("a number read in a varying base") } }
@@ -591,7 +614,14 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
             if n.v == "-9223372036854775808" { return code("std.i64.MIN") }
             Code { t: n.v.clone(), place: false, loose: n.v.starts_with("-") }
         },
-        "field" if n.a[0].k == "there" => Code { t: "golang.seen(${expr(n.a[0].a[0], mut m)?.t}).${prime.function_name(n.v)}", place: true, loose: false },
+        "there" if n.a[0].k == "zero" => code("golang.nobody<${shown(n.t)}>()"),
+        "either" => {
+            // A function that may not look at the pointer: another one is there for when it's nil.
+            let p = fresh(n.v, mut m)
+            let some = renamed(n.a[1], n.v, p)
+            code("match ${tight(expr(n.a[0], mut m)?)} { .Some($p) => ${expr(some, mut m)?.t}, .None => ${expr(n.a[2], mut m)?.t} }")
+        },
+        "field" if n.a[0].k == "there" && n.a[0].a[0].k != "zero" => Code { t: "golang.seen(${expr(n.a[0].a[0], mut m)?.t}).${prime.function_name(n.v)}", place: true, loose: false },
         "field" => Code { t: "${tight(expr(n.a[0], mut m)?)}.${prime.function_name(n.v)}", place: true, loose: false },
         "deref" => Code { t: "heap.${links.place(n.v)}[${tight(expr(n.a[0], mut m)?)} - 1]", place: true, loose: false },
         "new of" => code("linked.${links.place(n.v)}_new(${expr(n.a[0], mut m)?.t}, mut heap)"),
@@ -605,7 +635,9 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
             for x in n.a { parts.push("${prime.function_name(x.v)}: ${owned(expr(x.a[0], mut m)?, x.t)}") }
             loose("${shown(n.t)} { ${std.text.join(parts, ", ")} }")
         },
+        "zero" if n.s == "read" => code(if n.t.starts_with("Map<") { "Map.new()" } else if n.t.starts_with("Set<") { "Set.new()" } else { zero(n.t, m)? }),
         "zero" => code(zero(n.t, m)?),
+        "has key" => code("${tight(reading(n.a[0], mut m)?)}.contains(${expr(n.a[1], mut m)?.t})"),
         "name" => Code { t: prime.function_name(n.v), place: true, loose: false },
         "bin" => arithmetic(n, mut m)?,
         "cmp" => {
@@ -1360,11 +1392,26 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
         },
         "do" => {
             if n.v == "Grow" && n.a[1].k == "const" { return "" }
+            if n.a[0].k == "slice" {
+                // A part of a list: it is changed on its own, and then put back.
+                let list = place(n.a[0].a[0], mut m)?
+                let (from, piece) = (fresh("from", mut m), fresh("piece", mut m))
+                let start = if n.a[0].a[1].k == "none" { "0" } else { as_i64(n.a[0].a[1], mut m)? }
+                let part = if n.a[0].a[2].k == "none" { "golang.part_from($list, $from)" } else { "golang.part($list, $from, ${as_i64(n.a[0].a[2], mut m)?})" }
+                let rest = [n.a[i].clone() for i in 1..n.a.len()]
+                let inner: Vec<Node> = [Node { k: "name", v: piece.clone(), t: n.a[0].t.clone(), a: [] }]
+                for x in rest { inner.push(x.clone()) }
+                return "${gap}let $from: i64 = $start\n${gap}let $piece = $part\n${statement(Node { a: inner, ..n.clone() }, depth, mut m)?}${gap}golang.back(mut $list, $from, $piece)\n"
+            }
             let on = place(n.a[0], mut m)?
+            if n.v == "write number" { return "${gap}golang.write_number(mut $on, ${as_u64(n.a[1], mut m)?}, ${n.a[2].v}, ${n.a[3].v})\n" }
             if n.v == "sort" && !floating(element(n.a[0].t)) { return "$gap$on.sort()\n" }
             if n.v == "copy" {
-                if root(n.a[1]) == root(n.a[0]) { fail cannot("copy() within one slice") }
                 let from = expr(n.a[1], mut m)?.t
+                if root(n.a[1]) == root(n.a[0]) {
+                    let held = fresh("held", mut m)
+                    return "${gap}let $held = ${owned(expr(n.a[1], mut m)?, n.a[1].t)}\n${gap}golang.copy(mut $on, $held)\n"
+                }
                 return "${gap}golang.copy(mut $on, ${if n.a[1].t == "str" { "std.bytes.of_str($from)" } else { from }})\n"
             }
             if n.v == "add" { return "${gap}let ${fresh("new", mut m)} = $on.insert(${owned(expr(n.a[1], mut m)?, n.a[1].t)})\n" }

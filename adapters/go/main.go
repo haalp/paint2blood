@@ -705,6 +705,9 @@ func (p *project) look(c *checker, k *pkg, f *ast.File, d *ast.FuncDecl, gives m
 					target = "copy"
 				}
 			}
+			if s, ok := n.Fun.(*ast.SelectorExpr); ok && len(n.Args) == 2 && strings.HasPrefix(s.Sel.Name, "PutUint") {
+				target = "copy" // binary.BigEndian.PutUint64
+			}
 			if (target == "copy" || target == "clear" || target == "delete" || target == "sort") && len(n.Args) > 0 {
 				written(&ast.IndexExpr{X: n.Args[0]})
 			}

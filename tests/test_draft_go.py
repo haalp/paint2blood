@@ -1640,6 +1640,123 @@ func Exact2(x float64, n int) string {
 }
 '''
 
+# Pointers in fields that may be nil, functions that only panic, and JSON.
+WIDE = r'''package wide
+
+import "encoding/json"
+
+type List struct {
+	items []int
+	name  string
+}
+type Cursor struct {
+	list *List
+	at   int
+}
+
+func (l *List) inside(i int) bool { return i >= 0 && i < len(l.items) }
+func (l *List) known() bool       { return l != nil && l.name != "" }
+func (c *Cursor) Next() bool {
+	c.at++
+	return c.list.inside(c.at)
+}
+func (c *Cursor) Named() bool  { return c.list.known() }
+func (c *Cursor) First() bool { c.at = -1; return c.Next() }
+func (l *List) Copy() []int {
+	out := make([]int, len(l.items))
+	copy(out, l.items)
+	return out
+}
+func (l *List) JSON() ([]byte, error) { return json.Marshal(l.Copy()) }
+func Text(s string) string {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return "?"
+	}
+	return string(b)
+}
+func Counts(xs []string, ns []int) ([]byte, error) {
+	m, n := map[string]int{}, map[int]string{}
+	for i, x := range xs {
+		m[x] = i
+		n[len(ns)*(i-1)*7] = x
+	}
+	a, err := json.Marshal(m)
+	if err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(n)
+	if err != nil {
+		return nil, err
+	}
+	return append(a, b...), nil
+}
+func (l *List) verify(n int) {
+	if len(l.items) > n {
+		panic("too many")
+	}
+}
+func (l *List) Put(x int) {
+	l.verify(5)
+	l.items = append(l.items, x)
+}
+func low(s string) string { return s[:min(len(s), 1)] }
+func Controls(n []byte) string {
+	out := []rune{}
+	for _, x := range n {
+		out = append(out, rune(x)*37%0x2030, rune(x)%64)
+	}
+	b, _ := json.Marshal(string(out))
+	return string(b)
+}
+'''
+
+# Parts of lists that change where they are, numbers as bytes, and maps in maps that may not be there.
+PARTS = r'''package parts
+
+import (
+	"encoding/binary"
+	"slices"
+	"sort"
+)
+
+func Insert(xs []int, i, x int) []int {
+	ys := append(slices.Clone(xs), 0)
+	copy(ys[i+1:], ys[i:])
+	ys[i] = x
+	return ys
+}
+func Middle(xs []int, from, to int) { sort.Ints(xs[from:to]) }
+func Front(xs []int, n int)         { slices.Reverse(xs[:n]); copy(xs, xs[1:]) }
+func Paste(xs, ys []int, at int) int { copy(xs[at:], ys); return len(xs) }
+func Grid(xs [][]int, i, j int)      { copy(xs[i][j:], xs[j]) }
+func Pad(message []byte) []byte {
+	size := len(message) * 8
+	message = append(message, 0x80)
+	for len(message)%16 != 8 {
+		message = append(message, 0)
+	}
+	tail := make([]byte, 8)
+	binary.BigEndian.PutUint64(tail, uint64(size))
+	return append(message, tail...)
+}
+func Numbers(xs []byte, n uint32) uint64 {
+	binary.LittleEndian.PutUint16(xs[1:], uint16(n))
+	binary.BigEndian.PutUint32(xs[2:], n)
+	return binary.BigEndian.Uint64(xs) ^ uint64(binary.LittleEndian.Uint32(xs[4:])) + uint64(binary.LittleEndian.Uint16(xs))
+}
+func Rows(ids []int) map[int]map[int]bool {
+	out := map[int]map[int]bool{}
+	for i, x := range ids {
+		if out[x%5] == nil {
+			out[x%5] = make(map[int]bool)
+		}
+		out[x%5][i] = true
+	}
+	return out
+}
+'''
+
 # Loops over maps where no order gives another result, and those where one may.
 MAPS = r'''package bag
 
@@ -1921,6 +2038,12 @@ class DraftGo(unittest.TestCase):
 
     def test_what_was_worked_out_before(self):
         self.drafts_all("worked", WORKED)
+
+    def test_what_may_be_nil_and_json(self):
+        self.drafts_all("wide", WIDE)
+
+    def test_parts_that_change(self):
+        self.drafts_all("parts", PARTS)
 
     def test_loops_over_maps(self):
         port = self.drafts_all("bag", MAPS)
