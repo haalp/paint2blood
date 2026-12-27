@@ -162,7 +162,7 @@ Anyone can run it in a fork; [its runs](https://github.com/haalp/paint2blood/act
 | [TheAlgorithms/Python](https://github.com/TheAlgorithms/Python) at `9059f70` | 2,687 | 1,377 | 988 | 42 |
 | [keon/algorithms](https://github.com/keon/algorithms) at `bd1d152` | 585 | 393 | 276 | 14 |
 
-"Not checked" means too few usable inputs to tell; give those a domain in `paint.json` and run `check`. That second look
+"Matching" leaves out what matches only for smaller numbers, which `draft` counts apart. "Not checked" means too few usable inputs to tell; give those a domain in `paint.json` and run `check`. That second look
 found six: five in Python whose numbers outgrow 64 bits, where Blood stops instead of answering wrong, and a brute-force sudoku in Rust that takes too long there.
 
 Floats have to match to the last digit. For `**`, `math.exp` and `math.log`, `draft` uses the same steps as the C library Python
@@ -327,8 +327,9 @@ Blood from another language costs extra and isn't included. For larger pieces of
   one length, and numbers that are places in them. For Rust, some are made from the texts and numbers in the original's own source.
 - An input that hangs or stops the original is left out, twice at most. After that the function is tried again with small numbers and short lists
   only, and its line says so. `--seed` repeats a run.
-- A Python draft that outgrows 64 bits, where Python's own numbers can't, is tried with smaller numbers. When it matches on those, `draft` keeps it and
-  writes them into `paint.json` as the function's domain, and its line says so. An input that takes the original more memory than there is says nothing.
+- A Python draft that outgrows 64 bits, where Python's own numbers can't, is tried with smaller numbers. When it matches on those, with
+  three different seeds, `draft` keeps it and writes them into `paint.json` as the function's domain. That isn't a full match: its line starts with ▓ and
+  says for which numbers it holds, the last line counts those functions apart from the ones that match, and `check` only tries numbers from that domain. An input that takes the original more memory than there is says nothing.
 - A Python function that calls itself fails with `RecursionError` at the same depth as in Python, 1000 calls, instead of ending the process.
 - Failures count: if Python raises `ValueError`, the port must fail with `ValueError`. Messages aren't compared. A panic in Go or Rust matches a trap in Blood.
 - A crash or a hang is reported with the input that caused it.

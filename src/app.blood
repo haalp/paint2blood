@@ -680,7 +680,8 @@ fn narrow(f: rules.Function, most: u64) -> str {
     if parts.is_empty() { "" } else { "{${std.text.join(parts, ", ")}}" }
 }
 
-/// Compare the drafts that outgrow 64 bits again on smaller numbers. Those that then match keep that as their domain.
+/// Compare the drafts that outgrow 64 bits again on smaller numbers. Those that then match, also on two more rounds of inputs,
+/// keep that as their domain.
 fn narrow_down(tried: Project, o: Options, seed: u64, mut rows: Vec<verdict.Row>) -> Map<str, str> needs { std.sys.Host }
     fails { std.sys.IoError, std.json.Bad, Stop } {
     let kept: Map<str, str> = Map.new()
@@ -699,12 +700,19 @@ fn narrow_down(tried: Project, o: Options, seed: u64, mut rows: Vec<verdict.Row>
         let timings = ""
         let speeds: Vec<f64> = []
         let smaller = Project { items: again, domains: std.json.Value.parse("{${std.text.join(domains, ", ")}}")?, ..tried.clone() }
-        for made in compare(smaller, o, seed, mut timings, mut speeds)? {
-            if made.status != .Painted { continue }
+        let found = compare(smaller, o, seed, mut timings, mut speeds)?
+        let sure: Set<str> = Set.new()
+        for r in found { if r.status == .Painted { let _new = sure.insert(r.key.clone()) } }
+        for more in [seed + 1, seed + 2] {
+            let left = Project { items: [i.clone() for i in smaller.items if sure.contains(i.key)], ..smaller.clone() }
+            for r in compare(left, Options { cases: std.num.max(o.cases, 300), ..o.clone() }, more, mut timings, mut speeds)? { if r.status == .Wrong { sure.remove(r.key) } }
+        }
+        for made in found {
+            if !sure.contains(made.key) { continue }
             for k in 0..rows.len() {
                 if rows[k].key != made.key { continue }
                 rows[k] = made.clone()
-                rows[k].detail.push(", for numbers from -$most to $most: larger ones outgrow 64 bits")
+                rows[k].detail = "only for numbers from -$most to $most, as larger ones outgrow 64 bits: ${made.detail}"
             }
             kept.insert(made.key.clone(), (smaller.domains.get(made.key) ?? .Null).encode())
         }
@@ -898,7 +906,8 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     let narrowed: Map<str, str> = if tried.language == "python" { narrow_down(tried, o, seed, mut rows)? } else { Map.new() }
     let checked: u64 = 0
     let unchecked: u64 = 0
-    for r in rows { 
+    let within: u64 = 0
+    for r in rows {
         if !d.bodies.contains(r.key) { continue }
         if r.status == .Wrong { drop_draft(mut d, tried.items, r.key, "translated, but it differs: ${r.detail}") }
         if r.status == .No && (r.detail.starts_with("changes ") || r.detail.starts_with("takes ")) { drop_draft(mut d, tried.items, r.key, "translated, but it ${r.detail}") }
@@ -906,7 +915,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     }
     for r in rows {
         if !d.bodies.contains(r.key) { continue }
-        if r.status == .Painted { checked += 1 } else { unchecked += 1 }
+        if narrowed.contains(r.key) { within += 1 } else if r.status == .Painted { checked += 1 } else { unchecked += 1 }
         d.notes.insert(r.key.clone(), if r.status == .Painted { "drafted, ${r.detail}" } else { "drafted, not checked: ${r.detail}" })
     }
     if d.bodies.len() > 0 {
@@ -924,13 +933,13 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     }
     for i in p.items {
         if d.notes.lookup(i.key) is .Some(note) {
-            let mark = if note.starts_with("drafted, not") { "▒" } else if note.starts_with("drafted,") { "█" } else { "░" }
+            let mark = if note.starts_with("drafted, only") { "▓" } else if note.starts_with("drafted, not") { "▒" } else if note.starts_with("drafted,") { "█" } else { "░" }
             say("$mark ${pad(i.key, 32)} $note")?
         }
     }
     let took = ""
     took.push_f64((std.sys.Clock.now() - began).to_f64() / 1_000_000_000.0, 1)
-    say("\n$checked of ${d.waiting.len()} unwritten functions drafted and matching the original, $unchecked drafted but not checked, ${d.waiting.len() - checked - unchecked} left as stubs.${if narrowed.len() > 0 { " ${narrowed.len()} of them only up to the numbers that are in paint.json now." } else { "" }} Seed $seed, ${took}s.\nRun check to redraw the map.")?
+    say("\n$checked of ${d.waiting.len()} unwritten functions drafted and matching the original, ${if within > 0 { "$within matching only for the smaller numbers that are in paint.json now, " } else { "" }}$unchecked drafted but not checked, ${d.waiting.len() - checked - within - unchecked} left as stubs. Seed $seed, ${took}s.\nRun check to redraw the map.")?
 }
 
 fn number(args: Vec<str>, i: u64) -> u64 fails { Stop } {

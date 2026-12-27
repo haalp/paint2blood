@@ -1553,7 +1553,7 @@ fn plain(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
                 if glued(parts) is .Some(t) { return code(t, "str") }
                 if !parts.is_empty() { return code("\"${std.text.join([piece(p) for p in parts], "")}\"", "str") }
             }
-            if n.v == "%" && n.a[0].k == "bin" && n.a[0].v == "**" && n.a[0].a[1].k != "neg" {
+            if n.v == "%" && (n.a[0].k == "bin" && n.a[0].v == "**" || n.a[0].k == "call" && n.a[0].v == "pow" && n.a[0].a.len() == 2) && n.a[0].a[1].k != "neg" {
                 let all = [expr(x, "", mut m)? for x in [n.a[0].a[0].clone(), n.a[0].a[1].clone(), n.a[1].clone()]]
                 if all[0].kind == "i64" && all[1].kind == "i64" && all[2].kind == "i64" && exact(n.a[0].a[1]) != "2" {
                     return code("pylists.power_rest(${all[0].t}, ${all[1].t}, ${all[2].t})?", "i64")

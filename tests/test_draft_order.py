@@ -340,6 +340,12 @@ def mean(xs: list[int]) -> float:
         total *= x
     return total / 2
 
+def order(a: int, n: int) -> int:
+    for i in range(1, n):
+        if pow(a, i) % n == 1:
+            return i
+    return -1
+
 def kept(n: int) -> int:
     return (1 << abs(n)) % 7
 
@@ -351,7 +357,9 @@ def greedy(n: int) -> list[int]:
             config["domains"] = {"m.kept": {"n": {"range": [0, 900]}}}
             (root / "port/paint.json").write_text(json.dumps(config))
             out = run("draft", root / "port", "--seed", 5).stdout
-            self.assertRegex(out, r"█ m\.bit +drafted, .* for numbers from -20 to 20: larger ones outgrow 64 bits")
+            self.assertRegex(out, r"▓ m\.bit +drafted, only for numbers from -20 to 20, as larger ones outgrow 64 bits: ")
+            self.assertRegex(out, r"█ m\.order +drafted, \d")  # without the power itself
+            self.assertRegex(out, r"\n\d of 5 unwritten functions drafted and matching the original, [12] matching only for the smaller numbers that are in paint.json now, ")
             self.assertRegex(out, r"░ m\.kept +translated, but it differs")  # what the user says stays
             self.assertRegex(out, r"m\.greedy +drafted, .*skipped")
             domains = json.loads((root / "port/paint.json").read_text())["domains"]
