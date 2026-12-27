@@ -600,6 +600,7 @@ func (p *project) echo(c *checker, d *ast.FuncDecl) int {
 					return true
 				}
 				found = at(n.Results[0])
+				ok = ok && refers(c.info.TypeOf(n.Results[0])) // a number that is set again is another one
 			case *ast.AssignStmt:
 				for i, x := range n.Lhs {
 					if at(x) >= 0 && !(len(n.Lhs) == len(n.Rhs) && p.echoed(c, x, n.Rhs[i])) {

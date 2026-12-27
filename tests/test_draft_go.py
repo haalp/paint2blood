@@ -1565,6 +1565,14 @@ func Decimals(x float64, n int) string {
 	f := fmt.Sprintf("%%.%df %%s%%%%", digits)
 	return fmt.Sprintf(f, x, "ok")
 }
+func added(xs []int, sum int) int {
+	for _, x := range xs {
+		sum += x % 100
+		sum = sum * 3
+	}
+	return sum
+}
+func Again(xs []int, sum int) int { sum = added(xs, sum); return sum + 1 }
 func Digit(s string) bool   { return regexp.MustCompile(`\d`).MatchString(s) }
 func Hex(s string) bool     { return regexp.MustCompile("^[0-9A-Fa-f]{1,}$").MatchString(s) }
 func Letters(s string) bool { re := regexp.MustCompile(`^\p{L}+$`); return re.MatchString(s) }
