@@ -547,16 +547,6 @@ impl Scope {
     }
 }
 
-/// Whether a Clone that is written by hand does what a derived one does: `Self { a: self.a.clone(), .. }`.
-fn clones_all(i: &ItemImpl) -> bool {
-    let [ImplItem::Fn(f)] = &i.items[..] else { return false };
-    let [Stmt::Expr(Expr::Struct(s), None)] = &f.block.stmts[..] else { return false };
-    s.rest.is_none() && s.fields.iter().all(|f| {
-        let Member::Named(name) = &f.member else { return false };
-        matches!(&f.expr, Expr::MethodCall(m) if m.method == "clone" && m.receiver.to_token_stream().to_string() == format!("self . {name}"))
-    })
-}
-
 fn is_std(path: &str) -> bool {
     matches!(path.split("::").next(), Some("std" | "core" | "alloc"))
 }

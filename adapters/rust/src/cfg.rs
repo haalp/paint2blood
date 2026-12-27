@@ -171,6 +171,7 @@ impl VisitMut for Only<'_> {
     }
     fn visit_expr_struct_mut(&mut self, s: &mut ExprStruct) {
         s.fields = std::mem::take(&mut s.fields).into_iter().filter_map(|mut x| (!is_test(&x.attrs) && self.0.keeps(&mut x.attrs)).then_some(x)).collect();
+        // `..self` comes after a comma.
         if s.rest.is_some() && !s.fields.empty_or_trailing() { s.fields.push_punct(Default::default()) }
         visit_mut::visit_expr_struct_mut(self, s);
     }
