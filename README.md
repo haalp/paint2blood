@@ -199,10 +199,11 @@ In TypeScript, with `draft PORT --seed 11`:
 
 | Project | Stubs | Drafted and matching | Drafted, not checked |
 |---|---:|---:|---:|
-| [es-toolkit](https://github.com/toss/es-toolkit) at `e37c4e7`, `src` | 130 | 102 | 2 |
-| [TheAlgorithms/TypeScript](https://github.com/TheAlgorithms/TypeScript) at `19b4ced`, `--timeout 5` | 67 | 49 | 8 |
+| [es-toolkit](https://github.com/toss/es-toolkit) at `e37c4e7`, `src` | 130 | 120 | 2 |
+| [TheAlgorithms/TypeScript](https://github.com/TheAlgorithms/TypeScript) at `19b4ced`, `--timeout 5` | 67 | 56 | 3 |
 
-Functions inside functions, objects, `try`, `normalize`, lookaheads and arrays shared under two names are left out.
+A `Set`, a `Map` and an object used as one keep JavaScript's order and its rules for `NaN` and -0. Other objects are read when they are
+arguments and written when they are the result. Classes, `try`, `normalize`, lookaheads and arrays shared under two names are left out.
 
 In Rust, with `draft PORT --seed 5`; the last three with `--cases 100 --timeout 2`, on their `src`:
 
@@ -229,8 +230,8 @@ Types are worked out from the source, so a function that leaves one unclear is l
 In Python, `draft` also reads dataclasses, `NamedTuple` and `TypedDict`, and a function may use the functions, records and simple
 constants of another module of the project. A function that changes a list, dict or set it was given gives that back, after its result if it
 has one: `def drop(xs: list[int]) -> int` is `drop(xs: Vec<i64>) -> (i64, Vec<i64>)`, and `bubble_sort(xs)` that ends with `return xs` gives the list once. It is
-left out when two arguments could be the same list, or when the result only sometimes is the argument. When it raises, only the exception is compared. Records from TypeScript aren't read yet, nor tuples and maps from TypeScript.
-Those functions get stubs, and `check` compares them like the rest.
+left out when two arguments could be the same list, or when the result only sometimes is the argument. When it raises, only the exception is compared.
+What `draft` leaves out gets a stub, and `check` compares it like the rest.
 
 ## Use it from a coding agent
 

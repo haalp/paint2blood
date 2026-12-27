@@ -19,6 +19,8 @@ struct Seen {
     declared: Map<str, u64>,
     /// What can still run, from the outermost block in.
     later: Vec<draft_ts.Node>,
+    /// The functions inside.
+    inner: Map<str, draft_ts.Node>,
 }
 
 fn cannot(why: str) -> draft.Cannot { draft.Cannot { why: why.clone() } }
@@ -26,6 +28,7 @@ fn cannot(why: str) -> draft.Cannot { draft.Cannot { why: why.clone() } }
 /// How many arrays deep a type is.
 fn depth(t: str) -> u64 {
     if t.starts_with("Vec<") { return 1 + depth(draft_ts.inside(t)) }
+    if t.starts_with("Set<") || t.starts_with("Map<") || t.starts_with("Dict<") { return 1 }
     if t.starts_with("Option<") { depth(draft_ts.inside(t)) } else { 0 }
 }
 fn core(t: str) -> str {
@@ -115,7 +118,21 @@ fn changes(n: draft_ts.Node, name: str) -> bool {
     false
 }
 
-fn over(xs: draft_ts.Node, inner: draft_ts.Node) fails { draft.Cannot } {
+/// The same through the functions inside that it calls.
+fn reaches(n: draft_ts.Node, name: str, s: Seen, mut seen: Vec<str>) -> bool {
+    if n.k == "inner" && !seen.contains(n.v) {
+        seen.push(n.v.clone())
+        if s.inner.lookup(n.v) is .Some(f) { if changes(f.a[0], name) || reaches(f.a[0], name, s, mut seen) { return true } }
+    }
+    for x in n.a { if reaches(x, name, s, mut seen) { return true } }
+    false
+}
+
+fn over(xs: draft_ts.Node, inner: draft_ts.Node, s: Seen) fails { draft.Cannot } {
+    for r in sources(xs) {
+        let seen: Vec<str> = []
+        if reaches(inner, r.name, s, mut seen) { fail cannot("a loop over ${r.name}, which its body changes") }
+    }
     for r in sources(xs) { if changes(inner, r.name) { fail cannot("a loop over ${r.name}, which its body changes") } }
     if xs.k == "name" && changes(inner, xs.v) { fail cannot("a loop over ${xs.v}, which its body changes") }
 }
@@ -123,9 +140,10 @@ fn over(xs: draft_ts.Node, inner: draft_ts.Node) fails { draft.Cannot } {
 /// Arrays that expressions change or hand to a callback.
 fn inside(n: draft_ts.Node, mut s: Seen) fails { draft.Cannot } {
     if n.k == "take" { s.changed.push("${draft_ts.root(n.a[0])}:${level(n.a[0])}") }
+    if n.k == "inner" { if s.inner.lookup(n.v) is .Some(f) { for i in 0..n.a.len() { keep(f.a[i + 1].v, 0, n.a[i], n, mut s) } } }
     if n.k == "call" && n.v == "filled" && depth(n.a[1].t) > 0 { fail cannot("fill() with an array") }
     if n.k == "each" {
-        over(n.a[0], n.a[3])?
+        over(n.a[0], n.a[3], s)?
         if n.a[1].k == "name" {
             let item = draft_ts.Node { k: "at", v: "", t: n.a[1].t.clone(), a: [n.a[0].clone(), n.a[0].clone()] }
             keep(n.a[1].v, 0, item, item, mut s)
@@ -140,8 +158,19 @@ fn inside(n: draft_ts.Node, mut s: Seen) fails { draft.Cannot } {
     for x in n.a { inside(x, mut s)? }
 }
 
+fn inner_functions(n: draft_ts.Node, mut out: Map<str, draft_ts.Node>) {
+    if n.k == "def" { out.insert(n.v.clone(), n.clone()) }
+    for x in n.a { inner_functions(x, mut out) }
+}
+
 fn walk(n: draft_ts.Node, mut s: Seen) fails { draft.Cannot } {
     match n.k {
+        "def" => {
+            // It can run again and again, so nothing in it is over once it has run.
+            s.later.push(n.clone())
+            walk(n.a[0], mut s)?
+            drop_last(mut s)
+        },
         "block" => {
             for i in 0..n.a.len() {
                 if n.a[i].k == "let" { s.declared.insert(n.a[i].v.clone(), s.later.len()) }
@@ -152,7 +181,7 @@ fn walk(n: draft_ts.Node, mut s: Seen) fails { draft.Cannot } {
         },
         "while" | "for" => {
             if n.k == "for" {
-                over(n.a[0], n.a[3])?
+                over(n.a[0], n.a[3], s)?
                 if n.a[1].k == "name" {
                     let item = draft_ts.Node { k: "at", v: "", t: n.a[1].t.clone(), a: [n.a[0].clone(), n.a[0].clone()] }
                     keep(n.a[1].v, 0, item, item, mut s)
@@ -198,7 +227,8 @@ fn drop_last(mut s: Seen) { let _last = s.later.pop() catch { std.NotFound => re
 
 pub fn check(tree: draft_ts.Node, params: Vec<rules.Param>) fails { draft.Cannot } {
     let given: Vec<str> = [p.name.clone() for p in params if depth(p.kind) > 0]
-    let s = Seen { shares: [], moves: [], changed: [], params: given, declared: Map.new(), later: [] }
+    let s = Seen { shares: [], moves: [], changed: [], params: given, declared: Map.new(), later: [], inner: Map.new() }
+    inner_functions(tree, mut s.inner)
     walk(tree, mut s)?
     for x in s.changed { if s.params.contains(name_of(x)) { fail cannot("a change to its argument ${name_of(x)}") } }
     for start in s.changed {

@@ -449,7 +449,7 @@ function time(src, work) {
   fs.writeSync(1, JSON.stringify({ ns: best }) + "\n")
 }
 
-const trees = src => require("./typescript_trees.cjs").trees(load(src))
+const trees = src => require("./typescript_trees.cjs").trees({ ...load(src), signatureOf })
 
 const commands = { facts, prepare, run, time, trees }
 const [command, ...args] = process.argv.slice(2)

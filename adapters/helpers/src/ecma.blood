@@ -177,6 +177,75 @@ pub fn has_number(xs: Vec<f64>, x: f64) -> bool {
     false
 }
 
+/// Array(n) that is filled from its start right away: it can grow instead.
+pub fn room<T>(n: f64) -> Vec<T> fails { paint.Raise } {
+    let count = size(n)?
+    Vec.with_capacity(std.num.min(count, 65536))
+}
+
+// A Set or Map keeps numbers by their bits, in which NaN is one number and so is zero.
+
+pub fn key(x: f64) -> u64 { if x != x { std.f64.to_bits(std.f64.NAN) } else if x == 0.0 { 0 } else { std.f64.to_bits(sure(x)) } }
+pub fn set_of_numbers(xs: Vec<f64>) -> Set<u64> {
+    let out: Set<u64> = Set.new()
+    for x in xs { let _new = out.insert(key(sure(x))) }
+    out
+}
+pub fn set_of(xs: Vec<str>) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for x in xs { let _new = out.insert(x.clone()) }
+    out
+}
+/// The numbers that such keys stand for.
+pub fn numbers(keys: Vec<u64>) -> Vec<f64> { [std.f64.from_bits(k) for k in keys] }
+/// delete() leaves the others in their order.
+pub fn drop_item<T: Clone + std.Eq + std.Hash>(mut s: Set<T>, x: T) {
+    if !s.contains(x) { return }
+    let out: Set<T> = Set.new()
+    for y in s.items() { if y != x { let _new = out.insert(y.clone()) } }
+    s = out
+}
+
+/// What every object has without being told. Asking for one of these gives a function, which has no place here.
+fn inherited(k: str) -> bool {
+    for name in ["constructor", "toString", "valueOf", "toLocaleString", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable", "__proto__",
+        "__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__"] { if k == name { return true } }
+    false
+}
+/// o[k]
+pub fn own<V: Clone>(o: Map<str, V>, k: str) -> Option<V> {
+    let found = o.lookup(k)
+    assert found.is_some() || !inherited(k)
+    found
+}
+/// k in o
+pub fn within_object<V: Clone>(o: Map<str, V>, k: str) -> bool { own(o, k).is_some() }
+/// o[k] = v
+pub fn put_own<V>(mut o: Map<str, V>, k: str, move v: V) {
+    assert k != "__proto__"
+    o.insert(k.clone(), v)
+}
+/// A key that counts as a position: these come first, in their order.
+fn position(k: str) -> Option<u64> {
+    if k.is_empty() || k.len() > 10 || (k.len() > 1 && k.byte(0) == '0') { return .None }
+    let n: u64 = 0
+    for i in 0..k.len() {
+        if k.byte(i) < '0' || k.byte(i) > '9' { return .None }
+        n = n * 10 + (k.byte(i) - '0').to_u64()
+    }
+    if n < 4_294_967_295 { .Some(n) } else { .None }
+}
+pub fn object_keys<V>(o: Map<str, V>) -> Vec<str> {
+    let first: Vec<(u64, str)> = []
+    let rest: Vec<str> = []
+    for k in o.keys_view() { if position(k) is .Some(n) { first.push((n, k.clone())) } else { rest.push(k.clone()) } }
+    first.sort_by { a, b => a.0.cmp(b.0) }
+    let out = [x.1.clone() for x in first]
+    out.append_move(rest)
+    out
+}
+pub fn object_values<V: Clone>(o: Map<str, V>) -> Vec<V> { [must(o.lookup(k)) for k in object_keys(o)] }
+
 /// A constant Map or object: the last of two equal keys counts.
 pub fn pick<T: Clone>(keys: [str], values: [T], x: str) -> Option<T> {
     for i in 0..keys.len() { if keys[keys.len() - 1 - i] == x { return .Some(values[keys.len() - 1 - i].clone()) } }
@@ -189,10 +258,7 @@ pub fn pick_number<T: Clone>(keys: [f64], values: [T], x: f64) -> Option<T> {
 /// Every object also has a few properties of its own, which this can't give back.
 pub fn pick_property<T: Clone>(keys: [str], values: [T], x: str) -> Option<T> {
     let found = pick(keys, values, x)
-    if found.is_none() {
-        for name in ["constructor", "toString", "valueOf", "toLocaleString", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable", "__proto__",
-            "__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__"] { assert x != name }
-    }
+    assert found.is_some() || !inherited(x)
     found
 }
 

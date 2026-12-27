@@ -612,9 +612,7 @@ fn copy_sources(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError
 fn familiar(k: kinds.Kind, language: str) -> bool {
     let known = match k.shape {
         .Scalar | .List | .Maybe => true,
-        .Tuple => language != "typescript",
-        .Table => language != "typescript",
-        .Record => language != "typescript",
+        .Tuple | .Table | .Record => true,
         .Choice => language == "rust" || (language == "python" && !k.name.starts_with("fn(")),
         .Set => language == "python" || language == "rust",
         .Union | .Box | .Again => language == "rust",

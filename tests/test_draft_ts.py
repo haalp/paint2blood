@@ -177,6 +177,40 @@ function quoted(s: string): string { return `"${s}\\{$` + '"}' }
 export function fib(n: number): number { return n % 15 < 2 ? 1 : fib(Math.trunc(n % 15) - 1) + fib(Math.trunc(n % 15) - 2) }
 export function reduced(xs: number[]): number { return xs.reduce(add, 0) }
 function add(a: number, b: number): number { return a + b }
+
+export function seen(xs: number[], y: number): string { const s = new Set(xs); s.add(y); s.add(-0); s.delete(1); return `${s.size} ${s.has(0)} ${s.has(NaN)} ${[...s].join()} ${1 / ([...s][s.size - 1] || 1)}` }
+export function letters(s: string): string { const all = new Set([...s]); let out = ""; for (const c of all) out += c; all.clear(); return out + all.size + Array.from(new Set([s, "a", s])).length }
+export function tally(ws: string[]): Record<string, number> { const o: Record<string, number> = {}; for (const w of ws) o[w] = (o[w] ?? 0) + 1; return o }
+export function counted(s: string): string { const o: { [k: string]: number } = {}; for (const c of [...s]) { if (c in o) o[c]++; else o[c] = 1 } let out = ""; for (const [k, v] of Object.entries(o)) out += k + v; return out + Object.keys(o).join() + Object.values(o).join() }
+export function keyed(ns: number[]): string { const o: Record<string, number> = {}; for (const n of ns) o[Math.trunc(n) % 12] = n; delete o["3"]; o["b"] = 1; o["01"] = 2; o["a"] = 3; o[-1] = 4; return Object.keys(o).join("|") + (o["zz"] === undefined) + o.b }
+export function mapped(ns: number[]): string { const m = new Map<number, string>(); for (const n of ns) { m.set(Math.trunc(n) % 5, "v" + n) } m.set(NaN, "nan"); m.delete(2); let out = ""; for (const [k, v] of m) out += `${k}=${v};`; return out + m.size + (m.get(NaN) ?? "no") + m.has(-0) + [...m.keys()].length + [...m.values()].join() }
+export function firsts(ws: string[]): Map<string, number> { const m = new Map<string, number>(); ws.forEach((w, i) => { if (!m.has(w)) m.set(w, i) }); return m }
+export function look(m: Map<string, number>, o: Record<string, string>, k: string): string { return `${m.get(k) ?? -1} ${o[k] ?? "none"} ${m.size}` }
+export function grid(n: number, m: number): number[][] { const size = Math.abs(Math.trunc(n)) % 7; const out: number[][] = new Array(size); for (let i = 0; i < size; i++) { const row: number[] = Array(i + 1); for (let j = 0; j <= i; j++) row[j] = i * j + m; out[i] = row } return out }
+export function ends(xs: number[]): [number, string] { return [xs.length, xs.join()] }
+export function moved(ps: [number, number][], by: [number, boolean]): number[] { const out: number[] = []; for (const [x, y] of ps) out.push(x + by[0], by[1] ? y : -y); return out }
+export interface Point { x: number; y?: number; name: string }
+export function far(p: Point, q: Point, { scale = 2, label }: { scale?: number; label: string }): string { return `${(p.x - q.x) * scale}${label}${p.name.length > 1 ? String(p.y ?? 7) : q.name}` }
+export function middle(p: Point, x: number): Point { if (x > 3) return { x, name: p.name }
+  return { name: "m" + x, x: p.x / 2, y: x } }
+function total(...xs: number[]): number { let t = 0; for (const x of xs) t += x; return t }
+export function sums(a: number, b: number): number { return total(a, b, 3) + total() }
+export function second(xs: string[]): string | undefined { return xs[1] }
+export function pairs(n: number): string[] { const out: string[] = []; const go = (s: string, a: number, b: number) => { if (a === n && b === n) { out.push(s); return } if (a < n && s.length < 12) go(s + "(", a + 1, b); if (b < a) go(s + ")", a, b + 1) }; go("", 0, 0); return out }
+export function chosenOf(n: number, k: number): number[][] {
+  const all: number[][] = [], now: number[] = [], most = Math.min(Math.abs(Math.trunc(n)) % 7, 6)
+  function walk(from: number, left: number): number[][] {
+    if (left === 0) { all.push(now.slice()); return all }
+    for (let i = from; i <= most; i++) { now.push(i); walk(i + 1, left - 1); now.pop() }
+    return all
+  }
+  return walk(1, Math.abs(Math.trunc(k)) % 4)
+}
+export function steppedBy(n: number): string { let count = 0, text = ""; const bump = (by: number): number => { count += by; text += `${by};`; return count }; const twice = (x: number) => { bump(x); bump(x * 2) }; const a = bump(2); twice(n); for (let i = 0; i < 3; i++) twice(i); return `${a} ${count} ${text}` }
+export function helped(s: string, t: string): string { const mark = (x: string) => x === t ? "[" + x + "]" : x; const isVowel = (c: string): boolean => "aeiou".includes(c); let out = ""; for (const c of s) out += isVowel(c) ? mark(c) : mark(c) + s.length; return out + mark(t) }
+export function hoisted(n: number): number { return down(Math.trunc(n) % 9); function down(x: number): number { return x <= 0 ? 0 : x + down(x - 1) } }
+const BLACK: [number, number] = [0, 1]
+export function shade(n: number): [number, number] { return n > 3 ? BLACK : [n, -0] }
 '''
 
 # None of these has a sure translation. Each comes with the reason that must be given.
@@ -252,6 +286,27 @@ export function moving(n: number): number { // a loop over xs, which its body ch
   for (const x of xs) if (xs.length < 5) xs.push(x + n)
   return xs.length
 }
+export function growing(xs: number[]): number { // a loop over all, which its body changes
+  const all = new Set(xs)
+  for (const x of all) if (all.size < 9) all.add(x + 1)
+  return all.size
+}
+export function sharing(xs: number[]): number { // arrays that may be the same one and change
+  const a = new Set(xs), b = a
+  b.add(1)
+  return a.size
+}
+export function halffull(n: number): number[][] { // an array of holes
+  const out: number[][] = new Array(5)
+  for (let i = 0; i < 5; i++) { if (i === n) continue; out[i] = [i] }
+  return out
+}
+export function peeking(n: number): number { // an array of holes
+  const out: number[][] = new Array(3)
+  let sum = 0
+  for (let i = 0; i < 3; i++) { sum += out.length; out[i] = [i + n] }
+  return sum
+}
 export function twice(n: number): number { return n + n++ + n } // n used and changed in one statement
 export function maybe(n: number): number { return n > 0 && n++ > 3 ? n : 0 } // a change inside a condition
 export function falling(n: number): number { // a case that falls through
@@ -269,7 +324,18 @@ export function normal(s: string): string { return s.normalize("NFD") } // the s
 export function ahead(s: string): boolean { return /a(?=b)/.test(s) } // a regular expression with (?=
 export function empties(s: string): string { return s.replace(/(a*)*/g, "") } // a regular expression with a repeated part that can be empty
 export function named(s: string): boolean { return /\p{L}/u.test(s) } // a regular expression with the flag u
-export function nested(n: number): number { const f = (x: number) => x + 1; return f(n) } // a function inside
+export function nested(n: number): number { const f = (x = 1) => x + 1; return f(n) } // an argument of a function inside
+export function tangled(n: number): number { let k = 1; const f = () => { k += n; return k }; return k + f() } // k used in a statement that calls f, which changes it
+export function fed(n: number): number { // a loop over xs, which its body changes
+  const xs = [1, 2], more = (x: number) => { if (xs.length < 9) xs.push(x) }
+  for (const x of xs) more(x + n)
+  return xs.length
+}
+export function lent(n: number): number { // an array from a function inside
+  const xs = [1, n], all = () => xs, ys = all()
+  ys.push(1)
+  return xs.length
+}
 export function told(n: number | null | undefined): number { return n === null ? 1 : 2 } // null told apart from undefined
 export function object(n: number): number { const o = { n }; return o.n } // an object
 export function big(n: number): number { return Number(BigInt(3)) + n } // a call to BigInt
@@ -383,8 +449,8 @@ export function numeric(s: string): string { return s.match(/^[0-9]+$/) ? "digit
             port = root / "port"
             run("prime", root / "kit.ts", port)
             shutil.copy(ROOT / "examples/typescript/port/paint.json", port)
-            self.assertIn("7 of 8 unwritten functions drafted", run("draft", port).stdout)
-            self.assertIn("7 painted, 0 differ", run("check", port, "--all").stdout)
+            self.assertIn("8 of 8 unwritten functions drafted", run("draft", port).stdout)
+            self.assertIn("8 painted, 0 differ", run("check", port, "--all").stdout)
 
 
 if __name__ == "__main__":

@@ -30,6 +30,130 @@ struct Maker {
     /// Strings that stay as they are: how often each is needed as UTF-16 units, and those that are kept that way too, with their name.
     steady: Map<str, u64>,
     wide: Map<str, str>,
+    /// The functions inside it, by name, and what is written of them next to it.
+    inner: Map<str, Inner>,
+    beside: Vec<str>,
+}
+
+/// A function inside becomes one next to it, which is handed what it uses from outside; what it changes of that, to change.
+struct Inner { shown: str, def: Node, captures: Vec<Node>, changes: Vec<str> }
+
+/// The variables that something declares, with their types.
+fn declares(n: Node, mut out: Map<str, str>) {
+    if n.k == "let" { out.insert(n.v.clone(), n.t.clone()) }
+    if n.k == "for" || n.k == "each" || n.k == "sortby" || n.k == "replace" || n.k == "def" { for i in 1..n.a.len() { if n.a[i].k == "name" { out.insert(n.a[i].v.clone(), n.a[i].t.clone()) } } }
+    for x in n.a { declares(x, mut out) }
+}
+
+fn find_inner(n: Node, outer: str, mut out: Map<str, Inner>) {
+    if n.k == "def" { out.insert(n.v.clone(), Inner { shown: "${outer}_${prime.function_name(n.v)}", def: n.clone(), captures: [], changes: [] }) }
+    for x in n.a { find_inner(x, outer, mut out) }
+}
+
+fn names_in(n: Node, mut out: Vec<Node>) {
+    if n.k == "name" {
+        let known = false
+        for x in out { if x.v == n.v { known = true } }
+        if !known { out.push(n.clone()) }
+    }
+    for x in n.a { names_in(x, mut out) }
+}
+
+/// Whether anything in `n` gives `name`, or something in it, another value.
+fn changes(n: Node, name: str) -> bool {
+    let to: Vec<Node> = if n.k == "set" || n.k == "do" || n.k == "take" { [n.a[0].clone()] } else if n.k == "sets" { [n.a[i].clone() for i in 0..n.a.len() / 2] } else { [] }
+    for t in to { if root(t) == name { return true } }
+    for x in n.a { if changes(x, name) { return true } }
+    false
+}
+
+fn calls_in(n: Node, mut out: Vec<str>) {
+    if n.k == "inner" && !out.contains(n.v) { out.push(n.v.clone()) }
+    for x in n.a { calls_in(x, mut out) }
+}
+
+/// Work out what each function inside takes from around it, also for the others that it calls.
+fn work_out(tree: Node, mut all: Map<str, Inner>, params: Vec<rules.Param>) {
+    let types: Map<str, str> = Map.new()
+    for p in params { types.insert(p.name.clone(), p.kind.clone()) }
+    declares(tree, mut types)
+    for _round in 0..all.len() + 1 {
+        for name in all.keys() {
+            let .Some(f) = all.lookup(name) else { continue }
+            let own: Map<str, str> = Map.new()
+            declares(f.def, mut own)
+            let used: Vec<Node> = []
+            names_in(f.def.a[0], mut used)
+            let called: Vec<str> = []
+            calls_in(f.def.a[0], mut called)
+            let changed = f.changes.clone()
+            for c in called { if all.lookup(c) is .Some(g) {
+                for x in g.captures { used.push(x.clone()) }
+                for x in g.changes { if !own.contains(x) && !changed.contains(x) { changed.push(x.clone()) } }
+            } }
+            let captures: Vec<Node> = []
+            for x in used {
+                let known = own.contains(x.v)
+                for c in captures { if c.v == x.v { known = true } }
+                if known { continue }
+                captures.push(Node { k: "name", v: x.v.clone(), t: types.lookup(x.v) ?? x.t.clone(), a: [] })
+                if changes(f.def.a[0], x.v) && !changed.contains(x.v) { changed.push(x.v.clone()) }
+            }
+            all.insert(name.clone(), Inner { captures, changes: changed, ..f })
+        }
+    }
+}
+
+/// A call to a function inside.
+fn call_inner(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
+    let .Some(f) = m.inner.lookup(n.v) else { fail cannot("a function inside") }
+    let given: Vec<str> = []
+    for x in f.captures { given.push("${if f.changes.contains(x.v) { "mut " } else { "" }}${prime.function_name(x.v)}") }
+    for x in n.a {
+        for c in f.changes { if mentions(x, c) { fail cannot("$c given to a function inside that changes it") } }
+        given.push(array(x, mut m)?)
+    }
+    code("${f.shown}(${std.text.join(given, ", ")})?")
+}
+
+/// Within one statement, what a function inside changes may not be looked at otherwise: the order would matter.
+fn orderly(n: Node, whole: Node, all: Map<str, Inner>) fails { draft.Cannot } {
+    if n.k == "block" || n.k == "def" { return }
+    if n.k == "inner" { if all.lookup(n.v) is .Some(f) { for c in f.changes { if own_mentions(whole, c) { fail cannot("$c used in a statement that calls ${n.v}, which changes it") } } } }
+    for x in n.a { orderly(x, whole, all)? }
+}
+fn own_mentions(n: Node, name: str) -> bool {
+    if n.k == "block" || n.k == "def" { return false }
+    if n.k == "name" && n.v == name { return true }
+    for x in n.a { if own_mentions(x, name) { return true } }
+    false
+}
+
+/// A function inside, written out.
+fn define(n: Node, mut m: Maker) fails { draft.Cannot } {
+    let .Some(f) = m.inner.lookup(n.v) else { fail cannot("a function inside") }
+    let takes: Vec<str> = []
+    for x in f.captures { takes.push("${if f.changes.contains(x.v) { "mut " } else { "" }}${prime.function_name(x.v)}: ${shown(x.t)}") }
+    let (params, steady, wide, loops) = (m.params.clone(), m.steady.clone(), m.wide.clone(), m.loops)
+    m.params = [x.v.clone() for x in f.captures]
+    m.steady = Map.new()
+    m.wide = Map.new()
+    m.loops = 0
+    let start = ""
+    for i in 1..n.a.len() {
+        let x = n.a[i].clone()
+        let name = prime.function_name(x.v)
+        takes.push("$name: ${shown(x.t)}")
+        if changes(n.a[0], x.v) { start.push("let $name: ${shown(x.t)} = $name${if copies(x.t) { "" } else { ".clone()" }}\n") } else { m.params.push(x.v.clone()) }
+    }
+    let out = "$start${block(n.a[0], mut m)?}"
+    if !stops(n.a[0]) && n.t != "none" { out.push(if n.t.starts_with("Option<") { "return .None\n" } else { "fail paint.Raise { kind: \"Unreachable\" }\n" }) }
+    m.params = params
+    m.steady = steady
+    m.wide = wide
+    m.loops = loops
+    let head = "fn ${f.shown}(${std.text.join(takes, ", ")})${if n.t == "none" { "" } else { " -> ${shown(n.t)}" }} fails { paint.Raise } {\n"
+    m.beside.push("$head${indented(out)}")
 }
 
 fn code(t: str) -> Code { Code { t: t.clone(), place: false, loose: false } }
@@ -41,14 +165,21 @@ fn cannot(why: str) -> draft.Cannot { draft.Cannot { why: why.clone() } }
 pub fn inside(t: str) -> str {
     if t.starts_with("Vec<") { return t[4..t.len() - 1].clone() }
     if t.starts_with("Option<") { return t[7..t.len() - 1].clone() }
+    if t.starts_with("Set<") { return t[4..t.len() - 1].clone() }
     ""
 }
+
+/// Whether a set, map or object has numbers for keys, which are kept by their bits.
+fn numeric(t: str) -> bool { t.starts_with("Set<f64") || t.starts_with("Map<f64") }
 
 /// How Blood spells the type.
 pub fn shown(t: str) -> str {
     if t == "text" { return "Vec<u16>" }
     if t.starts_with("Vec<") { return "Vec<${shown(inside(t))}>" }
     if t.starts_with("Option<") { return "Option<${shown(inside(t))}>" }
+    if numeric(t) { return t.replace("<f64", "<u64") }
+    if t.starts_with("Dict<") { return "Map<${t[5..t.len()]}" }
+    if t.starts_with("R:") { return kinds.record_name(t[2..t.len()].clone()) }
     t.clone()
 }
 
@@ -390,8 +521,62 @@ fn list(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     code("ecma.flat<${shown(inside(n.t))}>([${std.text.join(rows, ", ")}])")
 }
 
+/// A key of a set, map or object.
+fn key(of: str, n: Node, mut m: Maker) -> str fails { draft.Cannot } {
+    let t = expr(n, mut m)?.t
+    if numeric(of) { "ecma.key($t)" } else { t }
+}
+
+/// What sets, maps and objects used as such are asked.
+fn keyed(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
+    let of = if n.a.is_empty() { "" } else { n.a[0].t.clone() }
+    if n.v == "map.new" { return code(if n.t.starts_with("Set<") { "Set.new()" } else { "Map.new()" }) }
+    if n.v == "set.of" { return code("ecma.set_of${if numeric(n.t) { "_numbers" } else { "" }}(${array(n.a[0], mut m)?})") }
+    let on = tight(expr(n.a[0], mut m)?)
+    if n.v == "size" { return code("$on.len().to_f64()") }
+    if n.v == "set.items" || n.v == "map.keys" {
+        let keys = if n.v == "set.items" { "$on.items()" } else { "$on.keys()" }
+        return code(if numeric(of) { "ecma.numbers($keys)" } else { keys })
+    }
+    if n.v == "map.values" { return code("$on.values()") }
+    if n.v == "dict.keys" || n.v == "dict.values" { return code("ecma.object_${n.v[5..n.v.len()]}($on)") }
+    let k = key(of, n.a[1], mut m)?
+    match n.v {
+        "set.has" | "map.has" | "dict.has" => code("$on.contains($k)"),
+        "map.get" => code("$on.lookup($k)"),
+        "dict.get" => code("ecma.own($on, $k)"),
+        "dict.in" => code("ecma.within_object($on, $k)"),
+        _ => fail cannot("a call to ${n.v}"),
+    }
+}
+
+/// Statements that change one.
+fn keyed_change(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
+    let on = place(n.a[0], mut m)?
+    let of = n.a[0].t.clone()
+    if n.v.ends_with(".clear") { return "$on.clear()\n" }
+    let out = ""
+    let given: Vec<str> = []
+    for i in 1..n.a.len() {
+        let t = if i == 1 { key(of, n.a[1], mut m)? } else { typed(n.a[i], mut m)? }
+        // What is worked out from the map itself is worked out before it changes.
+        if mentions(n.a[i], n.a[0].v) {
+            let held = fresh("next", mut m)
+            out.push("let $held = $t\n")
+            given.push(held)
+        } else { given.push(if i == 1 && n.a[1].k == "name" && !numeric(of) && n.v != "dict.set" { "$t.clone()" } else { t }) }
+    }
+    if n.v == "set.add" { return "${out}let ${fresh("new", mut m)} = $on.insert(${given[0]})\n" }
+    if n.v == "set.delete" { return "${out}ecma.drop_item(mut $on, ${given[0]})\n" }
+    if n.v == "map.set" { return "$out$on.insert(${given[0]}, ${given[1]})\n" }
+    if n.v == "dict.set" { return "${out}ecma.put_own(mut $on, ${given[0]}, ${given[1]})\n" }
+    if n.v == "map.delete" || n.v == "dict.delete" { return "${out}let ${fresh("gone", mut m)} = $on.shift_remove(${given[0]})\n" }
+    fail cannot("the method ${n.v} for its effect")
+}
+
 /// JavaScript's library, where Blood or a helper does exactly the same.
 fn call(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
+    if n.v == "size" || n.v.starts_with("set.") || n.v.starts_with("map.") || n.v.starts_with("dict.") { return keyed(n, mut m)? }
     let of = if n.a.is_empty() { "" } else { n.a[0].t.clone() }
     let numbers = of == "Vec<f64>"
     let exact = match n.v {
@@ -478,6 +663,7 @@ fn call(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         "toFixed" => "fixed",
         "toString" => "digits",
         "holes" => "holes",
+        "room" => "room",
         "fromCodePoint" => "from_point",
         "str.repeat" => if of == "text" { "repeat_units" } else { "repeat" },
         _ => "",
@@ -667,6 +853,19 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
             if narrow(n.a[0]) is .Some(s) { if !spread_out(s, m) { return code("ecma.unit_str(${expr(s, mut m)?.t}, ${expr(n.a[1], mut m)?.t})") } }
             code("ecma.unit(${args(n.a, mut m)?})")
         },
+        "part" => Code { t: "${tight(expr(n.a[0], mut m)?)}.${n.v}", place: true, loose: false },
+        "field" => Code { t: "${tight(expr(n.a[0], mut m)?)}.${prime.function_name(n.v)}", place: true, loose: false },
+        "tuple" => {
+            let parts: Vec<str> = []
+            for x in n.a { parts.push(typed(x, mut m)?) }
+            code("(${std.text.join(parts, ", ")})")
+        },
+        "record" => {
+            let names = n.v.split(" ")
+            let parts: Vec<str> = []
+            for i in 0..n.a.len() { parts.push("${prime.function_name(names[i])}: ${owned(n.a[i], mut m)?}") }
+            code("${shown(n.t)} { ${std.text.join(parts, ", ")} }")
+        },
         "at" if n.t == "str" && n.a[0].t == "str" => code("ecma.char_str(${args(n.a, mut m)?})"),
         "at" => element(n, mut m)?,
         "list" => list(n, mut m)?,
@@ -675,6 +874,7 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
             let .Some(f) = m.known.lookup(n.v) else { fail cannot("a call to ${n.v}") }
             code("${prime.module_namespace(f.module)}.${prime.function_name(f.name)}(${args(n.a, mut m)?})?")
         },
+        "inner" => call_inner(n, mut m)?,
         "each" => each(n, mut m)?,
         "replace" => replace(n, mut m)?,
         "group" => code("ecma.group${if n.v == "group" { "" } else { "_text" }}${if n.t == "str" { "_str" } else { "" }}($GROUP, ${n.a[0].v})"),
@@ -783,6 +983,7 @@ fn set(to: Node, value: Node, mut m: Maker) -> str fails { draft.Cannot } {
 }
 
 fn action(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
+    if n.v.starts_with("set.") || n.v.starts_with("map.") || n.v.starts_with("dict.") { return keyed_change(n, mut m)? }
     let on = place(n.a[0], mut m)?
     let of = inside(n.a[0].t)
     let more: Vec<Node> = [n.a[i].clone() for i in 1..n.a.len()]
@@ -831,7 +1032,11 @@ fn action(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
 fn stops(n: Node) -> bool {
     if n.k == "return" || n.k == "throw" { return true }
     if n.k == "if" { return stops(n.a[1]) && stops(n.a[2]) }
-    n.k == "block" && !n.a.is_empty() && stops(n.a[n.a.len() - 1])
+    if n.k != "block" { return false }
+    let last = n.a.len()
+    // A function that is only written after it isn't run there.
+    while last > 0 && n.a[last - 1].k == "def" { last -= 1 }
+    last > 0 && stops(n.a[last - 1])
 }
 fn jumps(n: Node) -> bool {
     if n.k == "break" || n.k == "continue" || stops(n) { return true }
@@ -845,7 +1050,13 @@ fn condition(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
 }
 
 fn statement(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
+    if m.inner.len() > 0 && n.k != "block" && n.k != "def" { orderly(n, n, m.inner)? }
     match n.k {
+        "def" => {
+            define(n, mut m)?
+            ""
+        },
+        "run" => "${if n.a[0].t == "none" { "" } else { "let ${fresh("unused", mut m)} = " }}${expr(n.a[0], mut m)?.t}\n",
         // Every variable has its own name already, so a block needs no braces.
         "block" => block(n, mut m)?,
         "let" => {
@@ -867,6 +1078,7 @@ fn statement(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
         },
         "do" => action(n, mut m)?,
         "return" => {
+            if n.a.is_empty() { return "return\n" }
             let x = n.a[0].clone()
             // The function's own variables can be given away.
             "return ${if x.k == "name" && !m.params.contains(x.v) { prime.function_name(x.v) } else { owned(x, mut m)? }}\n"
@@ -930,12 +1142,15 @@ pub fn body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, toler
     for p in item.f.params { if p.kind == "str" && given(tree, p.name) == 0 { steady.insert(p.name.clone(), 0) } }
     kept(tree, tree, mut steady)
     let m = Maker { params: [p.name.clone() for p in item.f.params], known: known.clone(), temporaries: 0, holes: gaps(tree), tolerant,
-        name: prime.function_name(item.f.name), patterns: [], loops: 0, steady, wide: Map.new() }
+        name: prime.function_name(item.f.name), patterns: [], loops: 0, steady, wide: Map.new(), inner: Map.new(), beside: [] }
+    find_inner(tree, m.name, mut m.inner)
+    work_out(tree, mut m.inner, item.f.params)
     let out = block(tree, mut m)?
     // Now it's known which strings are worth keeping as units, too.
     for name in m.steady.keys() { if (m.steady.lookup(name) ?? 0) > 1 { m.wide.insert(name.clone(), "${prime.function_name(name)}_units__") } }
     if m.wide.len() > 0 {
         m.temporaries = 0
+        m.beside = []
         out = ""
         for p in item.f.params { out.push(widened(p.name, p.kind, m)) }
         out.push(block(tree, mut m)?)
@@ -945,6 +1160,7 @@ pub fn body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, toler
         out.push(if item.f.returns.starts_with("Option<") { "return .None\n" } else { "fail paint.Raise { kind: \"Unreachable\" }\n" })
     }
     let text = indented(out)
+    for x in m.beside { text.push("}\n\n/// Part of ${m.name}.\n$x") }
     for i in 0..m.patterns.len() {
         text.push("}\n\n/// Part of ${m.name}.\nconst ${std.text.upper(m.name)}_PATTERN${if i == 0 { "" } else { "_${i + 1}" }}: ecma.Program = {\n    ${m.patterns[i]}\n")
     }
