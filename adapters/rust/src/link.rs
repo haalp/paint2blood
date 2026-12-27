@@ -7,8 +7,13 @@ pub struct Source { pub name: String, pub text: String, pub file: File }
 
 pub struct Linked {
     pub homes: HashMap<String, String>,
-    /// Brought functions and implementations, as text for the copy of the original.
-    pub extras: Vec<String>,
+    /// What was brought: its name here, its file and its name there.
+    pub brought: Vec<(String, usize, String)>,
+    /// The files that have implementations for that.
+    pub files: HashSet<usize>,
+    /// The file's own methods, by type and name, and its implementations of traits, as text for the copy of the original.
+    pub methods: Vec<(String, String, String)>,
+    pub impls: Vec<String>,
     /// Functions of the file whose paths were shortened, by where they start.
     pub sources: HashMap<usize, String>,
     /// How many of the items are the file's own.
@@ -146,9 +151,10 @@ impl Project {
         if self.has(m, name) { return Some((m, name.clone(), used + 1)) }
         for (as_, to) in &self.uses[m] {
             if as_ != name && as_ != "*" { continue }
-            let mut whole = to.clone();
-            if as_ == "*" { whole.push(name.clone()) }
-            if let Some((n, name, taken)) = self.find_from(m, &whole, depth + 1) { if taken == whole.len() { return Some((n, name, used + 1)) } }
+            // It can also pass on another file, which the path goes on in.
+            let from = if as_ == "*" { used } else { used + 1 };
+            let whole: Vec<String> = to.iter().chain(&path[from..]).cloned().collect();
+            if let Some((n, name, taken)) = self.find_from(m, &whole, depth + 1) { if from + taken > to.len() + used { return Some((n, name, from + taken - to.len())) } }
         }
         None
     }
@@ -167,7 +173,7 @@ impl Project {
 
     /// Adds to `file`, the parsed copy of file `m`, what it uses from the others.
     pub fn link(&self, m: usize, file: &mut File) -> Linked {
-        let mut out = Linked { homes: HashMap::new(), extras: vec![], sources: HashMap::new(), own: file.items.len() };
+        let mut out = Linked { homes: HashMap::new(), brought: vec![], files: HashSet::new(), methods: vec![], impls: vec![], sources: HashMap::new(), own: file.items.len() };
         let mut short = Short { project: self, m, to: m, changed: false, found: vec![], locals: HashSet::new(), opened: vec![] };
         for i in file.items.iter_mut().filter(|i| !tests(i)) {
             match i {
@@ -187,8 +193,17 @@ impl Project {
                 i => { short.locals.clear(); short.visit_item_mut(i) }
             }
         }
+        for (at, i) in file.items.iter().enumerate() {
+            let Item::Impl(i) = i else { continue };
+            if !is_test(&i.attrs) { self.own(m, i, self.given.values().any(|all| all.contains(&(m, at))), &mut out) }
+        }
         let mut left = short.found;
         let mut known = HashSet::new();
+        // A trait gives methods without being named.
+        for (name, _) in &self.uses[m] {
+            let Some((n, name, 1)) = self.find(m, std::slice::from_ref(name), 0) else { continue };
+            if matches!(self.files[n].file.items[self.defined[n][&name]], Item::Trait(_)) { known.insert(name.clone()); left.push((n, name)) }
+        }
         for i in file.items.iter().filter(|i| !tests(i) && !matches!(i, Item::Use(_))) {
             words(i.to_token_stream(), &mut known);
             left.extend(self.named(m, i.to_token_stream()));
@@ -202,8 +217,8 @@ impl Project {
                 let Some(item) = self.defined[n].get(&name).map(|k| &self.files[n].file.items[*k]) else { continue };
                 let item = self.take(m, n, item.clone(), &mut left, &mut known);
                 self.library(m, n, &item, &mut file.items);
-                if let Item::Fn(f) = &item { out.extras.push(f.to_token_stream().to_string()) }
                 file.items.push(item);
+                out.brought.push((own.clone(), n, name.clone()));
                 out.homes.insert(own, format!("{}.{name}", self.files[n].name));
                 brought.push((n, name));
             }
@@ -225,17 +240,9 @@ impl Project {
                     if !part.items.iter().any(|x| matches!(x, ImplItem::Fn(_) | ImplItem::Const(_))) { continue }
                     let Item::Impl(part) = self.take(m, n, Item::Impl(part), &mut left, &mut known) else { continue };
                     self.library(m, n, &Item::Impl(part.clone()), &mut file.items);
+                    out.files.insert(n);
                     let mut part = part;
-                    if !operator {
-                        let given = part.items.iter().filter_map(|x| match x { ImplItem::Type(t) => Some((t.ident.to_string(), t.ty.clone())), _ => None }).collect();
-                        Given(given).visit_item_impl_mut(&mut part);
-                    }
-                    if operator { out.extras.push(part.to_token_stream().to_string()) }
-                    // One by one, so that one that can't be built leaves the others.
-                    else { for x in part.items.iter().filter(|x| matches!(x, ImplItem::Fn(_)) || part.trait_.is_some() && matches!(x, ImplItem::Const(_))) {
-                        let one = ItemImpl { trait_: None, items: vec![x.clone()], ..part.clone() };
-                        out.extras.push(one.to_token_stream().to_string());
-                    } }
+                    if !operator { given(&mut part) }
                     file.items.push(Item::Impl(part));
                 }
             }
@@ -251,7 +258,7 @@ impl Project {
                     if !here || !done.insert((*from, *at, "impl".into())) { continue }
                     let whole = self.take(m, *from, Item::Impl(i.clone()), &mut left, &mut known);
                     self.library(m, *from, &whole, &mut file.items);
-                    out.extras.push(whole.to_token_stream().to_string());
+                    out.files.insert(*from);
                     // Those of the types here have come along already.
                     if *from != m && (number(&on) || i.generics.params.iter().any(|g| matches!(g, GenericParam::Type(t) if t.ident == on))) { file.items.push(whole) }
                 }
@@ -265,6 +272,25 @@ impl Project {
     fn owns(&self, n: usize, name: &str, method: &Ident) -> bool {
         self.files[n].file.items.iter().any(|i| matches!(i, Item::Impl(i) if i.trait_.is_none() && !is_test(&i.attrs) && type_name(&i.self_ty) == name
             && i.items.iter().any(|x| matches!(x, ImplItem::Fn(f) if f.sig.ident == *method))))
+    }
+
+    /// One of the file's own implementations, for the copy of the original. `ours`: of a trait of the project.
+    fn own(&self, m: usize, i: &ItemImpl, ours: bool, out: &mut Linked) {
+        let mut i = i.clone();
+        NoDocs.visit_item_impl_mut(&mut i);
+        let of = type_name(match &*i.self_ty { Type::Reference(r) => &*r.elem, t => t });
+        if plain::is_operator(&i) || ours { out.impls.push(i.to_token_stream().to_string()); }
+        if plain::is_operator(&i) { return }
+        given(&mut i);
+        let hidden = i.trait_.is_some();
+        for x in &i.items {
+            let name = match x { ImplItem::Fn(f) => &f.sig.ident, ImplItem::Const(c) if hidden => &c.ident, _ => continue };
+            if hidden && self.owns(m, &of, name) { continue }
+            let mut x = x.clone();
+            if let ImplItem::Fn(ImplItemFn { vis, .. }) | ImplItem::Const(ImplItemConst { vis, .. }) = &mut x { *vis = parse_quote!(pub) }
+            // One by one, so that one that can't be built leaves the others.
+            out.methods.push((of.clone(), name.to_string(), ItemImpl { trait_: None, items: vec![x], ..i.clone() }.to_token_stream().to_string()));
+        }
     }
 
     /// Brings what an item of file `n` uses of the standard library along to file `m`.
@@ -291,6 +317,11 @@ impl Project {
         left.extend(self.named(n, item.to_token_stream()));
         item
     }
+}
+
+fn given(i: &mut ItemImpl) {
+    let all = i.items.iter().filter_map(|x| match x { ImplItem::Type(t) => Some((t.ident.to_string(), t.ty.clone())), _ => None }).collect();
+    Given(all).visit_item_impl_mut(i);
 }
 
 struct NoDocs;

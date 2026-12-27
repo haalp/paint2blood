@@ -1702,6 +1702,7 @@ impl Walk<'_> {
     /// A call to a function or a method of the module. A generic one is written out where it is called with other types than
     /// those that it is taken for.
     fn own(&mut self, name: &str, args: &[&Expr]) -> Out<Node> {
+        if self.scope.idle.contains(name) { return Ok(node("block", "", Unit, vec![])) }
         let Some(whole) = self.generic.get(name) else { return self.own_call(name, args) };
         let (vars, used, places) = (self.vars.clone(), self.used.clone(), self.places.clone());
         let why = match self.own_call(name, args) { Ok(n) => return Ok(n), Err(why) => why };

@@ -192,6 +192,10 @@ fn names(all: TokenStream, out: &mut HashSet<String>) {
     }
 }
 
+fn bound(b: &Bound, out: &mut HashSet<String>) {
+    match b { Bound::One(t) => names(t.clone(), out), Bound::Many(all) => all.iter().flat_map(|one| one.values()).for_each(|b| bound(b, out)) }
+}
+
 pub struct Macros<'b> { all: HashMap<String, Rules>, depth: usize, build: &'b cfg::Build }
 
 /// Tokens as text, where an argument that is a calculation gets brackets.
@@ -242,7 +246,7 @@ impl<'b> Macros<'b> {
             // A name that the macro's text and its arguments share may be two different things.
             let (mut own, mut theirs) = (HashSet::new(), HashSet::new());
             own_names(right, &mut own);
-            names(m.tokens.clone(), &mut theirs);
+            with.values().for_each(|b| bound(b, &mut theirs));
             let keyword = |n: &str| parse_str::<Ident>(n).is_err() || ["Some", "None", "Ok", "Err", "Self", "self"].contains(&n);
             if inside && own.intersection(&theirs).any(|n| !keyword(n)) { return None }
             let mut out = TokenStream::new();
@@ -272,6 +276,11 @@ impl VisitMut for Macros<'_> {
             } }
         }
         visit_mut::visit_expr_mut(self, e);
+    }
+    fn visit_block_mut(&mut self, b: &mut Block) {
+        // One that writes nothing isn't there, so what is before it can be the block's value.
+        b.stmts.retain(|s| !matches!(s, Stmt::Macro(m) if self.write_out(&m.mac, true).is_some_and(|t| t.is_empty())));
+        visit_mut::visit_block_mut(self, b);
     }
     fn visit_stmt_mut(&mut self, s: &mut Stmt) {
         if let Stmt::Macro(m) = s {

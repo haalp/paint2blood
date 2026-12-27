@@ -285,7 +285,6 @@ struct Module {
     generic: HashMap<String, ItemFn>,
     /// The constants that belonged to types, as they are written.
     constants: HashMap<String, String>,
-    operators: Vec<String>,
     /// Every `macro_rules!` of the project, as it is written.
     macros: Vec<String>,
     linked: link::Linked,
@@ -369,12 +368,21 @@ fn load(src: &str) -> (Vec<Module>, Vec<String>) {
         for i in &mut s.file.items { if let Item::Static(x) = i { if let Some(c) = fixed(x) { *i = Item::Const(c) } } }
     }
     let project = link::Project::new(sources);
+    // Files can have different types for one generic type, which is taken for one of them everywhere.
+    let mut args = plain::Args::new();
+    for (n, s) in project.names().iter().enumerate() {
+        let mut file = s.file.clone();
+        let mut linked = project.link(n, &mut file);
+        for (of, all) in plain::plain(&mut file, &s.name, &s.text, &mut linked, &plain::Args::new()).args {
+            let seen = args.entry(of).or_default();
+            for a in all { if !seen.contains(&a) { seen.push(a) } }
+        }
+    }
     let out = project.names().iter().enumerate().map(|(n, s)| {
         let mut file = s.file.clone();
-        let operators = plain::operators(&file, &s.text);
         let mut linked = project.link(n, &mut file);
-        let plain::Plain { changes, methods, made, constants, generic } = plain::plain(&mut file, &s.text, &mut linked);
-        Module { name: s.name.clone(), text: s.text.clone(), file, changes, methods, made, constants, generic, operators, linked, macros: macros.clone() }
+        let plain::Plain { changes, methods, made, constants, generic, .. } = plain::plain(&mut file, &s.name, &s.text, &mut linked, &args);
+        Module { name: s.name.clone(), text: s.text.clone(), file, changes, methods, made, constants, generic, linked, macros: macros.clone() }
     }).collect();
     (out, skipped)
 }
@@ -426,6 +434,7 @@ struct Scope {
     statics: HashSet<String>,
     types: HashSet<String>,
     data: HashMap<String, Item>,
+    idle: HashSet<String>, // functions that do nothing
     traits: HashSet<String>, // and names for the types that they give
     methods: HashSet<String>, // of the types in `data`
     homes: HashMap<String, String>, // what isn't from this file, as `file.name`
@@ -483,7 +492,7 @@ fn is_test(attrs: &[Attribute]) -> bool {
 fn scope(m: &Module) -> Scope {
     let (module, file) = (m.name.as_str(), &m.file);
     let mut s = Scope { imports: HashMap::new(), functions: HashSet::new(), constants: HashSet::new(), statics: HashSet::new(), types: HashSet::new(),
-        data: HashMap::new(), traits: HashSet::new(), methods: HashSet::new(), homes: m.linked.homes.clone(), sizes: HashMap::new(), rounds: HashSet::new(),
+        data: HashMap::new(), idle: HashSet::new(), traits: HashSet::new(), methods: HashSet::new(), homes: m.linked.homes.clone(), sizes: HashMap::new(), rounds: HashSet::new(),
         made: m.made.iter().map(|(n, x)| { let args = &x.args; (n.clone(), format!("{n}::<{}>", quote::quote!(#(#args),*))) }).collect() };
     // One can be made from others that come later.
     loop {
@@ -501,7 +510,10 @@ fn scope(m: &Module) -> Scope {
                 imports(&u.tree, "", &mut found);
                 s.imports.extend(found);
             }
-            Item::Fn(f) => drop(s.functions.insert(f.sig.ident.to_string())),
+            Item::Fn(f) => {
+                if f.sig.inputs.is_empty() && f.block.stmts.is_empty() { s.idle.insert(f.sig.ident.to_string()); }
+                s.functions.insert(f.sig.ident.to_string());
+            }
             Item::Const(c) => drop(s.constants.insert(c.ident.to_string())),
             Item::Static(c) => drop(s.statics.insert(c.ident.to_string())),
             Item::Struct(t) => drop(s.types.insert(t.ident.to_string())),
@@ -577,6 +589,7 @@ impl Uses<'_> {
 
 impl Uses<'_> {
     fn function(&mut self, name: &str) {
+        if self.scope.idle.contains(name) { return }
         let (home, name) = self.scope.homes.get(name).and_then(|h| h.rsplit_once('.')).unwrap_or(("", name));
         self.note("function", name, home);
     }
@@ -681,6 +694,7 @@ impl<'a> Visit<'a> for Uses<'_> {
             None => return, // the prelude, a primitive type, or something only the compiler can tell
         };
         if is_std(&full) {
+            if full.ends_with("::PhantomData") { return }
             let part: Vec<&str> = full.split("::").collect();
             self.note("module", part.last().unwrap(), &format!("std::{}", part.get(1).unwrap_or(&"")));
         } else {
@@ -909,7 +923,6 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
     let mut out = String::from("#![allow(warnings)]\n");
     let (mut calls, mut times, mut places) = (String::new(), String::new(), vec![]);
     let (mut glue, mut glue_places, mut keys) = (String::new(), vec![], vec![]);
-    let mut n = 0;
     for (i, text) in modules.first().map(|m| &m.macros[..]).unwrap_or_default().iter().enumerate() {
         let key = format!("#macro {i}");
         if dropped.contains(&key) { continue }
@@ -918,103 +931,109 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
         out.push('\n');
         places.push((key, start, out.lines().count()));
     }
-    for m in modules {
-        if !m.functions().any(|f| wanted.contains(&format!("{}.{}", m.name, f.sig.ident))) {
-            continue;
+    // Every file is a module of its own, with what it uses of the others brought in by name.
+    let mut there: Vec<usize> = (0..modules.len()).filter(|n| modules[*n].functions().any(|f| wanted.contains(&format!("{}.{}", modules[*n].name, f.sig.ident)))).collect();
+    let mut at = 0;
+    while at < there.len() {
+        let l = &modules[there[at]].linked;
+        for n in l.brought.iter().map(|b| b.1).chain(l.files.iter().copied()) { if !there.contains(&n) { there.push(n) } }
+        at += 1;
+    }
+    there.sort();
+    let scopes: HashMap<usize, Scope> = there.iter().map(|n| (*n, scope(&modules[*n]))).collect();
+    // The types that functions are handed or give, whose compile errors belong to all of those functions.
+    let mut passed: HashMap<(usize, String), Vec<String>> = HashMap::new();
+    for (n, s) in &scopes {
+        let m = &modules[*n];
+        for f in m.functions() {
+            let key = format!("{}.{}", m.name, f.sig.ident);
+            if !wanted.contains(&key) { continue }
+            let mut of = mentions(f, s);
+            if let Some(x) = m.methods.get(&f.sig.ident.to_string()) { of.extend(mentions(&Ident::new(&x.of, proc_macro2::Span::call_site()), s)) }
+            for name in of {
+                let home = m.linked.brought.iter().find(|b| b.0 == name).map_or((*n, name), |b| (b.1, b.2.clone()));
+                passed.entry(home).or_default().push(key.clone());
+            }
         }
-        n += 1;
+    }
+    for n in there {
+        let (m, s) = (&modules[n], &scopes[&n]);
         let ns = format!("m{n}");
         out += &format!("pub mod {ns} {{\nuse super::p2b::Arg as _P2bArg;\n");
-        let s = scope(m);
-        let mut extras: Vec<String> = vec![];
-        for item in &m.file.items {
+        let mut extras: Vec<(String, String)> = vec![];
+        for (own, from, name) in &m.linked.brought { extras.push((format!("use {own}"), format!("pub use super::m{from}::{name} as {own};"))) }
+        for (i, item) in m.file.items.iter().enumerate() {
+            let own = i < m.linked.own;
             match item {
-                Item::Use(u) => {
+                Item::Use(u) if own => {
                     let mut found = vec![];
                     imports(&u.tree, "", &mut found);
                     // Without it, a pattern with only a variant's name would be a new variable.
-                    for of in found.iter().filter_map(|(n, p)| opened(n, p, &s)) {
-                        let key = format!("#{}.use {of}", m.name);
-                        if dropped.contains(&key) { continue }
-                        let line = out.lines().count() + 1;
-                        places.push((key, line, line));
-                        out += &format!("use {of}::*;\n");
-                    }
+                    for of in found.iter().filter_map(|(n, p)| opened(n, p, s)) { extras.push((format!("use {of}::*"), format!("use {of}::*;"))) }
                     for (name, path) in found.into_iter().filter(|(_, p)| is_std(p)) {
                         let path = path.replacen("alloc::", "std::", 1);
-                        let key = format!("#{}.use {name} {path}", m.name);
-                        if dropped.contains(&key) { continue }
-                        let line = out.lines().count() + 1;
-                        places.push((key, line, line));
-                        out += &if name == "*" { format!("use {path}::*;\n") } else { format!("use {path} as {name};\n") };
+                        extras.push((format!("use {name} {path}"), if name == "*" { format!("use {path}::*;") } else { format!("use {path} as {name};") }));
                     }
                 }
-                Item::Const(c) if m.constants.contains_key(&c.ident.to_string()) => extras.push(m.constants[&c.ident.to_string()].clone()),
-                Item::Const(c) if m.linked.homes.contains_key(&c.ident.to_string()) => extras.push(c.to_token_stream().to_string()),
-                Item::Const(c) if !is_test(&c.attrs) => extras.push(source(&m.text, c.const_token.span().join(c.semi_token.span()).unwrap()).to_string()),
-                Item::Struct(ItemStruct { ident, .. }) | Item::Enum(ItemEnum { ident, .. }) => {
-                    if !s.data.contains_key(&ident.to_string()) { extras.push(copied(m.written(&ident.to_string(), item), false)) }
+                Item::Const(c) => if let Some(text) = m.constants.get(&c.ident.to_string()) { extras.push((format!("const {}", c.ident), text.clone())) }
+                    else if own && !is_test(&c.attrs) { extras.push((format!("const {}", c.ident), ItemConst { attrs: vec![], vis: parse_quote!(pub), ..c.clone() }.to_token_stream().to_string())) },
+                Item::Trait(t) if own && !is_test(&t.attrs) => extras.push((format!("trait {}", t.ident), ItemTrait { attrs: vec![], vis: parse_quote!(pub), ..t.clone() }.to_token_stream().to_string())),
+                Item::Struct(ItemStruct { ident, attrs, .. }) | Item::Enum(ItemEnum { ident, attrs, .. }) | Item::Type(ItemType { ident, attrs, .. }) if own && !is_test(attrs) => {
+                    let name = ident.to_string();
+                    let users = passed.get(&(n, name.clone())).filter(|_| s.data.contains_key(&name));
+                    let start = out.lines().count() + 1;
+                    let Some(users) = users else { extras.push((format!("type {name}"), copied(m.written(&name, item), false))); continue };
+                    out += &copied(m.written(&name, &s.data[&name]), true);
+                    let from = glue.lines().count() + 1;
+                    glue += &encoding(&s.data[&name], &ns, s);
+                    for k in users {
+                        places.push((k.clone(), start, out.lines().count()));
+                        glue_places.push((k.clone(), from, glue.lines().count()));
+                    }
                 }
-                Item::Trait(t) if t.attrs.iter().all(|a| !is_test(std::slice::from_ref(a))) => extras.push(ItemTrait { attrs: vec![], vis: parse_quote!(pub), ..t.clone() }.to_token_stream().to_string()),
-                Item::Type(t) if !s.data.contains_key(&t.ident.to_string()) => extras.push(copied(item, false)),
                 _ => {}
             }
         }
-        extras.extend(m.operators.iter().chain(&m.linked.extras).cloned());
-        for (i, text) in extras.into_iter().enumerate() {
-            let key = format!("#{}.{i}", m.name);
+        let freed: HashSet<(&str, &str)> = m.methods.values().map(|x| (x.of.as_str(), x.name.as_str())).collect();
+        for (i, text) in m.linked.impls.iter().enumerate() { extras.push((format!("impl {i}"), text.clone())) }
+        for (i, (of, name, text)) in m.linked.methods.iter().enumerate() { if !freed.contains(&(of, name)) { extras.push((format!("method {i}"), text.clone())) } }
+        for (what, text) in extras {
+            let key = format!("#{}.{what}", m.name);
             if dropped.contains(&key) { continue }
             let start = out.lines().count() + 1;
             out += text.trim_end();
             out += "\n";
             places.push((key, start, out.lines().count()));
         }
-        // The types its functions need, whose compile errors belong to all of those functions.
-        let used: Vec<(String, HashSet<String>)> = m.functions().map(|f| {
-            let mut of = mentions(f, &s);
-            if let Some(x) = m.methods.get(&f.sig.ident.to_string()) { of.extend(mentions(&Ident::new(&x.of, proc_macro2::Span::call_site()), &s)) }
-            (format!("{}.{}", m.name, f.sig.ident), of)
-        }).filter(|(k, _)| wanted.contains(k)).collect();
-        let others: HashSet<String> = m.file.items.iter().filter(|i| matches!(i, Item::Const(_))).flat_map(|i| mentions(i, &s)).collect();
-        let mut names: Vec<&String> = s.data.keys().filter(|n| others.contains(*n) || m.linked.homes.contains_key(*n) || used.iter().any(|(_, u)| u.contains(*n))).collect();
-        names.sort();
-        for name in names {
-            // One that only a constant or something of another file needs can be left out with it.
-            let key = format!("#{}.type {name}", m.name);
-            if dropped.contains(&key) { continue }
-            let start = out.lines().count() + 1;
-            let passed = used.iter().any(|(_, u)| u.contains(name));
-            out += &copied(m.written(name, &s.data[name]), passed);
-            if !passed { places.push((key, start, out.lines().count())); continue }
-            let from = glue.lines().count() + 1;
-            glue += &encoding(&s.data[name], &ns, &s);
-            for (k, _) in used.iter().filter(|(_, u)| u.contains(name)) {
-                places.push((k.clone(), start, out.lines().count()));
-                glue_places.push((k.clone(), from, glue.lines().count()));
-            }
-        }
         for f in m.functions() {
             let name = f.sig.ident.to_string();
             let key = format!("{}.{name}", m.name);
-            if !wanted.contains(&key) {
-                continue;
-            }
             let start = out.lines().count() + 1;
             let from = first_token(&f.sig).byte_range().start;
             let text = m.linked.sources.get(&from).map_or(&m.text[from..f.block.span().byte_range().end], |s| s.as_str());
             let method = m.methods.get(&name);
-            out += &match method {
-                // Its implementation is there already, among the operators.
+            let text = match method {
+                // Its implementation is there already, among those of traits.
                 Some(x) if x.shows.is_some() => "\n".into(),
                 Some(x) => format!("{} {{ pub {} }}\n", x.head, x.code.as_deref().unwrap_or(text)),
                 None => format!("pub {text}\n"),
             };
+            if !wanted.contains(&key) {
+                // Others may call it.
+                let key = format!("#{key}");
+                if !dropped.contains(&key) && !is_test(&f.attrs) {
+                    out += &text;
+                    places.push((key, start, out.lines().count()));
+                }
+                continue;
+            }
+            out += &text;
             let path = method.map_or(format!("{ns}::{name}"), |x| format!("{ns}::{}::{}", s.shown(&x.of), x.name));
             let (mut decode, mut types, mut pass, mut send) = (vec![], vec![], vec![], vec![]);
             let sliced: Vec<usize> = m.changes.get(&name).map(|c| c.slices.clone()).unwrap_or_default();
             for (i, a) in f.sig.inputs.iter().enumerate() {
                 let FnArg::Typed(a) = a else { continue };
-                let t = owned(&a.ty, &s, &ns);
+                let t = owned(&a.ty, s, &ns);
                 let p = passing(&a.ty, &format!("(&a{i})"), true).unwrap();
                 let q = passing(&a.ty, &format!("(&x.{i})"), true).unwrap();
                 decode.push(format!("<{t} as p2b::Arg>::arg(r.at({i}))"));
@@ -1196,7 +1215,7 @@ fn prepare(src: &str, work: &str) {
         for (line, message) in &errors {
             for (k, _, _) in places.iter().filter(|(_, from, to)| (*from..=*to).contains(line)) {
                 if k.starts_with('#') { dropped.insert(k.clone()); }
-                if wanted.remove(k) { problem(k, message) }
+                if wanted.remove(k) { dropped.insert(format!("#{k}")); problem(k, message) }
             }
         }
         if (wanted.len(), dropped.len()) == before {

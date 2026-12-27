@@ -72,6 +72,11 @@ impl Build {
     /// Whether something with these attributes is there. Settled conditions are taken off.
     fn keeps(&self, attrs: &mut Vec<Attribute>) -> bool {
         let mut there = true;
+        // `#[cfg_attr(unix, inline)]` is `#[inline]` where it holds.
+        *attrs = std::mem::take(attrs).into_iter().flat_map(|a| {
+            let all = if a.path().is_ident("cfg_attr") { a.parse_args_with(punctuated::Punctuated::<Meta, Token![,]>::parse_terminated).ok() } else { None };
+            match all { Some(all) if all.first().and_then(|m| self.holds(m)) == Some(true) => all.iter().skip(1).map(|m| parse_quote!(#[#m])).collect(), _ => vec![a] }
+        }).collect();
         attrs.retain(|a| {
             // Tests are told apart by theirs.
             if is_test(std::slice::from_ref(a)) { return true }
@@ -102,6 +107,13 @@ fn attributes(i: &mut Item) -> Option<&mut Vec<Attribute>> {
 pub struct Only<'a>(pub &'a Build);
 
 impl VisitMut for Only<'_> {
+    fn visit_expr_mut(&mut self, e: &mut Expr) {
+        if let Expr::Macro(m) = e {
+            let said = if m.mac.path.is_ident("cfg") { m.mac.parse_body::<Meta>().ok().and_then(|m| self.0.holds(&m)) } else { None };
+            if let Some(yes) = said { *e = parse_quote!(#yes) }
+        }
+        visit_mut::visit_expr_mut(self, e);
+    }
     fn visit_file_mut(&mut self, f: &mut File) {
         f.items.retain_mut(|i| attributes(i).is_none_or(|a| self.0.keeps(a)));
         visit_mut::visit_file_mut(self, f);
@@ -119,7 +131,7 @@ impl VisitMut for Only<'_> {
             Stmt::Local(l) => self.0.keeps(&mut l.attrs),
             Stmt::Item(i) => attributes(i).is_none_or(|a| self.0.keeps(a)),
             Stmt::Macro(m) => self.0.keeps(&mut m.attrs),
-            Stmt::Expr(Expr::Block(ExprBlock { attrs, .. }) | Expr::If(ExprIf { attrs, .. }) | Expr::Assign(ExprAssign { attrs, .. }) | Expr::Call(ExprCall { attrs, .. })
+            Stmt::Expr(Expr::Block(ExprBlock { attrs, .. }) | Expr::Group(ExprGroup { attrs, .. }) | Expr::If(ExprIf { attrs, .. }) | Expr::Assign(ExprAssign { attrs, .. }) | Expr::Call(ExprCall { attrs, .. })
                 | Expr::MethodCall(ExprMethodCall { attrs, .. }) | Expr::Return(ExprReturn { attrs, .. }) | Expr::Match(ExprMatch { attrs, .. }), _) => self.0.keeps(attrs),
             _ => true,
         });

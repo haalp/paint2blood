@@ -724,6 +724,65 @@ pub fn swapped(mut a: Vec<i32>, i: usize, j: usize) -> usize { a.swap(i, j); a.l
 pub fn removed(mut a: Vec<i32>, i: usize) -> bool { a.remove(i); true }
 """
 
+TRAITS = r"""use std::ops::{Add, Shr};
+/// The project's own traits on numbers, and generic functions for more than one type.
+pub trait Real: Copy + PartialOrd + Add<Output = Self> {
+    type Bits: Whole;
+    const ZERO: Self;
+    const HALF: Self;
+    const WIDTH: u32;
+    const EDGE: u32 = Self::WIDTH - 1;
+    fn bits(self) -> Self::Bits;
+    fn of_bits(b: Self::Bits) -> Self;
+    fn negative(self) -> bool { self.bits().top(Self::EDGE) }
+    fn size(self) -> Self { if self.negative() { return Self::of_bits(self.bits().clear(Self::EDGE)); } self }
+}
+pub trait Whole: Copy + Shr<u32, Output = Self> + PartialEq { const ONE: Self; const NONE: Self; fn top(self, at: u32) -> bool { (self >> at) == Self::ONE } fn clear(self, at: u32) -> Self; }
+macro_rules! whole { ($($t:ty)*) => { $(impl Whole for $t { const ONE: Self = 1; const NONE: Self = 0; fn clear(self, at: u32) -> Self { self & !(1 << at) } })* } }
+whole!(u32 u64);
+impl Real for f32 { type Bits = u32; const ZERO: Self = 0.0; const HALF: Self = 0.5; const WIDTH: u32 = 32; fn bits(self) -> u32 { self.to_bits() } fn of_bits(b: u32) -> f32 { f32::from_bits(b) } }
+impl Real for f64 { type Bits = u64; const ZERO: Self = 0.0; const HALF: Self = 0.5; const WIDTH: u32 = 64; fn bits(self) -> u64 { self.to_bits() } fn of_bits(b: u64) -> f64 { f64::from_bits(b) } }
+type BitsOf<F> = <F as Real>::Bits;
+pub trait To<T> { fn to(self) -> T; }
+macro_rules! to { ($($a:ty, $b:ty;)*) => { $(impl To<$b> for $a { fn to(self) -> $b { self as $b } })* } }
+to!(u64, u8; u64, u16; u64, u32; u32, u64;);
+fn larger<F: Real>(x: F, y: F) -> F { if x.size() < y.size() { return y; } x }
+fn quiet<F: Real>(x: F) -> bool where F::Bits: Whole { let none = BitsOf::<F>::NONE; if x < F::ZERO { return false; } x.bits() == none || x.bits() == F::Bits::NONE }
+pub fn larger32(x: f32, y: f32) -> f32 { larger(x, y) }
+pub fn larger64(x: f64, y: f64) -> f64 { larger(x, y) + f64::HALF }
+pub fn quiet32(x: f32) -> bool { quiet(x) }
+pub fn low(n: u64) -> u8 { let b: u8 = n.to(); let c: u16 = To::<u16>::to(n); b.wrapping_add(c as u8) }
+pub fn wide(n: u64) -> u64 { let b: u32 = n.to(); let w: u64 = b.to(); w + 1 }
+"""
+
+UNSAFE = r"""use std::ptr;
+static ODD: [u32; 4] = [1, 3, 5, 7];
+/// Unsafe code that only leaves out a check.
+pub fn at(xs: &[i32], i: usize) -> i32 { unsafe { *xs.get_unchecked(i) } }
+pub fn put(mut xs: Vec<i32>, i: usize, x: i32) -> Vec<i32> { unsafe { *xs.get_unchecked_mut(i) = x; } xs }
+pub fn bits(x: f64) -> u64 { unsafe { std::mem::transmute::<f64, u64>(x) } }
+pub fn evaluated(x: f64) -> f64 { let y = x + 1.0; unsafe { ptr::read_volatile(&(x * 2.0)); } y }
+unsafe fn odd(i: usize) -> u32 { debug_assert!(i < 4); *ODD.get_unchecked(i) }
+pub fn sum_odd(n: usize) -> u32 { let mut s = 0; for i in 0..n % 4 { s += unsafe { odd(i) }; } s }
+pub fn sure(x: Option<u8>) -> u8 { match x { Some(x) => x, None => unsafe { std::hint::unreachable_unchecked() } } }
+pub fn letter(n: u8) -> char { unsafe { char::from_u32_unchecked(n as u32) } }
+pub fn first_word(s: &str) -> &str { let b = s.as_bytes(); let mut i = 0; while i < b.len() && unsafe { *b.get_unchecked(i) } != b' ' { i += 1; } &s[..i] }
+"""
+
+HOLLOW = """use std::marker::PhantomData;
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Parsed { pub year: Option<i32>, _dummy: () }
+pub struct Metre;
+#[derive(Clone, Debug, PartialEq)]
+pub struct Long { n: i64, of: PhantomData<u8> }
+impl Parsed {
+    pub fn new() -> Parsed { Parsed::default() }
+    pub fn with(y: i32) -> Parsed { Parsed { year: Some(y), _dummy: () } }
+    pub fn set(&mut self, y: i32) -> bool { if self.year.is_some() { return false } self.year = Some(y); true }
+}
+impl Long { pub fn more(&self, by: i64) -> Long { Long { n: self.n.wrapping_add(by), of: PhantomData } } }
+"""
+
 # Files with things of the same name.
 NAMES = {
     "lib.rs": """pub mod left;
@@ -908,6 +967,25 @@ pub fn hand(t: Hand) -> i64 { match t { Hand::A(n) => n, _ => 0 } }
         port = self.all_of("drops", DROPS)
         done = run("check", port, "--all", "--seed", 101, "--cases", 300)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_unsafe_code_that_leaves_out_a_check(self):
+        self.all_of("unsafes", UNSAFE)
+
+    def test_traits_of_the_project_on_numbers(self):
+        port, out = self.draft("traits", TRAITS, "--seed", 5)
+        self.assertIn("7 of 7 unwritten functions drafted and matching", out)
+        self.assertIn("/// Part of larger32.\nfn larger32_larger_f32(x: f32, y: f32) -> f32", (port / "src/traits.blood").read_text())
+        done = run("check", port, "--all", "--seed", 6)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_fields_that_hold_nothing(self):
+        self.all_of("hollow", HOLLOW)
+
+    def test_one_that_cannot_be_built_leaves_the_others(self):
+        # The error is at a line of the standard library's macro.
+        source = "#[derive(Clone, PartialEq, Show)]\npub struct Seat { pub row: i64 }\npub fn bad(a: Seat) -> i64 { assert_eq!(a, Seat { row: 1 }); a.row }\npub fn good(a: Seat) -> i64 { a.row / 2 }\n"
+        _, out = self.draft("seats", source, "--seed", 5)
+        self.assertIn("1 of 1 unwritten functions drafted and matching", out)
 
     def test_files_with_the_same_names(self):
         with tempfile.TemporaryDirectory() as d:

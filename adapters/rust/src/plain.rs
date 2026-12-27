@@ -55,6 +55,8 @@ fn asked(all: &[&Bounds]) -> Option<Vec<(String, String)>> {
     Some(asks)
 }
 
+pub type Args = HashMap<String, Vec<Vec<Type>>>;
+
 /// The project's own traits, and the plain types that have each.
 type Traits = HashMap<String, HashSet<String>>;
 
@@ -206,8 +208,8 @@ fn generics(i: &Item) -> Option<(&Ident, &Generics)> {
     match i { Item::Struct(s) => Some((&s.ident, &s.generics)), Item::Enum(e) => Some((&e.ident, &e.generics)), _ => None }
 }
 
-/// A generic type of the project as it is written, and what it is taken for: `Heap::<i64>`.
-pub struct Made { pub item: Item, pub args: Vec<Type> }
+/// A generic type of the project as it is written, and what it is taken for: `Heap::<i64>`. `used`: something has it so.
+pub struct Made { pub item: Item, pub args: Vec<Type>, used: bool }
 
 /// Drops the type arguments where they are those that the type is taken for, so that `Heap<i64>` is `Heap`.
 struct Taken<'a>(&'a HashMap<String, Made>);
@@ -238,7 +240,7 @@ impl<'a> Visit<'a> for Used {
 
 /// Takes the file's generic types for one type each, with their methods: `Heap<T>` with `T: Ord` is a `Heap` of whole
 /// numbers. Gives back the types, and the implementations as they were.
-fn settle_types(file: &mut File, traits: &Traits) -> (HashMap<String, Made>, HashMap<usize, ItemImpl>) {
+fn settle_types(file: &mut File, traits: &Traits, everywhere: &dyn Fn(&str) -> Option<Vec<Vec<Type>>>) -> (HashMap<String, Made>, HashMap<usize, ItemImpl>) {
     let (mut made, mut names): (HashMap<String, Made>, HashMap<String, HashMap<String, Type>>) = Default::default();
     for item in &file.items {
         let Some((name, g)) = generics(item) else { continue };
@@ -260,16 +262,18 @@ fn settle_types(file: &mut File, traits: &Traits) -> (HashMap<String, Made>, Has
             }
         }
         let Some(mut all) = stand_ins(g, &more, traits) else { continue };
-        // The one that the file itself uses, when there is only one.
-        let mut used = Used(name.to_string(), vec![]);
-        file.items.iter().filter(|i| !matches!(i, Item::Mod(_))).for_each(|i| used.visit_item(i));
+        // The one that the project uses, when there is only one.
+        let mut found = false;
+        let mut used = Used(name.to_string(), everywhere(&name.to_string()).unwrap_or_default());
+        if used.1.is_empty() { file.items.iter().filter(|i| !matches!(i, Item::Mod(_))).for_each(|i| used.visit_item(i)) }
         if let [args] = &used.1[..] {
             let bounds = |n: &String| g.params.iter().filter_map(|p| if let GenericParam::Type(t) = p { (t.ident == n).then_some(&t.bounds) } else { None }).chain(more.get(n).into_iter().flatten()).collect::<Vec<_>>();
             if args.len() == own.len() && own.iter().zip(args).all(|(n, t)| allowed(&t.to_token_stream().to_string(), &bounds(n), traits)) {
                 all = own.iter().cloned().zip(args.iter().cloned()).collect();
+                found = true;
             }
         }
-        made.insert(name.to_string(), Made { item: item.clone(), args: own.iter().map(|n| all[n].clone()).collect() });
+        made.insert(name.to_string(), Made { item: item.clone(), args: own.iter().map(|n| all[n].clone()).collect(), used: found });
         names.insert(name.to_string(), all);
     }
     if made.is_empty() { return (made, HashMap::new()) }
@@ -396,14 +400,6 @@ pub fn is_operator(i: &ItemImpl) -> bool {
     i.trait_.as_ref().is_some_and(|(_, t, _)| t.segments.last().is_some_and(|s| KNOWN.contains(&s.ident.to_string().as_str())))
 }
 
-pub fn operators(file: &File, text: &str) -> Vec<String> {
-    file.items.iter().filter_map(|i| match i {
-        Item::Impl(i) if !is_test(&i.attrs) && is_operator(i) =>
-            text.get(i.impl_token.span.byte_range().start..i.brace_token.span.close().byte_range().end).map(String::from),
-        _ => None,
-    }).collect()
-}
-
 /// Puts the methods of the file's own types next to its functions: `fn area(&self)` of `Shape` is `fn Shape_area(this: &Shape)`.
 fn free_methods(file: &mut File, linked: &mut link::Linked, whole: &HashMap<usize, ItemImpl>) -> HashMap<String, Method> {
     let mut taken: HashSet<String> = file.items.iter().filter_map(|i| if let Item::Fn(f) = i { Some(f.sig.ident.to_string()) } else { None }).collect();
@@ -424,6 +420,8 @@ fn free_methods(file: &mut File, linked: &mut link::Linked, whole: &HashMap<usiz
         if is_test(&i.attrs) || !own.contains(&of.to_string()) || i.generics.params.iter().any(|g| !matches!(g, GenericParam::Lifetime(_))) { continue }
         if i.trait_.as_ref().is_some_and(|(_, t, _)| t.segments.last().is_some_and(|s| s.ident == "Clone")) { continue }
         let named: HashMap<String, TokenStream> = i.items.iter().filter_map(|x| if let ImplItem::Type(t) = x { Some((t.ident.to_string(), t.ty.to_token_stream())) } else { None }).collect();
+        // `type Output = Self;`.
+        let named: HashMap<String, TokenStream> = named.into_iter().map(|(n, t)| (n, plainly(t, Some(&of), &HashMap::new()))).collect();
         let source = whole.get(&at).unwrap_or(i).clone();
         let mut bare = source.generics.clone();
         bare.params = bare.params.into_iter().filter(|p| !matches!(p, GenericParam::Lifetime(_))).collect();
@@ -478,9 +476,9 @@ fn free_methods(file: &mut File, linked: &mut link::Linked, whole: &HashMap<usiz
 
 /// Puts the constants of the file's own types next to its others: `Self::MOVES` in `impl Knight` is `Knight_MOVES`. Gives
 /// back how they are written, by their new names.
-fn free_constants(file: &mut File, text: &str, linked: &link::Linked, whole: &HashMap<usize, ItemImpl>) -> HashMap<String, String> {
+fn free_constants(file: &mut File, text: &str, linked: &mut link::Linked, whole: &HashMap<usize, ItemImpl>) -> HashMap<String, String> {
     let mut out = HashMap::new();
-    let mut freed = vec![];
+    let (mut freed, mut others) = (vec![], vec![]);
     for (at, item) in file.items.iter().enumerate() {
         let Item::Impl(i) = item else { continue };
         let (true, Type::Path(p)) = (i.trait_.is_none() && i.generics.params.is_empty(), &*i.self_ty) else { continue };
@@ -499,7 +497,8 @@ fn free_constants(file: &mut File, text: &str, linked: &link::Linked, whole: &Ha
                 None => (format!("impl {of}"), own),
             };
             let Ok(c) = parse2::<ItemConst>(plainly(quote::quote!(#c), Some(of), &HashMap::new())) else { continue };
-            freed.push(Item::Const(ItemConst { ident: Ident::new(&name, c.ident.span()), ..c }));
+            freed.push(Item::Const(ItemConst { ident: Ident::new(&name, c.ident.span()), ..c.clone() }));
+            if at >= linked.own { if let Some(home) = linked.homes.get(&of.to_string()).cloned() { linked.homes.insert(name.clone(), format!("{home}_{}", c.ident)); } others.push(name.clone()) }
             out.insert(name, format!("{head} {{ pub {} }}", own.trim_start_matches("pub ")));
         }
     }
@@ -515,6 +514,7 @@ fn free_constants(file: &mut File, text: &str, linked: &link::Linked, whole: &Ha
         }
     }
     Paths(&out).visit_file_mut(file);
+    out.retain(|n, _| !others.contains(n));
     out
 }
 
@@ -860,14 +860,16 @@ fn changed(f: &ItemFn) -> Vec<usize> {
 }
 
 /// What `plain` found: see the fields of `Module`.
-pub struct Plain { pub changes: HashMap<String, Changes>, pub methods: HashMap<String, Method>, pub made: HashMap<String, Made>, pub constants: HashMap<String, String>, pub generic: HashMap<String, ItemFn> }
+/// `args`: what the file has for the type parameters of each generic type, by where that lives.
+pub struct Plain { pub args: Args, pub changes: HashMap<String, Changes>, pub methods: HashMap<String, Method>, pub made: HashMap<String, Made>, pub constants: HashMap<String, String>, pub generic: HashMap<String, ItemFn> }
 
-pub fn plain(file: &mut File, text: &str, linked: &mut link::Linked) -> Plain {
+/// `args`: what the whole project has for the type parameters of its generic types.
+pub fn plain(file: &mut File, name: &str, text: &str, linked: &mut link::Linked, args: &Args) -> Plain {
     safe::check(file);
     let mut aliases = Aliases::of(file);
     if !aliases.0.is_empty() { aliases.visit_file_mut(file) }
     let own = traits(file);
-    let (made, whole) = settle_types(file, &own);
+    let (made, whole) = settle_types(file, &own, &|n| args.get(linked.homes.get(n).unwrap_or(&format!("{name}.{n}"))).cloned());
     if !made.is_empty() { Taken(&made).visit_file_mut(file) }
     let methods = free_methods(file, linked, &whole);
     let constants = free_constants(file, text, linked, &whole);
@@ -885,6 +887,14 @@ pub fn plain(file: &mut File, text: &str, linked: &mut link::Linked) -> Plain {
         if !at.is_empty() && named && !matches!(&f.sig.output, ReturnType::Type(_, t) if has_reference(ok_type(t).unwrap_or(t))) {
             all.insert(f.sig.ident.to_string(), (at, matches!(f.sig.output, ReturnType::Type(..))));
         }
+    }
+    let mut found = Args::new();
+    for item in &file.items {
+        let Some((of, g)) = generics(item) else { continue };
+        if g.params.is_empty() && !made.contains_key(&of.to_string()) { continue }
+        let mut used = Used(of.to_string(), made.get(&of.to_string()).filter(|m| m.used).map(|m| m.args.clone()).into_iter().collect());
+        file.items.iter().filter(|i| matches!(i, Item::Fn(_) | Item::Struct(_) | Item::Enum(_))).for_each(|i| used.visit_item(i));
+        found.insert(linked.homes.get(&of.to_string()).cloned().unwrap_or(format!("{name}.{of}")), used.1);
     }
     let mut out = HashMap::new();
     for item in &mut file.items {
@@ -928,5 +938,5 @@ pub fn plain(file: &mut File, text: &str, linked: &mut link::Linked) -> Plain {
         };
         out.insert(name, Changes { at: at.clone(), names, slices, output, gives: value.is_some(), problem });
     }
-    Plain { changes: out, methods, made, constants, generic }
+    Plain { args: found, changes: out, methods, made, constants, generic }
 }
