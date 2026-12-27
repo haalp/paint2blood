@@ -6,7 +6,10 @@ pub struct Build { pub features: HashSet<String> }
 
 impl Build {
     /// The default features of the crate that `src` belongs to.
-    pub fn of(src: &Path) -> Build {
+    pub fn of(src: &Path) -> Build { Build::with(src, vec!["default".to_string()]) }
+
+    /// The same for the features that something else asks for.
+    pub fn with(src: &Path, mut left: Vec<String>) -> Build {
         let mut features = HashSet::new();
         let text = src.ancestors().find_map(|d| std::fs::read_to_string(d.join("Cargo.toml")).ok()).unwrap_or_default();
         let mut table: HashMap<String, Vec<String>> = HashMap::new();
@@ -24,11 +27,34 @@ impl Build {
             table.entry(name).or_default().extend(rest.split(['"', '\'']).skip(1).step_by(2).map(String::from));
             if rest.contains(']') { open = None }
         }
-        let mut left = vec!["default".to_string()];
         while let Some(f) = left.pop() {
             if features.insert(f.clone()) { left.extend(table.get(&f).cloned().unwrap_or_default()) }
         }
         Build { features }
+    }
+
+    /// The crates next to the one that `src` belongs to that it depends on: how they are called here, where they are, and
+    /// the features that they have then.
+    pub fn neighbours(&self, src: &Path) -> Vec<(String, PathBuf, Vec<String>)> {
+        let Some((dir, text)) = src.ancestors().find_map(|d| std::fs::read_to_string(d.join("Cargo.toml")).ok().map(|t| (d, t))) else { return vec![] };
+        let quoted = |s: &str| s.split('"').skip(1).step_by(2).map(String::from).collect::<Vec<_>>();
+        let mut found: Vec<(String, String)> = vec![];
+        let mut table = String::new();
+        for line in text.lines().map(str::trim).filter(|l| !l.starts_with('#')) {
+            if line.starts_with('[') { table = line.trim_matches(['[', ']']).to_string(); continue }
+            if table == "dependencies" { if let Some((name, rest)) = line.split_once('=') { found.push((name.trim().to_string(), rest.to_string())) } }
+            if let Some(name) = table.strip_prefix("dependencies.") {
+                match found.iter_mut().find(|f| f.0 == name) { Some(f) => { f.1.push(','); f.1.push_str(line) } None => found.push((name.to_string(), line.to_string())) }
+            }
+        }
+        found.into_iter().filter_map(|(name, says)| {
+            let after = |key: &str| says.split(key).nth(1).and_then(|r| r.trim_start().strip_prefix('=')).map(str::to_string);
+            let path = quoted(&after("path")?).first()?.clone();
+            let mut features = if after("default-features").is_some_and(|r| r.trim_start().starts_with("false")) { vec![] } else { vec!["default".to_string()] };
+            if let Some(all) = after(" features").or_else(|| after(",features")) { features.extend(quoted(all.split(']').next()?)) }
+            features.extend(self.features.iter().filter_map(|f| f.split_once('/').filter(|(n, _)| n.trim_end_matches('?') == name).map(|(_, f)| f.to_string())));
+            Some((name.replace('-', "_"), dir.join(path).join("src"), features))
+        }).filter(|(_, dir, _)| dir.is_dir()).collect()
     }
 
     /// Whether a condition holds, when that can be told.

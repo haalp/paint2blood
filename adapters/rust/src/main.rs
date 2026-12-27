@@ -317,6 +317,8 @@ fn passing(t: &Type, v: &str, outside: bool) -> Option<String> {
 
 struct Module {
     name: String,
+    /// It is from another crate, which isn't what is being ported.
+    guest: bool,
     text: String,
     file: File,
     /// The functions that change their arguments, which are read as giving them back.
@@ -377,34 +379,52 @@ fn load(src: &str) -> (Vec<Module>, Vec<String>) {
     };
     let build = cfg::Build::of(root);
     let mut sources = vec![];
-    for path in files {
-        let rel = path.strip_prefix(root).unwrap_or(&path).with_extension("");
-        let mut parts: Vec<String> = rel.iter().map(|p| p.to_string_lossy().into_owned()).filter(|p| p != "src").collect();
-        if parts.len() > 1 && parts.last().is_some_and(|p| p == "mod") {
-            parts.pop();
+    // What the project depends on is read as well when it is there, in a workspace: its types can be in signatures here.
+    let mut crates = vec![(String::new(), root.to_path_buf(), files, build)];
+    let mut at = 0;
+    while at < crates.len() {
+        for (name, dir, features) in crates[at].3.neighbours(&crates[at].1) {
+            if crates.iter().any(|c| c.0 == name || c.1 == dir) { continue }
+            let mut files = vec![];
+            rust_files(&dir, &mut files);
+            let build = cfg::Build::with(&dir, features);
+            crates.push((name, dir, files, build));
         }
-        let parsed = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|text| {
-            parse_file(&text).map(|file| (text, file)).map_err(|e| format!("line {}: {e}", e.span().start().line))
-        });
-        match parsed {
-            Ok((text, mut file)) => {
-                syn::visit_mut::VisitMut::visit_file_mut(&mut cfg::Only(&build), &mut file);
-                sources.push(link::Source { name: parts.join("/"), text, file });
+        at += 1;
+    }
+    for (krate, root, files, build) in &crates {
+        for path in files {
+            let rel = path.strip_prefix(root).unwrap_or(path).with_extension("");
+            let mut parts: Vec<String> = rel.iter().map(|p| p.to_string_lossy().into_owned()).filter(|p| p != "src").collect();
+            if parts.len() > 1 && parts.last().is_some_and(|p| p == "mod") {
+                parts.pop();
             }
-            Err(e) => skipped.push(format!("{}: {e}", rel.display())),
+            if !krate.is_empty() { parts.insert(0, krate.clone()) }
+            let parsed = std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|text| {
+                parse_file(&text).map(|file| (text, file)).map_err(|e| format!("line {}: {e}", e.span().start().line))
+            });
+            match parsed {
+                Ok((text, mut file)) => {
+                    syn::visit_mut::VisitMut::visit_file_mut(&mut cfg::Only(build), &mut file);
+                    sources.push(link::Source { name: parts.join("/"), krate: krate.clone(), text, file });
+                }
+                Err(e) if krate.is_empty() => skipped.push(format!("{}: {e}", rel.display())),
+                Err(_) => {}
+            }
         }
     }
+    let build = &crates[0].3;
     let macros: Vec<String> = sources.iter().flat_map(|s| s.file.items.iter().filter_map(|i| match i {
         Item::Macro(m) if m.ident.is_some() && !is_test(&m.attrs) => Some(source(&s.text, m.mac.path.span().join(m.span()).unwrap_or(m.span())).to_string()),
         _ => None,
     })).collect();
     let texts: Vec<File> = sources.iter().map(|s| s.file.clone()).collect();
-    let mut all = macros::Macros::of(texts.iter(), &build);
+    let mut all = macros::Macros::of(texts.iter(), build);
     for s in &mut sources {
         // What a macro writes can have macros too.
         for _ in 0..8 {
             let Some((text, mut file)) = all.items(&s.file, &s.text).and_then(|t| parse_file(&t).ok().map(|f| (t, f))) else { break };
-            syn::visit_mut::VisitMut::visit_file_mut(&mut cfg::Only(&build), &mut file);
+            syn::visit_mut::VisitMut::visit_file_mut(&mut cfg::Only(crates.iter().find(|c| c.0 == s.krate).map_or(build, |c| &c.3)), &mut file);
             (s.text, s.file) = (text, file);
         }
         syn::visit_mut::VisitMut::visit_file_mut(&mut all, &mut s.file);
@@ -425,7 +445,7 @@ fn load(src: &str) -> (Vec<Module>, Vec<String>) {
         let mut file = s.file.clone();
         let mut linked = project.link(n, &mut file);
         let plain::Plain { changes, methods, made, lifetimes, constants, generic, .. } = plain::plain(&mut file, &s.name, &s.text, &mut linked, &args);
-        Module { name: s.name.clone(), text: s.text.clone(), file, changes, methods, made, lifetimes, constants, generic, linked, macros: macros.clone() }
+        Module { name: s.name.clone(), guest: !s.krate.is_empty(), text: s.text.clone(), file, changes, methods, made, lifetimes, constants, generic, linked, macros: macros.clone() }
     }).collect();
     (out, skipped)
 }
@@ -881,7 +901,7 @@ fn functions(file: &File) -> impl Iterator<Item = &ItemFn> {
 fn facts(src: &str) {
     let (modules, skipped) = load(src);
     let mut out = vec![];
-    for m in &modules {
+    for m in modules.iter().filter(|m| !m.guest) {
         let s = scope(m);
         out.extend(m.functions().map(|f| describe(m, &s, f)));
     }

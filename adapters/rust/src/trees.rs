@@ -2600,7 +2600,7 @@ impl<'b> Walk<'b> {
 
 pub fn trees(src: &str) {
     let (modules, _) = load(src);
-    for m in &modules {
+    for m in modules.iter().filter(|m| !m.guest) {
         let s = scope(m);
         for f in m.functions() {
             let (problem, (tree, parts)) = match body(m, &s, f) { Ok(v) => (String::new(), v), Err(e) => (e, (json!({"k": "block", "v": "", "t": "", "a": []}), vec![])) };

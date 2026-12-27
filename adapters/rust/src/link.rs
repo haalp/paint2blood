@@ -3,7 +3,8 @@
 use crate::*;
 use syn::visit_mut::{self, VisitMut};
 
-pub struct Source { pub name: String, pub text: String, pub file: File }
+/// `krate`: the crate that it is from, or "" for the project's own.
+pub struct Source { pub name: String, pub krate: String, pub text: String, pub file: File }
 
 pub struct Linked {
     pub homes: HashMap<String, String>,
@@ -22,7 +23,7 @@ pub struct Linked {
     pub own: usize,
 }
 
-pub struct Project { files: Vec<Source>, places: HashMap<Vec<String>, usize>, uses: Vec<Vec<(String, Vec<String>)>>, paths: Vec<Vec<String>>, defined: Vec<HashMap<String, usize>>, first: HashMap<String, usize>, given: HashMap<(usize, String), Vec<(usize, usize)>> }
+pub struct Project { guests: HashSet<String>, files: Vec<Source>, places: HashMap<Vec<String>, usize>, uses: Vec<Vec<(String, Vec<String>)>>, paths: Vec<Vec<String>>, defined: Vec<HashMap<String, usize>>, first: HashMap<String, usize>, given: HashMap<(usize, String), Vec<(usize, usize)>> }
 
 fn number(name: &str) -> bool { width(name).is_some() }
 
@@ -54,7 +55,8 @@ impl Project {
         let mut uses = vec![];
         for (n, f) in files.iter().enumerate() {
             let parts: Vec<String> = f.name.split('/').map(String::from).collect();
-            places.insert(if matches!(&parts[..], [one] if ["lib", "main", "mod"].contains(&one.as_str())) { vec![] } else { parts }, n);
+            let whole = |one: &String| ["lib", "main", "mod"].contains(&one.as_str());
+            places.insert(match &parts[..] { [one] if whole(one) => vec![], [of, one] if *of == f.krate && whole(one) => vec![of.clone()], _ => parts }, n);
             let mut found = vec![];
             for i in &f.file.items { if let Item::Use(u) = i { imports(&u.tree, "", &mut found) } }
             uses.push(found.into_iter().map(|(name, path)| (name, path.split("::").map(String::from).collect())).collect());
@@ -69,7 +71,8 @@ impl Project {
         }).collect::<Vec<_>>();
         let mut first = HashMap::new();
         for (n, d) in defined.iter().enumerate() { for name in d.keys() { first.entry(name.clone()).or_insert(n); } }
-        let mut out = Project { files, places, uses, paths, defined, first, given: HashMap::new() };
+        let guests = files.iter().map(|f| f.krate.clone()).filter(|k| !k.is_empty()).collect();
+        let mut out = Project { guests, files, places, uses, paths, defined, first, given: HashMap::new() };
         let mut given: HashMap<(usize, String), Vec<(usize, usize)>> = HashMap::new();
         for (n, f) in out.files.iter().enumerate() {
             for (k, i) in f.file.items.iter().enumerate() {
@@ -113,7 +116,7 @@ impl Project {
         let mut at = self.path_of(m);
         let mut used = 0;
         match path.first()?.as_str() {
-            "crate" => { at.clear(); used = 1 }
+            "crate" => { at = self.root(m); used = 1 }
             "self" => used = 1,
             "super" => while path.get(used).is_some_and(|p| p == "super") { at.pop()?; used += 1 },
             "std" | "core" | "alloc" => return None,
@@ -127,8 +130,12 @@ impl Project {
                 }
             }
         }
+        if used == 0 && self.guests.contains(&path[0]) { return self.descend(vec![], path, 0, depth) }
         self.descend(at, path, used, depth)
     }
+
+    /// Where the crate of file `m` starts.
+    fn root(&self, m: usize) -> Vec<String> { Some(self.files[m].krate.clone()).filter(|k| !k.is_empty()).into_iter().collect() }
 
     /// As `find`, for the path of a `use`, whose first name isn't one that another `use` gives.
     fn find_from(&self, m: usize, path: &[String], depth: usize) -> Option<(usize, String, usize)> {
@@ -136,6 +143,7 @@ impl Project {
         let mut at = self.path_of(m);
         at.push(path[0].clone());
         if self.places.contains_key(&at) { return self.descend(at, path, 1, depth) }
+        if self.guests.contains(&path[0]) { return self.descend(vec![], path, 0, depth) }
         None
     }
 
