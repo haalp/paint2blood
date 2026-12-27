@@ -19,5 +19,5 @@
   {"name": "rust-log", "repository": "rust-lang/log", "commit": "38d4dd42bac93ebca745e1d5e935205275ae8861", "folder": "src", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": ""},
   {"name": "rust-json", "repository": "serde-rs/json", "commit": "fb0e0849a5f39efdf2847519d762fd130ec9f290", "folder": "src", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": ""},
   {"name": "rust-image", "repository": "image-rs/image", "commit": "e70e9fe5073f4b298a33b72993847241a8eaaca6", "folder": "src", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": ""},
-  {"name": "rust-libm", "repository": "rust-lang/libm", "commit": "8f7436d260f000f054042545bb6e4c0d99fe35b2", "folder": "src", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": ""}
+  {"name": "rust-libm", "repository": "rust-lang/libm", "commit": "8f7436d260f000f054042545bb6e4c0d99fe35b2", "folder": "libm/src", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": ""}
 ]
