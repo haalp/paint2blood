@@ -95,18 +95,32 @@ const times = (n, name) => n.a.reduce((sum, x) => sum + times(x, name), n.k === 
 
 const FOLDED = new Set(["floor", "ceil", "round", "trunc", "sqrt", "abs", "pow", "min", "max", "sign", "log", "log2", "log10", "exp", "sin", "cos", "tan", "cbrt"])
 const CONSTANTS = { Math, Number }
-const RESERVED = ["ecma", "std", "paint", "self"]
+const RESERVED = ["ecma", "runes", "std", "paint", "self"]
 const same = name => name.toLowerCase().replaceAll("_", "")
+
+// The \p{...} that helpers/src/runes.blood has.
+const FAMILIES = new Set(["L", "Lu", "Ll", "Nd", "N", "P", "S", "Emoji_Presentation", "Extended_Pictographic"])
 
 /** Refuse a regular expression that the helper doesn't know; say how many groups it has, which may repeat, and
  * whether every match is a string of whole characters, never empty. */
 function readRegex(source, flags) {
   const no = why => cannot(`a regular expression with ${why}`)
-  if (/[^gims]/.test(flags)) no(`the flag ${flags.match(/[^gims]/)[0]}`)
+  if (/[^gimsu]/.test(flags)) no(`the flag ${flags.match(/[^gimsu]/)[0]}`)
+  const points = flags.includes("u"), families = new Set()
+  if (points && flags.includes("i")) no("both the flags i and u")
   if (flags.includes("i") && /[^\x00-\x7f]/.test(source)) no("the i flag and other letters than ASCII")
   let i = 0, groups = 0, repeats = false, whole = true
   const escape = () => { // after the backslash
     const c = source[i++]
+    if (points && (c === "p" || c === "P")) {
+      const name = /^\{(\w+)\}/.exec(source.slice(i))
+      if (!FAMILIES.has(name?.[1])) no(`\\${c}${source.slice(i, source.indexOf("}", i) + 1)}`)
+      // The tables are those of one version.
+      if (!/^17\./.test(process.versions.unicode)) no(`\\${c} in this version of Node`)
+      families.add(name[1])
+      i += name[0].length
+      return c
+    }
     if (/[1-9ckpP]/.test(c) || (c === "0" && /\d/.test(source[i] ?? ""))) no(`\\${c}`)
     if (c === "u" || c === "x") {
       const n = c === "u" ? 4 : 2, code = source.slice(i, i + n)
@@ -130,7 +144,8 @@ function readRegex(source, flags) {
         const member = () => {
           if (source[i++] !== "\\") { if (source[i - 1] > "\ud7ff") whole = false; return "" }
           const c = escape()
-          return c === "B" ? no("\\B in a class") : /[dswDSW]/.test(c) ? "many" : ""
+          if (points && /[DSWP]/.test(c)) no(`\\${c} in a class`)
+          return c === "p" ? "many" : c === "B" ? no("\\B in a class") : /[dswDSW]/.test(c) ? "many" : ""
         }
         if (source[i] === "^") { i++; whole = false }
         while (source[i] !== "]") {
@@ -139,9 +154,15 @@ function readRegex(source, flags) {
         }
         i++
       } else if (c === "(") {
-        if (source[i] === "?") { if (source[i + 1] !== ":") no("(?" + source[i + 1]); i += 2 } else groups++
+        const ahead = /^\?[=!]/.test(source.slice(i))
+        if (source[i] === "?") { if (source[i + 1] !== ":" && !ahead) no("(?" + source[i + 1]); i += 2 } else groups++
         least = choice()
         i++
+        if (ahead) {
+          if (groups > before) no("a group in what is only looked at")
+          if (/[*+?{]/.test(source[i] ?? "")) no("a repeated look ahead")
+          continue
+        }
       } else if (c === "{" || c === "}" || c === "]") no(`a bare ${c}`)
       else if (c === "." || c > "\ud7ff") whole = false
       const times = /^(?:[*+?]|\{(\d+)(,(\d*))?\})\??/.exec(source.slice(i))
@@ -156,8 +177,9 @@ function readRegex(source, flags) {
     }
     return total
   }
-  if (choice() === 0) whole = false
-  return { groups, repeats, whole }
+  const least = choice()
+  whole = least > 0 && (points || whole) // the u flag takes no half of a character
+  return { groups, repeats, whole, families: [...families] }
 }
 
 function lower(p, f, tools) {
@@ -888,7 +910,8 @@ function lower(p, f, tools) {
     if (!ts.isRegularExpressionLiteral(e)) return
     const end = e.text.lastIndexOf("/"), source = e.text.slice(1, end), flags = e.text.slice(end + 1)
     if (!source.isWellFormed() || /[\ud800-\udfff]/.test(source)) cannot("a regular expression with such characters")
-    return { ...readRegex(source, flags), flags, nodes: [node("str", source, "str"), node("str", flags, "str")] }
+    const known = readRegex(source, flags)
+    return { ...known, flags, nodes: [node("str", source, "str"), node("str", flags, "str", known.families.map(x => node("str", x, "str")))] }
   }
   const regexMethod = (it, name, pattern, args) => {
     // What is cut out of text between whole characters is text.

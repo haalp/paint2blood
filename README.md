@@ -208,7 +208,8 @@ arguments and written when they are the result. A function that takes a function
 What it changes in an array, `Map` or `Set` that it was handed is given back after its result, as in Python.
 One that gives back a function, `add = a => b => a + b`, takes the arguments of both in its port, `add(a, b)`, when nothing is kept from one call of
 the second to the next. Properties that are put on the function given back aren't compared.
-Classes, `try`, `normalize`, lookaheads and arrays shared under two names are left out.
+Regular expressions may have the flags `g`, `i`, `m`, `s` and `u`, `\p{...}` for letters, numbers, punctuation, symbols and emoji, and look ahead, but not back.
+Classes, `try`, `normalize` and arrays shared under two names are left out.
 
 In Rust, functions and methods:
 

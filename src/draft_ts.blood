@@ -359,7 +359,8 @@ fn two_ways(n: Node, mut m: Maker) -> Option<Code> fails { draft.Cannot } {
 
 /// The name of a regular expression, which is made ready when the port is built.
 fn pattern(n: Vec<Node>, mut m: Maker) -> str {
-    let made = "ecma.program(\"${inner_text(n[0].v)}\", \"${n[1].v}\")"
+    let families = std.text.join(["(\"${x.v}\", runes.runs(\"${x.v}\"))" for x in n[1].a], ", ")
+    let made = "ecma.program${if families.is_empty() { "" } else { "_with" }}(\"${inner_text(n[0].v)}\", \"${n[1].v}\"${if families.is_empty() { "" } else { ", [$families]" }})"
     if !m.patterns.contains(made) { m.patterns.push(made.clone()) }
     let at: u64 = 0
     for i in 0..m.patterns.len() { if m.patterns[i] == made { at = i + 1 } }

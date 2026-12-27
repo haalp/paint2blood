@@ -437,7 +437,10 @@ function uses(p, f, all = false) {
     const target = p.functions.find(g => g.sf === file && (g.whole === d || g.node === d.initializer || g.node === d))
     if (target) return note("function", target.name, target.sf === f.sf ? "" : target.module)
     if (file !== f.sf) return note("module", id.text, p.own.has(path.resolve(file.fileName)) ? path.relative(p.root, file.fileName) : packageOf(file.fileName))
-    const constant = ts.isEnumDeclaration(d) || ts.isVariableDeclaration(d) && d.parent.flags & ts.NodeFlags.Const && d.initializer && frozen(d.initializer)
+    // A pattern with the g flag keeps a position, but these start at 0 and leave it there.
+    const pattern = ts.isVariableDeclaration(d) && d.parent.flags & ts.NodeFlags.Const && d.initializer && ts.isRegularExpressionLiteral(d.initializer) && !/y[a-z]*$/.test(d.initializer.text)
+    const from = ts.isCallExpression(up) && up.arguments[0] === id && ts.isPropertyAccessExpression(up.expression) && /^(match|replace|replaceAll|split)$/.test(up.expression.name.text)
+    const constant = pattern && from || ts.isEnumDeclaration(d) || ts.isVariableDeclaration(d) && d.parent.flags & ts.NodeFlags.Const && d.initializer && frozen(d.initializer)
     note(constant ? "constant" : "variable", id.text)
   }
   // A constant whose initializer is data. Nothing in the function writes to it, or `written` says so.

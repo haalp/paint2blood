@@ -732,7 +732,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     if !lists.is_empty() { names.push("pylists") }
     if helper == "rust" { names.push("wide") }
     if go || helper == "py" { names.push("linked") }
-    if go { names.push("runes") }
+    if go || helper == "ecma" { names.push("runes") }
     for name in names {
         if std.sys.Fs.exists("$port/src/$name.blood")? && !std.sys.Fs.read_text("$port/src/$name.blood")?.starts_with(helpers.lines()[0]) {
             fail Stop { message: "draft needs the name $port/src/$name.blood for its helpers; rename yours" }
@@ -795,7 +795,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
         digits.tolerant = p.tolerance > 0.0
     }
     let records = record_fields(paintable(p.items))
-    let runes = if go { std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/helpers/src/runes.blood")? } else { "" }
+    let runes = if go || helper == "ecma" { std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/helpers/src/runes.blood")? } else { "" }
     let linked = if go || helper == "py" { links.file(paintable(p.items)) } else { "" }
     if !linked.is_empty() && go {
         let inner = links.fields(paintable(p.items))

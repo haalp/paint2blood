@@ -314,7 +314,28 @@ export function seen(): (x: number) => boolean { const all: number[] = []; retur
 export function once(xs: number[]): (x: number) => number { return x => xs.push(x) }
 '''
 
+CHARS = r'''
+export const SPLIT = /\p{Lu}?\p{Ll}+|[0-9]+|\p{Lu}+(?!\p{Ll})|\p{Emoji_Presentation}|\p{Extended_Pictographic}|\p{L}+/gu
+const COMMAS = /\B(?=(?:\d{3})+(?!\d))/g
+export function words(s: string): string[] { return s.match(SPLIT) ?? [] }
+export function commas(n: number): string { return Math.abs(Math.trunc(n * 1000)).toString().replace(COMMAS, ",") }
+export function parts(s: string): string[] { return s.split(/(?=[A-Z])/) }
+export function dots(s: string): number { return (s.match(/./gu) ?? []).length }
+export function others(s: string): string { return s.replace(/[^\p{L}\p{N}_]/gu, "-") }
+export function gaps(s: string): string { return s.replace(/x*/gu, "-") }
+export function marks(s: string): string[] { return s.match(/\P{L}|\S(?=a)/gu) ?? [] }
+export function letters(s: string): boolean { return /^[\p{L}\d]+$/u.test(s) }
+const BITS = ["A", "É", "ß", "😀", "日本", "©", "1", "b", "-", "𝐀", "é", "Ω", "2️⃣", "𝐚", "ǅ", "a", "_", "🇹🇷", "x", "٣"]
+function mixed(xs: number[]): string { return xs.map(x => BITS[Math.abs(Math.trunc(x * 7)) % BITS.length]).join("") }
+export function mixedWords(xs: number[]): string[] { return words(mixed(xs)) }
+export function mixedOthers(xs: number[]): string { return others(mixed(xs)) + gaps(mixed(xs)) + dots(mixed(xs)) }
+export function mixedMarks(xs: number[]): string[] { return marks(mixed(xs)) }
+'''
+
 REFUSED = r'''
+export function anyCase(s: string): boolean { return /\p{L}/iu.test(s) } // a regular expression with both the flags i and u
+export function script(s: string): boolean { return /\p{Script=Greek}/u.test(s) } // a regular expression with \p{Script=Greek}
+export function behind(s: string): boolean { return /(?<=a)b/.test(s) } // a regular expression with (?<
 export function alias(n: number): number { // arrays that may be the same one and change
   const a = [1, 2, 3], b = a
   b[0] = n
@@ -386,9 +407,8 @@ export function caught(n: number): number { try { return n } catch { return 0 } 
 export function curve(x: number): number { return Math.sin(x) } // Math.sin, whose last digit may differ, without a tolerance
 export function local(s: string, t: string): number { return s.localeCompare(t) } // the string method localeCompare
 export function normal(s: string): string { return s.normalize("NFD") } // the string method normalize
-export function ahead(s: string): boolean { return /a(?=b)/.test(s) } // a regular expression with (?=
 export function empties(s: string): string { return s.replace(/(a*)*/g, "") } // a regular expression with a repeated part that can be empty
-export function named(s: string): boolean { return /\p{L}/u.test(s) } // a regular expression with the flag u
+export function sticky(s: string): boolean { return /a/y.test(s) } // a regular expression with the flag y
 export function nested(n: number): number { const f = (x = 1) => x + 1; return f(n) } // an argument of a function inside
 export function tangled(n: number): number { let k = 1; const f = () => { k += n; return k }; return k + f() } // k used in a statement that calls f, which changes it
 export function fed(n: number): number { // a loop over xs, which its body changes
@@ -488,6 +508,13 @@ class DraftTypeScript(unittest.TestCase):
             out = run("scan", d).stdout
         for name in re.findall(r"function (\w+)", KEPT):
             self.assertIn(f"· kept.{name}: return type is missing or unsupported", out)
+
+    def test_patterns_that_read_characters(self):
+        port, out = self.draft("chars", CHARS, "--seed", 5)
+        self.assertIn("12 of 12 unwritten functions drafted", out)
+        self.assertTrue((port / "src/runes.blood").exists())
+        done = run("check", port, "--all", "--seed", 6, "--cases", 1000)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_shorter_ways_to_write_it(self):
         source = r'''

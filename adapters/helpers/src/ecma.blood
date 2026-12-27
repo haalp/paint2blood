@@ -1024,13 +1024,13 @@ pub fn sorted_numbers(xs: Vec<f64>) -> Vec<f64> { sorted_by(xs) { a, b => order(
 /// `low` and `high` have a bit for every ASCII unit that a set accepts.
 struct Step { kind: StepKind, to: i64, other: i64, negated: bool, ranges: Vec<(u32, u32)>, low: u64, high: u64 }
 @derive(Copy, std.Eq)
-enum StepKind { Set, Split, Jump, Save, Start, End, Edge, Inside, Done }
+enum StepKind { Set, Split, Jump, Save, Start, End, Edge, Inside, Ahead, NotAhead, Done }
 
 fn step(kind: StepKind, to: i64, other: i64) -> Step { Step { kind, to, other, negated: false, ranges: [], low: 0, high: 0 } }
 fn one_of(ranges: Vec<(u32, u32)>, negated: bool) -> Step { Step { kind: .Set, to: 0, other: 0, negated, ranges: ranges.clone(), low: 0, high: 0 } }
 
 /// A pattern being read. The adapter has made sure that everything in it is known here.
-struct Reader { p: Vec<u16>, i: u64, groups: i64, lines: bool, all: bool, blind: bool }
+struct Reader { p: Vec<u16>, i: u64, groups: i64, lines: bool, all: bool, blind: bool, families: Vec<(str, Vec<u32>)> }
 
 fn next_is(r: Reader, c: u16) -> bool { r.i < r.p.len() && r.p[r.i] == c }
 fn eat(mut r: Reader, c: u16) -> bool {
@@ -1063,10 +1063,35 @@ fn family(c: u16) -> Vec<(u32, u32)> {
         _ => [],
     }
 }
+/// The characters of \p{name}, which stands here from its {.
+fn property(mut r: Reader) -> Vec<(u32, u32)> {
+    let from = r.i + 1
+    while !next_is(r, '}') { r.i += 1 }
+    let name = text(cut(r.p, from, r.i))
+    r.i += 1
+    let out: Vec<(u32, u32)> = []
+    for x in r.families {
+        if x.0 != name { continue }
+        let k: u64 = 0
+        while k < x.1.len() {
+            let (low, high, by) = (x.1[k], x.1[k + 1], x.1[k + 2])
+            if by == 1 { out.push((low, high)) } else {
+                let c = low
+                while c <= high {
+                    out.push((c, c))
+                    c += by
+                }
+            }
+            k += 3
+        }
+    }
+    out
+}
 /// What follows a backslash: a family of characters, or one.
 fn escaped(mut r: Reader) -> Vec<(u32, u32)> {
     let c = r.p[r.i]
     r.i += 1
+    if c == 'p' { return property(mut r) }
     let many = family(c)
     if !many.is_empty() { return many }
     let digits: u64 = if c == 'u' { 4 } else if c == 'x' { 2 } else { 0 }
@@ -1139,13 +1164,27 @@ fn sequence(mut r: Reader) -> Vec<Step> {
 fn atom(mut r: Reader, c: u16) -> Vec<Step> {
     if c == '.' { return [one_of(if r.all { [] } else { [(10, 10), (13, 13), (0x2028, 0x2029)] }, true)] }
     if c == '[' { return [class(mut r)] }
-    if c == 92 { return [one_of(escaped(mut r), false)] }
+    if c == 92 {
+        // The opposites take every other character, also one of two units.
+        if next_is(r, 'D') || next_is(r, 'S') || next_is(r, 'W') {
+            r.i += 1
+            return [one_of(family(r.p[r.i - 1] + 32), true)]
+        }
+        if eat(mut r, 'P') { return [one_of(property(mut r), true)] }
+        return [one_of(escaped(mut r), false)]
+    }
     if c != '(' { return [one_of([(c.to_u32(), c.to_u32())], false)] }
     if eat(mut r, '?') {
-        r.i += 1  // the colon
+        let how = r.p[r.i]
+        r.i += 1
         let inner = choice(mut r)
         r.i += 1
-        return inner
+        if how == ':' { return inner }
+        // Its steps are a pattern of their own.
+        let out: Vec<Step> = [step(if how == '=' { .Ahead } else { .NotAhead }, inner.len().to_i64() + 2, 0)]
+        for x in inner { out.push(x.clone()) }
+        out.push(step(.Done, 0, 0))
+        return out
     }
     r.groups += 1
     let group = r.groups
@@ -1198,19 +1237,23 @@ fn branch(lazy: bool, past: i64) -> Step { if lazy { step(.Split, past, 1) } els
 
 /// A pattern ready to run. `low` and `high` have a bit for every ASCII unit a match can start with, and `other` is
 /// whether it can start with anything else, or be empty. `ascii`: it takes nothing but ASCII, so it can also read UTF-8.
-pub struct Program { steps: Vec<Step>, slots: u64, lines: bool, blind: bool, every: bool, low: u64, high: u64, other: bool, ascii: bool }
-pub fn program(pattern: str, flags: str) -> Program {
-    let r = Reader { p: units(pattern), i: 0, groups: 0, lines: flags.contains("m"), all: flags.contains("s"), blind: flags.contains("i") }
+/// `points`: it reads characters, not units.
+pub struct Program { steps: Vec<Step>, slots: u64, lines: bool, blind: bool, every: bool, points: bool, low: u64, high: u64, other: bool, ascii: bool }
+pub fn program(pattern: str, flags: str) -> Program { program_with(pattern, flags, []) }
+/// `families` has the characters of each \p{name}, as runs.blood has them.
+pub fn program_with(pattern: str, flags: str, families: Vec<(str, Vec<u32>)>) -> Program {
+    let r = Reader { p: units(pattern), i: 0, groups: 0, lines: flags.contains("m"), all: flags.contains("s"), blind: flags.contains("i"), families: families.clone() }
     let steps = choice(mut r)
     steps.push(step(.Done, 0, 0))
     let ascii = !r.lines
     for i in 0..steps.len() {
         if steps[i].kind != .Set { continue }
+        if steps[i].ranges.len() > 8 { steps[i].ranges = in_order(steps[i].ranges) }
         if steps[i].negated { ascii = false }
         for one in steps[i].ranges { if one.1 > 127 { ascii = false } }
-        for c in 0u16..128 { if fits(steps[i], c, r.blind) { if c < 64 { steps[i].low |= 1 << c.to_u64() } else { steps[i].high |= 1 << (c.to_u64() - 64) } } }
+        for c in 0u16..128 { if fits(steps[i], c.to_u32(), r.blind) { if c < 64 { steps[i].low |= 1 << c.to_u64() } else { steps[i].high |= 1 << (c.to_u64() - 64) } } }
     }
-    let out = Program { steps: steps.clone(), slots: (r.groups.to_u64() + 1) * 2, lines: r.lines, blind: r.blind, every: flags.contains("g"), low: 0, high: 0, other: false, ascii }
+    let out = Program { steps: steps.clone(), slots: (r.groups.to_u64() + 1) * 2, lines: r.lines, blind: r.blind, every: flags.contains("g"), points: flags.contains("u"), low: 0, high: 0, other: false, ascii }
     // Every step that can be the first to take a unit.
     let seen = Vec.filled(steps.len(), false)
     let next: Vec<i64> = [0i64]
@@ -1227,7 +1270,7 @@ pub fn program(pattern: str, flags: str) -> Program {
         } else if x.kind == .Done { out.other = true
             out.low = std.u64.MAX
             out.high = std.u64.MAX }
-        else if x.kind == .Jump { next.push(pc + x.to) }
+        else if x.kind == .Jump || x.kind == .Ahead || x.kind == .NotAhead { next.push(pc + x.to) }
         else if x.kind == .Split {
             next.push(pc + x.to)
             next.push(pc + x.other)
@@ -1236,14 +1279,30 @@ pub fn program(pattern: str, flags: str) -> Program {
     out
 }
 
+/// The same characters in rising order, without overlaps.
+fn in_order(ranges: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    for x in (sorted_by(ranges) { a, b => a.0.to_f64() - b.0.to_f64() }) {
+        let n = out.len()
+        if n > 0 && x.0 <= out[n - 1].1 { if x.1 > out[n - 1].1 { out[n - 1] = (out[n - 1].0, x.1) } } else { out.push(x) }
+    }
+    out
+}
 fn within(c: u32, ranges: Vec<(u32, u32)>) -> bool {
+    if ranges.len() > 8 {
+        let (low, high) = (0u64, ranges.len())
+        while low < high {
+            let middle = (low + high) / 2
+            if c > ranges[middle].1 { low = middle + 1 } else { high = middle }
+        }
+        return low < ranges.len() && c >= ranges[low].0
+    }
     for x in ranges { if c >= x.0 && c <= x.1 { return true } }
     false
 }
 fn bit(low: u64, high: u64, c: u16) -> bool { (if c < 64 { low >> c.to_u64() } else { high >> (c.to_u64() - 64) }) & 1 == 1 }
-fn accepts(x: Step, c: u16, blind: bool) -> bool { if c < 128 { bit(x.low, x.high, c) } else { fits(x, c, blind) } }
-fn fits(x: Step, unit: u16, blind: bool) -> bool {
-    let c = unit.to_u32()
+fn accepts(x: Step, c: u16, blind: bool) -> bool { if c < 128 { bit(x.low, x.high, c) } else { fits(x, c.to_u32(), blind) } }
+fn fits(x: Step, c: u32, blind: bool) -> bool {
     let found = within(c, x.ranges)
     // The adapter allows the i flag only with ASCII in the pattern.
     if blind && !found && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) { found = within(c ^ 32, x.ranges) }
@@ -1263,14 +1322,26 @@ fn match_at(p: Program, size: u64, from: u64, mut slots: Vec<u64>, mut waiting: 
     for _k in 0..p.slots { slots.push(UNSET) }
     slots[0] = from
     waiting.clear()
-    let pc: i64 = 0
+    matches_from(p, 0, size, from, mut slots, mut waiting, unit)
+}
+/// Whether the steps from `start` on match. What was waiting before stays.
+fn matches_from(p: Program, start: i64, size: u64, from: u64, mut slots: Vec<u64>, mut waiting: Vec<u64>, unit: |u64| -> u16) -> bool {
+    let pc = start
     let i = from
+    let floor = waiting.len()
     while true {
         let k = pc.to_u64()
         let kind = p.steps[k].kind
         let fine = true
         if kind == .Set {
-            fine = i < size && accepts(p.steps[k], unit(i), p.blind)
+            fine = i < size
+            if fine {
+                let c = unit(i)
+                if p.points && c >= 0xD800 && c < 0xDC00 && i + 1 < size && unit(i + 1) >= 0xDC00 && unit(i + 1) < 0xE000 {
+                    fine = fits(p.steps[k], 0x10000 + ((c.to_u32() - 0xD800) << 10) + (unit(i + 1).to_u32() - 0xDC00), p.blind)
+                    i += 1
+                } else { fine = accepts(p.steps[k], c, p.blind) }
+            }
             i += 1
             pc += 1
         } else if kind == .Split {
@@ -1284,7 +1355,13 @@ fn match_at(p: Program, size: u64, from: u64, mut slots: Vec<u64>, mut waiting: 
             pc += 1
         } else if kind == .Done {
             slots[1] = i
+            waiting.truncate(floor)
             return true
+        } else if kind == .Ahead || kind == .NotAhead {
+            let before = slots.clone()
+            fine = matches_from(p, pc + 1, size, i, mut slots, mut waiting, unit) == (kind == .Ahead)
+            if kind == .NotAhead { slots = before }
+            pc += p.steps[k].to
         } else {
             fine = match kind {
                 .Start => i == 0 || (p.lines && line_end(unit(i - 1))),
@@ -1294,7 +1371,7 @@ fn match_at(p: Program, size: u64, from: u64, mut slots: Vec<u64>, mut waiting: 
             pc += 1
         }
         if fine { continue }
-        if waiting.is_empty() { return false }
+        if waiting.len() == floor { return false }
         let top = waiting.len()
         pc = waiting[top - 1].to_i64()
         i = waiting[top - 2]
@@ -1304,6 +1381,10 @@ fn match_at(p: Program, size: u64, from: u64, mut slots: Vec<u64>, mut waiting: 
     }
     false
 }
+/// The place after this one: with the u flag, never inside a pair.
+fn beyond(p: Program, size: u64, i: u64, unit: |u64| -> u16) -> u64 {
+    if p.points && i + 1 < size && unit(i) >= 0xD800 && unit(i) < 0xDC00 && unit(i + 1) >= 0xDC00 && unit(i + 1) < 0xE000 { i + 2 } else { i + 1 }
+}
 /// Every match, or only the first without the g flag, each as the places where it and its groups start and end.
 fn all_matches(p: Program, size: u64, unit: |u64| -> u16) -> Vec<Vec<u64>> {
     let out: Vec<Vec<u64>> = []
@@ -1312,10 +1393,10 @@ fn all_matches(p: Program, size: u64, unit: |u64| -> u16) -> Vec<Vec<u64>> {
     let i: u64 = 0
     while i <= size {
         if !match_at(p, size, i, mut slots, mut waiting, unit) {
-            i += 1
+            i = beyond(p, size, i, unit)
             continue
         }
-        i = if slots[1] == slots[0] { slots[1] + 1 } else { slots[1] }
+        i = if slots[1] == slots[0] { beyond(p, size, slots[1], unit) } else { slots[1] }
         out.push(slots.clone())
         if !p.every { break }
     }
@@ -1324,7 +1405,11 @@ fn all_matches(p: Program, size: u64, unit: |u64| -> u16) -> Vec<Vec<u64>> {
 fn first_match(p: Program, size: u64, unit: |u64| -> u16) -> Option<u64> {
     let slots: Vec<u64> = []
     let waiting: Vec<u64> = []
-    for i in 0..size + 1 { if match_at(p, size, i, mut slots, mut waiting, unit) { return .Some(i) } }
+    let i: u64 = 0
+    while i <= size {
+        if match_at(p, size, i, mut slots, mut waiting, unit) { return .Some(i) }
+        i = beyond(p, size, i, unit)
+    }
     .None
 }
 pub fn Program.found(p: Program, u: Vec<u16>) -> Vec<Vec<u64>> { all_matches(p, u.len()) { i => u[i] } }
@@ -1384,7 +1469,7 @@ fn pieces(p: Program, size: u64, unit: |u64| -> u16) -> Vec<(u64, u64)> {
     let i: u64 = 0
     while i < size {
         if !match_at(p, size, i, mut slots, mut waiting, unit) || slots[1] == from {
-            i += 1
+            i = beyond(p, size, i, unit)
             continue
         }
         out.push((from, i))
