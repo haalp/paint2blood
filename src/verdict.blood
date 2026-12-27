@@ -174,7 +174,8 @@ fn same_kind(k: kinds.Kind, a: std.json.Value, b: std.json.Value, tolerance: f64
     if kind == "f64" || kind == "f32" {
         let .Some(x) = a.as_f64() else { return false }
         let .Some(y) = b.as_f64() else { return false }
-        if x == y { return true }
+        // One f32 can be written in two ways that are equally short.
+        if x == y || (kind == "f32" && x.to_f32() == y.to_f32()) { return true }
         let largest = std.f64.max(1.0, std.f64.max(std.f64.abs(x), std.f64.abs(y)))
         return tolerance > 0.0 && std.f64.abs(x - y) <= tolerance * largest
     }
