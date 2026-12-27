@@ -316,6 +316,7 @@ fn expr(n: Node, depth: u64, mut m: Maker) -> Code fails { draft.Cannot } {
                 "NAN" => n.v.clone(),
                 _ => fail cannot("the constant ${n.v}"),
             }
+            if n.t == "f32" { return code("std.f64.$name.to_f32()") }
             if name == "MIN" { return code("rust.LOWEST") }
             if name == "MAX" { return code("rust.HIGHEST") }
             if name == "EPSILON" { return code("rust.EPSILON") }
@@ -613,6 +614,11 @@ fn on_broad(n: Node, depth: u64, mut m: Maker) -> Code fails { draft.Cannot } {
         "abs" | "signum" | "unsigned_abs" => code("$x.$name()"),
         "rem_euclid" => code("$x.${if unsigned_ { "rem" } else { name.clone() }}($y)"),
         "is_multiple_of" => code("$x.rem($y).is_zero()"),
+        "overflowing_add" | "overflowing_sub" | "overflowing_mul" => {
+            let (a, b, op) = (fresh("left", mut m), fresh("right", mut m), name[12..name.len()].clone())
+            let g = pad(depth + 1)
+            code("({\n${g}let $a = $x\n${g}let $b = $y\n$g($a.wrapping_$op($b), $a.checked_$op($b).is_none())\n${pad(depth)}})")
+        },
         "is_negative" => loose("$x.high < 0"),
         "to_be_bytes" | "to_le_bytes" => {
             let big = name == "to_be_bytes"
@@ -2544,6 +2550,11 @@ fn bind_kept(p: Node, it: Item, mut lets: str, depth: u64, mut m: Maker) fails {
 pub fn drafted(item: rules.Item, b: Body, known: Map<str, rules.Function>, digits: draft.Digits) -> str fails { draft.Cannot } {
     let out = body(item, b.body, b.changes, known, digits)?
     for p in b.parts {
+        if p.body.k == "type" {
+            let fields = ["    ${named(x.name)}: ${shown(x.kind)}\n" for x in p.params]
+            out.push("}\n\n/// Part of ${named(item.f.name)}.\nstruct ${p.name} {\n${std.text.join(fields, "")}")
+            continue
+        }
         let i = item.clone()
         i.f.name = p.name.clone()
         i.f.params = [rules.Param { name: x.name.clone(), kind: shown(x.kind) } for x in p.params]

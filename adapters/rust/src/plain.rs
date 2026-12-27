@@ -106,6 +106,25 @@ fn stand_in(all: &[&Bounds], own: &Traits) -> Option<Type> {
     parse_str(t).ok()
 }
 
+/// Writes `Self` as the type with its parameters.
+struct Written<'a>(&'a Type);
+
+impl VisitMut for Written<'_> {
+    fn visit_type_mut(&mut self, t: &mut Type) {
+        if matches!(t, Type::Path(p) if p.path.is_ident("Self")) { *t = self.0.clone(); return }
+        visit_mut::visit_type_mut(self, t);
+    }
+    fn visit_path_mut(&mut self, p: &mut syn::Path) {
+        visit_mut::visit_path_mut(self, p);
+        let Type::Path(on) = self.0 else { return };
+        if p.segments[0].ident == "Self" {
+            let mut first = on.path.segments.last().unwrap().clone();
+            if let PathArguments::AngleBracketed(a) = &mut first.arguments { a.colon2_token = Some(Default::default()) }
+            p.segments[0] = first;
+        }
+    }
+}
+
 /// Puts types in the place of type parameters.
 pub struct Named<'a>(pub &'a HashMap<String, Type>);
 
@@ -364,7 +383,7 @@ fn ident(e: &Expr) -> Option<Ident> {
 
 /// Where a function came from that was a method: its type, its own name, what its implementation starts with, and its
 /// source if that isn't the project's text. `shows` is the format that calls it, when it writes the value as text.
-pub struct Method { pub of: String, pub name: String, pub head: String, pub code: Option<String>, pub shows: Option<&'static str> }
+pub struct Method { pub of: String, pub name: String, pub head: String, pub code: Option<String>, pub shows: Option<&'static str>, pub generic: Option<ItemFn> }
 
 /// Tokens with `self` as `this` and `Self` as the type. `named`: what the implementation says its own types are.
 pub fn plainly(tokens: TokenStream, of: Option<&Ident>, named: &HashMap<String, TokenStream>) -> TokenStream {
@@ -422,7 +441,8 @@ fn free_methods(file: &mut File, linked: &mut link::Linked, whole: &HashMap<usiz
         let named: HashMap<String, TokenStream> = i.items.iter().filter_map(|x| if let ImplItem::Type(t) = x { Some((t.ident.to_string(), t.ty.to_token_stream())) } else { None }).collect();
         // `type Output = Self;`.
         let named: HashMap<String, TokenStream> = named.into_iter().map(|(n, t)| (n, plainly(t, Some(&of), &HashMap::new()))).collect();
-        let source = whole.get(&at).unwrap_or(i).clone();
+        let settled = whole.get(&at);
+        let source = settled.unwrap_or(i).clone();
         let mut bare = source.generics.clone();
         bare.params = bare.params.into_iter().filter(|p| !matches!(p, GenericParam::Lifetime(_))).collect();
         let (g, _, w) = bare.split_for_impl();
@@ -458,6 +478,21 @@ fn free_methods(file: &mut File, linked: &mut link::Linked, whole: &HashMap<usiz
             sig.ident = Ident::new(&free, f.sig.ident.span());
             let whole = ItemFn { attrs: f.attrs.clone(), vis: f.vis.clone(), sig, block: Box::new(f.block.clone()) };
             let Ok(whole) = syn::parse2::<ItemFn>(plainly(whole.to_token_stream(), Some(&of), &named)) else { return true };
+            // As it is written, for other types than those that its type is taken for.
+            let generic = settled.and_then(|i| {
+                let ImplItem::Fn(f) = i.items.iter().find(|x| matches!(x, ImplItem::Fn(x) if x.sig.ident == f.sig.ident))? else { return None };
+                let (mut sig, on) = (f.sig.clone(), &i.self_ty);
+                if let Some(FnArg::Receiver(r)) = sig.inputs.first() {
+                    let (m, by) = (&r.mutability, r.reference.is_some());
+                    sig.inputs[0] = match (by, m) { (true, Some(_)) => return None, (true, None) => parse_quote!(this: &#on), (false, m) => parse_quote!(#m this: #on) };
+                }
+                sig.generics = i.generics.clone();
+                sig.ident = Ident::new(&free, f.sig.ident.span());
+                let block = &f.block;
+                let mut g = syn::parse2::<ItemFn>(plainly(quote::quote!(#sig #block), Some(&Ident::new("Self", f.sig.ident.span())), &HashMap::new())).ok()?;
+                Written(on).visit_item_fn_mut(&mut g);
+                Some(g)
+            });
             let code = (!named.is_empty()).then(|| {
                 let f = source.items.iter().find_map(|x| match x { ImplItem::Fn(x) if x.sig.ident == f.sig.ident => Some(x), _ => None }).unwrap_or(f);
                 let (sig, block) = (&f.sig, &f.block);
@@ -465,7 +500,7 @@ fn free_methods(file: &mut File, linked: &mut link::Linked, whole: &HashMap<usiz
             });
             if at >= linked.own { if let Some(home) = linked.homes.get(&of.to_string()).cloned() { linked.homes.insert(free.clone(), format!("{home}_{name}")); } }
             taken.insert(free.clone());
-            found.insert(free, Method { of: of.to_string(), name, head: head.clone(), code, shows });
+            found.insert(free, Method { of: of.to_string(), name, head: head.clone(), code, shows, generic });
             freed.push(Item::Fn(whole));
             false
         });
@@ -888,6 +923,7 @@ pub fn plain(file: &mut File, name: &str, text: &str, linked: &mut link::Linked,
             all.insert(f.sig.ident.to_string(), (at, matches!(f.sig.output, ReturnType::Type(..))));
         }
     }
+    for (name, m) in &methods { if let Some(f) = &m.generic { generic.insert(name.clone(), f.clone()); } }
     let mut found = Args::new();
     for item in &file.items {
         let Some((of, g)) = generics(item) else { continue };

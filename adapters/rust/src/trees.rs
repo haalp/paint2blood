@@ -110,6 +110,9 @@ struct Walk<'a> {
     /// The function that is drafted, and what it needs next to it.
     root: String,
     parts: std::rc::Rc<std::cell::RefCell<Vec<parts::Part>>>,
+    /// The generic types of the project, and those that parts have for other types.
+    made: &'a HashMap<String, crate::plain::Made>,
+    special: std::rc::Rc<std::cell::RefCell<Vec<parts::Special>>>,
     /// Calls of a trait's function that wait for the type that they give.
     later: Vec<(Type, String, Ty, Vec<Ty>)>,
 }
@@ -223,11 +226,11 @@ impl Walk<'_> {
             Type::Tuple(t) if t.elems.len() > 1 => Ok(Tuple(t.elems.iter().map(|e| self.ty(e)).collect::<Out<_>>()?)),
             Type::Path(p) if p.qself.is_none() => {
                 let name = type_name(t);
-                if p.path.segments.len() == 1 && self.scope.types.contains(&name) {
-                    return match self.scope.data.get(&name) {
-                        Some(Item::Type(a)) => { let inner = a.ty.clone(); self.ty(&inner) }
+                if p.path.segments.len() == 1 && (self.scope.types.contains(&name) || self.item(&name).is_some()) {
+                    return match self.item(&name) {
+                        Some(Item::Type(a)) => self.ty(&a.ty),
                         Some(Item::Struct(_)) => Ok(Record(name)),
-                        Some(Item::Enum(e)) => Ok(if carries(e) { Union(name) } else { Choice(name) }),
+                        Some(Item::Enum(e)) => Ok(if carries(&e) { Union(name) } else { Choice(name) }),
                         _ => no(format!("the type {name}")),
                     };
                 }
@@ -1016,7 +1019,7 @@ impl Walk<'_> {
     }
 
     fn fields(&self, of: &str) -> Vec<(String, Type)> {
-        match self.scope.data.get(of) { Some(Item::Struct(s)) => s.fields.iter().enumerate().filter(|(_, f)| !hollow(f)).map(|(i, f)| (field_name(i, f), f.ty.clone())).collect(), _ => vec![] }
+        match self.item(of) { Some(Item::Struct(s)) => s.fields.iter().enumerate().filter(|(_, f)| !hollow(f)).map(|(i, f)| (field_name(i, f), f.ty.clone())).collect(), _ => vec![] }
     }
 
     fn field(&mut self, of: &str, name: &str) -> Out<Ty> {
@@ -1025,14 +1028,14 @@ impl Walk<'_> {
 
     /// The fields of `struct Days(u64)`, when that is what `name` is.
     fn in_order(&self, name: &str) -> Option<Vec<(String, Type)>> {
-        match self.scope.data.get(name) { Some(Item::Struct(s)) if matches!(s.fields, Fields::Unnamed(_)) => Some(self.fields(name)), _ => None }
+        match self.item(name) { Some(Item::Struct(s)) if matches!(s.fields, Fields::Unnamed(_)) => Some(self.fields(name)), _ => None }
     }
 
     /// The name behind a path to one of the module's types.
     fn data(&self, p: &Path0) -> Out<String> {
         let mut name = p.get_ident().ok_or("a struct of another module")?.to_string();
-        while let Some(Item::Type(t)) = self.scope.data.get(&name) { name = type_name(&t.ty) }
-        if self.scope.data.contains_key(&name) { Ok(name) } else { no(format!("the type {name}")) }
+        while let Some(Item::Type(t)) = self.item(&name) { name = type_name(&t.ty) }
+        if self.item(&name).is_some() { Ok(name) } else { no(format!("the type {name}")) }
     }
 
     fn structure(&mut self, s: &ExprStruct) -> Out<Node> {
@@ -1050,7 +1053,7 @@ impl Walk<'_> {
         let mut a = vec![];
         for f in &s.fields {
             let name = member_name(&f.member);
-            if let Some(Item::Struct(s)) = self.scope.data.get(&of) { if s.fields.iter().enumerate().any(|(i, f)| field_name(i, f) == name && hollow(f)) && Self::quiet(&f.expr) { continue } }
+            if let Some(Item::Struct(s)) = self.item(&of) { if s.fields.iter().enumerate().any(|(i, f)| field_name(i, f) == name && hollow(f)) && Self::quiet(&f.expr) { continue } }
             let t = self.field(&of, &name)?;
             a.push(node("with", name.to_string(), Unit, vec![self.typed(&f.expr, &t)?]));
         }
@@ -1279,11 +1282,17 @@ impl Walk<'_> {
         if let [of, _] = base {
             if of == "Ordering" && ["Less", "Equal", "Greater"].contains(&name.as_str()) { return Ok(node("order", name, Order, vec![])) }
             let real = |w: &mut Self, t: &'static str| Ok::<_, String>(if w.scope.types.contains(of) { return no(format!("the name {}", parts.join("::"))) } else { node("limit", name.clone(), Num(t), vec![]) });
-            if of == "consts" && (full.contains(&"f64".to_string()) || full.contains(&"f32".to_string())) { return if full.contains(&"f64".to_string()) { real(self, "f64") } else { no(format!("the constant {}", parts.join("::"))) } }
+            if of == "consts" && (full.contains(&"f64".to_string()) || full.contains(&"f32".to_string())) {
+                if full.contains(&"f64".to_string()) && ["PI", "E", "TAU"].contains(&name.as_str()) { return real(self, "f64") }
+                return match written_float(&name, full.contains(&"f64".to_string())) { Some(n) => Ok(n), None => no(format!("the constant {}", parts.join("::"))) };
+            }
             if let Some(Num(t)) = number(of) {
                 let whole = is_whole(&Num(t));
                 if (whole && ["MIN", "MAX", "BITS"].contains(&name.as_str())) || (!whole && ["MIN", "MAX", "EPSILON", "INFINITY", "NEG_INFINITY", "NAN", "MIN_POSITIVE"].contains(&name.as_str())) {
-                    if !whole { return if t == "f64" { real(self, "f64") } else { no(format!("the constant {}", parts.join("::"))) } }
+                    if !whole {
+                        if self.scope.types.contains(of) { return no(format!("the name {}", parts.join("::"))) }
+                        return if t == "f64" && name != "MIN_POSITIVE" || ["INFINITY", "NEG_INFINITY", "NAN"].contains(&name.as_str()) { real(self, t) } else { Ok(written_float(&name, t == "f64").unwrap()) };
+                    }
                     let bits: u32 = if t.ends_with("size") { 64 } else { t[1..].parse().unwrap() };
                     if t == "u128" && name == "MAX" { return Ok(node("int", u128::MAX.to_string(), Num(t), vec![])) }
                     if bits == 128 && t == "i128" && name == "MIN" { return no("i128::MIN") }
@@ -1292,7 +1301,11 @@ impl Walk<'_> {
                 }
             }
         }
-        if let [of, name] = &parts[..] { if let Some(n) = self.given_constant(of, name)? { return Ok(n) } }
+        if let [of, name] = &parts[..] {
+            let own = format!("{of}_{name}");
+            if self.scope.constants.contains(&own) { return self.constant(&own) }
+            if let Some(n) = self.given_constant(of, name)? { return Ok(n) }
+        }
         no(format!("the name {}", parts.join("::")))
     }
 
@@ -1684,8 +1697,8 @@ impl Walk<'_> {
             }
         }
         if self.scope.functions.contains(&name) && (parts.len() == 1 || (parts.len() == 2 && parts[0] == "self")) { return self.own(&name, &args) }
-        if parts.len() == 2 && self.scope.data.contains_key(&parts[0]) {
-            let method = parts.join("_");
+        if parts.len() == 2 && self.item(&parts[0]).is_some() {
+            let method = format!("{}_{name}", self.base(&parts[0]));
             if self.scope.functions.contains(&method) { return self.own(&method, &args) }
             if name == "default" && args.is_empty() { let t = self.ty(&parse_str::<Type>(&parts[0]).unwrap())?; return self.default(&t) }
         }
@@ -1711,7 +1724,7 @@ impl Walk<'_> {
         let (vars, used, places, constants) = (self.vars.clone(), self.used.clone(), self.places.clone(), self.constants.clone());
         let why = match self.written_out(name, whole, args, why) { Ok(n) => return Ok(n), Err(why) => why };
         (self.vars, self.used, self.places, self.constants) = (vars, used, places, constants);
-        self.generic_call(name, whole, args).map_err(|e| if why.contains(name) { e } else { why })
+        self.generic_call(name, whole, args).map_err(|e| if e.contains("a call to") { why } else { e })
     }
 
     /// A generic function as a closure that is written out where it is called.
@@ -1951,7 +1964,7 @@ impl Walk<'_> {
         let on = if name == "clone" && args.is_empty() { on } else { self.unboxed(on) };
         if on.k == "written" && ["unwrap", "expect", "ok"].contains(&name.as_str()) { return Ok(node("method", "push_str", Unit, on.a)) }
         if let Record(of) | Choice(of) | Union(of) = self.see(&on.t) {
-            let method = format!("{of}_{name}");
+            let method = format!("{}_{name}", self.base(&of));
             if self.scope.functions.contains(&method) {
                 let all: Vec<&Expr> = std::iter::once(&*m.receiver).chain(args.iter().copied()).collect();
                 return self.own(&method, &all);
@@ -2497,6 +2510,20 @@ impl Walk<'_> {
     }
 }
 
+/// A constant of the standard library, by its digits: those of an f32 are its value as an f64.
+fn written_float(name: &str, wide: bool) -> Option<Node> {
+    macro_rules! table { ($($n:ident)*) => { match name {
+        $(stringify!($n) => if wide { std::f64::consts::$n } else { std::f32::consts::$n as f64 },)*
+        "MIN" => f32::MIN as f64, "MAX" => f32::MAX as f64, "EPSILON" => f32::EPSILON as f64,
+        "MIN_POSITIVE" => if wide { f64::MIN_POSITIVE } else { f32::MIN_POSITIVE as f64 },
+        _ => return None,
+    } } }
+    let v = table!(PI E TAU FRAC_PI_2 FRAC_PI_3 FRAC_PI_4 FRAC_PI_6 FRAC_PI_8 FRAC_1_PI FRAC_2_PI FRAC_2_SQRT_PI SQRT_2 FRAC_1_SQRT_2 LN_2 LN_10 LOG2_E LOG10_E LOG2_10 LOG10_2);
+    let t = Num(if wide { "f64" } else { "f32" });
+    let n = node("float", format!("{:?}", v.abs()), t.clone(), vec![]);
+    Some(if v < 0.0 { node("neg", "", t, vec![n]) } else { n })
+}
+
 /// Whether a pattern gives a name to something, as far as that can be seen: names of values are small.
 fn names_a_value(p: &Pat) -> bool {
     struct Found(bool);
@@ -2510,7 +2537,7 @@ fn names_a_value(p: &Pat) -> bool {
 fn body(m: &Module, s: &Scope, f: &ItemFn) -> Out<(Value, Vec<Value>)> {
     let name = f.sig.ident.to_string();
     let mut w = Walk { changes: &m.changes, methods: &m.methods, generic: &m.generic, scope: s, file: &m.file, module: &m.name, vars: vec![], locals: vec![HashMap::new()], used: HashSet::new(), returns: Unit, closures: 0, loops: vec![], results: vec![], constants: vec![], opened: vec![],
-        held: HashSet::new(), places: HashSet::new(), handed: m.changes.get(&name).map(|c| c.names.clone()).unwrap_or_default(), writing: vec![], fault: None, root: name.clone(), parts: Default::default(), later: vec![] };
+        held: HashSet::new(), places: HashSet::new(), handed: m.changes.get(&name).map(|c| c.names.clone()).unwrap_or_default(), writing: vec![], fault: None, root: name.clone(), parts: Default::default(), made: &m.made, special: Default::default(), later: vec![] };
     for i in &m.file.items {
         let Item::Use(u) = i else { continue };
         let mut found = vec![];
@@ -2523,7 +2550,8 @@ fn body(m: &Module, s: &Scope, f: &ItemFn) -> Out<(Value, Vec<Value>)> {
     let mut f = f.clone();
     w.direct(&mut f);
     let tree = w.whole(&f, changes)?;
-    let parts = w.parts.borrow().iter().map(|p| p.tree.clone()).collect();
+    let mut parts = w.types()?;
+    parts.extend(w.parts.borrow().iter().map(|p| p.tree.clone()));
     Ok((tree, parts))
 }
 
@@ -2531,7 +2559,7 @@ impl<'b> Walk<'b> {
     /// One like this for another function.
     fn another(&self) -> Walk<'b> {
         Walk { changes: self.changes, methods: self.methods, generic: self.generic, scope: self.scope, file: self.file, module: self.module, vars: vec![], locals: vec![HashMap::new()], used: HashSet::new(), returns: Unit, closures: 0, loops: vec![], results: vec![], constants: vec![],
-            opened: self.opened.clone(), held: HashSet::new(), places: HashSet::new(), handed: vec![], writing: vec![], fault: None, root: self.root.clone(), parts: self.parts.clone(), later: vec![] }
+            opened: self.opened.clone(), held: HashSet::new(), places: HashSet::new(), handed: vec![], writing: vec![], fault: None, root: self.root.clone(), parts: self.parts.clone(), made: self.made, special: self.special.clone(), later: vec![] }
     }
 
     fn whole(&mut self, f: &ItemFn, changes: Option<&crate::plain::Changes>) -> Out<Value> {

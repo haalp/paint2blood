@@ -783,6 +783,33 @@ impl Parsed {
 impl Long { pub fn more(&self, by: i64) -> Long { Long { n: self.n.wrapping_add(by), of: PhantomData } } }
 """
 
+PAIRS = """/// A generic type that functions have for more than one type.
+pub trait Real: Copy + PartialOrd { const ZERO: Self; fn half(self) -> Self; }
+impl Real for f32 { const ZERO: Self = 0.0; fn half(self) -> Self { self / 2.0 } }
+impl Real for f64 { const ZERO: Self = 0.0; fn half(self) -> Self { self / 2.0 } }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Flags(u8);
+pub struct Told<T> { pub val: T, pub flags: Flags }
+impl Flags { pub const NONE: Self = Self(0); pub const LOW: Self = Self(1 << 1); pub fn any(self) -> bool { self.0 != 0 } }
+impl<T> Told<T> {
+    pub fn new(val: T, flags: Flags) -> Self { Self { val, flags } }
+    pub fn fine(val: T) -> Self { Self { val, flags: Flags::NONE } }
+    fn low(&self) -> bool { self.flags.any() }
+}
+fn halved<F: Real>(x: F) -> Told<F> { if x < F::ZERO { return Told::new(x.half(), Flags::LOW); } Told::fine(x.half()) }
+pub fn half64(x: f64) -> f64 { halved(x).val }
+pub fn half32(x: f32) -> f32 { let t = halved(x); if t.low() { t.val - 1.0 } else { t.val } }
+"""
+
+FLOATS = """use std::f32::consts::{FRAC_PI_2, LN_2};
+pub fn turn(x: f32) -> f32 { x * FRAC_PI_2 + LN_2 }
+pub fn half(x: f64) -> f64 { x - std::f64::consts::FRAC_PI_4 }
+pub fn low(xs: &[f32]) -> f32 { let mut m = f32::INFINITY; for x in xs { if *x < m { m = *x; } } m }
+pub fn capped(x: f32) -> f32 { if x > f32::EPSILON { f32::MAX } else if x < 0.0 { f32::MIN } else { f32::MIN_POSITIVE } }
+pub fn carry(a: u128, b: u128) -> (u128, bool) { a.overflowing_add(b) }
+pub fn borrow(a: i128, b: i128) -> (i128, bool) { let (x, o) = a.overflowing_sub(b); (x, !o) }
+"""
+
 # Files with things of the same name.
 NAMES = {
     "lib.rs": """pub mod left;
@@ -977,6 +1004,14 @@ pub fn hand(t: Hand) -> i64 { match t { Hand::A(n) => n, _ => 0 } }
         self.assertIn("/// Part of larger32.\nfn larger32_larger_f32(x: f32, y: f32) -> f32", (port / "src/traits.blood").read_text())
         done = run("check", port, "--all", "--seed", 6)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_generic_types_for_more_than_one_type(self):
+        port, out = self.draft("pairs", PAIRS, "--seed", 5)
+        self.assertIn("7 of 7 unwritten functions drafted and matching", out)
+        self.assertIn("struct Half32ToldF32 {\n    val: f32\n    flags: pairs.Flags\n}", (port / "src/pairs.blood").read_text())
+
+    def test_constants_of_f32_and_carries_of_128_bits(self):
+        self.all_of("floats", FLOATS)
 
     def test_fields_that_hold_nothing(self):
         self.all_of("hollow", HOLLOW)

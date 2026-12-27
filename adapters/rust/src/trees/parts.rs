@@ -6,6 +6,9 @@ use syn::visit_mut::{self, VisitMut};
 
 pub struct Part { key: String, pub tree: Value }
 
+/// `FpResult<f32>`, when `FpResult` is taken for other types: a type of its own.
+pub struct Special { name: String, of: String, args: Vec<Type>, item: Item }
+
 /// A trait's member as it is for one type, and what the names of types in it stand for.
 struct Given { member: TraitItem, names: HashMap<String, Type>, asks: Option<Type> }
 
@@ -13,6 +16,13 @@ struct Given { member: TraitItem, names: HashMap<String, Type>, asks: Option<Typ
 struct Direct<'a, 'b>(&'a Walk<'b>);
 
 impl VisitMut for Direct<'_, '_> {
+    fn visit_path_mut(&mut self, p: &mut Path0) {
+        visit_mut::visit_path_mut(self, p);
+        if let Some(name) = p.segments.first().and_then(|s| self.0.special(s)) {
+            let first = &mut p.segments[0];
+            (first.ident, first.arguments) = (Ident::new(&name, first.ident.span()), PathArguments::None);
+        }
+    }
     fn visit_type_mut(&mut self, t: &mut Type) {
         visit_mut::visit_type_mut(self, t);
         let new = match t {
@@ -25,6 +35,11 @@ impl VisitMut for Direct<'_, '_> {
             _ => None,
         };
         if let Some(mut new) = new { self.visit_type_mut(&mut new); *t = new }
+    }
+    fn visit_macro_mut(&mut self, m: &mut Macro) {
+        let Ok(mut all) = m.parse_body_with(punctuated::Punctuated::<Expr, Token![,]>::parse_terminated) else { return };
+        all.iter_mut().for_each(|e| self.visit_expr_mut(e));
+        m.tokens = all.to_token_stream();
     }
     fn visit_expr_path_mut(&mut self, p: &mut ExprPath) {
         visit_mut::visit_expr_path_mut(self, p);
@@ -61,6 +76,45 @@ fn member(i: &TraitItem) -> Option<String> {
 }
 
 impl<'b> Walk<'b> {
+    pub fn item(&self, name: &str) -> Option<Item> {
+        self.scope.data.get(name).cloned().or_else(|| self.special.borrow().iter().find(|s| s.name == name).map(|s| s.item.clone()))
+    }
+
+    /// The generic type that `name` comes from.
+    pub fn base(&self, name: &str) -> String { self.special.borrow().iter().find(|s| s.name == name).map_or(name.to_string(), |s| s.of.clone()) }
+
+    /// The name of `FpResult<f32>`.
+    fn special(&self, s: &PathSegment) -> Option<String> {
+        let (of, PathArguments::AngleBracketed(a)) = (s.ident.to_string(), &s.arguments) else { return None };
+        let made = self.made.get(&of)?;
+        let args: Vec<Type> = a.args.iter().filter_map(|a| if let GenericArgument::Type(t) = a { Some(t.clone()) } else { None }).collect();
+        if args == made.args { return Some(of) }
+        let plain = |t: &Type| matches!(t, Type::Path(p) if p.path.get_ident().is_some_and(|i| number(&i.to_string()).is_some()));
+        let Item::Struct(mut item) = made.item.clone() else { return None };
+        if args.len() != made.args.len() || !args.iter().all(plain) { return None }
+        let known = self.special.borrow().iter().find(|s| s.of == of && s.args == args).map(|s| s.name.clone());
+        if known.is_some() { return known }
+        let own: String = [&self.root, &of].into_iter().map(|n| n.as_str()).chain(args.iter().map(|_| "")).flat_map(|n| n.split('_')).map(|n| n[..n.len().min(1)].to_uppercase() + n.get(1..).unwrap_or("")).collect();
+        let name = own + &args.iter().map(|t| type_name(t).to_uppercase()).collect::<String>();
+        let names = params(&item.generics).into_iter().zip(args.iter().cloned()).collect();
+        item.generics = Generics::default();
+        Named(&names).visit_item_struct_mut(&mut item);
+        self.special.borrow_mut().push(Special { name: name.clone(), of, args, item: Item::Struct(item) });
+        Some(name)
+    }
+
+    /// The types that the parts have, for the port.
+    pub fn types(&mut self) -> Out<Vec<Value>> {
+        let names: Vec<String> = self.special.borrow().iter().map(|s| s.name.clone()).collect();
+        let mut out = vec![];
+        for name in names {
+            let mut fields = vec![];
+            for (n, t) in self.fields(&name) { let t = self.ty(&t)?; fields.push(json!({"name": n, "kind": self.text(&t)?})) }
+            out.push(json!({"name": name, "params": fields, "body": {"k": "type", "v": "", "t": "", "a": []}}));
+        }
+        Ok(out)
+    }
+
     /// The type of a value as it is written, when a part can be made for it.
     fn written(&self, t: &Ty) -> Option<Type> {
         let name = match self.see(t) {
@@ -192,6 +246,11 @@ impl<'b> Walk<'b> {
             if matches!(&*p.ty, Type::Reference(r) if r.mutability.is_some()) { return no(format!("a call to {name}, which changes what it is handed, for other types")) }
             let t = match &*p.ty { Type::Reference(r) => &*r.elem, t => t };
             let Type::Path(t) = t else { continue };
+            // `FpResult<T>`, which something made for `FpResult<f32>` is handed to.
+            if let (Record(have), PathArguments::AngleBracketed(a)) = (self.see(&x.t), &t.path.segments.last().unwrap().arguments) {
+                let given = self.special.borrow().iter().find(|s| s.name == have).map(|s| s.args.clone());
+                for (n, t) in a.args.iter().zip(given.into_iter().flatten()) { names.entry(n.to_token_stream().to_string()).or_insert(t); }
+            }
             let Some(i) = t.path.get_ident().map(|i| i.to_string()) else { continue };
             let open = params(&f.sig.generics).contains(&i) || !names.contains_key(&i) && i.len() == 1;
             if !open || names.contains_key(&i) { continue }
