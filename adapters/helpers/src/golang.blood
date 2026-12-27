@@ -262,3 +262,137 @@ pub fn lower_rune(c: i32) -> i32 { if std.text.Char.check(c.to_u32()) is .Some(x
 pub fn upper_rune(c: i32) -> i32 { if std.text.Char.check(c.to_u32()) is .Some(x) { if !recent(x) { return std.text.upper_char(x).to_i32() } }
     c }
 pub fn is_space(c: i32) -> bool { if std.text.Char.check(c.to_u32()) is .Some(x) { std.text.is_whitespace(x) } else { false } }
+
+/// x as a fraction from 0.5 up to 1 and a power of two, for a finite x that isn't 0.
+fn frexp(x: f64) -> (f64, i64) {
+    let y = x
+    let by: i64 = 0
+    if std.f64.abs(x) < 2.2250738585072014e-308 {
+        y = x * 4503599627370496.0
+        by = -52
+    }
+    let bits = std.f64.to_bits(y)
+    let power = (bits >> 52 & 0x7ff).to_i64() - 1022 + by
+    (std.f64.from_bits(bits & 0x800fffffffffffff | 0x3fe0000000000000), power)
+}
+fn ldexp(x: f64, by: i64) -> f64 {
+    if x == 0.0 || std.f64.is_nan(x) || std.f64.abs(x) == std.f64.INFINITY { return x }
+    let (fraction, power) = frexp(x)
+    let bits = std.f64.to_bits(fraction)
+    let to = power - 1 + by
+    if to < -1075 { return if x < 0.0 { -0.0 } else { 0.0 } }
+    if to > 1023 { return if x < 0.0 { -std.f64.INFINITY } else { std.f64.INFINITY } }
+    let small: f64 = 1.0
+    if to < -1022 {
+        to += 53
+        small = 1.1102230246251565e-16
+    }
+    small * std.f64.from_bits(bits & 0x800fffffffffffff | (to + 1023).to_u64() << 52)
+}
+
+// math.Log, Exp and Pow take the same steps as Go's own; Exp as on x86-64 with fused multiplications.
+pub fn log(x: f64) -> f64 {
+    if std.f64.is_nan(x) || x == std.f64.INFINITY { return x }
+    if x < 0.0 { return std.f64.NAN }
+    if x == 0.0 { return -std.f64.INFINITY }
+    let (f1, power) = frexp(x)
+    if f1 < 0.7071067811865476 {
+        f1 *= 2.0
+        power -= 1
+    }
+    let f = f1 - 1.0
+    let k = power.to_f64()
+    let s = f / (2.0 + f)
+    let s2 = s * s
+    let s4 = s2 * s2
+    let t1 = s2 * (0.6666666666666735130 + s4 * (0.2857142874366239149 + s4 * (0.1818357216161805012 + s4 * 0.1479819860511658591)))
+    let t2 = s4 * (0.3999999999940941908 + s4 * (0.2222219843214978396 + s4 * 0.1531383769920937332))
+    let half = 0.5 * f * f
+    k * 0.693147180369123816490 - ((half - (s * (half + (t1 + t2)) + k * 1.90821492927058770002e-10)) - f)
+}
+pub fn log10(x: f64) -> f64 { log(x) * 0.4342944819032518 }
+pub fn log2(x: f64) -> f64 {
+    if x <= 0.0 || std.f64.is_nan(x) || x == std.f64.INFINITY { return log(x) }
+    let (fraction, power) = frexp(x)
+    if fraction == 0.5 { return (power - 1).to_f64() }
+    log(fraction) * 1.4426950408889634 + power.to_f64()
+}
+pub fn exp(x: f64) -> f64 {
+    if std.f64.is_nan(x) { return x }
+    if x > 709.782712893384 { return std.f64.INFINITY }
+    if x < -800.0 { return 0.0 }
+    let k = std.f64.round_ties_even(1.4426950408889634 * x)
+    let r = std.f64.fma(-k, 2.8235290563031577e-13, std.f64.fma(-k, 0.69314718055966295651160180568695068359375, x)) * 0.0625
+    let y: f64 = 2.4801587301587301587e-5
+    for c in [1.9841269841269841270e-4f64, 1.3888888888888888889e-3, 8.3333333333333333333e-3, 4.1666666666666666667e-2, 1.6666666666666666667e-1, 0.5, 1.0] {
+        y = std.f64.fma(y, r, c)
+    }
+    let z = r * y
+    for _i in 0..3 { z *= z + 2.0 }
+    z = std.f64.fma(z, z + 2.0, 1.0)
+    // Go rounds twice when the result is below the normal numbers.
+    let to = k.to_i64() + 1023
+    if to >= 2047 { return std.f64.INFINITY }
+    if to > 0 { return z * std.f64.from_bits(to.to_u64() << 52) }
+    if to < -52 { return 0.0 }
+    z * std.f64.from_bits((to + 1022).to_u64() << 52) * 2.2250738585072014e-308
+}
+fn odd(y: f64) -> bool { std.f64.abs(y) < 9007199254740992.0 && std.f64.trunc(y) == y && y.to_i64() % 2 != 0 }
+pub fn pow(x: f64, y: f64) -> f64 {
+    if y == 0.0 || x == 1.0 { return 1.0 }
+    if y == 1.0 { return x }
+    if std.f64.is_nan(x) || std.f64.is_nan(y) { return std.f64.NAN }
+    let endless = std.f64.INFINITY
+    if x == 0.0 {
+        if y < 0.0 { return if odd(y) { 1.0 / x } else { endless } }
+        return if odd(y) { x } else { 0.0 }
+    }
+    if std.f64.abs(y) == endless {
+        if x == -1.0 { return 1.0 }
+        return if (std.f64.abs(x) < 1.0) == (y > 0.0) { 0.0 } else { endless }
+    }
+    if x == -endless { return pow(1.0 / x, -y) }
+    if x == endless { return if y < 0.0 { 0.0 } else { endless } }
+    if y == 0.5 { return std.f64.sqrt(x) }
+    if y == -0.5 { return 1.0 / std.f64.sqrt(x) }
+    let whole = std.f64.trunc(std.f64.abs(y))
+    let rest = std.f64.abs(y) - whole
+    if rest != 0.0 && x < 0.0 { return std.f64.NAN }
+    if whole >= 9223372036854775808.0 {
+        if x == -1.0 { return 1.0 }
+        return if (std.f64.abs(x) < 1.0) == (y > 0.0) { 0.0 } else { endless }
+    }
+    let a1: f64 = 1.0
+    let ae: i64 = 0
+    if rest != 0.0 {
+        if rest > 0.5 {
+            rest -= 1.0
+            whole += 1.0
+        }
+        a1 = exp(rest * log(x))
+    }
+    let (x1, xe) = frexp(x)
+    let i = whole.to_i64()
+    while i != 0 {
+        if xe < -4096 || 4096 < xe {
+            ae += xe
+            break
+        }
+        if i % 2 == 1 {
+            a1 *= x1
+            ae += xe
+        }
+        x1 *= x1
+        xe *= 2
+        if x1 < 0.5 {
+            x1 += x1
+            xe -= 1
+        }
+        i /= 2
+    }
+    if y < 0.0 {
+        a1 = 1.0 / a1
+        ae = -ae
+    }
+    ldexp(a1, ae)
+}

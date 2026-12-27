@@ -277,6 +277,11 @@ fn library(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         "math.Max" => "larger",
         "math.Min" => "smaller",
         "bytes.Repeat" => "repeated",
+        "math.Log" => "log",
+        "math.Log2" => "log2",
+        "math.Log10" => "log10",
+        "math.Exp" => "exp",
+        "math.Pow" => "pow",
         _ => "",
     }
     if !direct.is_empty() { return code("golang.$direct($all)") }

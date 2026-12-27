@@ -551,7 +551,7 @@ func Falling(n int) int { // fallthrough
 	return n
 }
 
-func Curve(x float64) float64 { return math.Pow(x, 1.5) } // a call to math.Pow
+func Curve(x float64) float64 { return math.Sinh(x) } // a call to math.Sinh
 func Room(xs []int) int       { return cap(xs) }          // cap()
 func Verb(x float64) string   { return strconv.FormatFloat(x, 'g', -1, 64) } // a call to strconv.FormatFloat
 func Mapped(s string) string { // a function value
@@ -584,6 +584,7 @@ import (
 	"cmp"
 	"errors"
 	"io"
+	"math"
 )
 
 type Number interface{ ~int | ~float64 }
@@ -645,6 +646,14 @@ func Joined(first string, rest ...string) string {
 
 func Calls(a int, xs []int) int { return Sum(a, a, 3) + Sum(xs...) + Sum[int]() }
 func Joins(a string) string     { return Joined(a) + Joined(a, "x", a) }
+
+func Logs(x float64) (float64, float64, float64) {
+	x = math.Abs(x) + 1e-9
+	return math.Log(x), math.Log2(x), math.Log10(x)
+}
+func Exp(x float64) float64           { return math.Exp(x / 7) }
+func Pow(x, y float64) float64        { return math.Pow(math.Abs(x), y/9) }
+func PowInt(x float64, y int) float64 { return math.Pow(x, float64(y%40)) }
 
 func Half(a int) (int, error) {
 	if a < 0 {

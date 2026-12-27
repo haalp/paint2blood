@@ -184,7 +184,7 @@ On folders of [TheAlgorithms/Go](https://github.com/TheAlgorithms/Go) at commit
 | `dynamic` | 24 | 20 | 2 |
 | `conversion` | 6 | 6 | 0 |
 
-`math.Pow` and logarithms, regular expressions, function values, loops over maps and slices shared under two names are left out.
+`math.Log`, `Exp` and `Pow` take the same steps as Go on x86-64. Sines and the like, regular expressions, function values, loops over maps and slices shared under two names are left out.
 
 In TypeScript, with `draft PORT --seed 11`:
 
