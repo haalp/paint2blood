@@ -44,9 +44,15 @@ impl VisitMut for Direct<'_, '_> {
         *t = new;
     }
     fn visit_macro_mut(&mut self, m: &mut Macro) {
-        let Ok(mut all) = m.parse_body_with(punctuated::Punctuated::<Expr, Token![,]>::parse_terminated) else { return };
-        all.iter_mut().for_each(|e| self.visit_expr_mut(e));
-        m.tokens = all.to_token_stream();
+        let all = &m.tokens;
+        if let Ok(mut all) = m.parse_body_with(punctuated::Punctuated::<Expr, Token![,]>::parse_terminated) {
+            all.iter_mut().for_each(|e| self.visit_expr_mut(e));
+            m.tokens = all.to_token_stream();
+        } else if let Ok(Expr::Repeat(mut r)) = parse2::<Expr>(quote::quote!([#all])) {
+            self.visit_expr_repeat_mut(&mut r);
+            let (e, n) = (&r.expr, &r.len);
+            m.tokens = quote::quote!(#e; #n);
+        }
     }
     fn visit_expr_path_mut(&mut self, p: &mut ExprPath) {
         visit_mut::visit_expr_path_mut(self, p);
@@ -76,7 +82,29 @@ fn fits(pattern: &Type, t: &Type, any: &HashSet<String>, names: &mut HashMap<Str
     pattern == t
 }
 
+/// The same for `Rgb<T>` and the arguments that a form of `Rgb` has. What one says of another is left to the compiler.
+fn forms(pattern: &Type, of: &str, args: &[Type], any: &HashSet<String>, names: &mut HashMap<String, Type>) -> bool {
+    let Type::Path(p) = pattern else { return false };
+    let last = p.path.segments.last().unwrap();
+    let PathArguments::AngleBracketed(a) = &last.arguments else { return false };
+    let given: Vec<&Type> = a.args.iter().filter_map(|a| if let GenericArgument::Type(t) = a { Some(t) } else { None }).collect();
+    last.ident == of && given.len() == args.len() && given.iter().zip(args).all(|(p, t)| p.to_token_stream().to_string().contains("::") || fits(p, t, any, names))
+}
+
 fn params(g: &Generics) -> Vec<String> { g.params.iter().filter_map(|p| if let GenericParam::Type(t) = p { Some(t.ident.to_string()) } else { None }).collect() }
+
+/// Puts the form of a generic type where a value of it is written with only its name.
+struct Literal(String, String);
+
+impl VisitMut for Literal {
+    fn visit_expr_struct_mut(&mut self, s: &mut ExprStruct) {
+        if s.path.get_ident().is_some_and(|i| *i == self.0) { s.path = Ident::new(&self.1, Span::call_site()).into() }
+        visit_mut::visit_expr_struct_mut(self, s);
+    }
+}
+
+/// `T` in `Option<T>` and `Result<T, E>`.
+fn ok_or_some(t: &Type) -> &Type { if type_name(t) == "Option" { arguments(t).first().copied().unwrap_or(t) } else { ok_type(t).unwrap_or(t) } }
 
 fn member(i: &TraitItem) -> Option<String> {
     Some(match i { TraitItem::Fn(f) => &f.sig.ident, TraitItem::Const(c) => &c.ident, TraitItem::Type(t) => &t.ident, _ => return None }.to_string())
@@ -145,12 +173,17 @@ impl<'b> Walk<'b> {
     /// Everything called `name` that the project's traits give type `t`.
     fn given(&self, t: &Type, name: &str) -> Vec<Given> {
         let mut out = vec![];
-        for i in &self.file.items {
-            let Item::Impl(ItemImpl { trait_: Some((_, path, _)), self_ty, items, generics, .. }) = i else { continue };
+        // For another form of a generic type, what is written for all of them.
+        let form = if let Type::Path(p) = t { p.path.get_ident().and_then(|i| self.made.get_key_value(&i.to_string())).filter(|(n, m)| **n != m.of) } else { None };
+        let all = form.and_then(|(_, m)| self.made.get(&m.of)).into_iter().flat_map(|m| &m.impls);
+        for i in self.file.items.iter().filter_map(|i| if let Item::Impl(i) = i { Some(i) } else { None }).chain(all) {
+            let ItemImpl { trait_: Some((_, path, _)), self_ty, items, generics, .. } = i else { continue };
             let last = path.segments.last().unwrap();
             let Some(of) = self.file.items.iter().find_map(|i| if let Item::Trait(x) = i { (x.ident == last.ident).then_some(x) } else { None }) else { continue };
             let mut names = HashMap::new();
-            if !fits(self_ty, t, &params(generics).into_iter().collect(), &mut names) { continue }
+            let any: HashSet<String> = params(generics).into_iter().collect();
+            let of_form = form.is_some_and(|(_, m)| forms(self_ty, &m.of, &m.args, &any, &mut names));
+            if !of_form && !fits(self_ty, t, &any, &mut names) { continue }
             let own = items.iter().find_map(|x| match x {
                 ImplItem::Fn(f) if f.sig.ident == name => Some(TraitItem::Fn(TraitItemFn { attrs: vec![], sig: f.sig.clone(), default: Some(f.block.clone()), semi_token: None })),
                 ImplItem::Const(c) if c.ident == name => { let (n, t, e) = (&c.ident, &c.ty, &c.expr); Some(parse_quote!(const #n: #t = #e;)) }
@@ -257,11 +290,28 @@ impl<'b> Walk<'b> {
         self.part(&format!("{of}_{name}"), f, names, a)
     }
 
+    /// `Buffer::new(w, h)` where another form of `Buffer` is wanted than the one that it is taken for.
+    pub fn form_call(&mut self, e: &Expr, t: &Ty) -> Out<Option<Node>> {
+        let t = match self.see(t) { Maybe(x) | Outcome(x) => self.see(&x), t => t };
+        let (Expr::Call(c), Record(form)) = (e, t) else { return Ok(None) };
+        let Expr::Path(p) = &*c.func else { return Ok(None) };
+        let Some(m) = self.made.get(&form).filter(|m| m.of != form) else { return Ok(None) };
+        if p.path.segments.len() != 2 || p.path.segments[0].ident != m.of { return Ok(None) }
+        let name = format!("{}_{}", m.of, p.path.segments[1].ident);
+        let Some(f) = self.generic.get(&name) else { return Ok(None) };
+        self.generic_call(&name, f, &c.args.iter().collect::<Vec<_>>(), Some(&form)).map(Some)
+    }
+
     /// A call to a generic function, with the types that its arguments have.
-    pub fn generic_call(&mut self, name: &str, f: &ItemFn, args: &[&Expr]) -> Out<Node> {
+    /// `gives`: what it has to give, when that is known.
+    pub fn generic_call(&mut self, name: &str, f: &ItemFn, args: &[&Expr], gives: Option<&str>) -> Out<Node> {
         let mut a = vec![];
         for e in args { a.push(self.expr(e)?) }
-        self.part(name, f.clone(), HashMap::new(), a)
+        let mut names = HashMap::new();
+        if let (Some(m), ReturnType::Type(_, t)) = (gives.and_then(|g| self.made.get(g)), &f.sig.output) {
+            forms(ok_or_some(t), &m.of, &m.args, &params(&f.sig.generics).into_iter().collect(), &mut names);
+        }
+        self.part(name, f.clone(), names, a)
     }
 
     fn part(&mut self, name: &str, mut f: ItemFn, mut names: HashMap<String, Type>, a: Vec<Node>) -> Out<Node> {
@@ -294,6 +344,12 @@ impl<'b> Walk<'b> {
         Named(&names).visit_item_fn_mut(&mut f);
         self.direct(&mut f);
         f.sig.ident = Ident::new(&key, Span::call_site());
+        // `Buffer { .. }` without its arguments is what the function gives.
+        if let ReturnType::Type(_, t) = &f.sig.output {
+            let form = type_name(ok_or_some(t));
+            let of = self.base(&form);
+            if of != form { Literal(of, form).visit_item_fn_mut(&mut f) }
+        }
         let mut takes = vec![];
         for (p, x) in f.sig.inputs.iter().zip(&a) {
             let FnArg::Typed(p) = p else { unreachable!() };

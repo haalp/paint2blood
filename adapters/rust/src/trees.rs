@@ -532,6 +532,7 @@ impl Walk<'_> {
             let f = self.closure(e, &takes, Some(&gives))?;
             return Ok(node("lambda", "", t.clone(), vec![f]));
         }
+        if let Some(n) = self.form_call(e, t)? { return self.fitting(n, t) }
         let n = self.expr(e)?;
         self.fitting(n, t)
     }
@@ -1796,7 +1797,7 @@ impl Walk<'_> {
         let (vars, used, places, constants) = (self.vars.clone(), self.used.clone(), self.places.clone(), self.constants.clone());
         let why = match self.written_out(name, whole, args, why) { Ok(n) => return Ok(n), Err(why) => why };
         (self.vars, self.used, self.places, self.constants) = (vars, used, places, constants);
-        self.generic_call(name, whole, args).map_err(|e| if e.contains("a call to") { why } else { e })
+        self.generic_call(name, whole, args, None).map_err(|e| if e.contains("a call to") { why } else { e })
     }
 
     /// A generic function as a closure that is written out where it is called.

@@ -181,13 +181,28 @@ impl VisitMut for Written<'_> {
 /// Puts types in the place of type parameters.
 pub struct Named<'a>(pub &'a HashMap<String, Type>);
 
+impl Named<'_> {
+    /// The type that a path starts with, when that isn't only a name, and what comes after it.
+    fn whole(&self, p: &syn::Path) -> Option<(Type, syn::Path)> {
+        let to = self.0.get(&p.segments.first()?.ident.to_string())?;
+        if p.segments.len() < 2 || p.leading_colon.is_some() || matches!(to, Type::Path(t) if t.path.get_ident().is_some()) { return None }
+        Some((to.clone(), syn::Path { leading_colon: None, segments: p.segments.iter().skip(1).cloned().collect() }))
+    }
+}
+
 impl VisitMut for Named<'_> {
     fn visit_type_mut(&mut self, t: &mut Type) {
+        // `P::Part` of an `Rgb<u8>` is `<Rgb<u8>>::Part`.
+        if let Type::Path(p) = t { if p.qself.is_none() { if let Some((of, rest)) = self.whole(&p.path) { *t = parse_quote!(<#of>::#rest); return } } }
         if let Some(to) = part_of(t).and_then(|n| self.0.get(&n)) { *t = to.clone(); return }
         if let Type::Path(p) = t {
             if let Some(to) = p.path.get_ident().filter(|_| p.qself.is_none()).and_then(|i| self.0.get(&i.to_string())) { *t = to.clone(); return }
         }
         visit_mut::visit_type_mut(self, t);
+    }
+    fn visit_expr_path_mut(&mut self, p: &mut ExprPath) {
+        if p.qself.is_none() { if let Some((of, rest)) = self.whole(&p.path) { *p = parse_quote!(<#of>::#rest); return } }
+        visit_mut::visit_expr_path_mut(self, p);
     }
     fn visit_path_mut(&mut self, p: &mut syn::Path) {
         let to = if p.leading_colon.is_none() && p.segments[0].arguments.is_none() { self.0.get(&p.segments[0].ident.to_string()) } else { None };
@@ -301,13 +316,32 @@ fn parameters(t: &Type) -> Option<(String, Vec<String>)> {
     Some((p.path.segments.last()?.ident.to_string(), names?))
 }
 
+/// Puts another type where one is written.
+struct Same<'a>(&'a Type, &'a Type);
+
+impl VisitMut for Same<'_> {
+    fn visit_type_mut(&mut self, t: &mut Type) { if t == self.0 { *t = self.1.clone() } else { visit_mut::visit_type_mut(self, t) } }
+}
+
+/// The same for `Buffer<P, Vec<P::Part>>`, where one says what the other is: "" stands for that.
+fn partly(t: &Type) -> Option<(String, Vec<String>)> {
+    let Type::Path(p) = t else { return None };
+    let PathArguments::AngleBracketed(a) = &p.path.segments.last()?.arguments else { return None };
+    let names: Vec<String> = a.args.iter().filter(|a| !matches!(a, GenericArgument::Lifetime(_))).map(|a| match a {
+        GenericArgument::Type(Type::Path(p)) => p.path.get_ident().map(|i| i.to_string()).unwrap_or_default(),
+        _ => String::new(),
+    }).collect();
+    let made = |a: &GenericArgument| a.to_token_stream().to_string().contains("::");
+    a.args.iter().zip(&names).all(|(a, n)| !n.is_empty() || made(a)).then(|| (p.path.segments.last().unwrap().ident.to_string(), names))
+}
+
 fn generics(i: &Item) -> Option<(&Ident, &Generics)> {
     match i { Item::Struct(s) => Some((&s.ident, &s.generics)), Item::Enum(e) => Some((&e.ident, &e.generics)), _ => None }
 }
 
 /// A generic type of the project as it is written, and what it is taken for: `Heap::<i64>`. `used`: something has it so.
-/// `of`: the name of the generic type, which is another one for those of `Listed`.
-pub struct Made { pub item: Item, pub args: Vec<Type>, pub of: String, used: bool }
+/// `of`: the name of the generic type, which is another one for those of `Listed`. `impls`: its traits, as they are written.
+pub struct Made { pub item: Item, pub args: Vec<Type>, pub of: String, used: bool, pub impls: Vec<ItemImpl> }
 
 /// Drops the type arguments where they are those that the type is taken for, so that `Heap<i64>` is `Heap`.
 struct Taken<'a>(&'a HashMap<String, Made>);
@@ -408,7 +442,7 @@ impl VisitMut for Listed<'_> {
                 if let Item::Struct(ItemStruct { ident, generics, .. }) | Item::Enum(ItemEnum { ident, generics, .. }) = &mut item { *ident = Ident::new(&name, ident.span()); only_lifetimes(generics) }
                 Named(&names.into_iter().zip(args.iter().cloned()).collect()).visit_item_mut(&mut item);
                 if let Some(home) = self.homes.get(&of).cloned() { self.homes.insert(name.clone(), format!("{home}{how}")); }
-                self.made.insert(name.clone(), Made { item: item.clone(), args, of, used: true });
+                self.made.insert(name.clone(), Made { item: item.clone(), args, of, used: true, impls: vec![] });
                 self.known.insert(name.clone());
                 self.new.push(item);
             }
@@ -510,7 +544,7 @@ fn settle_types(file: &mut File, traits: &Traits, everywhere: &dyn Fn(&str) -> O
             found = true;
         }
         if all.is_empty() { continue }
-        made.insert(name.to_string(), Made { item: item.clone(), args: own.iter().map(|n| all[n].clone()).collect(), of: name.to_string(), used: found });
+        made.insert(name.to_string(), Made { item: item.clone(), args: own.iter().map(|n| all[n].clone()).collect(), of: name.to_string(), used: found, impls: vec![] });
         names.insert(name.to_string(), all);
     }
     if made.is_empty() { return (made, HashMap::new()) }
@@ -524,17 +558,20 @@ fn settle_types(file: &mut File, traits: &Traits, everywhere: &dyn Fn(&str) -> O
             }
             Item::Impl(i) => {
                 let on = match &*i.self_ty { Type::Reference(r) => &*r.elem, t => t };
-                let Some((of, args)) = parameters(on) else { continue };
+                let Some((of, args)) = parameters(on).or_else(|| partly(on)) else { continue };
                 let Some(made) = made.get(&of) else { continue };
                 // `impl Libm<f32>` is only there for that form of the type.
                 let open = |n: &String| i.generics.params.iter().any(|p| matches!(p, GenericParam::Type(t) if t.ident == n));
-                if args.iter().zip(&made.args).any(|(n, t)| !open(n) && t.to_token_stream().to_string() != *n) { continue }
+                if args.iter().zip(&made.args).any(|(n, t)| !n.is_empty() && !open(n) && t.to_token_stream().to_string() != *n) { continue }
                 let Some(mut all) = others(i, &args, traits) else { continue };
-                all.extend(args.into_iter().zip(made.args.iter().cloned()));
+                all.extend(args.into_iter().zip(made.args.iter().cloned()).filter(|(n, _)| !n.is_empty()));
                 let all = with_parts(all);
                 if i.generics.params.iter().any(|p| match p { GenericParam::Type(t) => !all.contains_key(&t.ident.to_string()), GenericParam::Lifetime(_) => false, _ => true }) { continue }
                 whole.insert(at, i.clone());
                 only_lifetimes(&mut i.generics);
+                // What one argument says of another is known now.
+                let (from, name, args) = ((*i.self_ty).clone(), Ident::new(&of, proc_macro2::Span::call_site()), &made.args);
+                Same(&from, &parse_quote!(#name<#(#args),*>)).visit_item_impl_mut(i);
                 Named(&all).visit_item_impl_mut(i);
             }
             _ => {}
@@ -1138,6 +1175,7 @@ pub fn plain(file: &mut File, name: &str, text: &str, linked: &mut link::Linked,
     if !made.is_empty() { Taken(&made).visit_file_mut(file) }
     whole.extend(lasting);
     listed(file, &mut made, &mut linked.homes, Some(&mut whole));
+    for i in whole.values().filter(|i| i.trait_.is_some()) { if let Some(m) = made.get_mut(&type_name(&i.self_ty)) { m.impls.push(i.clone()) } }
     let methods = free_methods(file, linked, &whole);
     let constants = free_constants(file, text, linked, &whole);
     lift(file, &mut linked.homes);
