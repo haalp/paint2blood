@@ -24,7 +24,7 @@ fn defined(i: &Item) -> Option<String> {
     }.to_string())
 }
 
-fn words(tokens: proc_macro2::TokenStream, out: &mut HashSet<String>) {
+pub fn words(tokens: proc_macro2::TokenStream, out: &mut HashSet<String>) {
     for t in tokens {
         match t {
             proc_macro2::TokenTree::Ident(i) => drop(out.insert(i.to_string())),

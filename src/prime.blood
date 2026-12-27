@@ -99,7 +99,7 @@ fn stub(item: rules.Item) -> str {
 
 /// Whether `std.Json` can read a type.
 fn simple(k: kinds.Kind) -> bool {
-    if k.shape == .Tuple || k.shape == .Table || k.shape == .Record || k.shape == .Union || k.shape == .Set || k.name == "Ordering" || fuzz.broad(k.name) { return false }
+    if k.shape == .Tuple || k.shape == .Table || k.shape == .Record || k.shape == .Union || k.shape == .Set || k.shape == .Box || k.shape == .Again || k.name == "Ordering" || fuzz.broad(k.name) { return false }
     for p in k.parts { if !simple(p) { return false } }
     true
 }
@@ -192,6 +192,11 @@ fn codec(mut c: Codec, k: kinds.Kind) -> u64 {
             read.push("    fail std.json.Bad { at: 0, expected: \"a variant\", found: .Other }\n")
             write.push("    }\n")
         },
+        .Box => {
+            read = "    Box.new(${reading(mut c, k.parts[0], "p2b_v")})\n"
+            write = "    ${writing(mut c, k.parts[0], "p2b_x.view()")}\n"
+        },
+        .Again => {},
         .Scalar => {
             read = "    let .Some(p2b_x) = $name.parse(p2b_v.encode()) else { fail std.json.Bad { at: 0, expected: \"a number\", found: .Other } }\n    p2b_x\n"
             write = "    p2b_out.push(p2b_x.text())\n"

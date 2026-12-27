@@ -86,14 +86,16 @@ pub fn fits_kind(k: kinds.Kind, v: std.json.Value) -> bool {
             if !v.is_object() || v.len() != k.names.len() { return false }
             for i in 0..k.names.len() {
                 let .Some(value) = field(v, k.names[i]) else { return false }
-                if !fits_kind(k.parts[i], value) { return false }
+                if !fits_kind(kinds.part(k, i), value) { return false }
             }
             return true
         },
         .Union => {
             let .Some(i) = variant(k, v) else { return false }
-            return fits_kind(k.parts[i], v.get(k.names[i]) ?? .Null)
+            return fits_kind(kinds.part(k, i), v.get(k.names[i]) ?? .Null)
         },
+        .Box => return fits_kind(k.parts[0], v),
+        .Again => return false,
         .Choice => return k.names.contains(v.as_str() ?? "") && v.is_str(),
         .Scalar => {},
     }
@@ -137,6 +139,7 @@ fn same_kind(k: kinds.Kind, a: std.json.Value, b: std.json.Value, tolerance: f64
             for i in 0..k.parts.len() { if !same_kind(k.parts[i], a.at(i) ?? .Null, b.at(i) ?? .Null, tolerance) { return false } }
             return true
         },
+        .Box => return same_kind(k.parts[0], a, b, tolerance),
         .Set => return canonical(k, a) == canonical(k, b),
         .Table => {
             let (xs, ys) = (by_key(a), by_key(b))
@@ -149,13 +152,13 @@ fn same_kind(k: kinds.Kind, a: std.json.Value, b: std.json.Value, tolerance: f64
         },
         .Record => {
             for i in 0..k.names.len() {
-                if !same_kind(k.parts[i], a.get(k.names[i]) ?? .Null, b.get(k.names[i]) ?? .Null, tolerance) { return false }
+                if !same_kind(kinds.part(k, i), a.get(k.names[i]) ?? .Null, b.get(k.names[i]) ?? .Null, tolerance) { return false }
             }
             return true
         },
         .Union => {
             let .Some(i) = variant(k, a) else { return false }
-            return variant(k, b) == .Some(i) && same_kind(k.parts[i], a.get(k.names[i]) ?? .Null, b.get(k.names[i]) ?? .Null, tolerance)
+            return variant(k, b) == .Some(i) && same_kind(kinds.part(k, i), a.get(k.names[i]) ?? .Null, b.get(k.names[i]) ?? .Null, tolerance)
         },
         _ => {},
     }
@@ -179,7 +182,7 @@ fn same_kind(k: kinds.Kind, a: std.json.Value, b: std.json.Value, tolerance: f64
 fn canonical(k: kinds.Kind, v: std.json.Value) -> str {
     if v.is_null() { return "null" }
     match k.shape {
-        .Maybe => canonical(k.parts[0], v),
+        .Maybe | .Box => canonical(k.parts[0], v),
         .List => "[${std.text.join([canonical(k.parts[0], v.at(i) ?? .Null) for i in 0..v.len()], ",")}]",
         .Set => {
             let items = [canonical(k.parts[0], v.at(i) ?? .Null) for i in 0..v.len()]
@@ -187,10 +190,10 @@ fn canonical(k: kinds.Kind, v: std.json.Value) -> str {
             "[${std.text.join(items, ",")}]"
         },
         .Tuple => "[${std.text.join([canonical(k.parts[i], v.at(i) ?? .Null) for i in 0..v.len()], ",")}]",
-        .Record => "{${std.text.join(["${std.json.encode(k.names[i])}:${canonical(k.parts[i], v.get(k.names[i]) ?? .Null)}" for i in 0..k.names.len()], ",")}}",
+        .Record => "{${std.text.join(["${std.json.encode(k.names[i])}:${canonical(kinds.part(k, i), v.get(k.names[i]) ?? .Null)}" for i in 0..k.names.len()], ",")}}",
         .Union => {
             let i = variant(k, v) ?? 0
-            "{${std.json.encode(k.names[i])}:${canonical(k.parts[i], v.get(k.names[i]) ?? .Null)}}"
+            "{${std.json.encode(k.names[i])}:${canonical(kinds.part(k, i), v.get(k.names[i]) ?? .Null)}}"
         },
         .Table => {
             let pairs: Vec<str> = []

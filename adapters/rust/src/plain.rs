@@ -18,6 +18,7 @@ type Bounds = syn::punctuated::Punctuated<TypeParamBound, Token![+]>;
 /// Whether a type meets a bound: a number, a `String` or a list of bytes.
 fn meets(t: &str, bound: &str, of: &str) -> bool {
     let whole = matches!(t, "i64" | "u64" | "usize" | "i32" | "u32" | "u8");
+    if t == "char" || t == "bool" { return of.is_empty() && (COMMON.contains(&bound) || EXACT.contains(&bound) || bound == "Copy") }
     let real = t == "f64" || t == "f32";
     match bound {
         "Display" | "ToString" | "Default" | "PartialOrd" if t == "Vec<u8>" => bound == "Default" || bound == "PartialOrd",
@@ -33,9 +34,8 @@ fn meets(t: &str, bound: &str, of: &str) -> bool {
     }
 }
 
-/// The type to take for a type parameter with these bounds: the one it can be turned into when they name one, and
-/// otherwise `i64`.
-fn stand_in(all: &[&Bounds]) -> Option<Type> {
+/// The traits that bounds ask for, each with its type argument or "". Nothing when one is of another form.
+fn asked(all: &[&Bounds]) -> Option<Vec<(String, String)>> {
     let mut asks: Vec<(String, String)> = vec![];
     for b in all.iter().flat_map(|b| b.iter()) {
         match b {
@@ -52,6 +52,15 @@ fn stand_in(all: &[&Bounds]) -> Option<Type> {
             _ => return None,
         }
     }
+    Some(asks)
+}
+
+fn allowed(t: &str, all: &[&Bounds]) -> bool { asked(all).is_some_and(|asks| asks.iter().all(|(name, of)| meets(t, name, of))) }
+
+/// The type to take for a type parameter with these bounds: the one it can be turned into when they name one, and
+/// otherwise `i64`.
+fn stand_in(all: &[&Bounds]) -> Option<Type> {
+    let asks = asked(all)?;
     let named = asks.iter().find_map(|(name, of)| match (name.as_str(), of.as_str()) {
         ("Into", of) => Some(of),
         ("AsRef" | "Borrow", "str") => Some("String"),
@@ -59,7 +68,7 @@ fn stand_in(all: &[&Bounds]) -> Option<Type> {
         _ => None,
     });
     let t = named.unwrap_or("i64");
-    if !asks.iter().all(|(name, of)| meets(t, name, of)) { return None }
+    if !allowed(t, all) { return None }
     parse_str(t).ok()
 }
 
@@ -163,6 +172,19 @@ impl VisitMut for Taken<'_> {
     }
 }
 
+/// What stands for the type parameters of a type where it is written with plain types.
+struct Used(String, Vec<Vec<Type>>);
+impl<'a> Visit<'a> for Used {
+    fn visit_path_segment(&mut self, s: &'a PathSegment) {
+        if let (true, PathArguments::AngleBracketed(a)) = (s.ident == self.0, &s.arguments) {
+            let args: Vec<Type> = a.args.iter().filter_map(|a| if let GenericArgument::Type(t) = a { Some(t.clone()) } else { None }).collect();
+            let plain = |t: &Type| matches!(t.to_token_stream().to_string().as_str(), "i32" | "i64" | "u32" | "u64" | "usize" | "u8" | "f64" | "String" | "char" | "bool");
+            if args.iter().all(plain) && !self.1.contains(&args) { self.1.push(args) }
+        }
+        syn::visit::visit_path_segment(self, s);
+    }
+}
+
 /// Takes the file's generic types for one type each, with their methods: `Heap<T>` with `T: Ord` is a `Heap` of whole
 /// numbers. Gives back the types, and the implementations as they were.
 fn settle_types(file: &mut File) -> (HashMap<String, Made>, HashMap<usize, ItemImpl>) {
@@ -186,7 +208,16 @@ fn settle_types(file: &mut File) -> (HashMap<String, Made>, HashMap<usize, ItemI
                 if let Some(n) = p.path.get_ident().and_then(place) { more.entry(n).or_default().push(t.bounds.clone()) }
             }
         }
-        let Some(all) = stand_ins(g, &more) else { continue };
+        let Some(mut all) = stand_ins(g, &more) else { continue };
+        // The one that the file itself uses, when there is only one.
+        let mut used = Used(name.to_string(), vec![]);
+        file.items.iter().filter(|i| !matches!(i, Item::Mod(_))).for_each(|i| used.visit_item(i));
+        if let [args] = &used.1[..] {
+            let bounds = |n: &String| g.params.iter().filter_map(|p| if let GenericParam::Type(t) = p { (t.ident == n).then_some(&t.bounds) } else { None }).chain(more.get(n).into_iter().flatten()).collect::<Vec<_>>();
+            if args.len() == own.len() && own.iter().zip(args).all(|(n, t)| allowed(&t.to_token_stream().to_string(), &bounds(n))) {
+                all = own.iter().cloned().zip(args.iter().cloned()).collect();
+            }
+        }
         made.insert(name.to_string(), Made { item: item.clone(), args: own.iter().map(|n| all[n].clone()).collect() });
         names.insert(name.to_string(), all);
     }
@@ -410,7 +441,7 @@ fn place(e: &Expr) -> Option<(Expr, Option<ExprRange>)> {
                 Expr::Range(range) => match place(&i.expr)? { (p, None) => Some((p, Some(range.clone()))), _ => None },
                 _ => Some((r.expr.as_ref().clone(), None)),
             },
-            Expr::Path(_) => Some((r.expr.as_ref().clone(), None)),
+            Expr::Path(_) | Expr::Field(_) => Some((r.expr.as_ref().clone(), None)),
             _ => None,
         },
         _ => None,

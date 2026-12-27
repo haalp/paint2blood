@@ -1,16 +1,18 @@
 /// The types an adapter reports, taken apart. A kind is written as a Blood type, except that a record
 /// carries its fields, `geo.Point{x: f64, y: f64}`, a choice its strings, `str{"left", "right"}`, a union its
 /// variants with their fields, `geo.Shape{Circle{f0: f64}, Empty{}}`, and a list that always has as many items how
-/// many, `[u8; 16]`. `()` is no value at all.
+/// many, `[u8; 16]`. `()` is no value at all. Inside a type that contains itself its name stands for all of it, and what
+/// holds it there is a box: `m.Tree{left: Option<Box<m.Tree>>}`.
 namespace kinds
 
 @derive(Copy, std.Eq)
-pub enum Shape { Scalar, List, Maybe, Table, Tuple, Record, Choice, Union, Set }
+pub enum Shape { Scalar, List, Maybe, Table, Tuple, Record, Choice, Union, Set, Box, Again }
 
 /// `name` is a scalar's type or a record's name in the original, `names` a record's fields, a choice's strings or
 /// a union's variants. Each part of a union is a record with the variant's own name. A list of a fixed length has that
 /// as its name.
-pub struct Kind { pub shape: Shape, pub name: str, pub parts: Vec<Kind>, pub names: Vec<str> }
+/// `deep` counts how often a type that contains itself has been gone into.
+pub struct Kind { pub shape: Shape, pub name: str, pub parts: Vec<Kind>, pub names: Vec<str>, pub deep: u64 = 0 }
 
 fn skip(text: str, mut at: u64, wanted: str) -> bool {
     while at < text.len() && text.byte(at) == ' ' { at += 1 }
@@ -58,10 +60,10 @@ fn next(text: str, mut at: u64) -> Kind {
     }
     let name = word(text, mut at)
     if skip(text, mut at, "<") {
-        let shape: Shape = if name == "Vec" { .List } else if name == "Option" { .Maybe } else if name == "Set" { .Set } else { .Table }
+        let shape: Shape = if name == "Vec" { .List } else if name == "Option" { .Maybe } else if name == "Set" { .Set } else if name == "Box" { .Box } else { .Table }
         return Kind { shape, name, parts: parts(text, mut at, ">"), names: [] }
     }
-    if !skip(text, mut at, "{") { return Kind { shape: .Scalar, name, parts: [], names: [] } }
+    if !skip(text, mut at, "{") { return Kind { shape: if name.contains(".") { .Again } else { .Scalar }, name, parts: [], names: [] } }
     // The first thing in a union is a variant with its own braces.
     let ahead = at
     let nested = !word(text, mut ahead).is_empty() && skip(text, mut ahead, "{")
@@ -90,6 +92,34 @@ fn next(text: str, mut at: u64) -> Kind {
 pub fn read(kind: str) -> Kind {
     let at: u64 = 0
     next(kind, mut at)
+}
+
+fn again(k: Kind, name: str) -> bool {
+    if k.shape == .Again && k.name == name { return true }
+    for p in k.parts { if again(p, name) { return true } }
+    false
+}
+
+fn put(k: Kind, whole: Kind) -> Kind {
+    if k.shape == .Again && k.name == whole.name { return Kind { deep: whole.deep + 1, ..whole.clone() } }
+    Kind { parts: [put(p, whole) for p in k.parts], ..k.clone() }
+}
+
+/// A field of a record or a variant of a union, with the type itself where it contains it.
+pub fn part(k: Kind, i: u64) -> Kind {
+    if !again(k.parts[i], k.name) { return k.parts[i].clone() }
+    put(k.parts[i], k)
+}
+
+/// Whether a variant of a union contains the union again.
+pub fn holds(k: Kind, i: u64) -> bool { again(k.parts[i], k.name) }
+
+/// How often a value of this kind has gone into its own type.
+pub fn depth(k: Kind) -> u64 {
+    if k.shape == .Record || k.shape == .Union { return k.deep }
+    let most: u64 = 0
+    for p in k.parts { most = std.num.max(most, depth(p)) }
+    most
 }
 
 /// How long a list must be, when its type says so.
@@ -130,7 +160,8 @@ pub fn blood(k: Kind) -> str {
         .Scalar => match k.name { "char" => "u32", "u128" => "wide.U128", "i128" => "wide.I128", _ => k.name.clone() },
         .Choice => k.name.clone(),
         .List => "Vec<$inner>",
-        .Record | .Union => record_name(k.name),
+        .Record | .Union | .Again => record_name(k.name),
+        .Box => "Box<$inner>",
         .Tuple => "($inner)",
         _ => "${k.name}<$inner>",
     }

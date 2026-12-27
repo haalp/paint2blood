@@ -33,6 +33,8 @@ enum Ty {
     Record(String),
     Choice(String),
     Union(String),
+    /// What holds a type that contains itself.
+    Own(Box<Ty>),
 }
 use Ty::*;
 
@@ -91,6 +93,8 @@ struct Walk<'a> {
     held: HashSet<String>,
     /// Names of places that `spot` made up, which nothing changes.
     places: HashSet<String>,
+    /// The parameters that were references to something that can be changed.
+    handed: Vec<String>,
 }
 
 impl Walk<'_> {
@@ -109,7 +113,7 @@ impl Walk<'_> {
     fn holds(&self, t: &Ty, i: usize) -> bool {
         match self.see(t) {
             Var(j) => i == j,
-            List(x) | Maybe(x) | Outcome(x) | Iter(x) | Range(x) | Set(_, x) => self.holds(&x, i),
+            List(x) | Maybe(x) | Outcome(x) | Iter(x) | Range(x) | Set(_, x) | Own(x) => self.holds(&x, i),
             Map(_, k, v) => self.holds(&k, i) || self.holds(&v, i),
             Tuple(all) => all.iter().any(|x| self.holds(x, i)),
             _ => false,
@@ -133,7 +137,7 @@ impl Walk<'_> {
                 self.vars[*i].0 = Some((*t).clone());
                 Ok(())
             }
-            (List(x), List(y)) | (Maybe(x), Maybe(y)) | (Outcome(x), Outcome(y)) | (Iter(x), Iter(y)) | (Range(x), Range(y)) => self.same(x, y),
+            (List(x), List(y)) | (Own(x), Own(y)) | (Maybe(x), Maybe(y)) | (Outcome(x), Outcome(y)) | (Iter(x), Iter(y)) | (Range(x), Range(y)) => self.same(x, y),
             (Set(s, x), Set(r, y)) if s == r => self.same(x, y),
             (Map(s, k, v), Map(r, l, w)) if s == r => { self.same(k, l)?; self.same(v, w) }
             (Tuple(x), Tuple(y)) if x.len() == y.len() => {
@@ -167,6 +171,7 @@ impl Walk<'_> {
             Map(sorted, k, v) => format!("{}<{}, {}>", if sorted { "Sorted" } else { "Map" }, self.text(&k)?, self.text(&v)?),
             Record(n) | Union(n) => format!("{}.{n}", self.home(&n)),
             Choice(_) => "str".into(),
+            Own(x) => format!("Box<{}>", self.text(&x)?),
             Tuple(all) => format!("({})", all.iter().map(|x| self.text(x)).collect::<Out<Vec<_>>>()?.join(", ")),
         })
     }
@@ -210,7 +215,8 @@ impl Walk<'_> {
                     "Ordering" => Ok(Order),
                     "Vec" | "VecDeque" => Ok(List(Box::new(given(0)?))),
                     // A box can't be told from what is in it, and neither can a shared value that nothing changes.
-                    "Box" | "Rc" | "Arc" => given(0),
+                    // Only a type that contains itself keeps it.
+                    "Box" | "Rc" | "Arc" => { let x = given(0)?; Ok(if self.scope.boxed(arguments(t)[0]) { Own(Box::new(x)) } else { x }) }
                     "Option" => Ok(Maybe(Box::new(given(0)?))),
                     "Result" => Ok(Outcome(Box::new(given(0)?))),
                     "HashSet" | "BTreeSet" if inner.len() == 1 => Ok(Set(name == "BTreeSet", Box::new(given(0)?))),
@@ -284,7 +290,7 @@ impl Walk<'_> {
 
     fn outside(&self, n: &Node) -> Out<()> {
         let mut root = n;
-        while matches!(root.k, "index" | "field" | "entry" | "slice") { root = &root.a[0] }
+        while matches!(root.k, "index" | "field" | "entry" | "slice" | "first" | "unbox") { root = &root.a[0] }
         if root.k == "name" && self.held.contains(&root.v) { no("a change through a pattern") } else { Ok(()) }
     }
 
@@ -452,8 +458,19 @@ impl Walk<'_> {
             if known && c.args.is_empty() && c.func.to_token_stream().to_string() == "Default :: default" { return self.default(t) }
         }
         let n = self.expr(e)?;
+        self.fitting(n, t)
+    }
+
+    /// A value where one of type `t` is wanted: `&boxed` can stand for what is in the box.
+    fn fitting(&mut self, n: Node, t: &Ty) -> Out<Node> {
+        let n = if matches!((self.see(&n.t), self.see(t)), (Own(_), Record(_) | Union(_))) { self.unboxed(n) } else { n };
         self.same(&n.t, t)?;
         Ok(n)
+    }
+
+    /// What is in a box.
+    fn unboxed(&self, n: Node) -> Node {
+        match self.see(&n.t) { Own(x) if n.k == "held" => node("first", "", *x, n.a), Own(x) if n.k == "boxed" => Node { t: *x, ..n.a[0].clone() }, Own(x) => node("unbox", "", *x, vec![n]), _ => n }
     }
 
     fn block(&mut self, b: &Block) -> Out<Node> { self.within(|w| w.statements(&b.stmts)) }
@@ -590,7 +607,7 @@ impl Walk<'_> {
             "name" => !inner || self.places.contains(&n.v) || self.locals.iter().flat_map(|s| s.values()).any(|l| l.name == n.v && l.fixed),
             "int" => true,
             "index" => self.fixed(&n.a[0], inner) && self.fixed(&n.a[1], true),
-            "field" => self.fixed(&n.a[0], inner),
+            "field" | "first" => self.fixed(&n.a[0], inner),
             _ => false,
         }
     }
@@ -627,6 +644,36 @@ impl Walk<'_> {
             }
             _ => return no(format!("{name}() on this type")),
         }))
+    }
+
+    /// For `if let Some(x) = &mut place`, `place.as_mut()` or `Some(ref mut x)`: the Option that is opened and closed again.
+    fn opened(&mut self, e: &Expr, p: &Pat) -> Out<Option<(Node, Ident, Ty)>> {
+        let Pat::TupleStruct(s) = p else { return Ok(None) };
+        let (true, 1, Some(Pat::Ident(x))) = (s.path.is_ident("Some"), s.elems.len(), s.elems.first()) else { return Ok(None) };
+        let of = match e {
+            Expr::Reference(r) if r.mutability.is_some() => &*r.expr,
+            Expr::MethodCall(m) if (m.method == "as_mut" || m.method == "as_deref_mut") && m.args.is_empty() => &*m.receiver,
+            Expr::Path(p) if p.path.get_ident().is_some_and(|i| self.handed.contains(&i.to_string())) => e,
+            e if x.by_ref.is_some() && x.mutability.is_some() => e,
+            _ => return Ok(None),
+        };
+        let place = self.target(of)?;
+        let Maybe(t) = self.see(&place.t) else { return Ok(None) };
+        Ok(Some((place, x.ident.clone(), *t)))
+    }
+
+    /// What is done with what is in an Option, which has it back afterwards.
+    fn within_option(&mut self, place: Node, name: &Ident, t: &Ty, yes: impl FnOnce(&mut Self) -> Out<Node>, no: impl FnOnce(&mut Self) -> Out<Node>) -> Out<Node> {
+        let (bind, yes) = self.within(|w| {
+            let own = w.bind(&name.to_string(), t, false);
+            let bind = node("pbind", own.clone(), t.clone(), vec![]);
+            if let Own(_) = w.see(t) { w.stand(name, node("held", "", t.clone(), vec![node("name", own, t.clone(), vec![])])) }
+            Ok((bind, yes(w)?))
+        })?;
+        let no = no(self)?;
+        self.same(&yes.t, &no.t)?;
+        let t = if self.see(&yes.t) == Never { no.t.clone() } else { yes.t.clone() };
+        Ok(node("within", "", t, vec![place, bind, yes, no]))
     }
 
     /// Lets `name` stand for a place.
@@ -723,11 +770,16 @@ impl Walk<'_> {
                 }
                 let r = self.expr(&a.right)?;
                 let to = self.target(&a.left)?;
-                self.same(&to.t, &r.t)?;
+                let r = self.fitting(r, &to.t.clone())?;
                 Ok(node("set", "", Unit, vec![to, r]))
             }
             Expr::Block(b) if b.label.is_none() => self.block(&b.block),
             Expr::If(i) => {
+                if let Expr::Let(l) = &*i.cond {
+                    if let Some((place, name, t)) = self.opened(&l.expr, &l.pat)? {
+                        return self.within_option(place, &name, &t, |w| w.block(&i.then_branch), |w| match &i.else_branch { Some((_, e)) => w.expr(e), None => Ok(node("block", "", Unit, vec![])) });
+                    }
+                }
                 let (c, yes) = self.within(|w| Ok((w.condition(&i.cond)?, w.block(&i.then_branch)?)))?;
                 let other = match &i.else_branch { Some((_, e)) => self.expr(e)?, None => node("block", "", Unit, vec![]) };
                 self.same(&yes.t, &other.t)?;
@@ -735,6 +787,15 @@ impl Walk<'_> {
                 Ok(node("if", "", t, vec![c, yes, other]))
             }
             Expr::Match(m) => {
+                if let ([a, b], true) = (&m.arms[..], m.arms.iter().all(|a| a.guard.is_none())) {
+                    let empty = |p: &Pat| matches!(p, Pat::Wild(_)) || matches!(p, Pat::Ident(i) if i.ident == "None");
+                    let (yes, no) = if empty(&a.pat) { (b, a) } else { (a, b) };
+                    if empty(&no.pat) && !matches!(a.pat, Pat::Wild(_)) {
+                        if let Some((place, name, t)) = self.opened(&m.expr, &yes.pat)? {
+                            return self.within_option(place, &name, &t, |w| w.expr(&yes.body), |w| w.expr(&no.body));
+                        }
+                    }
+                }
                 let spot = self.spot(&m.expr)?;
                 let on = match &spot { Some((found, _, _)) => found.clone(), None => self.expr(&m.expr)? };
                 let mut t = Never;
@@ -768,6 +829,7 @@ impl Walk<'_> {
             Expr::Repeat(r) => self.repeat(&r.expr, &r.len),
             Expr::Field(f) => {
                 let on = self.expr(&f.base)?;
+                let on = self.unboxed(on);
                 match (&f.member, self.see(&on.t)) {
                     (Member::Unnamed(i), Tuple(all)) => Ok(node("field", i.index.to_string(), all[i.index as usize].clone(), vec![on])),
                     (m, Record(of)) => { let name = member_name(m); let t = self.field(&of, &name)?; Ok(node("field", name, t, vec![on])) }
@@ -976,7 +1038,7 @@ impl Walk<'_> {
     fn target(&mut self, e: &Expr) -> Out<Node> {
         let e = match e { Expr::Unary(ExprUnary { op: UnOp::Deref(_), expr, .. }) => expr, e => e };
         let n = self.expr(e)?;
-        fn place(n: &Node) -> bool { matches!(n.k, "name" | "entry") || (matches!(n.k, "index" | "field") && place(&n.a[0])) }
+        fn place(n: &Node) -> bool { matches!(n.k, "name" | "entry" | "held") || (matches!(n.k, "index" | "field" | "first") && place(&n.a[0])) }
         if !place(&n) { return no("a change to this place") }
         self.outside(&n)?;
         if n.k == "index" && matches!(self.see(&n.a[0].t), Map(..)) { return no("a change to this place") }
@@ -1006,7 +1068,7 @@ impl Walk<'_> {
         let x = self.expr(&u.expr)?;
         let t = self.see(&x.t);
         match u.op {
-            UnOp::Deref(_) => Ok(x),
+            UnOp::Deref(_) => Ok(self.unboxed(x)),
             UnOp::Not(_) if t == Bool => Ok(node("not", "", Bool, vec![x])),
             UnOp::Not(_) if is_whole(&t) || matches!(t, Var(i) if self.vars[i].1 == Hint::Whole) => Ok(node("flip", "", t, vec![x])),
             UnOp::Neg(_) if matches!(&t, Record(of) if self.scope.functions.contains(&format!("{of}_neg"))) => {
@@ -1327,23 +1389,27 @@ impl Walk<'_> {
     }
 
     /// Looks at every `collect` and `into` again, now that their types are known. Again and again, as one can settle another.
-    fn settle(&mut self, n: &Node) -> Out<()> {
+    /// Only the `last` time everything must have its type.
+    fn settle(&mut self, n: &Node, last: bool) -> Out<()> {
         for (i, x) in n.a.iter().enumerate() {
-            self.settle(x)?;
+            self.settle(x, last)?;
             if x.k == "chain" && x.a[0].v == UNORDERED && !(i == 0 && self.any_order(n)) { return no("going over a hash table, whose order varies") }
         }
         if n.k == "end" && n.v == "collect" {
             let Iter(x) = self.see(&n.a[0].t) else { unreachable!() };
             match self.see(&n.t) {
+                Var(_) if !last => {}
                 List(y) | Set(_, y) => self.same(&x, &y)?,
                 Map(_, k, v) => self.same(&x, &Tuple(vec![*k, *v]))?,
-                Str => if !matches!(self.see(&x), Char | Str) { return no("collect() of this type to a string") },
+                Str => if !matches!(self.see(&x), Char | Str) && (last || !matches!(self.see(&x), Var(_))) { return no("collect() of this type to a string") },
                 Maybe(y) => match self.see(&y) {
+                    Var(_) if !last => {}
                     List(y) => self.same(&x, &Maybe(y))?,
                     Str => if !matches!(self.see(&x), Maybe(y) if matches!(self.see(&y), Char | Str)) { return no("collect() to this type") },
                     _ => return no("collect() to this type"),
                 },
                 Outcome(y) => match self.see(&y) {
+                    Var(_) if !last => {}
                     List(y) => self.same(&x, &Outcome(y))?,
                     Str => if !matches!(self.see(&x), Outcome(y) if matches!(self.see(&y), Char | Str)) { return no("collect() to this type") },
                     _ => return no("collect() to this type"),
@@ -1351,7 +1417,7 @@ impl Walk<'_> {
                 _ => return no("collect() to a type that isn't clear"),
             }
         }
-        if n.k == "into" && matches!(self.see(&n.t), Var(_)) { return no("into() to a type that isn't clear") }
+        if last && n.k == "into" && matches!(self.see(&n.t), Var(_)) { return no("into() to a type that isn't clear") }
         Ok(())
     }
 
@@ -1410,12 +1476,22 @@ impl Walk<'_> {
             let f = functions(self.file).find(|f| f.sig.ident == name).ok_or("a call to a function that is left out")?.clone();
             if !f.sig.generics.params.iter().all(|g| matches!(g, GenericParam::Lifetime(_))) { return no(format!("a call to {name}, which is generic")) }
             let mut a = vec![];
+            let mut before = vec![];
             for (e, p) in args.iter().zip(&f.sig.inputs) {
                 let FnArg::Typed(p) = p else { return no("a method") };
                 let t = self.ty(&p.ty)?;
                 if self.changes.get(name).is_some_and(|c| c.at.contains(&a.len())) {
-                    let to = self.target(match e { Expr::Reference(r) => &r.expr, e => e })?;
-                    self.same(&to.t, &t)?;
+                    let e = match e { Expr::Reference(r) => &r.expr, e => *e };
+                    if matches!(e, Expr::Call(_) | Expr::Try(_) | Expr::Struct(_)) || matches!(e, Expr::MethodCall(m) if m.method == "clone") {
+                        // Something that was only made for this call gets a name, to be changed.
+                        let v = self.typed(e, &t)?;
+                        let name = self.unique("made");
+                        before.push(node("let", "", Unit, vec![node("pbind", name.clone(), t.clone(), vec![]), v]));
+                        a.push(node("mut", "", t.clone(), vec![node("name", name, t, vec![])]));
+                        continue;
+                    }
+                    let to = self.target(e)?;
+                    let to = self.fitting(to, &t)?;
                     a.push(node("mut", "", t, vec![to]));
                     continue;
                 }
@@ -1423,7 +1499,10 @@ impl Walk<'_> {
             }
             let output = match self.changes.get(name) { Some(c) => c.output.clone(), None => match &f.sig.output { ReturnType::Type(_, t) => Some((**t).clone()), _ => None } };
             let t = match &output { None => Unit, Some(t) => self.ty(t)? };
-            Ok(node("own", format!("{}.{name}", self.home(name)), t, a))
+            let call = node("own", format!("{}.{name}", self.home(name)), t.clone(), a);
+            if before.is_empty() { return Ok(call) }
+            before.push(call);
+            Ok(node("block", if self.see(&t) == Unit { "" } else { "value" }, t, before))
         }
     }
 
@@ -1461,7 +1540,12 @@ impl Walk<'_> {
             return Ok(node("method", name, x.t.clone(), vec![x, y]));
         }
         if ["Box", "Rc", "Arc"].contains(&of.as_str()) {
-            return match (name.as_str(), &args[..]) { ("new" | "clone" | "from", [x]) => self.expr(x), _ => unknown() };
+            return match (name.as_str(), &args[..]) { ("new" | "clone" | "from", [x]) => {
+                let x = self.expr(x)?;
+                if matches!(self.see(&x.t), Record(of) | Union(of) if self.scope.rounds.contains(&of)) && name != "clone" { return Ok(node("boxed", "", Own(boxed(&x.t)), vec![x])) }
+                Ok(x)
+            }
+            _ => unknown() };
         }
         // `Option::is_some` and the like: the first argument is what it is called on.
         if ["Option", "Result", "slice"].contains(&of.as_str()) && !args.is_empty() {
@@ -1590,6 +1674,7 @@ impl Walk<'_> {
             if let Expr::Range(r) = &*i.index { return self.on_part(&i.expr, r, m) }
         }
         let on = self.expr(&m.receiver)?;
+        let on = if name == "clone" && args.is_empty() { on } else { self.unboxed(on) };
         if on.k == "written" && ["unwrap", "expect", "ok"].contains(&name.as_str()) { return Ok(node("method", "push_str", Unit, on.a)) }
         if let Record(of) | Choice(of) | Union(of) = self.see(&on.t) {
             let method = format!("{of}_{name}");
@@ -1671,7 +1756,7 @@ impl Walk<'_> {
         };
         // What works on a value of any type.
         match (name, args) {
-            ("clone" | "to_owned" | "borrow" | "as_ref" | "as_slice" | "as_str" | "to_vec" | "into_boxed_slice" | "into_string" | "copied" | "cloned" | "as_deref" | "by_ref", []) => {
+            ("clone" | "to_owned" | "borrow" | "as_ref" | "as_slice" | "as_str" | "to_vec" | "into_boxed_slice" | "into_string" | "copied" | "cloned" | "by_ref", []) => {
                 if matches!(t, Var(_)) { return no(format!("{name}() on a value whose type isn't clear")) }
                 return Ok(on);
             }
@@ -1859,7 +1944,7 @@ impl Walk<'_> {
     }
 
     fn changeable(&self, n: &Node) -> Out<()> {
-        fn place(n: &Node) -> bool { matches!(n.k, "name" | "entry") || (matches!(n.k, "index" | "field") && place(&n.a[0])) }
+        fn place(n: &Node) -> bool { matches!(n.k, "name" | "entry" | "held") || (matches!(n.k, "index" | "field" | "first") && place(&n.a[0])) }
         if place(n) { self.outside(n) } else { no("a change to this place") }
     }
 
@@ -1956,6 +2041,18 @@ impl Walk<'_> {
             ("map_or_else", [d, f]) => { let d = self.closure(d, absent, None)?; let y = d.t.clone(); let f = self.closure(f, &[x], Some(&y))?; Ok(node("method", name, y, vec![on, d, f])) }
             ("or", [_]) if maybe => simple(self, on, &[t.clone()], t),
             ("or_else", [f]) => { let f = self.closure(f, absent, Some(&t))?; Ok(node("method", name, t, vec![on, f])) }
+            ("as_deref", []) if maybe => match self.see(&x) {
+                Own(_) => {
+                    let v = node("name", self.unique("found"), x.clone(), vec![]);
+                    let f = node("fn", "", Unit, vec![self.unboxed(v.clone()), node("pbind", v.v, x, vec![])]);
+                    let t = Maybe(boxed(&f.a[0].t));
+                    Ok(node("method", "map", t, vec![on, f]))
+                }
+                _ => Ok(on),
+            },
+            ("take", []) if maybe => { self.changeable(&on)?; Ok(node("take", "", t, vec![on])) }
+            ("replace", [_]) if maybe => { self.changeable(&on)?; let y = self.typed(args[0], &x)?; let y = node("some", "", t.clone(), vec![y]); Ok(node("replace", "", t, vec![on, y])) }
+            ("as_ref" | "as_mut", []) => Ok(on),
             ("ok", []) if !maybe => Ok(Node { t: Maybe(Box::new(x)), ..node("same", "", Unit, vec![on]) }),
             ("ok_or", [e]) if maybe => { Self::silent(e)?; Ok(Node { t: Outcome(Box::new(x)), ..node("same", "", Unit, vec![on]) }) }
             ("ok_or_else", [f]) if maybe => { Self::silent_closure(f)?; Ok(Node { t: Outcome(Box::new(x)), ..node("same", "", Unit, vec![on]) }) }
@@ -2071,7 +2168,7 @@ fn names_a_value(p: &Pat) -> bool {
 }
 
 fn body(m: &Module, s: &Scope, f: &ItemFn) -> Out<Value> {
-    let mut w = Walk { changes: &m.changes, methods: &m.methods, scope: s, file: &m.file, module: &m.name, vars: vec![], locals: vec![HashMap::new()], used: HashSet::new(), returns: Unit, closures: 0, loops: vec![], results: vec![], constants: vec![], opened: vec![], held: HashSet::new(), places: HashSet::new() };
+    let mut w = Walk { changes: &m.changes, methods: &m.methods, scope: s, file: &m.file, module: &m.name, vars: vec![], locals: vec![HashMap::new()], used: HashSet::new(), returns: Unit, closures: 0, loops: vec![], results: vec![], constants: vec![], opened: vec![], held: HashSet::new(), places: HashSet::new(), handed: m.changes.get(&f.sig.ident.to_string()).map(|c| c.names.clone()).unwrap_or_default() };
     for i in &m.file.items {
         let Item::Use(u) = i else { continue };
         let mut found = vec![];
@@ -2102,10 +2199,9 @@ fn body(m: &Module, s: &Scope, f: &ItemFn) -> Out<Value> {
     let mut b = w.block(&f.block)?;
     let returns = w.returns.clone();
     w.same(&b.t, &returns)?;
-    w.settle(&b)?;
-    w.settle(&b)?;
+    for last in [false, false, true] { w.settle(&b, last)? }
     let constants: Vec<Node> = w.constants.iter().map(|(_, l, v)| node("let", "", Unit, vec![node("pbind", l.name.clone(), l.t.clone(), vec![]), v.clone()])).collect();
-    for c in &constants { w.settle(c)? }
+    for c in &constants { w.settle(c, false)?; w.settle(c, true)? }
     first.splice(0..0, constants);
     first.append(&mut b.a);
     b.a = first;

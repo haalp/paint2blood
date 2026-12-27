@@ -451,6 +451,27 @@ pub fn is_alphanumeric(c: u32) -> bool {
     std.text.is_alphanumeric(std.text.Char(c))
 }
 
+pub fn is_numeric(c: u32) -> bool {
+    assert settled(c)
+    is_ascii_digit(c) || c == 0xB2 || c == 0xB3 || c == 0xB9 || (c >= 0xBC && c <= 0xBE)
+}
+pub fn is_control(c: u32) -> bool { c < 32 || (c >= 127 && c < 160) }
+/// Small letters that have no capital.
+const SMALL: [(u32, u32); 30] = [(0xAA, 0xAA), (0xBA, 0xBA), (0x138, 0x138), (0x18D, 0x18D), (0x1AA, 0x1AB), (0x1BA, 0x1BA), (0x1BE, 0x1BE), (0x221, 0x221), (0x234, 0x239), (0x255, 0x255),
+    (0x258, 0x258), (0x25A, 0x25A), (0x25D, 0x25F), (0x262, 0x262), (0x267, 0x267), (0x26D, 0x26E), (0x270, 0x270), (0x273, 0x274), (0x276, 0x27C), (0x27E, 0x27F), (0x281, 0x281), (0x284, 0x286),
+    (0x28D, 0x291), (0x293, 0x293), (0x296, 0x29C), (0x29F, 0x2B8), (0x2C0, 0x2C1), (0x2E0, 0x2E4), (0x37A, 0x37A), (0x3FC, 0x3FC)]
+/// The four that are neither: a capital with a small letter after it.
+fn titled(c: u32) -> bool { c == 0x1C5 || c == 0x1C8 || c == 0x1CB || c == 0x1F2 }
+pub fn is_lowercase(c: u32) -> bool {
+    assert settled(c)
+    for (from, to) in SMALL { if c >= from && c <= to { return true } }
+    !titled(c) && upper_char(c) != text(c)
+}
+pub fn is_uppercase(c: u32) -> bool {
+    assert settled(c)
+    (c >= 0x3D2 && c <= 0x3D4) || (!titled(c) && lower_char(c) != text(c))
+}
+
 // Text. Positions are bytes, and must lie between characters.
 
 pub fn joined(parts: [str]) -> str {

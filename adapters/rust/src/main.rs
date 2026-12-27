@@ -33,7 +33,7 @@ struct Place<'a> {
 
 impl Place<'_> {
     /// Describes a type as ../README.md says, or "" when nothing fits. `open` holds the declared types being
-    /// described: one that contains itself has no kind.
+    /// described: in one that contains itself, its name alone stands for it.
     fn kind(&self, t: &Type, open: &[&str]) -> String {
         match t {
             Type::Paren(p) => self.kind(&p.elem, open),
@@ -71,8 +71,8 @@ impl Place<'_> {
                 match (name.as_str(), &inner[..]) {
                     ("Vec", [x]) => wrap("Vec", x.clone()),
                     ("VecDeque", [x]) if own => wrap("Vec", x.clone()),
-                    ("Box", [x]) => x.clone(),
-                    ("Rc" | "Arc", [x]) if own => x.clone(),
+                    // Only a type that contains itself needs the box: otherwise what is in it does.
+                    ("Box" | "Rc" | "Arc", [x]) if own => if self.scope.boxed(arguments(t)[0]) { wrap("Box", x.clone()) } else { x.clone() },
                     ("HashSet" | "BTreeSet", [x]) if own && is_key(x, name == "BTreeSet") => wrap("Set", x.clone()),
                     ("Ordering", []) if own => "Ordering{\"Less\", \"Equal\", \"Greater\"}".into(),
                     ("Option", [x]) if !x.starts_with("Option") => wrap("Option", x.clone()),
@@ -91,7 +91,7 @@ impl Place<'_> {
 
     fn declared(&self, name: &str, item: &Item, open: &[&str]) -> String {
         if open.contains(&name) {
-            return String::new();
+            return if matches!(item, Item::Type(_)) { String::new() } else { format!("{}.{name}", self.scope.homes.get(name).map_or(self.module, |h| h.as_str())) };
         }
         let open: Vec<&str> = open.iter().copied().chain([name]).collect();
         match item {
@@ -391,10 +391,13 @@ struct Scope {
     methods: HashSet<String>, // of the types in `data`
     homes: HashMap<String, String>, // the files of what isn't from this one
     sizes: HashMap<String, u64>, // the constants that can be the length of an array
+    rounds: HashSet<String>, // the types that contain themselves
     made: HashMap<String, String>, // how the types that are generic are written outside their module: `Heap::<i64>`
 }
 
 impl Scope {
+    fn boxed(&self, t: &Type) -> bool { matches!(t, Type::Path(p) if p.path.get_ident().is_some_and(|i| self.rounds.contains(&i.to_string()))) }
+
     fn shown<'s>(&'s self, name: &'s str) -> &'s str { self.made.get(name).map_or(name, |s| s) }
 
     /// The length of an array, when it is a number, a constant, or worked out from those.
@@ -438,7 +441,7 @@ fn is_test(attrs: &[Attribute]) -> bool {
 fn scope(m: &Module) -> Scope {
     let (module, file) = (m.name.as_str(), &m.file);
     let mut s = Scope { imports: HashMap::new(), functions: HashSet::new(), constants: HashSet::new(), statics: HashSet::new(), types: HashSet::new(),
-        data: HashMap::new(), methods: HashSet::new(), homes: m.linked.homes.clone(), sizes: HashMap::new(),
+        data: HashMap::new(), methods: HashSet::new(), homes: m.linked.homes.clone(), sizes: HashMap::new(), rounds: HashSet::new(),
         made: m.made.iter().map(|(n, x)| { let args = &x.args; (n.clone(), format!("{n}::<{}>", quote::quote!(#(#args),*))) }).collect() };
     // One can be made from others that come later.
     loop {
@@ -477,6 +480,23 @@ fn scope(m: &Module) -> Scope {
         let Item::Impl(i) = item else { continue };
         if i.trait_.as_ref().is_some_and(|(_, t, _)| t.segments.last().unwrap().ident == "Clone") {
             s.data.remove(&type_name(&i.self_ty));
+        }
+    }
+    for name in s.data.keys() {
+        if let Item::Struct(_) | Item::Enum(_) = &s.data[name] {
+            // Everything it leads to.
+            let (mut seen, mut left) = (HashSet::new(), vec![name.clone()]);
+            while let Some(n) = left.pop() {
+                let Some(item) = s.data.get(&n) else { continue };
+                let mut inside = HashSet::new();
+                match item {
+                    Item::Struct(x) => x.fields.iter().for_each(|f| link::words(f.ty.to_token_stream(), &mut inside)),
+                    Item::Enum(e) => e.variants.iter().flat_map(|v| &v.fields).for_each(|f| link::words(f.ty.to_token_stream(), &mut inside)),
+                    i => link::words(i.to_token_stream(), &mut inside),
+                }
+                left.extend(inside.into_iter().filter(|n| s.data.contains_key(n) && seen.insert(n.clone())));
+            }
+            if seen.contains(name) { s.rounds.insert(name.clone()); }
         }
     }
     // A type that has no kind can't be copied out either.

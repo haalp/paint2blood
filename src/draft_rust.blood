@@ -21,7 +21,12 @@ struct Item { c: Code, t: str, parts: Vec<Item> }
 
 struct Round { label: str, flag: str }
 
+/// A statement that puts back what was taken out of an Option, before anything leaves. `rounds`: how many loops were around.
+struct Back { put: str, rounds: u64 }
+
 struct Maker {
+    /// The namespace this is written in, when a parameter has its name: functions there are then called without it.
+    hidden: str,
     known: Map<str, rules.Function>,
     digits: draft.Digits,
     /// Whether the function gives a Result, which is a failure here.
@@ -35,6 +40,7 @@ struct Maker {
     stands: Map<str, Code>,
     /// The loops around, innermost last.
     rounds: Vec<Round>,
+    backs: Vec<Back>,
 }
 
 fn code(t: str) -> Code { Code { t: t.clone(), place: false, loose: false, bare: false } }
@@ -49,7 +55,7 @@ fn broad_name(t: str) -> str { if t == "u128" { "wide.U128" } else { "wide.I128"
 fn floating(t: str) -> bool { t == "f64" || t == "f32" }
 fn signed(t: str) -> bool { t.starts_with("i") }
 fn copies(t: str) -> bool { whole(t) || broad(t) || floating(t) || t == "bool" || t == "char" || t == "Ordering" || t == "()" }
-fn owned(c: Code, t: str) -> str { if c.place && !copies(t) { "${tight(c)}.clone()" } else { c.t.clone() } }
+fn owned(c: Code, t: str) -> str { if c.t.ends_with(".view()") { "${c.t[0..c.t.len() - 7]}.get()" } else if c.place && !copies(t) { "${tight(c)}.clone()" } else { c.t.clone() } }
 fn bits(t: str) -> u64 { std.num.parse_u64(t[1..t.len()]) ?? 64 }
 fn highest(t: str) -> str { if t == "u64" { "18446744073709551615" } else { "${fuzz.limits(t).1}" } }
 fn lowest(t: str) -> str { if t == "i64" { "std.i64.MIN" } else { "${fuzz.limits(t).0}" } }
@@ -143,7 +149,7 @@ fn kept(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
 
 fn root(n: Node) -> str {
     if n.k == "name" { return n.v.clone() }
-    if n.k == "index" || n.k == "field" || n.k == "slice" || n.k == "entry" { return root(n.a[0]) }
+    if n.k == "index" || n.k == "field" || n.k == "slice" || n.k == "entry" || n.k == "first" || n.k == "held" { return root(n.a[0]) }
     ""
 }
 
@@ -161,6 +167,10 @@ fn note_changes(n: Node, mut out: Set<str>) {
     if n.k == "set" || n.k == "change" || n.k == "take" || n.k == "replace" || is_change(n) { out.insert(root(n.a[0])) }
     if n.k == "mut" || n.k == "written" || n.k == "entry" { out.insert(root(n.a[0])) }
     if n.k == "method" && n.v == "append" { out.insert(root(n.a[1])) }
+    if n.k == "within" {
+        out.insert(root(n.a[0]))
+        out.insert(n.a[1].v.clone())
+    }
     if n.k == "swap" { for x in n.a { out.insert(root(x)) } }
     if n.k == "sets" { for i in 1..n.a.len() { out.insert(root(n.a[i])) } }
     for x in n.a { note_changes(x, mut out) }
@@ -190,6 +200,7 @@ fn never(n: Node) -> bool {
         "return" | "panic" | "break" | "continue" => true,
         "block" => n.a.len() > 0 && never(n.a[n.a.len() - 1]),
         "if" => never(n.a[1]) && never(n.a[2]),
+        "within" => never(n.a[2]) && never(n.a[3]),
         "match" => {
             for i in 1..n.a.len() { if !never(n.a[i].a[2]) { return false } }
             true
@@ -204,6 +215,7 @@ fn stops(n: Node) -> bool {
     if n.k == "return" || n.k == "panic" { return true }
     if n.k == "block" { return n.a.len() > 0 && stops(n.a[n.a.len() - 1]) }
     if n.k == "if" { return stops(n.a[1]) && stops(n.a[2]) }
+    if n.k == "within" { return stops(n.a[2]) && stops(n.a[3]) }
     false
 }
 
@@ -212,7 +224,7 @@ fn unclear(n: Node) -> bool {
     let k = n.k.clone()
     if k == "neg" { return unclear(n.a[0]) }
     k == "int" || k == "char" || k == "float" || k == "list" || k == "empty" || k == "repeat" || k == "apply" || k == "nothing" || k == "some" || k == "fault" || k == "block" || k == "if"
-        || k == "match" || k == "end" || k == "limit" || k == "order" || k == "tuple" || k == "bin" || is_maybe(n.t)
+        || k == "match" || k == "within" || k == "end" || k == "limit" || k == "order" || k == "tuple" || k == "bin" || is_maybe(n.t)
 }
 
 /// Types whose values Blood compares as Rust does.
@@ -221,6 +233,7 @@ fn comparable(t: str, ordered: bool) -> bool {
     if !ordered && (t == "bool" || t == "Ordering") { return true }
     if !ordered && !t.contains("<") && t.contains(".") { return true }
     if ordered && sortable(t) { return true }
+    if t.starts_with("Box<") { return !ordered && comparable(first_of(t), false) }
     if ordered || t == "()" || t.starts_with("Iter<") || t.starts_with("Map<") || t.starts_with("Set<") || t.starts_with("Sorted") { return false }
     if !is_list(t) && !is_maybe(t) && !t.starts_with("(") { return false }
     for p in inside(t) { if !comparable(p, false) { return false } }
@@ -337,6 +350,14 @@ fn expr(n: Node, depth: u64, mut m: Maker) -> Code fails { draft.Cannot } {
             if of.starts_with("Map<") || of.starts_with("Sorted<") { return code("rust.must(${on(n.a[0], depth, mut m)?}.lookup(${typed(n.a[1], depth, mut m)?}))") }
             Code { t: "${on(n.a[0], depth, mut m)?}[${expr(n.a[1], depth, mut m)?.t}]", place: true, loose: false, bare: false }
         },
+        "unbox" => {
+            let c = expr(n.a[0], depth, mut m)?
+            // Something that was only made here can't be looked into.
+            if c.place { Code { t: "${tight(c)}.view()", place: true, loose: false, bare: false } } else { code("${tight(c)}.get()") }
+        },
+        "boxed" => code("Box.new(${kept(n.a[0], depth, mut m)?})"),
+        "first" => Code { t: "${on(n.a[0], depth, mut m)?}[0]", place: true, loose: false, bare: false },
+        "held" => code("Box.new(${on(n.a[0], depth, mut m)?}[0].clone())"),
         "field" => Code { t: "${on(n.a[0], depth, mut m)?}.${member(n.v)}", place: true, loose: false, bare: false },
         "slice" => {
             let c = expr(n.a[0], depth, mut m)?
@@ -395,9 +416,10 @@ fn expr(n: Node, depth: u64, mut m: Maker) -> Code fails { draft.Cannot } {
             if n.a[0].k == "own" && n.a[0].t.starts_with("Result<") { return code(own(n.a[0], depth, mut m)?) }
             let v = fresh("found", mut m)
             let other = if n.a[0].t.starts_with("Result<") { "fail paint.Raise { kind: \"error\" }" } else { "return .None" }
+            if other == "return .None" && !m.backs.is_empty() { other = "{\n${leaving(0, depth + 1, m)}${pad(depth + 1)}return .None\n${pad(depth)}}" }
             code("(match ${tight(expr(n.a[0], depth, mut m)?)} { .Some($v) => $v${if copies(n.t) { "" } else { ".clone()" }}, .None => $other })")
         },
-        "if" | "match" | "block" => {
+        "if" | "match" | "block" | "within" => {
             if n.k == "block" && n.a.len() == 1 && n.v == "value" { return expr(n.a[0], depth, mut m)? }
             if short(n) { return loose("if ${condition(n.a[0], depth, mut m)?} { ${branch(n.a[1], depth, mut m)?} } else { ${branch(n.a[2], depth, mut m)?} }") }
             code("({\n${finish(n, depth + 1, "value", mut m)?}${pad(depth)}})")
@@ -450,7 +472,7 @@ fn short(n: Node) -> bool {
     true
 }
 fn bulky(n: Node) -> bool {
-    if n.k == "if" || n.k == "match" || n.k == "block" || n.k == "end" || n.k == "try" || n.t == "!" { return true }
+    if n.k == "if" || n.k == "match" || n.k == "within" || n.k == "block" || n.k == "end" || n.k == "try" || n.t == "!" { return true }
     for x in n.a { if bulky(x) { return true } }
     false
 }
@@ -469,8 +491,9 @@ fn own(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
         if x.k == "mut" { in_place = true }
         if x.k == "mut" { args.push("mut ${place(x.a[0], depth, mut m)?}") } else { args.push(typed(x, depth, mut m)?) }
     }
-    if in_place { return "${prime.module_namespace(f.module)}.${named(f.name)}_in_place(${std.text.join(args, ", ")})?" }
-    "${prime.module_namespace(f.module)}.${named(f.name)}(${std.text.join(args, ", ")})?"
+    let space = prime.module_namespace(f.module)
+    let where_ = if space == m.hidden { "" } else { "$space." }
+    "$where_${named(f.name)}${if in_place { "_in_place" } else { "" }}(${std.text.join(args, ", ")})?"
 }
 
 fn arithmetic(n: Node, depth: u64, mut m: Maker) -> Code fails { draft.Cannot } {
@@ -702,6 +725,7 @@ fn place(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
     if n.k == "name" { return if m.stands.lookup(n.v) is .Some(c) { c.t } else { named(n.v) } }
     if n.k == "index" && is_list(n.a[0].t) { return "${place(n.a[0], depth, mut m)?}[${expr(n.a[1], depth, mut m)?.t}]" }
     if n.k == "field" { return "${place(n.a[0], depth, mut m)?}.${member(n.v)}" }
+    if n.k == "first" { return "${place(n.a[0], depth, mut m)?}[0]" }
     fail cannot("a change to this place")
 }
 
@@ -1107,7 +1131,7 @@ fn on_char(n: Node, depth: u64, mut m: Maker) -> Code fails { draft.Cannot } {
         "to_lowercase" => code("rust.chars(rust.lower_char($x))"),
         "to_uppercase" => code("rust.chars(rust.upper_char($x))"),
         "eq_ignore_ascii_case" => code("(rust.low($x) == rust.low(${typed(n.a[1], depth, mut m)?}))"),
-        "is_whitespace" | "is_alphabetic" | "is_alphanumeric" => code("rust.${n.v}($x)"),
+        "is_whitespace" | "is_alphabetic" | "is_alphanumeric" | "is_numeric" | "is_lowercase" | "is_uppercase" | "is_control" => code("rust.${n.v}($x)"),
         _ => {
             if !n.v.starts_with("is_ascii") { fail cannot("${n.v}() on a char") }
             code("rust.${n.v}($x)")
@@ -1481,6 +1505,7 @@ fn finish(n: Node, depth: u64, how: str, mut m: Maker) -> str fails { draft.Cann
     }
     if n.k == "if" { return choice(n, depth, how, mut m)? }
     if n.k == "match" { return matched(n, depth, how, mut m)? }
+    if n.k == "within" { return opened(n, depth, how, mut m)? }
     if how.is_empty() || never(n) { return statement(n, depth, mut m)? }
     if how == "value" {
         let c = expr(n, depth, mut m)?
@@ -1489,9 +1514,54 @@ fn finish(n: Node, depth: u64, how: str, mut m: Maker) -> str fails { draft.Cann
     give(n, depth, mut m)?
 }
 
+/// What has to be put back before leaving to a place that has `rounds` loops around.
+fn leaving(rounds: u64, depth: u64, m: Maker) -> str {
+    let out = ""
+    for i in 0..m.backs.len() {
+        let b = m.backs[m.backs.len() - 1 - i].clone()
+        if b.rounds >= rounds { out.push("${pad(depth)}${b.put}\n") }
+    }
+    out
+}
+
+/// What is in an Option is taken out, changed and put back.
+fn opened(n: Node, depth: u64, how: str, mut m: Maker) -> str fails { draft.Cannot } {
+    let (gap, inner) = (pad(depth), pad(depth + 1))
+    let at = place(n.a[0], depth, mut m)?
+    let bind_ = n.a[1].clone()
+    let name = named(bind_.v)
+    let found = fresh("found", mut m)
+    let held_ = fresh("held", mut m)
+    let boxed = bind_.t.starts_with("Box<")
+    let out = "${gap}if std.mem.replace(mut $at, .None) is .Some($found) {\n"
+    out.push(if boxed { "${inner}let $held_: ${shown(bind_.t)} = $found\n${inner}let $name = $held_.view_of_mut()\n" } else { "${inner}let $name: ${shown(bind_.t)} = $found\n" })
+    let put = "$at = .Some(${if boxed { held_ } else { name.clone() }})"
+    m.backs.push(Back { put: put.clone(), rounds: m.rounds.len() })
+    if how == "value" && !never(n.a[2]) {
+        let given_ = fresh("given", mut m)
+        out.push("${inner}let $given_: ${shown(n.t)} = ({\n${finish(n.a[2], depth + 2, "value", mut m)?}$inner})\n$inner$put\n$inner$given_\n")
+    } else {
+        out.push(finish(n.a[2], depth + 1, how, mut m)?)
+        if how != "return" && !never(n.a[2]) { out.push("$inner$put\n") }
+    }
+    let _done = m.backs.pop() catch { std.NotFound => Back { put: "", rounds: 0 } }
+    if n.a[3].k == "block" && n.a[3].a.is_empty() && how != "value" { return "$out$gap}\n" }
+    "$out$gap} else {\n${finish(n.a[3], depth + 1, how, mut m)?}$gap}\n"
+}
+
 fn give(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
     let gap = pad(depth)
-    if n.k == "if" || n.k == "match" || n.k == "block" { return finish(n, depth, "return", mut m)? }
+    if !m.backs.is_empty() && n.k != "if" && n.k != "match" && n.k != "block" && n.k != "within" && n.k != "fault" {
+        // Worked out first, as it may look at what goes back.
+        let v = fresh("given", mut m)
+        let puts = leaving(0, depth, m)
+        if !m.fallible { return "${gap}let $v: ${shown(n.t)} = ${kept(n, depth, mut m)?}\n$puts${gap}return $v\n" }
+        let t = shown(first_of(n.t))
+        if n.k == "some" && n.a[0].k == "unit" { return "$puts${gap}return\n" }
+        if n.k == "some" { return "${gap}let $v: $t = ${kept(n.a[0], depth, mut m)?}\n$puts${gap}return $v\n" }
+        return "${gap}let .Some($v) = ${tight(expr(n, depth, mut m)?)} else { fail paint.Raise { kind: \"error\" } }\n$puts${gap}return $v\n"
+    }
+    if n.k == "if" || n.k == "match" || n.k == "block" || n.k == "within" { return finish(n, depth, "return", mut m)? }
     if m.fallible {
         if n.k == "some" && n.a[0].k == "unit" { return "${gap}return\n" }
         if n.k == "some" { return "${gap}return ${kept(n.a[0], depth, mut m)?}\n" }
@@ -1667,12 +1737,13 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
             let held_ = fresh("held", mut m)
             "${gap}let $held_ = $a${if copies(n.a[0].t) { "" } else { ".clone()" }}\n$gap$a = $b${if copies(n.a[0].t) { "" } else { ".clone()" }}\n$gap$b = $held_\n"
         },
-        "return" => if n.a[0].k == "unit" { "${gap}return\n" } else { give(n.a[0], depth, mut m)? },
+        "return" => if n.a[0].k == "unit" { "${leaving(0, depth, m)}${gap}return\n" } else { give(n.a[0], depth, mut m)? },
         "panic" => "${gap}fail paint.Raise { kind: \"panic\" }\n",
         "assert" => "${gap}if !(${condition(n.a[0], depth, mut m)?}) { fail paint.Raise { kind: \"panic\" } }\n",
         "break" | "continue" => {
-            if n.v.is_empty() { return "$gap${n.k}\n" }
-            for r in m.rounds { if r.label == n.v { return "$gap${r.flag} = ${if n.k == "break" { "1" } else { "2" }}\n${gap}break\n" } }
+            if n.v.is_empty() { return "${leaving(m.rounds.len(), depth, m)}$gap${n.k}\n" }
+            for i in 0..m.rounds.len() { let r = m.rounds[i].clone()
+                if r.label == n.v { return "${leaving(i + 1, depth, m)}$gap${r.flag} = ${if n.k == "break" { "1" } else { "2" }}\n${gap}break\n" } }
             fail cannot("a ${n.k} out of a closure")
         },
         "while" => {
@@ -1704,7 +1775,7 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
             "${loop_.before}${leave(round, text, depth, mut m)}"
         },
         "drop" => "${gap}let ${fresh("unused", mut m)}: ${shown(n.a[0].t)} = ${expr(n.a[0], depth, mut m)?.t}\n",
-        "block" | "if" | "match" => finish(n, depth, "", mut m)?,
+        "block" | "if" | "match" | "within" => finish(n, depth, "", mut m)?,
         "method" => {
             if is_change(n) {
                 let before = ""
@@ -2281,7 +2352,10 @@ fn bind_kept(p: Node, it: Item, mut lets: str, depth: u64, mut m: Maker) fails {
 /// `changes`: what it is handed to change. Its body then works on those in place, in a function that calls can use
 /// without a copy, and the function itself gives them back.
 pub fn body(item: rules.Item, tree: Node, changes: Vec<str>, known: Map<str, rules.Function>, digits: draft.Digits) -> str fails { draft.Cannot } {
-    let m = Maker { known: known.clone(), digits: digits.clone(), fallible: tree.t.starts_with("Result<"), temporaries: 0, changed: Set.new(), locals: Set.new(), stands: Map.new(), rounds: [] }
+    let own_module = prime.module_namespace(item.f.module)
+    let hidden = ""
+    for p in item.f.params { if named(p.name) == own_module { hidden = own_module.clone() } }
+    let m = Maker { hidden, known: known.clone(), digits: digits.clone(), fallible: tree.t.starts_with("Result<"), temporaries: 0, changed: Set.new(), locals: Set.new(), stands: Map.new(), rounds: [], backs: [] }
     note_changes(tree, mut m.changed)
     let out = ""
     if !changes.is_empty() {
