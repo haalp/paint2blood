@@ -551,6 +551,29 @@ fn alone(value: Node, kind: str, m: Maker) fails { Cannot } {
     }
 }
 
+/// Whether a value is a name that isn't used again before it gets another one, as `next_row` in `row = next_row` at the end of a
+/// loop that starts with `next_row = []`. Then only one name is left for the value.
+fn given_up(value: Node, m: Maker) -> bool {
+    if value.k != "name" { return false }
+    let uses = mentions(m.here, value.v)
+    if uses != mentions(m.tree, value.v) { return false }
+    let count = m.here.a.len()
+    for i in 1..(if m.looping { count } else { count - m.at }) {
+        let next = m.here.a[(m.at + i) % count].clone()
+        if next.k == "set" && next.a[0].v == value.v { return !held_by(next.a[1]).contains(value.v) }
+        if mentions(next, value.v) > 0 { return false }
+    }
+    // It has to be made here too, each time this is reached.
+    for i in 0..m.at { if !m.looping && m.here.a[i].k == "set" && m.here.a[i].a[0].v == value.v { return true } }
+    false
+}
+
+fn mentions(n: Node, name: str) -> u64 {
+    let count: u64 = if n.v == name || std.text.split_whitespace(n.v).contains(name) { 1 } else { 0 }
+    for x in n.a { count += mentions(x, name) }
+    count
+}
+
 /// Names of lists that a new list is made from.
 fn sharers(n: Node) -> Vec<str> {
     if n.k == "name" { return [n.v.clone()] }
@@ -1184,6 +1207,7 @@ fn maths(name: str, a: Vec<Code>, digits: Digits) -> Code fails { Cannot } {
         if count == 2 && name == "gcd" { return code("py.gcd(${a[0].t}, ${a[1].t})", "i64") }
     }
     let x = fit(a[0], "f64")?
+    if count == 1 && (name == "isfinite" || name == "isnan" || name == "isinf") { return code("std.f64.is_${if name == "isinf" { "infinite" } else { name[2..name.len()].clone() }}(${x.t})", "bool") }
     if count == 1 {
         if (name == "floor" || name == "ceil") && a[0].kind == "f64" { return code("py.$name(${x.t})?", "i64") }
         if name == "trunc" && a[0].kind == "f64" { return code("py.truncate(${x.t})?", "i64") }
@@ -2156,7 +2180,7 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
             let c = expr(value, hint, mut m)?
             if value.k == "list" && value.v.is_empty() && !c.kind.contains("?") { c = expr(value, c.kind, mut m)? }
             let made = value.k == "list" || value.k == "comp" || value.k == "comps" || value.k == "table" || value.k == "set of" || value.k == "record"
-            if holds(c.kind) && !made && !roots(n.a[1]).is_empty() && mutated(m.tree, n.a[0].v, false) {
+            if holds(c.kind) && !made && !roots(n.a[1]).is_empty() && mutated(m.tree, n.a[0].v, false) && !given_up(n.a[1], m) {
                 fail Cannot { why: "two names for one value, ${n.a[0].v}, which changes" }
             }
             alone(n.a[1], c.kind, m)?

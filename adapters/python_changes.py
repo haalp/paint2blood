@@ -170,7 +170,7 @@ class Changes:
         if not isinstance(to, str) or not self.may_give[to]:
             return False
         args = given_to(value, self.nodes[to][1])
-        return any(isinstance(args.get(y), ast.Name) and args[y].id == x for y in self.may_give[to])
+        return any(args.get(y) is not None and self.itself(key, x, args[y]) for y in self.may_give[to])
 
     def rebound(self, key, x):
         """Whether the name of an argument gets another value."""

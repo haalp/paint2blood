@@ -147,6 +147,36 @@ def deepest(root: Tree | None) -> list[int]:
         todo.append((node.right, depth + 1))
     return [best.val, most] if best else []
 
+def tallest(root: Tree | None) -> int:
+    if root is None:
+        return 0
+    count = 0
+    queue = deque([root])
+    while queue:
+        count += 1
+        level = deque()
+        while queue:
+            node = queue.popleft()
+            if node.left is not None:
+                level.append(node.left)
+            if node.right is not None:
+                level.append(node.right)
+        queue = level
+    return count
+
+def has(node: Link | None, x: int) -> bool:
+    if node is None:
+        return False
+    return node.x == x or has(node.next, x)
+
+def two_names(rows: list[int]) -> int:
+    level: list[int] = []
+    for x in rows:
+        queue = level
+        queue.append(x)
+        level.append(x)
+    return len(level)
+
 def sorted_values(root: Tree | None) -> list[int]:
     seen: list[int] = []
     def go(node):
@@ -234,6 +264,7 @@ def scaled(a: float, b: float) -> float: return a ** b * 2
 '''
 
 REFUSED = {
+    "two_names": "can't translate two names for one value, queue, which changes",
     "meets": "can't translate is, on records from two arguments",
     "grown": "can't translate changing a list inside a m.Bag",
 }

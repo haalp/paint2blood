@@ -1,4 +1,4 @@
-"""Drafts with heapq, bisect, orders of tuples and floats, and values taken out of a list: python3 -m unittest discover tests. They need blood on PATH."""
+"""Drafts with heapq, bisect, orders of tuples and floats, values taken out of a list, and loops without an end: python3 -m unittest discover tests. They need blood on PATH."""
 import pathlib, re, subprocess, tempfile, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -6,7 +6,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 # Every function here must be drafted, and match where the inputs tell anything.
 FINE = '''import bisect
 import heapq
+import math
 from collections import defaultdict
+from itertools import count
 from heapq import heapify, heappop, heappush
 
 def merged(xs: list[int]) -> int:
@@ -110,6 +112,52 @@ def backwards(text: str) -> str:
 
 def whole(x: float) -> bool:
     return (x / 2).is_integer()
+
+def first_over(n: int) -> int:
+    for i in count(1):
+        if i % 7 == 3:
+            continue
+        if i * i > n:
+            return i
+
+def turned(rows: list[list[int]]) -> list[list[int]]:
+    rows[:] = [list(x) for x in zip(*rows)]
+    return rows
+
+def flipped(rows: list[list[int]]) -> list[list[int]]:
+    rows[:] = rows[::-1]
+    return rows
+
+def rotated(rows: list[list[int]]) -> list[list[int]]:
+    return flipped(turned(rows))
+
+def walk(graph: list[list[int]], at: int, seen: list[bool]) -> list[int]:
+    out = [at]
+    seen[at] = True
+    for to in graph[at]:
+        if not seen[to]:
+            out += walk(graph, to, seen)
+    return out
+
+def spread(graph: list[list[int]]) -> list[int]:
+    graph = [[x % len(graph) for x in row] for row in graph]
+    seen = len(graph) * [False]
+    out = []
+    for i in range(len(graph)):
+        if not seen[i]:
+            out += walk(graph, i, seen)
+    return out
+
+def widest(xs: list[tuple[int, float]]) -> tuple[int, float]:
+    fine = [x for x in xs if math.isfinite(x[1]) and x[1] > 0]
+    return max(fine, key=lambda p: (p[1], -p[0]), default=(-1, float("inf")))
+
+def colours(xs: list[int]) -> dict[int, int]:
+    seen = defaultdict(lambda: -1)
+    for x in xs:
+        if seen[x % 5] == -1:
+            seen[x % 5] = x
+    return dict(seen)
 '''
 
 

@@ -407,6 +407,7 @@ class Known:
             return found[0] if found and all(x == found[0] for x in found) else None
         if isinstance(n, ast.Attribute):
             on = self.of(n.value)
+            on = on[1] if on and on[0] == "Option" else on
             return dict(on[2]).get(n.attr) if on and on[0] == "{}" else None
         if isinstance(n, ast.Subscript) and not isinstance(n.slice, ast.Slice):
             on = self.of(n.value)
@@ -721,6 +722,9 @@ class Trees:
             return ast.Constant(0)
         kinds = {"int": ast.Constant(0), "float": ast.Constant(0.0), "str": ast.Constant(""), "list": ast.List([], ast.Load()), "dict": ast.Dict([], []),
                  "set": ast.Call(ast.Name("set", ast.Load()), [], [])}
+        if made == "defaultdict" and len(value.args) == 1 and isinstance(value.args[0], ast.Lambda) and not self.can_raise(value.args[0].body) \
+                and isinstance(getattr(value.args[0].body, "operand", value.args[0].body), ast.Constant):
+            return value.args[0].body
         if made == "defaultdict" and len(value.args) == 1 and isinstance(value.args[0], ast.Name) and value.args[0].id not in {*self.local, *self.functions, *self.names}:
             return kinds.get(value.args[0].id)
 
@@ -870,8 +874,16 @@ class Trees:
 
     def by_key(self, n, known, named):
         """sorted(), max() or min() with a key that is a lambda or the dict's own get."""
-        if known not in ("sorted", "max", "min") or "key" not in named or len(n.args) != 1 or not set(named) <= ({"key", "reverse"} if known == "sorted" else {"key"}):
+        if known not in ("sorted", "max", "min") or "key" not in named or len(n.args) != 1 or not set(named) <= ({"key", "reverse"} if known == "sorted" else {"key", "default"}):
             return None
+        if known != "sorted" and set(named) == {"key", "default"} and len(n.args) == 1:
+            try:
+                other = self.expr(named["default"])
+                ast.literal_eval(re.sub(r"float\('-?inf'\)", "0", ast.unparse(named["default"])))
+            except ValueError:
+                return None
+            made = self.by_key(n, known, {"key": named["key"]})
+            return made and tree("if", "", tree("cmp", "!=", tree("call", "len", self.expr(n.args[0])), tree("int", "0")), made, other)
         back, key, over = named.get("reverse", ast.Constant(False)), named["key"], n.args[0]
         if not isinstance(back, ast.Constant):
             return None
@@ -1139,6 +1151,8 @@ class Trees:
                 kinds = n.args[1].elts if isinstance(n.args[1], ast.Tuple) else [n.args[1]]
                 if all(isinstance(x, ast.Name) and isinstance(getattr(builtins, x.id, None), type) for x in kinds):
                     return tree("isa", " ".join(x.id for x in kinds), self.expr(n.args[0]))
+            if self.member(n.func, "collections") in ("Counter", "defaultdict") and len(n.args) < 2 and self.missing(n) and not (n.args and self.member(n.func, "collections") == "Counter"):
+                return tree("call", "dict")
             args = [self.expr(x) for x in n.args]
             if isinstance(n.func, ast.Name) and n.func.id not in self.local and known == "float" and len(args) == 1 and args[0]["k"] == "str" \
                     and args[0]["v"].strip().lower().lstrip("+-") in ("inf", "infinity"):
@@ -1150,8 +1164,6 @@ class Trees:
                 return tree("call", "list", *args)
             if made == "Counter" and len(args) == 1:
                 return tree("call", "Counter", *args)
-            if made in ("Counter", "defaultdict") and self.missing(n):
-                return tree("call", "dict")
             if isinstance(n.func, ast.Name) and n.func.id not in self.local and known == "divmod" and len(args) == 2:
                 return tree("list", "tuple", tree("bin", "//", *args), tree("bin", "%", *args))
             if isinstance(n.func, ast.Name) and n.func.id not in self.local and known:
@@ -1201,6 +1213,13 @@ class Trees:
     def name(self, n):
         return tree("name", n.id) if isinstance(n, ast.Name) else self.no(n, "assignment to something other than a name")
 
+    def unused(self, name):
+        """The same name, or a longer one when the function has it already."""
+        while name in self.local or name in self.inner:
+            name += "_"
+        self.local = self.local | {name}
+        return name
+
     def block(self, body):
         return tree("block", "", *(x for x in map(self.stmt, body) if x))
 
@@ -1211,6 +1230,11 @@ class Trees:
             return None
         if isinstance(n, ast.Pass) or isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant):
             return None
+        first = n.value.args[0] if isinstance(n, (ast.Return, ast.Assign)) and isinstance(n.value, ast.Call) and n.value.args else None
+        if first and isinstance(n.value.func, ast.Name) and self.given_back(first):
+            # f(g(xs)), where g changes xs and gives it back.
+            call = ast.Call(n.value.func, [ast.Name(self.given_back(first), ast.Load()), *n.value.args[1:]], n.value.keywords)
+            return tree("block", "", self.stmt(ast.Expr(first)), self.stmt(ast.Return(call) if isinstance(n, ast.Return) else ast.Assign(n.targets, call)))
         if isinstance(n, ast.Return):
             back = self.given_back(n.value)
             if back is not None:
@@ -1241,6 +1265,12 @@ class Trees:
             made = self.within(n)
             if made:
                 return self.stmt(made)
+        if isinstance(n, ast.For) and isinstance(n.iter, ast.Call) and self.member(n.iter.func, "itertools") == "count" and len(n.iter.args) < 2 \
+                and not n.iter.keywords and isinstance(n.target, ast.Name):
+            # A loop without an end.
+            next_one = ast.Name(self.unused(n.target.id + "_next"), ast.Store())
+            steps = [ast.Assign([n.target], next_one), ast.AugAssign(next_one, ast.Add(), ast.Constant(1))]
+            return tree("block", "", *map(self.stmt, [ast.Assign([next_one], *(n.iter.args or [ast.Constant(0)])), ast.While(ast.Constant(True), steps + n.body, [])]))
         if isinstance(n, ast.For):
             targets = n.target.elts if isinstance(n.target, ast.Tuple) else [n.target]
             return tree("for", "", self.expr(n.iter), self.block(n.body), *map(self.name, targets))
@@ -1250,6 +1280,9 @@ class Trees:
             return tree("set", self.types.kind(self.module, n.annotation), self.name(n.target), self.alone(n.value))
         if isinstance(n, ast.AnnAssign):
             return None  # only a type, no value
+        if isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name) and self.changes.handed(self.key, n.value) and self.changes.handed(self.key, n.value)[1]:
+            more = ast.Name(self.unused(n.target.id + "_more"), ast.Store())
+            return tree("block", "", *map(self.stmt, [ast.Assign([more], n.value), ast.AugAssign(n.target, n.op, more)]))
         if isinstance(n, ast.AugAssign) and type(n.op) in BINARY:
             to = self.target(n.target)
             if to["k"] == "index":
