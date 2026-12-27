@@ -8,7 +8,7 @@ fn error(kind: str) -> paint.Raise { paint.Raise { kind: kind.clone() } }
 
 /// What an array made with a size holds until it is filled. Using one as a value traps.
 const HOLE: u64 = 0x7FF8_0000_0000_0B1D
-fn hole() -> f64 { std.f64.from_bits(HOLE) }
+pub fn hole() -> f64 { std.f64.from_bits(HOLE) }
 fn is_hole(x: f64) -> bool { x != x && std.f64.to_bits(x) & 0x7FFF_FFFF_FFFF_FFFF == HOLE }
 
 /// Where a position points, or the length when nothing is there.
@@ -224,6 +224,14 @@ pub fn within_object<V: Clone>(o: Map<str, V>, k: str) -> bool { own(o, k).is_so
 pub fn put_own<V>(mut o: Map<str, V>, k: str, move v: V) {
     assert k != "__proto__"
     o.insert(k.clone(), v)
+}
+/// o[k].push(v)
+pub fn push_own<T>(mut o: Map<str, Vec<T>>, k: str, move v: T) fails { paint.Raise } {
+    if !o.contains(k) {
+        assert !inherited(k)
+        fail error("TypeError")
+    }
+    o.push_entry(k.clone(), v)
 }
 /// A key that counts as a position: these come first, in their order.
 fn position(k: str) -> Option<u64> {

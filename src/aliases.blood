@@ -28,7 +28,8 @@ fn cannot(why: str) -> draft.Cannot { draft.Cannot { why: why.clone() } }
 /// How many arrays deep a type is.
 fn depth(t: str) -> u64 {
     if t.starts_with("Vec<") { return 1 + depth(draft_ts.inside(t)) }
-    if t.starts_with("Set<") || t.starts_with("Map<") || t.starts_with("Dict<") { return 1 }
+    if t.starts_with("Set<") { return 1 }
+    if t.starts_with("Map<") || t.starts_with("Dict<") { return 1 + depth(draft_ts.inside(t)) }
     if t.starts_with("Option<") { depth(draft_ts.inside(t)) } else { 0 }
 }
 fn core(t: str) -> str {
@@ -46,7 +47,7 @@ fn sources(n: draft_ts.Node) -> Vec<Source> {
     let d = depth(n.t)
     if d == 0 { return out }
     if n.k == "name" { return [Source { name: n.v.clone(), up: 0, down: 0, from: 0 }] }
-    if n.k == "at" { return deeper(sources(n.a[0])) }
+    if n.k == "at" || (n.k == "call" && (n.v == "map.get" || n.v == "dict.get")) { return deeper(sources(n.a[0])) }
     if n.k == "list" {
         for x in n.a { for s in (if x.k == "spread" { copied(sources(x.a[0])) } else { wrapped(sources(x)) }) { out.push(s.clone()) } }
         return out
@@ -212,7 +213,7 @@ fn walk(n: draft_ts.Node, mut s: Seen) fails { draft.Cannot } {
         "do" => {
             for x in n.a { inside(x, mut s)? }
             let q = draft_ts.root(n.a[0])
-            let at = level(n.a[0])
+            let at = level(n.a[0]) + (if n.v == "dict.push" { 1 } else { 0 })
             s.changed.push("$q:$at")
             for i in 1..n.a.len() {
                 if n.a[i].k == "spread" { for r in copied(sources(n.a[i].a[0])) { if depth(n.a[0].t) > 1 { fail cannot("a push() of arrays with ..., from ${r.name}") } } }

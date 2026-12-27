@@ -56,7 +56,8 @@ function declaredIn(ts, s) {
 }
 
 /**
- * The file as the compiler should see it: a generic function is taken for one type, `number` when its constraints allow that.
+ * The file as the compiler should see it: a generic function is taken for one type, `number` when its constraints allow that, and
+ * `string` for what a Set or Map has as its key, as numbers can't be one in a port.
  * The project's file stays as it is, and so does the code that runs.
  */
 function withTypes(ts, sf, version) {
@@ -84,7 +85,13 @@ function withTypes(ts, sf, version) {
   }
   for (const [, f] of sf.statements.flatMap(s => declaredIn(ts, s))) {
     if (!f.typeParameters) continue
-    const chosen = new Map()
+    const chosen = new Map(), keys = new Set()
+    const look = n => {
+      if (ts.isTypeReferenceNode(n) && /^(Readonly)?(Set|Map)$/.test(n.typeName.getText(sf)) && n.typeArguments?.[0]) keys.add(n.typeArguments[0].getText(sf))
+      ts.forEachChild(n, look)
+    }
+    f.parameters.forEach(x => x.type && look(x.type))
+    for (const t of f.typeParameters) if (keys.has(t.name.text) && !t.constraint) chosen.set(t.name.text, "string")
     for (let i = 0; i < f.typeParameters.length; i++) // one may ask for another that comes later
       for (const t of f.typeParameters) if (!chosen.get(t.name.text)) chosen.set(t.name.text, choose(t.constraint, chosen))
     if ([...chosen.values()].includes(undefined)) continue
@@ -136,6 +143,60 @@ function load(src) {
   return { ts, root, files, program, checker, functions, own }
 }
 
+/**
+ * What a function is handed where it takes one: the same as in helpers/src/given.blood. None makes a string from a string, since Blood
+ * can't tell that such a function in a field doesn't give back its argument.
+ */
+const GIVEN = {
+  "fn(f64) -> f64": { half: x => x / 2, bowl: x => x * x - 2, down: x => 3 - x, tens: x => Math.floor(x / 10) },
+  "fn(f64) -> str": { size: x => x < 0 ? "b" : x < 10 ? "10" : "2", part: x => Math.floor(x) === x ? "whole" : "part" },
+  "fn(f64) -> bool": { above: x => x > 3, whole: x => Math.floor(x) === x, below: x => x < 20 },
+  "fn(str) -> f64": { length: x => x.length, marked: x => x.includes("a") ? 1 : -1 },
+  "fn(str) -> bool": { some: x => x !== "", marked: x => x.includes("a") },
+  "fn(bool) -> f64": { one: x => x ? 1 : 0 },
+  "fn(bool) -> str": { word: x => x ? "yes" : "no" },
+  "fn(bool) -> bool": { not: x => !x, same: x => x },
+  "fn(f64, f64) -> f64": { sum: (x, y) => x + y, least: (x, y) => x < y ? x : y, after: (x, y) => x - y, half: (x, y) => x / 2 },
+  "fn(f64, f64) -> str": { size: (x, y) => x < 0 ? "b" : x < 10 ? "10" : "2", later: (x, y) => y > 2 ? "1" : "a" },
+  "fn(f64, f64) -> bool": { less: (x, y) => x < y, near: (x, y) => x - y < 5 && y - x < 5, above: (x, y) => x > 3 },
+  "fn(str, f64) -> f64": { length: (x, y) => x.length, place: (x, y) => y },
+  "fn(str, f64) -> bool": { marked: (x, y) => x.includes("a"), early: (x, y) => y < 2 },
+  "fn(f64, str) -> f64": { more: (x, y) => x + y.length, half: (x, y) => x / 2 },
+  "fn(f64, str) -> bool": { above: (x, y) => x > 3, marked: (x, y) => y.includes("a") },
+  "fn(str, str) -> f64": { lengths: (x, y) => x.length - y.length },
+  "fn(str, str) -> bool": { same: (x, y) => x === y, marked: (x, y) => x.includes("a") },
+  "fn(f64, f64, f64) -> f64": { sum: (x, y, z) => x + y - z, least: (x, y, z) => x < y ? x : y },
+  "fn(f64, f64, f64) -> bool": { less: (x, y, z) => x < y, near: (x, y, z) => x - y < 5 && z < 9 },
+  "fn(f64, f64, f64) -> str": { size: (x, y, z) => x < z ? "b" : "2" },
+}
+
+const isKey = (ts, type) => type.types.length === 3 && [ts.TypeFlags.String, ts.TypeFlags.Number, ts.TypeFlags.ESSymbol].every(flag => type.types.some(t => t.flags & flag))
+
+/**
+ * A function that is handed over. The last arguments may be more than it can take, such as the array that is gone over: a function in
+ * JavaScript may leave those out.
+ */
+function describeFunction(c, type) {
+  const { ts, checker } = c.p, F = ts.TypeFlags, calls = type.getCallSignatures()
+  if (calls.length !== 1 || type.getConstructSignatures().length || checker.getPropertiesOfType(type).length || calls[0].typeParameters?.length) return
+  const simple = (t, result) => {
+    const parts = t.isUnion() ? t.types : [t]
+    if (result && t.flags & F.Unknown) return "f64"
+    if (parts.every(x => x.flags & F.NumberLike)) return "f64"
+    if (parts.every(x => x.flags & F.BooleanLike)) return "bool"
+    // The key of an object
+    if (parts.every(x => x.flags & F.StringLike) || (t.isUnion() && isKey(ts, t))) return "str"
+  }
+  const params = calls[0].parameters.map(s => (s.valueDeclaration?.dotDotDotToken ? undefined : simple(checker.getTypeOfSymbolAtLocation(s, c.node))))
+  const end = params.includes(undefined) ? params.indexOf(undefined) : params.length, back = simple(calls[0].getReturnType(), true)
+  // Not by leaving out what comes before something it could take.
+  if (!back || params.slice(end).some(Boolean)) return
+  for (let n = Math.min(end, 3); n > 0; n--) {
+    const kind = `fn(${params.slice(0, n).join(", ")}) -> ${back}`
+    if (GIVEN[kind]) return { kind: `${kind}{${Object.keys(GIVEN[kind]).map(x => JSON.stringify(x)).join(", ")}}`, shape: { is: "function", of: kind } }
+  }
+}
+
 const PLAIN = /^[\w./$-]+$/
 
 /**
@@ -145,6 +206,8 @@ const PLAIN = /^[\w./$-]+$/
  */
 function describeType(c, type, name) {
   const { ts, checker } = c.p, F = ts.TypeFlags, leaf = kind => ({ kind, shape: { is: "leaf" } })
+  // The key of an object, taken for a string.
+  if (type.isUnion() && isKey(ts, type)) return leaf("str")
   const all = type.isUnion() ? type.types : [type], parts = all.filter(t => !(t.flags & (F.Null | F.Undefined)))
   if (!parts.length) return
   if (parts.length < all.length) {
@@ -172,7 +235,13 @@ function describeType(c, type, name) {
     return inner && { kind: `Map<str, ${inner.kind}>`, shape: { is, of: inner.shape } }
   }
   const declared = s => s?.declarations?.some(d => c.p.own.has(path.resolve(d.getSourceFile().fileName)))
+  if (type.symbol?.name === "ArrayLike" && !declared(type.symbol)) {
+    const inner = describeType(c, checker.getTypeArguments(type)[0], name + "Item")
+    return inner && { kind: `Vec<${inner.kind}>`, shape: { is: "list", of: inner.shape } }
+  }
+  if (["Set", "ReadonlySet"].includes(type.symbol?.name) && !declared(type.symbol)) return checker.getTypeArguments(type)[0].flags & F.String ? { kind: "Set<str>", shape: { is: "set" } } : undefined
   if (["Map", "ReadonlyMap"].includes(type.symbol?.name) && !declared(type.symbol)) return table("map", ...checker.getTypeArguments(type))
+  if (type.getCallSignatures().length && !c.result) return describeFunction(c, type)
   const fields = checker.getPropertiesOfType(type), indexes = checker.getIndexInfosOfType(type)
   if (indexes.length === 1 && !fields.length) return table("dict", indexes[0].keyType, indexes[0].type)
   if (indexes.length || !fields.length || type.symbol?.flags & ts.SymbolFlags.Class) return
@@ -361,10 +430,12 @@ function prepare(src, work) {
 /** The JavaScript value for a decoded one: maps come as lists of pairs, and null can mean undefined. */
 function build(shape, v) {
   switch (shape.is) {
+    case "function": return GIVEN[shape.of][v]
     case "maybe": return v !== null ? build(shape.of, v) : shape.undefined ? undefined : null
     case "list": return v.map(x => build(shape.of, x))
     case "tuple": return v.map((x, i) => build(shape.parts[i], x))
     case "dict": return Object.fromEntries(v.map(([key, x]) => [key, build(shape.of, x)]))
+    case "set": return new Set(v)
     case "map": return new Map(v.map(([key, x]) => [key, build(shape.of, x)]))
     case "record": {
       const out = {}
@@ -386,6 +457,7 @@ function flat(shape, v) {
     case "list": return Array.isArray(v) ? every(Array.from(v, x => flat(shape.of, x))) : undefined
     case "tuple": return Array.isArray(v) && v.length === shape.parts.length ? every(shape.parts.map((s, i) => flat(s, v[i]))) : undefined
     case "dict": return object(v) ? pairs(Object.entries(v)) : undefined
+    case "set": return v instanceof Set ? every(Array.from(v, x => flat({ is: "leaf" }, x))) : undefined
     case "map": return v instanceof Map ? pairs([...v]) : undefined
     case "record": {
       if (!object(v) || Reflect.ownKeys(v).some(key => !shape.fields.some(f => f.name === key))) return undefined

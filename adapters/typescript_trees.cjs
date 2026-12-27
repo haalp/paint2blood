@@ -10,6 +10,8 @@ const cannot = why => { throw new Cannot(why) }
 // The types that bodies are translated with. `Dict<str, V>` is a plain object with any keys: the port's type is that of a Map, but
 // it goes over its keys in another order. `R:` stands before the name of an object type, which is only read or given back.
 const SIMPLE = ["f64", "str", "bool"]
+/** What a map or an object used as one can hold, and a tuple. */
+const held = t => SIMPLE.includes(t) || (t.startsWith("Vec<") && SIMPLE.includes(t.slice(4, -1)))
 
 /** The Blood type for a TypeScript type, or "". */
 function kind({ ts, checker }, type) {
@@ -17,6 +19,7 @@ function kind({ ts, checker }, type) {
   if (type.flags & F.Number) return "f64"
   if (type.flags & F.String) return "str"
   if (type.flags & F.Boolean) return "bool"
+  if (type.isUnion() && type.types.length === 3 && [F.String, F.Number, F.ESSymbol].every(flag => type.types.some(t => t.flags & flag))) return "str"
   if (type.isUnion()) {
     const rest = type.types.filter(t => !(t.flags & (F.Null | F.Undefined)))
     if (rest.length < type.types.length) {
@@ -31,16 +34,20 @@ function kind({ ts, checker }, type) {
   }
   if (checker.isTupleType(type)) {
     const parts = checker.getTypeArguments(type).map(t => kind({ ts, checker }, t))
-    return parts.length > 1 && parts.every(t => SIMPLE.includes(t)) && type.target.elementFlags.every(f => f === ts.ElementFlags.Required) ? `(${parts.join(", ")})` : ""
+    return parts.length > 1 && parts.every(held) && type.target.elementFlags.every(f => f === ts.ElementFlags.Required) ? `(${parts.join(", ")})` : ""
   }
   if (!(type.flags & F.Object)) return ""
   const library = type.symbol?.declarations?.every(d => d.getSourceFile().hasNoDefaultLib || /[\\/]lib\.[^\\/]*\.d\.ts$/.test(d.getSourceFile().fileName))
+  if (library && type.symbol.name === "ArrayLike") {
+    const inner = kind({ ts, checker }, checker.getTypeArguments(type)[0])
+    return inner && `Vec<${inner}>`
+  }
   const [key, value] = library && /^(Readonly)?(Set|Map)$/.test(type.symbol.name) ? checker.getTypeArguments(type).map(t => kind({ ts, checker }, t)) : []
-  if (key) return !["f64", "str"].includes(key) ? "" : type.symbol.name.endsWith("Set") ? `Set<${key}>` : SIMPLE.includes(value) ? `Map<${key}, ${value}>` : ""
+  if (key) return !["f64", "str"].includes(key) ? "" : type.symbol.name.endsWith("Set") ? `Set<${key}>` : held(value) ? `Map<${key}, ${value}>` : ""
   const indexes = checker.getIndexInfosOfType(type)
   if (indexes.length === 1 && indexes[0].keyType.flags & F.String && !checker.getPropertiesOfType(type).length) {
     const of = kind({ ts, checker }, indexes[0].type)
-    return SIMPLE.includes(of) ? `Dict<str, ${of}>` : ""
+    return held(of) ? `Dict<str, ${of}>` : ""
   }
   return ""
 }
@@ -202,6 +209,8 @@ function lower(p, f, tools) {
   /** The value in another type. What can't be converted surely is refused. */
   const fit = (n, t) => {
     if (n.t === t || t === "?") return n
+    if (isFunction(n.t) || isFunction(t)) cannot("a function of another type")
+    if (n.t === "f64" && t === "Option<f64>" && maybeHole(n)) return node("call", "solid", t, [node("fit", "", t, [n])])
     if (n.t === "f64" && isOption(t)) n = sure(n)
     if (n.k === "list" && isVec(t)) return node("list", "", t, n.a.map(x => (x.k === "spread" ? node("spread", "", t, [fit(x.a[0], t)]) : fit(x, inner(t)))))
     if (isVec(n.t) && inner(n.t) === "?") return { ...n, t }
@@ -273,7 +282,7 @@ function lower(p, f, tools) {
       return mode === "maybe" ? found : must(found)
     }
     const at = num(e.argumentExpression)
-    if (isTuple(on.t)) return at.k === "num" && partsOf(on.t)[at.v] ? node("part", at.v, partsOf(on.t)[at.v], [on]) : cannot("a tuple at a position that varies")
+    if (isTuple(on.t)) return at.k === "num" && SIMPLE.includes(partsOf(on.t)[at.v]) ? node("part", at.v, partsOf(on.t)[at.v], [on]) : cannot("a tuple at a position that varies")
     if (isString(on.t)) {
       if (mode === "row" || mode === "num") mode = ""
       const i = strip(e.argumentExpression)
@@ -312,9 +321,22 @@ function lower(p, f, tools) {
     return isOption(n.t) ? node("must", "", inner(n.t), [n]) : n
   }
 
-  const callback = (e, given) => {
+  /** `whole`: the array that is gone over, which a callback also gets. */
+  const callback = (e, given, whole) => {
     e = strip(e)
+    if (whole?.k === "name" && (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) && e.parameters.length === given.length + 1 && ts.isIdentifier(e.parameters[given.length].name)) {
+      const s = checker.getSymbolAtLocation(e.parameters[given.length].name)
+      stands.set(s, whole)
+      const g = callback(ts.isArrowFunction(e) ? { ...e, parameters: e.parameters.slice(0, given.length), __proto__: Object.getPrototypeOf(e) } : cannot("a callback that takes more arguments"), given)
+      stands.delete(s)
+      return g
+    }
     if (ts.isIdentifier(e)) {
+      const handed = variables.get(symbolOf(e))
+      if (handed && isFunction(handed.type)) {
+        const vars = handed.type.slice(3).split(") -> ")[0].split(", ").map((_, i) => ({ name: `item_${++temporaries}_`, t: given[i] ?? cannot("a function that takes more than it's given") }))
+        return { names: vars, body: callGiven(handed, vars.map(v => node("name", v.name, v.t))) }
+      }
       const target = ownFunction(e)
       if (target) {
         const n = target.node.parameters.length
@@ -374,6 +396,13 @@ function lower(p, f, tools) {
     const d = symbolOf(e)?.valueDeclaration
     return d && p.functions.find(g => g.whole === d || g.node === d || (ts.isVariableDeclaration(d) && g.node === d.initializer))
   }
+  const isFunction = t => t.startsWith("fn(")
+  /** A call to a function that was handed over, with no more than it takes. */
+  const callGiven = (v, args) => {
+    const [takes, gives] = v.type.slice(3).split(") -> "), types = takes.split(", ")
+    if (args.length < types.length || !args.slice(types.length).every(plain)) cannot("a call to a function with other arguments than it takes")
+    return node("call", "given", gives, [node("name", v.name, v.type), ...types.map((t, i) => fit(args[i], t))])
+  }
   const own = (target, args) => {
     const params = target.node.parameters
     if (params.at(-1)?.dotDotDotToken) {
@@ -384,7 +413,7 @@ function lower(p, f, tools) {
     }
     if (args.length > params.length) cannot("a call with too many arguments")
     const all = params.map((x, i) => {
-      const t = kind(p, checker.getTypeAtLocation(x))
+      const t = kind(p, checker.getTypeAtLocation(x)) || handed(p.signatureOf(p, target).params[i].kind)
       if (!t) cannot(`a call to ${target.name}`)
       let given = args[i]
       if (given && x.initializer && (given.k === "none" || isOption(given.t))) cannot("undefined given for a default")
@@ -505,6 +534,8 @@ function lower(p, f, tools) {
     if (isOption(b.t)) [a, b] = [b, a]
     if (isOption(a.t)) return node("call", "holds", "bool", [a, fit(b, inner(a.t))])
     if (isVec(a.t) || isVec(b.t)) cannot("two arrays compared")
+    // The type of a variable that says none is known once a value was given to it, in the next round.
+    if (a.t === "?" || b.t === "?") return node("cmp", "==", "bool", [a, b])
     const t = a.t === b.t ? a.t : isString(a.t) && isString(b.t) ? "text" : cannot(`${a.t || a.k} compared with ${b.t || b.k}`)
     if (!["f64", "str", "text", "bool"].includes(t)) cannot(`a comparison of ${t || a.k}`)
     return node("cmp", "==", "bool", [fit(a, t), fit(b, t)])
@@ -605,7 +636,10 @@ function lower(p, f, tools) {
       const target = ownFunction(f)
       if (target) return own(target, args.map(x => (nullable(x) ? maybe(x) : ex(x))))
       if (inner_functions.has(symbolOf(f))) return callInner(inner_functions.get(symbolOf(f)), args, e)
-      if (variables.has(symbolOf(f))) cannot("a function in a variable")
+      if (variables.has(symbolOf(f))) {
+        const v = variables.get(symbolOf(f))
+        return isFunction(v.type) ? callGiven(v, args.map(x => sure(ex(x)))) : cannot("a function in a variable")
+      }
       const lib = symbolOf(f)?.declarations?.every(d => p.program.isSourceFileDefaultLibrary(d.getSourceFile()) || /node_modules/.test(d.getSourceFile().fileName))
       if (!lib) cannot(`a call to ${f.text}`)
       if (f.text === "String" && args.length === 1) return shown(ex(args[0]))
@@ -941,7 +975,7 @@ function lower(p, f, tools) {
     switch (name) {
       case "map": case "filter": case "some": case "every": case "find": case "findIndex": case "flatMap": case "findLast": case "findLastIndex": {
         if (args.length !== 1) fail()
-        const g = callback(args[0], [of, "f64"])
+        const g = callback(args[0], [of, "f64"], it)
         g.body = sure(g.body)
         if (name === "map") return each("map", it, g, `Vec<${g.body.t === "none" ? fail() : g.body.t}>`)
         if (name === "flatMap") return isVec(g.body.t) ? each(name, it, g, g.body.t) : each("map", it, g, `Vec<${g.body.t}>`)
@@ -1002,7 +1036,7 @@ function lower(p, f, tools) {
         pre.push(...change(it, name, args, e))
         return it
       case "push": case "unshift": {
-        if (!pre) break
+        if (!pre || keyedPlace(e)) break
         rooted(it)
         pre.push(...change(it, name, args, e))
         return node("length", "", "f64", [it])
@@ -1027,9 +1061,20 @@ function lower(p, f, tools) {
     return node("sortby", "", it.t, [it, node("name", a.name, of), node("name", b.name, of), x])
   }
   const plainDeep = n => !["own", "inner", "take", "valued"].includes(n.k) && !(n.k === "at" && n.v === "row") && n.a.every(plainDeep)
+  /** `o[k].push(x)`: the object and the key. */
+  const keyedPlace = e => {
+    const on = strip(e.expression.expression)
+    if (!ts.isElementAccessExpression(on)) return
+    const o = receiver(on.expression)
+    return isDict(o.t) ? [o, propertyName(on.argumentExpression)] : undefined
+  }
   /** Statements that change an array in place. */
   const change = (it, name, args, e) => {
-    const of = inner(it.t)
+    const of = inner(it.t), place = keyedPlace(e)
+    if (place) {
+      if (name !== "push" || place[0].k !== "name" || args.length !== 1 || ts.isSpreadElement(args[0])) cannot(`the array method ${name} on an array in an object`)
+      return [node("do", "dict.push", "", [...place, fit(sure(ex(args[0])), of)])]
+    }
     if (name === "push" || name === "unshift") {
       const all = args.map(x => (ts.isSpreadElement(x) ? node("spread", "", "", [ex(x.expression)]) : sure(ex(x))))
       for (const x of all) store(e.expression.expression, `Vec<${x.k === "spread" ? inner(x.a[0].t) : x.t}>`)
@@ -1191,11 +1236,14 @@ function lower(p, f, tools) {
       if (e.expression.getText() === "Array") return created(e, [...(e.arguments ?? [])])
       const t = kindAt(e), given = [...(e.arguments ?? [])]
       if ((isSet(t) || isMap(t)) && !given.length) return node("call", "map.new", t)
-      if (isSet(t) && given.length === 1) {
+      const unsaid = checker.getTypeAtLocation(e).symbol?.name === "Set" && checker.getTypeArguments(checker.getTypeAtLocation(e))[0]?.flags & F.Unknown
+      if ((isSet(t) || unsaid) && given.length === 1) {
         let xs = ex(given[0])
         if (isString(xs.t)) xs = node("call", "chars", "Vec<str>", [fit(xs, "str")])
         if (isSet(xs.t)) xs = itemsOf(xs)
-        return node("call", "set.of", t, [fit(xs, `Vec<${inner(t)}>`)])
+        const of = isSet(t) ? inner(t) : isVec(xs.t) && isString(inner(xs.t)) ? "str" : inner(xs.t)
+        if (!["f64", "str"].includes(of)) cannot("a Set of such values")
+        return node("call", "set.of", `Set<${of}>`, [fit(xs, `Vec<${of}>`)])
       }
       cannot(`new ${e.expression.getText()}`)
     }
@@ -1249,10 +1297,13 @@ function lower(p, f, tools) {
     if (!before.length) return node("while", "", "", [check, node("block", "", "", does), node("block", "", "", next)])
     return node("while", "", "", [node("bool", "true", "bool"), node("block", "", "", [...before, node("if", "", "", [node("not", "", "bool", [check]), node("block", "", "", [node("break")]), node("block")]), ...does]), node("block", "", "", next)])
   }
+  /** `o[k]`, which may be missing although its type doesn't say so. */
+  const fromKeys = e => ts.isElementAccessExpression(strip(e)) && isDict(kindAt(strip(e).expression)) && !mapData(strip(e).expression)
   const declaration = d => {
     if (ts.isArrayBindingPattern(d.name)) {
       const from = temporary("parts", ex(d.initializer))
       if (!isVec(from.t) && !(isTuple(from.t) && d.name.elements.length <= partsOf(from.t).length)) cannot("such a destructuring")
+      if (isTuple(from.t) && !partsOf(from.t).every(t => SIMPLE.includes(t))) cannot("an array taken out of a tuple")
       const part = i => (isVec(from.t) ? node("at", "", inner(from.t), [from, number(i)]) : node("part", String(i), partsOf(from.t)[i], [from]))
       return d.name.elements.flatMap((x, i) => {
         if (ts.isOmittedExpression(x)) return []
@@ -1265,10 +1316,15 @@ function lower(p, f, tools) {
     if (d.initializer && ts.isFunctionLike(strip(d.initializer))) return innerFunction(checker.getSymbolAtLocation(d.name))
     const known = kindAt(d.name)
     const v = declare(d.name, d.type || !d.initializer ? known : "")
+    if (!d.initializer && checker.getTypeAtLocation(d.name).flags & (F.Unknown | F.Any)) {
+      if (!["?", "f64"].includes(v.type)) cannot("a variable without a value or a type")
+      if (!v.hole) { v.hole = true; changed = true }
+      return [node("let", v.name, v.type, [node("call", "hole", v.type)])]
+    }
     if (!d.initializer) {
       return [node("let", v.name, v.type, [])]
     }
-    const value = kept(v, nullable(d.initializer) ? maybe(d.initializer) : ex(d.initializer))
+    const value = kept(v, nullable(d.initializer) || fromKeys(d.initializer) ? maybe(d.initializer) : ex(d.initializer))
     widen(v, value.t)
     if (v.type.includes("?") && known) widen(v, known)
     return [node("let", v.name, v.type, [fit(value, v.type)])]
@@ -1300,7 +1356,7 @@ function lower(p, f, tools) {
   }
   const given = e => {
     if (gives.startsWith("R:")) return [node("return", "", "", [object(strip(e))])]
-    const n = settled(isOption(gives) || nullable(e) ? maybe(e) : ex(e))
+    const n = (isOption(gives) ? n => n : settled)(isOption(gives) || nullable(e) ? maybe(e) : ex(e))
     if (gives === "f64" && maybeHole(n)) {
       if (within) return [node("return", "", "", [sure(n)])]
       tools.holey.add(`${f.module}.${f.name}`)
@@ -1423,7 +1479,7 @@ function lower(p, f, tools) {
         const keyed = entriesOf(over)
         if (keyed) return entryLoop(keyed, name, s.statement)
         const each = ts.isCallExpression(over) ? "" : kindAt(over)
-        if (isVec(each) && isTuple(inner(each))) return tupleLoop(over, name, s.statement)
+        if (isVec(each) && isTuple(inner(each)) && partsOf(inner(each)).every(t => SIMPLE.includes(t))) return tupleLoop(over, name, s.statement)
         // for (const [i, x] of xs.entries())
         if (!ts.isCallExpression(over) || !ts.isPropertyAccessExpression(over.expression) || over.expression.name.text !== "entries" || name.elements.length !== 2) cannot("a destructuring loop")
         over = over.expression.expression
@@ -1483,7 +1539,7 @@ function lower(p, f, tools) {
         })
         return simple(() => {
           const it = receiver(e.expression.expression)
-          rooted(it)
+          if (!keyedPlace(e)) rooted(it)
           return change(it, name, [...e.arguments], e)
         })
       }
@@ -1541,13 +1597,15 @@ function lower(p, f, tools) {
     fields.set(t, new Map(all))
     return t
   }
+  // A function that is handed over: its kind without the names.
+  const handed = described => (described?.startsWith("fn(") ? described.slice(0, described.indexOf("{")) : "")
   const plainField = t => SIMPLE.includes(isOption(t) ? inner(t) : t)
   const returned = checker.getSignatureFromDeclaration(f.node).getReturnType()
   const result = resultKind(p, returned) || objectType(returned, signature.returns?.kind, t => plainField(t) || isVec(t)) || cannot("the type it returns")
   gives = result
   const opened = [] // what { a, b = 1 } takes out of an argument
   const params = f.node.parameters.map((x, i) => {
-    const type = checker.getTypeAtLocation(x), t = kind(p, type) || objectType(type, signature.params[i].kind, plainField)
+    const type = checker.getTypeAtLocation(x), t = kind(p, type) || handed(signature.params[i].kind) || objectType(type, signature.params[i].kind, plainField)
     if (!t) cannot("a parameter of another type")
     if (ts.isIdentifier(x.name)) return { v: declare(x.name, t), t }
     if (!ts.isObjectBindingPattern(x.name) || !fields.has(t)) cannot("a destructured parameter")

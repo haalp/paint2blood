@@ -199,11 +199,11 @@ In TypeScript, with `draft PORT --seed 11`:
 
 | Project | Stubs | Drafted and matching | Drafted, not checked |
 |---|---:|---:|---:|
-| [es-toolkit](https://github.com/toss/es-toolkit) at `e37c4e7`, `src` | 130 | 120 | 2 |
+| [es-toolkit](https://github.com/toss/es-toolkit) at `e37c4e7`, `src` | 177 | 159 | 5 |
 | [TheAlgorithms/TypeScript](https://github.com/TheAlgorithms/TypeScript) at `19b4ced`, `--timeout 5` | 67 | 56 | 3 |
 
 A `Set`, a `Map` and an object used as one keep JavaScript's order and its rules for `NaN` and -0. Other objects are read when they are
-arguments and written when they are the result. Classes, `try`, `normalize`, lookaheads and arrays shared under two names are left out.
+arguments and written when they are the result. A function that takes a function is handed a few simple ones, the same on both sides. Classes, `try`, `normalize`, lookaheads and arrays shared under two names are left out.
 
 In Rust, with `draft PORT --seed 5`; the last three with `--cases 100 --timeout 2`, on their `src`:
 
@@ -287,7 +287,7 @@ How much of a real project that covers, from `scan`:
 
 | Project | Language | Can be painted |
 |---|---|---:|
-| [es-toolkit](https://github.com/toss/es-toolkit) | TypeScript | 130 of 834 |
+| [es-toolkit](https://github.com/toss/es-toolkit) | TypeScript | 177 of 834 |
 | [keon/algorithms](https://github.com/keon/algorithms) | Python | 305 of 583 |
 | [mergeone](https://github.com/haalp/mergeone) gateway | Go | 65 of 276 |
 | [rust-anything](https://github.com/erkamyaman/rust-anything) | Rust | 1,425 of 8,137 |

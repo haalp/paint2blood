@@ -209,6 +209,16 @@ export function chosenOf(n: number, k: number): number[][] {
 export function steppedBy(n: number): string { let count = 0, text = ""; const bump = (by: number): number => { count += by; text += `${by};`; return count }; const twice = (x: number) => { bump(x); bump(x * 2) }; const a = bump(2); twice(n); for (let i = 0; i < 3; i++) twice(i); return `${a} ${count} ${text}` }
 export function helped(s: string, t: string): string { const mark = (x: string) => x === t ? "[" + x + "]" : x; const isVowel = (c: string): boolean => "aeiou".includes(c); let out = ""; for (const c of s) out += isVowel(c) ? mark(c) : mark(c) + s.length; return out + mark(t) }
 export function hoisted(n: number): number { return down(Math.trunc(n) % 9); function down(x: number): number { return x <= 0 ? 0 : x + down(x - 1) } }
+export function invertit(obj: Record<string, string>): Record<string, string> { const result = {} as Record<string, string>; const keys = Object.keys(obj); for (let i = 0; i < keys.length; i++) { const key = keys[i]; const value = obj[key]; result[value] = key } return result }
+export function picked(xs: number[], f: (x: number, i: number, all: number[]) => boolean): number[] { return xs.filter(f).concat(xs.filter((x, i, all) => !f(x, i, all) && all.length > 3)) }
+export function named(xs: number[], f: (x: number) => PropertyKey): Record<string, number[]> { const o: Record<string, number[]> = {}; for (const x of xs) { const k = f(x); if (!Object.hasOwn(o, k)) o[k] = []; o[k].push(x) } return o }
+export function countsBy(xs: number[], f: (x: number, i: number) => string): string { const o: Record<string, number> = {}; for (let i = 0; i < xs.length; i++) { const k = f(xs[i], i), n = o[k]; if (typeof n === "number") o[k] = n + 1; else o[k] = 1 } return Object.keys(o).join() }
+export function reducedBy(xs: number[], f: (a: number, x: number, i: number) => number, start: number): number { let t = start; for (let i = 0; i < xs.length; i++) t = f(t, xs[i], i); return xs.reduce(f, start) + t }
+export function sameWords(ws: string[], f: (a: string, b: string) => boolean): number { let n = 0; for (const a of ws) for (const b of ws) if (f(a, b)) n++; return n + 0 }
+export function bestBy(xs: number[], f: (x: number) => number): number | undefined { let at; let top = -Infinity; for (const x of xs) { const v = f(x); if (v > top) { top = v; at = x } } return at }
+export function chunkedBy(xs: number[], f: (x: number) => unknown): number[][] { const out: number[][] = []; let last: unknown; for (const x of xs) { const k = f(x); if (k !== last) out.push([x]); else out[out.length - 1].push(x); last = k } return out }
+export function overMap(m: Map<string, number>, s: Set<string>, f: (v: number, k: string) => boolean): Set<string> { const out = new Set<string>(); for (const [k, v] of m) if (f(v, k)) out.add(k); for (const x of s) out.delete(x); return out }
+export function halvesBy(xs: number[], f: (x: number) => boolean): [number[], number[]] { const a: number[] = [], b: number[] = []; for (const x of xs) if (f(x)) a.push(x); else b.push(x); return [a, b] }
 const BLACK: [number, number] = [0, 1]
 export function shade(n: number): [number, number] { return n > 3 ? BLACK : [n, -0] }
 '''
@@ -330,6 +340,15 @@ export function fed(n: number): number { // a loop over xs, which its body chang
   const xs = [1, 2], more = (x: number) => { if (xs.length < 9) xs.push(x) }
   for (const x of xs) more(x + n)
   return xs.length
+}
+const applied = (xs: number[], f: (x: number, i: number) => number): number[] => xs.map(f)
+export function lending(xs: number[], f: (x: number) => number): number[] { return applied(xs, f) } // a function of another type
+export function pushed(n: number): number { // arrays that may be the same one and change
+  const o: Record<string, number[]> = {}
+  o["a"] = [n]
+  const a = o["a"]
+  o["a"].push(1)
+  return a.length
 }
 export function lent(n: number): number { // an array from a function inside
   const xs = [1, n], all = () => xs, ys = all()

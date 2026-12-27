@@ -166,6 +166,7 @@ pub fn inside(t: str) -> str {
     if t.starts_with("Vec<") { return t[4..t.len() - 1].clone() }
     if t.starts_with("Option<") { return t[7..t.len() - 1].clone() }
     if t.starts_with("Set<") { return t[4..t.len() - 1].clone() }
+    if t.starts_with("Map<") || t.starts_with("Dict<") { return t[(t.find(", ") ?? t.len() - 3) + 2..t.len() - 1].clone() }
     ""
 }
 
@@ -183,7 +184,7 @@ pub fn shown(t: str) -> str {
     t.clone()
 }
 
-fn copies(t: str) -> bool { t == "f64" || t == "bool" || (t.starts_with("Option<") && copies(inside(t))) }
+fn copies(t: str) -> bool { t == "f64" || t == "bool" || t.starts_with("fn(") || (t.starts_with("Option<") && copies(inside(t))) }
 fn owned(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
     if n.k == "must" { return "ecma.must(${expr(n.a[0], mut m)?.t})" }
     let c = expr(n, mut m)?
@@ -523,6 +524,7 @@ fn list(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
 
 /// A key of a set, map or object.
 fn key(of: str, n: Node, mut m: Maker) -> str fails { draft.Cannot } {
+    if n.k == "must" && !numeric(of) { return owned(n, mut m)? }
     let t = expr(n, mut m)?.t
     if numeric(of) { "ecma.key($t)" } else { t }
 }
@@ -564,10 +566,11 @@ fn keyed_change(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
             let held = fresh("next", mut m)
             out.push("let $held = $t\n")
             given.push(held)
-        } else { given.push(if i == 1 && n.a[1].k == "name" && !numeric(of) && n.v != "dict.set" { "$t.clone()" } else { t }) }
+        } else { given.push(if i == 1 && n.a[1].k == "name" && !numeric(of) && n.v != "dict.set" && n.v != "dict.push" { "$t.clone()" } else { t }) }
     }
     if n.v == "set.add" { return "${out}let ${fresh("new", mut m)} = $on.insert(${given[0]})\n" }
     if n.v == "set.delete" { return "${out}ecma.drop_item(mut $on, ${given[0]})\n" }
+    if n.v == "dict.push" { return "${out}ecma.push_own(mut $on, ${given[0]}, ${given[1]})?\n" }
     if n.v == "map.set" { return "$out$on.insert(${given[0]}, ${given[1]})\n" }
     if n.v == "dict.set" { return "${out}ecma.put_own(mut $on, ${given[0]}, ${given[1]})\n" }
     if n.v == "map.delete" || n.v == "dict.delete" { return "${out}let ${fresh("gone", mut m)} = $on.shift_remove(${given[0]})\n" }
@@ -577,6 +580,7 @@ fn keyed_change(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
 /// JavaScript's library, where Blood or a helper does exactly the same.
 fn call(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     if n.v == "size" || n.v.starts_with("set.") || n.v.starts_with("map.") || n.v.starts_with("dict.") { return keyed(n, mut m)? }
+    if n.v == "given" { return code("${expr(n.a[0], mut m)?.t}(${args([n.a[i].clone() for i in 1..n.a.len()], mut m)?})") }
     let of = if n.a.is_empty() { "" } else { n.a[0].t.clone() }
     let numbers = of == "Vec<f64>"
     let exact = match n.v {
@@ -601,6 +605,8 @@ fn call(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         "holds" => "ecma.holds",
         "literal" => "ecma.literal",
         "sure" => "ecma.sure",
+        "hole" => "ecma.hole",
+        "solid" => "ecma.solid",
         "plain" => "ecma.plain",
         "pick" => if numbers { "ecma.pick_number" } else { "ecma.pick" },
         "pick object" => "ecma.pick_property",

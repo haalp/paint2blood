@@ -24,3 +24,51 @@ pub fn i64_i64_bool_less(x: i64, y: i64) -> bool { x < y }
 pub fn i64_i64_bool_more(x: i64, y: i64) -> bool { x > y }
 pub fn i64_bool_even(x: i64) -> bool { x % 2 == 0 }
 pub fn i64_bool_above(x: i64) -> bool { x > 3 }
+
+// For TypeScript, where a function may take less than it is given.
+
+/// The length of a string in JavaScript.
+fn units(x: str) -> f64 {
+    let n = std.text.char_count(x)
+    for i in 0..x.len() { if x.byte(i) >= 0xF0 { n += 1 } }
+    n.to_f64()
+}
+pub fn f64_f64_tens(x: f64) -> f64 { std.f64.floor(x / 10.0) }
+pub fn f64_str_size(x: f64) -> str { if x < 0.0 { "b" } else if x < 10.0 { "10" } else { "2" } }
+pub fn f64_str_part(x: f64) -> str { if std.f64.floor(x) == x { "whole" } else { "part" } }
+pub fn f64_bool_above(x: f64) -> bool { x > 3.0 }
+pub fn f64_bool_whole(x: f64) -> bool { std.f64.floor(x) == x }
+pub fn f64_bool_below(x: f64) -> bool { x < 20.0 }
+pub fn str_f64_length(x: str) -> f64 { units(x) }
+pub fn str_f64_marked(x: str) -> f64 { if x.contains("a") { 1.0 } else { -1.0 } }
+pub fn str_bool_some(x: str) -> bool { x != "" }
+pub fn str_bool_marked(x: str) -> bool { x.contains("a") }
+pub fn bool_f64_one(x: bool) -> f64 { if x { 1.0 } else { 0.0 } }
+pub fn bool_str_word(x: bool) -> str { if x { "yes" } else { "no" } }
+pub fn bool_bool_not(x: bool) -> bool { !x }
+pub fn bool_bool_same(x: bool) -> bool { x }
+pub fn f64_f64_f64_sum(x: f64, y: f64) -> f64 { x + y }
+pub fn f64_f64_f64_least(x: f64, y: f64) -> f64 { if x < y { x } else { y } }
+pub fn f64_f64_f64_after(x: f64, y: f64) -> f64 { x - y }
+pub fn f64_f64_f64_half(x: f64, y: f64) -> f64 { x / 2.0 }
+pub fn f64_f64_str_size(x: f64, y: f64) -> str { if x < 0.0 { "b" } else if x < 10.0 { "10" } else { "2" } }
+pub fn f64_f64_str_later(x: f64, y: f64) -> str { if y > 2.0 { "1" } else { "a" } }
+pub fn f64_f64_bool_less(x: f64, y: f64) -> bool { x < y }
+pub fn f64_f64_bool_near(x: f64, y: f64) -> bool { x - y < 5.0 && y - x < 5.0 }
+pub fn f64_f64_bool_above(x: f64, y: f64) -> bool { x > 3.0 }
+pub fn str_f64_f64_length(x: str, y: f64) -> f64 { units(x) }
+pub fn str_f64_f64_place(x: str, y: f64) -> f64 { y }
+pub fn str_f64_bool_marked(x: str, y: f64) -> bool { x.contains("a") }
+pub fn str_f64_bool_early(x: str, y: f64) -> bool { y < 2.0 }
+pub fn f64_str_f64_more(x: f64, y: str) -> f64 { x + units(y) }
+pub fn f64_str_f64_half(x: f64, y: str) -> f64 { x / 2.0 }
+pub fn f64_str_bool_above(x: f64, y: str) -> bool { x > 3.0 }
+pub fn f64_str_bool_marked(x: f64, y: str) -> bool { y.contains("a") }
+pub fn str_str_f64_lengths(x: str, y: str) -> f64 { units(x) - units(y) }
+pub fn str_str_bool_same(x: str, y: str) -> bool { x == y }
+pub fn str_str_bool_marked(x: str, y: str) -> bool { x.contains("a") }
+pub fn f64_f64_f64_f64_sum(x: f64, y: f64, z: f64) -> f64 { x + y - z }
+pub fn f64_f64_f64_f64_least(x: f64, y: f64, z: f64) -> f64 { if x < y { x } else { y } }
+pub fn f64_f64_f64_bool_less(x: f64, y: f64, z: f64) -> bool { x < y }
+pub fn f64_f64_f64_bool_near(x: f64, y: f64, z: f64) -> bool { x - y < 5.0 && z < 9.0 }
+pub fn f64_f64_f64_str_size(x: f64, y: f64, z: f64) -> str { if x < z { "b" } else { "2" } }
