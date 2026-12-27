@@ -943,6 +943,8 @@ func (b *bag) fill()           { for i := range b.xs { b.xs[i] = b.n } }
 func (b *bag) checked() error  { if b.n > 3 { return fmt.Errorf("no") }; return nil }
 func (c *cell) set(n int)      { c.v = n }
 func same(c *cell) *cell       { return c }
+func first(in <-chan []int) []int { return (<-in)[1:] }
+func spot(c *cell) *int        { return &same(c).v }
 func both(a, b *cell)          { a.v = b.v }
 func perhaps(n int) *cell      { if n < 0 { return nil }; return &cell{n} }
 

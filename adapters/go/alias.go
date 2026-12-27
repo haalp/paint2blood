@@ -177,6 +177,9 @@ func (l *leads) of(e ast.Expr) lead {
 		if made, ok := ast.Unparen(e.X).(*ast.CompositeLit); ok {
 			return lead{has: all(made.Elts)}
 		}
+		if e.Op != token.AND { // what comes out of a channel
+			return l.anywhere(e.X)
+		}
 		return l.anywhere(e)
 	case *ast.KeyValueExpr:
 		return l.of(e.Value)
@@ -233,7 +236,10 @@ func (l *leads) anywhere(e ast.Expr) lead {
 		if o, _ := l.root(u.X); o != nil {
 			return l.to[o].or(l.links(u.X))
 		}
-		return l.of(e)
+		if _, ok := ast.Unparen(u.X).(*ast.CompositeLit); !ok {
+			return l.anywhere(u.X)
+		}
+		return l.of(u)
 	}
 	if id, ok := ast.Unparen(e).(*ast.Ident); ok {
 		return l.to[l.c.info.ObjectOf(id)]
