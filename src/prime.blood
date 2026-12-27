@@ -65,7 +65,7 @@ pub fn module_namespace(module: str) -> str {
         else { out.push("_") }
     }
     let name = safe(out)
-    if name == "app" || name == "std" || name == "paint" || name == "py" || name == "golang" || name == "ecma" || name == "rust" || name == "libm" { return "${name}_" }
+    if name == "app" || name == "std" || name == "paint" || name == "py" || name == "golang" || name == "ecma" || name == "rust" || name == "libm" || name == "wide" { return "${name}_" }
     // Blood keeps files with these endings out of a build.
     if name.ends_with("_test") || name.ends_with("_tests") { return "${name}_" }
     name
@@ -99,7 +99,7 @@ fn stub(item: rules.Item) -> str {
 
 /// Whether `std.Json` can read a type.
 fn simple(k: kinds.Kind) -> bool {
-    if k.shape == .Tuple || k.shape == .Table || k.shape == .Record || k.shape == .Union { return false }
+    if k.shape == .Tuple || k.shape == .Table || k.shape == .Record || k.shape == .Union || k.shape == .Set || k.name == "Ordering" || fuzz.broad(k.name) { return false }
     for p in k.parts { if !simple(p) { return false } }
     true
 }
@@ -140,6 +140,14 @@ fn codec(mut c: Codec, k: kinds.Kind) -> u64 {
             read = "    let p2b_x: $name = []\n    for p2b_i in 0..p2b_v.len() { p2b_x.push($item) }\n    p2b_x\n"
             write = "    p2b_out.push(\"[\")\n    for p2b_i in 0..p2b_x.len() {\n        if p2b_i > 0 { p2b_out.push(\",\") }\n        ${writing(mut c, k.parts[0], "p2b_x[p2b_i]")}\n    }\n    p2b_out.push(\"]\")\n"
         },
+        .Set => {
+            read = "    let p2b_x: $name = Set.new()\n    for p2b_i in 0..p2b_v.len() { p2b_x.insert(${reading(mut c, k.parts[0], "(p2b_v.at(p2b_i) ?? .Null)")}) }\n    p2b_x\n"
+            write = "    p2b_out.push(\"[\")\n    let p2b_all = p2b_x.items()\n    for p2b_i in 0..p2b_all.len() {\n        if p2b_i > 0 { p2b_out.push(\",\") }\n        ${writing(mut c, k.parts[0], "p2b_all[p2b_i]")}\n    }\n    p2b_out.push(\"]\")\n"
+        },
+        .Choice => {
+            read = "    match p2b_v.as_str() ?? \"\" { \"Less\" => .Less, \"Greater\" => .Greater, _ => .Equal }\n"
+            write = "    p2b_out.push(match p2b_x { .Less => \"\\\"Less\\\"\", .Equal => \"\\\"Equal\\\"\", .Greater => \"\\\"Greater\\\"\" })\n"
+        },
         .Maybe => {
             read = "    if p2b_v.is_null() { return .None }\n    .Some(${reading(mut c, k.parts[0], "p2b_v")})\n"
             write = "    if p2b_x is .Some(p2b_y) { ${writing(mut c, k.parts[0], "p2b_y")} } else { p2b_out.push(\"null\") }\n"
@@ -152,6 +160,7 @@ fn codec(mut c: Codec, k: kinds.Kind) -> u64 {
         },
         .Tuple => {
             read = "    (${std.text.join([reading(mut c, k.parts[i], "(p2b_v.at($i) ?? .Null)") for i in 0..k.parts.len()], ", ")})\n"
+            if k.parts.is_empty() { write = "    p2b_out.push(\"[\")\n" }
             for i in 0..k.parts.len() { write.push("    p2b_out.push(\"${if i == 0 { "[" } else { "," }}\")\n    ${writing(mut c, k.parts[i], "p2b_x.$i")}\n") }
             write.push("    p2b_out.push(\"]\")\n")
         },
@@ -183,7 +192,10 @@ fn codec(mut c: Codec, k: kinds.Kind) -> u64 {
             read.push("    fail std.json.Bad { at: 0, expected: \"a variant\", found: .Other }\n")
             write.push("    }\n")
         },
-        _ => {},
+        .Scalar => {
+            read = "    let .Some(p2b_x) = $name.parse(p2b_v.encode()) else { fail std.json.Bad { at: 0, expected: \"a number\", found: .Other } }\n    p2b_x\n"
+            write = "    p2b_out.push(p2b_x.text())\n"
+        },
     }
     if !read.is_empty() { c.text.push("\nfn p2b_read$n(p2b_v: std.json.Value) -> $name fails { std.json.Bad } {\n$read}\n") }
     if !write.is_empty() { c.text.push("\nfn p2b_write$n(mut p2b_out: str, p2b_x: $name) {\n$write}\n") }
@@ -209,30 +221,40 @@ pub fn glue(items: Vec<rules.Item>) -> str {
         out.push("struct Args$i { $fields }\n\nfn p2b_args$i(p2b_body: str) -> Args$i fails { std.json.Bad } {\n")
         out.push("    let p2b_v = std.json.Value.parse(p2b_body)?\n    Args$i { $values }\n}\n\n")
     }
-    out.push("fn p2b_dispatch(p2b_op: str, p2b_body: str) -> str fails { paint.Raise, std.json.Bad } {\n")
+    // A function for each one, and a choice between a few at a time: Blood needs a lot of memory for a very long function.
     for i in 0..items.len() {
         let f = items[i].f.clone()
         let args = std.text.join(["p2b_a.a$n" for n in 0..f.params.len()], ", ")
-        out.push("    if p2b_op == \"${items[i].key}\" {\n        let p2b_a: Args$i = ${decoding(f, i, "p2b_body")}\n")
         let call = "${module_namespace(f.module)}.${function_name(f.name)}($args)?"
+        out.push("fn p2b_do$i(p2b_body: str) -> str fails { paint.Raise, std.json.Bad } {\n    let p2b_a: Args$i = ${decoding(f, i, "p2b_body")}\n")
         let k = kinds.read(f.returns)
-        if special(k) { out.push("        let p2b_out = \"\"\n        let p2b_result = $call\n        ${writing(mut c, k, "p2b_result")}\n        return p2b_out\n    }\n") }
-        else { out.push("        return std.json.encode($call)\n    }\n") }
+        if special(k) { out.push("    let p2b_out = \"\"\n    let p2b_result = $call\n    ${writing(mut c, k, "p2b_result")}\n    p2b_out\n}\n") }
+        else { out.push("    std.json.encode($call)\n}\n") }
+        out.push("fn p2b_time$i(p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fails { paint.Raise, std.json.Bad } {\n    let p2b_inputs: Vec<Args$i> = []\n")
+        out.push("    for p2b_b in p2b_bodies { p2b_inputs.push(${decoding(f, i, "p2b_b")}) }\n    let p2b_began = std.sys.Clock.now()\n")
+        out.push("    let p2b_best: u64 = std.u64.MAX\n    let p2b_passes: u64 = 0\n")
+        out.push("    while p2b_passes < 5 || std.sys.Clock.now() - p2b_began < 200_000_000 {\n        let p2b_start = std.sys.Clock.now()\n")
+        // Nothing can't be kept.
+        let nothing = f.returns == "()"
+        if !nothing { out.push("        let p2b_kept: Vec<${type_text(f.returns)}> = Vec.with_capacity(p2b_inputs.len())\n") }
+        out.push("        for p2b_a in p2b_inputs { ${if nothing { call } else { "p2b_kept.push($call)" }} }\n")
+        out.push("        p2b_best = std.num.min(p2b_best, std.sys.Clock.now() - p2b_start)\n        p2b_passes += 1\n    }\n")
+        out.push("    p2b_best.to_f64() / p2b_inputs.len().to_f64()\n}\n\n")
     }
+    let groups = (items.len() + 63) / 64
+    for g in 0..groups {
+        let few = std.num.min(items.len(), g * 64 + 64)
+        out.push("fn p2b_some$g(p2b_op: str, p2b_body: str) -> Option<str> fails { paint.Raise, std.json.Bad } {\n")
+        for i in g * 64..few { out.push("    if p2b_op == \"${items[i].key}\" { return .Some(p2b_do$i(p2b_body)?) }\n") }
+        out.push("    .None\n}\nfn p2b_times$g(p2b_op: str, p2b_bodies: Vec<str>) -> Option<f64> needs { std.sys.Clock } fails { paint.Raise, std.json.Bad } {\n")
+        for i in g * 64..few { out.push("    if p2b_op == \"${items[i].key}\" { return .Some(p2b_time$i(p2b_bodies)?) }\n") }
+        out.push("    .None\n}\n")
+    }
+    out.push("\nfn p2b_dispatch(p2b_op: str, p2b_body: str) -> str fails { paint.Raise, std.json.Bad } {\n")
+    for g in 0..groups { out.push("    if p2b_some$g(p2b_op, p2b_body)? is .Some(p2b_x) { return p2b_x }\n") }
     out.push("    fail paint.Raise { kind: \"UnknownFunction\" }\n}\n")
     out.push("\nfn p2b_time(p2b_op: str, p2b_bodies: Vec<str>) -> f64 needs { std.sys.Clock } fails { paint.Raise, std.json.Bad } {\n")
-    for i in 0..items.len() {
-        let f = items[i].f.clone()
-        let args = std.text.join(["p2b_a.a$n" for n in 0..f.params.len()], ", ")
-        out.push("    if p2b_op == \"${items[i].key}\" {\n        let p2b_inputs: Vec<Args$i> = []\n")
-        out.push("        for p2b_b in p2b_bodies { p2b_inputs.push(${decoding(f, i, "p2b_b")}) }\n        let p2b_began = std.sys.Clock.now()\n")
-        out.push("        let p2b_best: u64 = std.u64.MAX\n        let p2b_passes: u64 = 0\n")
-        out.push("        while p2b_passes < 5 || std.sys.Clock.now() - p2b_began < 200_000_000 {\n            let p2b_start = std.sys.Clock.now()\n")
-        out.push("            let p2b_kept: Vec<${type_text(f.returns)}> = Vec.with_capacity(p2b_inputs.len())\n")
-        out.push("            for p2b_a in p2b_inputs { p2b_kept.push(${module_namespace(f.module)}.${function_name(f.name)}($args)?) }\n")
-        out.push("            p2b_best = std.num.min(p2b_best, std.sys.Clock.now() - p2b_start)\n            p2b_passes += 1\n        }\n")
-        out.push("        return p2b_best.to_f64() / p2b_inputs.len().to_f64()\n    }\n")
-    }
+    for g in 0..groups { out.push("    if p2b_times$g(p2b_op, p2b_bodies)? is .Some(p2b_x) { return p2b_x }\n") }
     out.push(r#"    0.0
 }
 
@@ -345,6 +367,11 @@ pub fn write_port(port: str, items: Vec<rules.Item>) -> u64 needs { std.sys.Fs, 
             "Package { name: \"painted\", entry: \"app.main\", toolchain: \"${installed()}\" }\n")?
     }
     std.sys.write_text("$port/src/paint.blood", shared(items))?
+    let text = shared(items)
+    for i in items { text.push(stub(i)) }
+    if text.contains("wide.U128") || text.contains("wide.I128") {
+        std.sys.write_text("$port/src/wide.blood", std.sys.Fs.read_text("${std.sys.Env.var("PAINT2BLOOD_HOME") ?? "."}/adapters/helpers/src/wide.blood")?)?
+    }
     let owners: Map<str, str> = Map.new()
     let texts: Map<str, str> = Map.new()
     let added: u64 = 0

@@ -19,6 +19,8 @@ pub struct Function {
     pub params: Vec<Param>,
     pub returns: str,
     pub uses: Vec<Use>,
+    /// Texts and numbers that are written in the body, as JSON. Inputs are made from them too.
+    pub hints: Vec<str> = [],
 }
 
 @derive(std.Json)
@@ -165,6 +167,13 @@ pub fn judge(facts: Facts, language: str) -> Vec<Item> {
     let order: Vec<u64> = []
     let state = Vec.filled(items.len(), 0u8)
     for i in 0..items.len() { visit(items, at, i, mut state, mut order) }
+    // What a function looks for may be written in one that it calls.
+    for i in order {
+        for callee in items[i].calls {
+            let .Some(j) = at.lookup(callee) else { continue }
+            for h in items[j].f.hints.clone() { if items[i].f.hints.len() < 60 && !items[i].f.hints.contains(h) { items[i].f.hints.push(h.clone()) } }
+        }
+    }
     [items[i].clone() for i in order]
 }
 

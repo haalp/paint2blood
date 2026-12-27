@@ -16,6 +16,7 @@ use syn::*;
 
 mod cfg;
 mod link;
+mod macros;
 mod plain;
 mod trees;
 
@@ -37,9 +38,11 @@ impl Place<'_> {
         match t {
             Type::Paren(p) => self.kind(&p.elem, open),
             Type::Group(g) => self.kind(&g.elem, open),
-            Type::Reference(r) if r.mutability.is_none() => match &*r.elem {
-                Type::Slice(s) => wrap("Vec", self.kind(&s.elem, open)),
-                other => self.kind(other, open),
+            Type::Reference(r) if r.mutability.is_none() => self.kind(&r.elem, open),
+            Type::Slice(s) => wrap("Vec", self.kind(&s.elem, open)),
+            Type::Array(a) => match (self.kind(&a.elem, open), self.scope.size(&a.len)) {
+                (x, Some(n)) if !x.is_empty() => format!("[{x}; {n}]"),
+                _ => String::new(),
             },
             Type::Tuple(t) if t.elems.len() > 1 && t.elems.len() <= 8 => {
                 let parts: Vec<String> = t.elems.iter().map(|e| self.kind(e, open)).collect();
@@ -64,14 +67,21 @@ impl Place<'_> {
                     PathArguments::None => {}
                     _ => return String::new(),
                 }
+                let own = self.scope.imports.get(&name).is_none_or(|p| is_std(p));
                 match (name.as_str(), &inner[..]) {
                     ("Vec", [x]) => wrap("Vec", x.clone()),
+                    ("VecDeque", [x]) if own => wrap("Vec", x.clone()),
+                    ("Box", [x]) => x.clone(),
+                    ("Rc" | "Arc", [x]) if own => x.clone(),
+                    ("HashSet" | "BTreeSet", [x]) if own && is_key(x, name == "BTreeSet") => wrap("Set", x.clone()),
+                    ("Ordering", []) if own => "Ordering{\"Less\", \"Equal\", \"Greater\"}".into(),
                     ("Option", [x]) if !x.starts_with("Option") => wrap("Option", x.clone()),
-                    ("HashMap" | "BTreeMap", [k, v]) if is_key(k) && !v.is_empty() && self.scope.imports.get(&name).is_none_or(|p| is_std(p)) => format!("Map<{k}, {v}>"),
+                    ("HashMap" | "BTreeMap", [k, v]) if own && is_key(k, name == "BTreeMap") && !v.is_empty() => format!("Map<{k}, {v}>"),
                     ("i64" | "isize", []) => "i64".into(),
                     ("u64" | "usize", []) => "u64".into(),
                     ("str" | "String", []) => "str".into(),
-                    (n @ ("i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "f32" | "f64" | "bool" | "char"), []) => n.into(),
+                    (n, []) if own && n.starts_with("NonZero") => match n[7..].to_lowercase().as_str() { "usize" => "u64".into(), "isize" => "i64".into(), t if is_key(t, true) => t.into(), _ => String::new() },
+                    (n @ ("i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "u128" | "i128" | "f32" | "f64" | "bool" | "char"), []) => n.into(),
                     _ => String::new(),
                 }
             }
@@ -110,8 +120,12 @@ impl Place<'_> {
     }
 }
 
-fn is_key(kind: &str) -> bool {
-    matches!(kind, "str" | "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "char")
+/// Whether a set or map can have such keys: also tuples of them, and an enum without values, which is a `str` in a port and
+/// so would come in another order.
+fn is_key(kind: &str, sorted: bool) -> bool {
+    if kind.starts_with("str{") { return !sorted }
+    let mut parts = kind.split(['(', ')', ',', ' ']).filter(|p| !p.is_empty()).peekable();
+    parts.peek().is_some() && parts.all(|p| matches!(p, "str" | "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "char"))
 }
 
 /// Whether any variant of an enum has values.
@@ -126,7 +140,8 @@ fn is_data(item: &Item, module: &str) -> bool {
         return false;
     }
     match item {
-        Item::Type(t) => t.generics.params.is_empty() && given(&t.attrs) && !has_reference(&t.ty),
+        // Another name for a slice is written out where it is used.
+        Item::Type(t) => t.generics.params.is_empty() && !matches!(&*t.ty, Type::Slice(_)) && given(&t.attrs) && !has_reference(&t.ty),
         Item::Enum(e) => e.generics.params.is_empty() && given(&e.attrs) && !e.variants.is_empty()
             && e.variants.iter().all(|v| plain(&v.ident) && given(&v.attrs) && v.fields.iter().all(|f| given(&f.attrs) && f.ident.as_ref().is_none_or(plain) && !has_reference(&f.ty)))
             // Blood's variants start with a capital letter too.
@@ -155,6 +170,8 @@ fn ok_type(t: &Type) -> Option<&Type> {
     }
 }
 
+pub fn is_unit(t: &Type) -> bool { matches!(t, Type::Tuple(t) if t.elems.is_empty()) }
+
 fn has_reference(t: &Type) -> bool {
     t.to_token_stream().to_string().contains('&')
 }
@@ -177,12 +194,16 @@ fn owned(t: &Type, scope: &Scope, ns: &str) -> String {
         Type::Group(g) => owned(&g.elem, scope, ns),
         Type::Reference(r) => owned(&r.elem, scope, ns),
         Type::Slice(s) => format!("Vec<{}>", owned(&s.elem, scope, ns)),
+        Type::Array(a) => format!("[{}; {}]", owned(&a.elem, scope, ns), scope.size(&a.len).unwrap_or(0)),
         Type::Tuple(t) => format!("({})", t.elems.iter().map(|e| owned(e, scope, ns)).collect::<Vec<_>>().join(", ")),
         _ => match type_name(t).as_str() {
             "str" => "String".into(),
-            n if scope.data.contains_key(n) => format!("{ns}::{n}"),
-            n @ ("HashMap" | "BTreeMap") => format!("std::collections::{n}<{}>", inner(t)),
-            n @ ("Vec" | "Option") => format!("{n}<{}>", inner(t)),
+            n if scope.data.contains_key(n) => format!("{ns}::{}", scope.shown(n)),
+            n @ ("HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "VecDeque") => format!("std::collections::{n}<{}>", inner(t)),
+            n @ ("Rc" | "Arc") => format!("std::{}::{n}<{}>", if n == "Rc" { "rc" } else { "sync" }, inner(t)),
+            "Ordering" => "std::cmp::Ordering".into(),
+            n if n.starts_with("NonZero") => format!("std::num::{n}"),
+            n @ ("Vec" | "Option" | "Box") => format!("{n}<{}>", inner(t)),
             n => n.into(),
         },
     }
@@ -212,8 +233,10 @@ fn passing(t: &Type, v: &str, outside: bool) -> Option<String> {
             let parts: Option<Vec<String>> = t.elems.iter().enumerate().map(|(i, e)| passing(e, &format!("(&{v}.{i})"), false)).collect();
             Some(format!("({})", parts?.join(", ")))
         }
+        Type::Array(a) => Some(format!("{v}.each_ref().map(|x| {})", passing(&a.elem, "x", false)?)),
         t => match (type_name(t).as_str(), &arguments(t)[..]) {
             ("Vec", [x]) => Some(format!("{v}.iter().map(|x| {}).collect::<Vec<_>>()", passing(x, "x", false)?)),
+            ("HashSet" | "BTreeSet" | "VecDeque", [x]) => Some(format!("{v}.iter().map(|x| {}).collect()", passing(x, "x", false)?)),
             ("Option", [x]) => Some(format!("{v}.as_ref().map(|x| {})", passing(x, "x", false)?)),
             (_, [k, x]) => Some(format!("{v}.iter().map(|(k, x)| ({}, {})).collect()", passing(k, "k", false)?, passing(x, "x", false)?)),
             _ => None,
@@ -229,11 +252,18 @@ struct Module {
     changes: HashMap<String, plain::Changes>,
     /// The functions that were methods.
     methods: HashMap<String, plain::Method>,
+    /// The generic types, which are taken for one type each.
+    made: HashMap<String, plain::Made>,
     operators: Vec<String>,
+    /// Every `macro_rules!` of the project, as it is written.
+    macros: Vec<String>,
     linked: link::Linked,
 }
 
 impl Module {
+    /// A type as the project has it: `item` with its type parameters, if it had any.
+    fn written<'a>(&'a self, name: &str, item: &'a Item) -> &'a Item { self.made.get(name).map_or(item, |m| &m.item) }
+
     /// The file's own functions, without those that came from other files.
     fn functions(&self) -> impl Iterator<Item = &ItemFn> { functions(&self.file).filter(|f| !self.linked.homes.contains_key(&f.sig.ident.to_string())) }
 }
@@ -252,6 +282,14 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(p);
         }
     }
+}
+
+/// A `static` that nothing can change is a constant.
+fn fixed(s: &ItemStatic) -> Option<ItemConst> {
+    let t = s.ty.to_token_stream().to_string();
+    if !matches!(s.mutability, StaticMutability::None) || ["Cell", "Mutex", "Lock", "Atomic", "Once", "Lazy", "* mut"].iter().any(|n| t.contains(n)) { return None }
+    Some(ItemConst { attrs: s.attrs.clone(), vis: s.vis.clone(), const_token: token::Const(s.static_token.span), ident: s.ident.clone(), generics: Default::default(),
+        colon_token: s.colon_token, ty: s.ty.clone(), eq_token: s.eq_token, expr: s.expr.clone(), semi_token: s.semi_token })
 }
 
 fn load(src: &str) -> (Vec<Module>, Vec<String>) {
@@ -283,13 +321,22 @@ fn load(src: &str) -> (Vec<Module>, Vec<String>) {
             Err(e) => skipped.push(format!("{}: {e}", rel.display())),
         }
     }
+    let macros: Vec<String> = sources.iter().flat_map(|s| s.file.items.iter().filter_map(|i| match i {
+        Item::Macro(m) if m.ident.is_some() && !is_test(&m.attrs) => Some(source(&s.text, m.mac.path.span().join(m.span()).unwrap_or(m.span())).to_string()),
+        _ => None,
+    })).collect();
+    let mut all = macros::Macros::of(sources.iter().map(|s| &s.file));
+    for s in &mut sources {
+        syn::visit_mut::VisitMut::visit_file_mut(&mut all, &mut s.file);
+        for i in &mut s.file.items { if let Item::Static(x) = i { if let Some(c) = fixed(x) { *i = Item::Const(c) } } }
+    }
     let project = link::Project::new(sources);
     let out = project.names().iter().enumerate().map(|(n, s)| {
         let mut file = s.file.clone();
         let operators = plain::operators(&file, &s.text);
         let mut linked = project.link(n, &mut file);
-        let (changes, methods) = plain::plain(&mut file, &mut linked);
-        Module { name: s.name.clone(), text: s.text.clone(), file, changes, methods, operators, linked }
+        let (changes, methods, made) = plain::plain(&mut file, &mut linked);
+        Module { name: s.name.clone(), text: s.text.clone(), file, changes, methods, made, operators, linked, macros: macros.clone() }
     }).collect();
     (out, skipped)
 }
@@ -313,6 +360,27 @@ fn opened(name: &str, path: &str, s: &Scope) -> Option<String> {
     (name == "*" && !is_std(path) && matches!(s.data.get(of), Some(Item::Enum(_)))).then(|| of.to_string())
 }
 
+/// The type in `size_of::<u64>`.
+fn size_of(f: &Expr) -> Option<String> {
+    let Expr::Path(p) = f else { return None };
+    let last = p.path.segments.last().filter(|s| s.ident == "size_of")?;
+    let PathArguments::AngleBracketed(a) = &last.arguments else { return None };
+    match a.args.first()? { GenericArgument::Type(t) => Some(type_name(t)), _ => None }
+}
+
+/// How many bytes a value of a plain type has.
+fn width(name: &str) -> Option<u64> {
+    Some(match name { "u8" | "i8" | "bool" => 1, "u16" | "i16" => 2, "u32" | "i32" | "f32" | "char" => 4, "u64" | "i64" | "f64" | "usize" | "isize" => 8, "u128" | "i128" => 16, _ => return None })
+}
+
+/// The call in an `unsafe` block that only leaves out a check of its argument.
+pub fn unchecked(u: &ExprUnsafe) -> Option<&Expr> {
+    let [Stmt::Expr(e @ Expr::Call(c), None)] = &u.block.stmts[..] else { return None };
+    let Expr::Path(p) = &*c.func else { return None };
+    let name = p.path.segments.last()?.ident.to_string();
+    (name == "from_utf8_unchecked" || (name == "new_unchecked" && p.path.segments.iter().any(|s| s.ident.to_string().starts_with("NonZero")))).then_some(e)
+}
+
 struct Scope {
     imports: HashMap<String, String>,
     functions: HashSet<String>,
@@ -322,6 +390,38 @@ struct Scope {
     data: HashMap<String, Item>,
     methods: HashSet<String>, // of the types in `data`
     homes: HashMap<String, String>, // the files of what isn't from this one
+    sizes: HashMap<String, u64>, // the constants that can be the length of an array
+    made: HashMap<String, String>, // how the types that are generic are written outside their module: `Heap::<i64>`
+}
+
+impl Scope {
+    fn shown<'s>(&'s self, name: &'s str) -> &'s str { self.made.get(name).map_or(name, |s| s) }
+
+    /// The length of an array, when it is a number, a constant, or worked out from those.
+    fn size(&self, e: &Expr) -> Option<u64> {
+        match e {
+            Expr::Lit(ExprLit { lit: Lit::Int(i), .. }) => i.base10_parse().ok(),
+            Expr::Paren(p) => self.size(&p.expr),
+            Expr::Group(g) => self.size(&g.expr),
+            Expr::Cast(c) => self.size(&c.expr),
+            Expr::Path(p) if p.path.segments.len() == 2 && p.path.segments[1].ident == "BITS" => Some(width(&p.path.segments[0].ident.to_string())? * 8),
+            Expr::Path(p) => self.sizes.get(&p.path.get_ident()?.to_string()).copied(),
+            Expr::Call(c) if c.args.is_empty() => width(&size_of(&c.func)?),
+            Expr::Binary(b) => {
+                let (x, y) = (self.size(&b.left)?, self.size(&b.right)?);
+                match b.op {
+                    BinOp::Add(_) => x.checked_add(y),
+                    BinOp::Sub(_) => x.checked_sub(y),
+                    BinOp::Mul(_) => x.checked_mul(y),
+                    BinOp::Div(_) => x.checked_div(y),
+                    BinOp::Rem(_) => x.checked_rem(y),
+                    BinOp::Shl(_) if y < 32 => x.checked_mul(1 << y),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
 }
 
 fn is_std(path: &str) -> bool {
@@ -338,7 +438,17 @@ fn is_test(attrs: &[Attribute]) -> bool {
 fn scope(m: &Module) -> Scope {
     let (module, file) = (m.name.as_str(), &m.file);
     let mut s = Scope { imports: HashMap::new(), functions: HashSet::new(), constants: HashSet::new(), statics: HashSet::new(), types: HashSet::new(),
-        data: HashMap::new(), methods: HashSet::new(), homes: m.linked.homes.clone() };
+        data: HashMap::new(), methods: HashSet::new(), homes: m.linked.homes.clone(), sizes: HashMap::new(),
+        made: m.made.iter().map(|(n, x)| { let args = &x.args; (n.clone(), format!("{n}::<{}>", quote::quote!(#(#args),*))) }).collect() };
+    // One can be made from others that come later.
+    loop {
+        let before = s.sizes.len();
+        for item in &file.items {
+            let Item::Const(c) = item else { continue };
+            if let Some(n) = s.size(&c.expr) { s.sizes.insert(c.ident.to_string(), n); }
+        }
+        if s.sizes.len() == before { break }
+    }
     for item in &file.items {
         match item {
             Item::Use(u) => {
@@ -423,7 +533,8 @@ impl<'a> Visit<'a> for Locals {
 }
 
 impl<'a> Visit<'a> for Uses<'_> {
-    fn visit_expr_unsafe(&mut self, _: &'a ExprUnsafe) {
+    fn visit_expr_unsafe(&mut self, u: &'a ExprUnsafe) {
+        if let Some(e) = unchecked(u) { return self.visit_expr(e) }
         self.note("unsafe", "", "");
     }
     fn visit_expr_await(&mut self, _: &'a ExprAwait) {
@@ -528,6 +639,33 @@ fn first_token(sig: &Signature) -> proc_macro2::Span {
     sig.constness.map(|t| t.span).or(sig.asyncness.map(|t| t.span)).or(sig.unsafety.map(|t| t.span)).or(sig.abi.as_ref().map(|a| a.extern_token.span)).unwrap_or(sig.fn_token.span)
 }
 
+/// The texts and numbers in a function and in the constants it names.
+fn hints(m: &Module, f: &ItemFn) -> Vec<Value> {
+    fn read(all: proc_macro2::TokenStream, out: &mut Vec<Value>, names: &mut Vec<String>) {
+        for t in all {
+            let new = match t {
+                proc_macro2::TokenTree::Group(g) => { read(g.stream(), out, names); continue }
+                proc_macro2::TokenTree::Ident(i) => { names.push(i.to_string()); continue }
+                proc_macro2::TokenTree::Punct(_) => continue,
+                proc_macro2::TokenTree::Literal(l) => match Lit::new(l) {
+                    // A text with holes is for people.
+                    Lit::Str(s) if s.value().len() <= 40 && !s.value().contains('{') => json!(s.value()),
+                    Lit::Char(c) => json!(c.value().to_string()),
+                    Lit::Byte(b) => json!(b.value()),
+                    Lit::Int(i) => match i.base10_parse::<i64>() { Ok(n) => json!(n), _ => continue },
+                    Lit::Float(x) => match x.base10_parse::<f64>() { Ok(x) if x.is_finite() => json!(x), _ => continue },
+                    _ => continue,
+                },
+            };
+            if out.len() < 40 && !out.contains(&new) { out.push(new) }
+        }
+    }
+    let (mut out, mut names) = (vec![], vec![]);
+    read(f.block.to_token_stream(), &mut out, &mut names);
+    for i in &m.file.items { if let Item::Const(c) = i { if names.contains(&c.ident.to_string()) { read(c.expr.to_token_stream(), &mut out, &mut vec![]) } } }
+    out.into_iter().map(|v| json!(v.to_string())).collect()
+}
+
 fn describe(m: &Module, s: &Scope, f: &ItemFn) -> Value {
     let place = Place { module: &m.name, scope: s };
     let mut params = vec![];
@@ -565,10 +703,12 @@ fn describe(m: &Module, s: &Scope, f: &ItemFn) -> Value {
     uses.visit_block(&f.block);
     let returns = match &f.sig.output {
         ReturnType::Default => String::new(),
+        // Whether it fails is an answer.
+        ReturnType::Type(_, t) if ok_type(t).is_some_and(is_unit) => "()".into(),
         ReturnType::Type(_, t) => place.kind(ok_type(t).unwrap_or(t), &[]),
     };
     let (from, to) = (first_token(&f.sig).start().line, f.block.span().end().line);
-    json!({"module": m.name, "name": f.sig.ident.to_string(), "line": from, "lines": to - from + 1, "trouble": trouble,
+    json!({"hints": hints(m, f), "module": m.name, "name": f.sig.ident.to_string(), "line": from, "lines": to - from + 1, "trouble": trouble,
         "params": params, "returns": returns, "uses": uses.out})
 }
 
@@ -654,13 +794,15 @@ fn copied(item: &Item) -> String {
 
 /// How a copied type is read and written: a struct as an object, an enum as its variant's name, or as an object with
 /// that one key when any variant has values.
-fn encoding(item: &Item, ns: &str) -> String {
+fn encoding(item: &Item, ns: &str, s: &Scope) -> String {
+    let own = match item { Item::Struct(ItemStruct { ident, .. }) | Item::Enum(ItemEnum { ident, .. }) => ident.to_string(), _ => String::new() };
+    let own = s.shown(&own);
     match item {
         Item::Struct(s) => {
             let names: Vec<(String, String)> = s.fields.iter().enumerate().map(|(i, f)| (field_name(i, f), f.ident.as_ref().map_or_else(|| i.to_string(), |n| n.to_string()))).collect();
             let read: String = names.iter().map(|(n, own)| format!("{own}: p2b::Arg::arg(v.get({n:?})), ")).collect();
             let write: String = names.iter().enumerate().map(|(i, (n, own))| format!("out.push_str({:?}); ok &= self.{own}.put(out); ", format!("{}\"{n}\":", if i > 0 { "," } else { "" }))).collect();
-            format!("impl p2b::Arg for {ns}::{0} {{ fn arg(v: &p2b::Json) -> Self {{ {ns}::{0} {{ {read}}} }} }}\nimpl p2b::Reply for {ns}::{0} {{ fn put(&self, out: &mut String) -> bool {{ let mut ok = true; out.push('{{'); {write}out.push('}}'); ok }} }}\n", s.ident)
+            format!("impl p2b::Arg for {ns}::{0} {{ fn arg(v: &p2b::Json) -> Self {{ {ns}::{0} {{ {read}}} }} }}\nimpl p2b::Reply for {ns}::{0} {{ fn put(&self, out: &mut String) -> bool {{ let mut ok = true; out.push('{{'); {write}out.push('}}'); ok }} }}\n", own)
         }
         Item::Enum(e) if carries(e) => {
             let (mut read, mut write) = (String::new(), String::new());
@@ -671,10 +813,10 @@ fn encoding(item: &Item, ns: &str) -> String {
                 let given: String = fields.iter().map(|(n, own)| format!("{own}: p2b::Arg::arg(v.get({n:?})), ")).collect();
                 let taken: String = fields.iter().enumerate().map(|(i, (_, own))| format!("{own}: x{i}, ")).collect();
                 let put: String = fields.iter().enumerate().map(|(i, (n, _))| format!("out.push_str({:?}); ok &= x{i}.put(out); ", format!("{}\"{n}\":", if i > 0 { "," } else { "" }))).collect();
-                read += &format!("{name:?} => {ns}::{}::{name} {{ {given}}}, ", e.ident);
-                write += &format!("{ns}::{}::{name} {{ {taken}}} => {{ out.push_str({:?}); {put}}} ", e.ident, format!("{{\"{name}\":{{"));
+                read += &format!("{name:?} => {ns}::{own}::{name} {{ {given}}}, ");
+                write += &format!("{ns}::{own}::{name} {{ {taken}}} => {{ out.push_str({:?}); {put}}} ", format!("{{\"{name}\":{{"));
             }
-            format!("impl p2b::Arg for {ns}::{0} {{ fn arg(v: &p2b::Json) -> Self {{ let (name, v) = v.only(); match name {{ {read}_ => panic!() }} }} }}\nimpl p2b::Reply for {ns}::{0} {{ fn put(&self, out: &mut String) -> bool {{ let mut ok = true; match self {{ {write}}} out.push_str(\"}}}}\"); ok }} }}\n", e.ident)
+            format!("impl p2b::Arg for {ns}::{0} {{ fn arg(v: &p2b::Json) -> Self {{ let (name, v) = v.only(); match name {{ {read}_ => panic!() }} }} }}\nimpl p2b::Reply for {ns}::{0} {{ fn put(&self, out: &mut String) -> bool {{ let mut ok = true; match self {{ {write}}} out.push_str(\"}}}}\"); ok }} }}\n", own)
         }
         Item::Enum(e) => {
             let read: String = e.variants.iter().map(|v| format!("{:?} => {ns}::{}::{}, ", v.ident.to_string(), e.ident, v.ident)).collect();
@@ -695,6 +837,14 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
     let (mut calls, mut times, mut places) = (String::new(), String::new(), vec![]);
     let (mut glue, mut glue_places, mut keys) = (String::new(), vec![], vec![]);
     let mut n = 0;
+    for (i, text) in modules.first().map(|m| &m.macros[..]).unwrap_or_default().iter().enumerate() {
+        let key = format!("#macro {i}");
+        if dropped.contains(&key) { continue }
+        let start = out.lines().count() + 1;
+        out += text;
+        out.push('\n');
+        places.push((key, start, out.lines().count()));
+    }
     for m in modules {
         if !m.functions().any(|f| wanted.contains(&format!("{}.{}", m.name, f.sig.ident))) {
             continue;
@@ -729,9 +879,9 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
                 Item::Const(c) if m.linked.homes.contains_key(&c.ident.to_string()) => extras.push(c.to_token_stream().to_string()),
                 Item::Const(c) if !is_test(&c.attrs) => extras.push(source(&m.text, c.const_token.span().join(c.semi_token.span()).unwrap()).to_string()),
                 Item::Struct(ItemStruct { ident, generics, .. }) | Item::Enum(ItemEnum { ident, generics, .. }) => {
-                    if !s.data.contains_key(&ident.to_string()) && generics.params.is_empty() { extras.push(copied(item)) }
+                    if !s.data.contains_key(&ident.to_string()) && generics.params.is_empty() { extras.push(copied(m.written(&ident.to_string(), item))) }
                 }
-                Item::Type(t) if s.data.contains_key(&t.ident.to_string()) => {}
+                Item::Type(t) if !s.data.contains_key(&t.ident.to_string()) => extras.push(copied(item)),
                 _ => {}
             }
         }
@@ -755,9 +905,9 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
         names.sort();
         for name in names {
             let start = out.lines().count() + 1;
-            out += &copied(&s.data[name]);
+            out += &copied(m.written(name, &s.data[name]));
             let from = glue.lines().count() + 1;
-            glue += &encoding(&s.data[name], &ns);
+            glue += &encoding(&s.data[name], &ns, &s);
             for (k, _) in used.iter().filter(|(_, u)| u.contains(name)) {
                 places.push((k.clone(), start, out.lines().count()));
                 glue_places.push((k.clone(), from, glue.lines().count()));
@@ -774,10 +924,12 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
             let text = m.linked.sources.get(&from).map_or(&m.text[from..f.block.span().byte_range().end], |s| s.as_str());
             let method = m.methods.get(&name);
             out += &match method {
-                Some(x) => format!("impl {} {{ pub {} }}\n", x.of, x.code.as_deref().unwrap_or(text)),
+                // Its implementation is there already, among the operators.
+                Some(x) if x.shows.is_some() => "\n".into(),
+                Some(x) => format!("{} {{ pub {} }}\n", x.head, x.code.as_deref().unwrap_or(text)),
                 None => format!("pub {text}\n"),
             };
-            let path = method.map_or(format!("{ns}::{name}"), |x| format!("{ns}::{}::{}", x.of, x.name));
+            let path = method.map_or(format!("{ns}::{name}"), |x| format!("{ns}::{}::{}", s.shown(&x.of), x.name));
             let (mut decode, mut types, mut pass, mut send) = (vec![], vec![], vec![], vec![]);
             let sliced: Vec<usize> = m.changes.get(&name).map(|c| c.slices.clone()).unwrap_or_default();
             for (i, a) in f.sig.inputs.iter().enumerate() {
@@ -796,6 +948,11 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
                 pass.push(p);
                 send.push(q);
             }
+            let shows = method.and_then(|x| x.shows);
+            let called = |a: &[String]| match shows {
+                Some(how) => format!("std::fmt::Write::write_fmt({}, format_args!({how:?}, {}))", a[1], a[0]),
+                None => format!("{path}({})", a.join(", ")),
+            };
             let lets: String = decode.iter().enumerate().map(|(i, d)| format!("let mut a{i} = {d}; ")).collect();
             let failing = match m.changes.get(&name) {
                 Some(c) => c.output.as_ref().is_some_and(|t| ok_type(t).is_some()),
@@ -811,9 +968,9 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
                 }
                 None => reply.to_string(),
             };
-            calls += &format!("({:?}, {name:?}) => {{ {lets}let v = {path}({}); {reply} }}\n", m.name, pass.join(", "));
-            times += &format!("({:?}, {name:?}) => {{ let inputs: Vec<({})> = all.iter().map(|r| ({})).collect();\np2b::best(inputs.len(), || {{ for x in std::hint::black_box(&inputs) {{ std::hint::black_box({path}({})); }} }}) }}\n",
-                m.name, listed(&types), listed(&decode), send.join(", "));
+            calls += &format!("({:?}, {name:?}) => {{ {lets}let v = {}; {reply} }}\n", m.name, called(&pass));
+            times += &format!("({:?}, {name:?}) => {{ let inputs: Vec<({})> = all.iter().map(|r| ({})).collect();\np2b::best(inputs.len(), || {{ for x in std::hint::black_box(&inputs) {{ std::hint::black_box({}); }} }}) }}\n",
+                m.name, listed(&types), listed(&decode), called(&send));
             places.push((key.clone(), start, out.lines().count()));
             keys.push(key);
         }

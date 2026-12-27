@@ -1,0 +1,261 @@
+// Written by paint2blood draft. Edits here are overwritten.
+/// Rust's 128-bit integers, which Blood doesn't have. What doesn't fit traps, as it panics there.
+namespace wide
+
+@derive(Copy, std.Eq, std.Ord, std.Hash)
+pub struct U128 { pub high: u64, pub low: u64 }
+@derive(Copy, std.Eq, std.Ord, std.Hash)
+pub struct I128 { pub high: i64, pub low: u64 }
+
+const TOP: u64 = 9223372036854775808
+const TWO_64: f64 = 18446744073709551616.0
+
+fn sure<T: Clone>(x: Option<T>) -> T {
+    let .Some(v) = x else {
+        assert false
+        let none: Vec<T> = []
+        return none[0].clone()
+    }
+    v.clone()
+}
+
+// Unsigned.
+
+pub fn U128.of(x: u64) -> U128 { U128 { high: 0, low: x } }
+/// A signed number keeps its bits, as with `as`.
+pub fn U128.of_signed(x: i64) -> U128 { U128 { high: if x < 0 { std.u64.MAX } else { 0 }, low: x.to_u64() } }
+pub fn U128.is_zero(a: U128) -> bool { a.high == 0 && a.low == 0 }
+@overflow(wrap)
+pub fn U128.wrapping_add(a: U128, b: U128) -> U128 {
+    let low = a.low + b.low
+    U128 { high: a.high + b.high + (if low < a.low { 1 } else { 0 }), low }
+}
+@overflow(wrap)
+pub fn U128.wrapping_sub(a: U128, b: U128) -> U128 { U128 { high: a.high - b.high - (if a.low < b.low { 1 } else { 0 }), low: a.low - b.low } }
+@overflow(wrap)
+pub fn U128.wrapping_mul(a: U128, b: U128) -> U128 { U128 { high: std.u64.mul_hi(a.low, b.low) + a.high * b.low + a.low * b.high, low: a.low * b.low } }
+pub fn U128.checked_add(a: U128, b: U128) -> Option<U128> {
+    let sum = a.wrapping_add(b)
+    if sum < a { .None } else { .Some(sum) }
+}
+pub fn U128.checked_sub(a: U128, b: U128) -> Option<U128> { if a < b { .None } else { .Some(a.wrapping_sub(b)) } }
+pub fn U128.checked_mul(a: U128, b: U128) -> Option<U128> {
+    if a.high > 0 && b.high > 0 { return .None }
+    if std.u64.mul_hi(a.high, b.low) > 0 || std.u64.mul_hi(a.low, b.high) > 0 { return .None }
+    let middle = U128.of(a.high.wrapping_mul(b.low)).wrapping_add(U128.of(a.low.wrapping_mul(b.high)))
+    let all = middle.wrapping_add(U128.of(std.u64.mul_hi(a.low, b.low)))
+    if all.high > 0 { .None } else { .Some(U128 { high: all.low, low: a.low.wrapping_mul(b.low) }) }
+}
+pub fn U128.checked_div(a: U128, b: U128) -> Option<U128> { if b.is_zero() { .None } else { .Some(a.parts(b).0) } }
+pub fn U128.checked_rem(a: U128, b: U128) -> Option<U128> { if b.is_zero() { .None } else { .Some(a.parts(b).1) } }
+pub fn U128.add(a: U128, b: U128) -> U128 { sure(a.checked_add(b)) }
+pub fn U128.sub(a: U128, b: U128) -> U128 { sure(a.checked_sub(b)) }
+pub fn U128.mul(a: U128, b: U128) -> U128 { sure(a.checked_mul(b)) }
+pub fn U128.div(a: U128, b: U128) -> U128 { sure(a.checked_div(b)) }
+pub fn U128.rem(a: U128, b: U128) -> U128 { sure(a.checked_rem(b)) }
+pub fn U128.saturating_add(a: U128, b: U128) -> U128 { a.checked_add(b) ?? U128 { high: std.u64.MAX, low: std.u64.MAX } }
+pub fn U128.saturating_sub(a: U128, b: U128) -> U128 { a.checked_sub(b) ?? U128.of(0) }
+pub fn U128.saturating_mul(a: U128, b: U128) -> U128 { a.checked_mul(b) ?? U128 { high: std.u64.MAX, low: std.u64.MAX } }
+pub fn U128.and(a: U128, b: U128) -> U128 { U128 { high: a.high & b.high, low: a.low & b.low } }
+pub fn U128.or(a: U128, b: U128) -> U128 { U128 { high: a.high | b.high, low: a.low | b.low } }
+pub fn U128.xor(a: U128, b: U128) -> U128 { U128 { high: a.high ^ b.high, low: a.low ^ b.low } }
+pub fn U128.flip(a: U128) -> U128 { U128 { high: ~a.high, low: ~a.low } }
+pub fn U128.shl(a: U128, n: u64) -> U128 {
+    assert n < 128
+    if n == 0 { return a }
+    if n >= 64 { return U128 { high: a.low << (n - 64), low: 0 } }
+    U128 { high: a.high << n | a.low >> (64 - n), low: a.low << n }
+}
+pub fn U128.shr(a: U128, n: u64) -> U128 {
+    assert n < 128
+    if n == 0 { return a }
+    if n >= 64 { return U128 { high: 0, low: a.high >> (n - 64) } }
+    U128 { high: a.high >> n, low: a.low >> n | a.high << (64 - n) }
+}
+pub fn U128.leading_zeros(a: U128) -> u32 { if a.high == 0 { 64 + a.low.leading_zeros().to_u32() } else { a.high.leading_zeros().to_u32() } }
+pub fn U128.trailing_zeros(a: U128) -> u32 {
+    if a.low != 0 { return a.low.trailing_zeros().to_u32() }
+    if a.high == 0 { 128 } else { 64 + a.high.trailing_zeros().to_u32() }
+}
+pub fn U128.count_ones(a: U128) -> u32 { (a.high.popcount() + a.low.popcount()).to_u32() }
+pub fn U128.is_power_of_two(a: U128) -> bool { a.count_ones() == 1 }
+pub fn U128.abs_diff(a: U128, b: U128) -> U128 { if a < b { b.wrapping_sub(a) } else { a.wrapping_sub(b) } }
+pub fn U128.checked_pow(a: U128, n: u32) -> Option<U128> {
+    let (out, base, left) = (U128.of(1), a, n)
+    while left > 0 {
+        if left & 1 == 1 {
+            let .Some(next) = out.checked_mul(base) else { return .None }
+            out = next
+        }
+        left = left >> 1
+        if left > 0 {
+            let .Some(next) = base.checked_mul(base) else { return .None }
+            base = next
+        }
+    }
+    .Some(out)
+}
+pub fn U128.pow(a: U128, n: u32) -> U128 { sure(a.checked_pow(n)) }
+pub fn U128.signed(a: U128) -> I128 { I128 { high: a.high.to_i64(), low: a.low } }
+
+/// `high`:`low` by `d`, which is above `high`: in two steps of 32 bits.
+@overflow(wrap)
+fn half(high: u64, low: u64, d: u64) -> (u64, u64) {
+    let s = d.leading_zeros()
+    let v = d << s
+    let (v1, v0) = (v >> 32, v & 4294967295)
+    let top = if s == 0 { high } else { high << s | low >> (64 - s) }
+    let rest = low << s
+    let (u1, u0) = (rest >> 32, rest & 4294967295)
+    let q1 = top / v1
+    let r = top - q1 * v1
+    while q1 >= 4294967296 || q1 * v0 > (r << 32 | u1) {
+        q1 -= 1
+        r += v1
+        if r >= 4294967296 { break }
+    }
+    let middle = (top << 32) + u1 - q1 * v
+    let q0 = middle / v1
+    r = middle - q0 * v1
+    while q0 >= 4294967296 || q0 * v0 > (r << 32 | u0) {
+        q0 -= 1
+        r += v1
+        if r >= 4294967296 { break }
+    }
+    ((q1 << 32) + q0, ((middle << 32) + u0 - q0 * v) >> s)
+}
+
+/// How often `b` goes into `a`, and what is left.
+fn U128.parts(a: U128, b: U128) -> (U128, U128) {
+    if a < b { return (U128.of(0), a) }
+    if b.high == 0 {
+        if a.high == 0 { return (U128.of(a.low / b.low), U128.of(a.low % b.low)) }
+        let (q, r) = half(a.high % b.low, a.low, b.low)
+        return (U128 { high: a.high / b.low, low: q }, U128.of(r))
+    }
+    let n = b.high.leading_zeros()
+    let (about, _rest) = half(a.shr(1).high, a.shr(1).low, b.shl(n).high)
+    let q = about >> (63 - n)
+    if q > 0 { q -= 1 }
+    let r = a.wrapping_sub(b.wrapping_mul(U128.of(q)))
+    if r >= b { (U128.of(q + 1), r.wrapping_sub(b)) } else { (U128.of(q), r) }
+}
+
+pub fn U128.to_f64(a: U128) -> f64 {
+    if a.high == 0 { return a.low.to_f64() }
+    let n = a.high.leading_zeros()
+    let top = a.shl(n)
+    // What is cut off only matters as being there, for the rounding.
+    let x = (top.high | (if top.low > 0 { 1 } else { 0 })).to_f64()
+    for _i in 0..64 - n { x = x * 2.0 }
+    x
+}
+pub fn U128.of_f64(x: f64) -> U128 {
+    if !(x >= 1.0) { return U128.of(0) }
+    let high = std.f64.floor(x / TWO_64)
+    if high >= TWO_64 { return U128 { high: std.u64.MAX, low: std.u64.MAX } }
+    U128 { high: high.to_u64(), low: (std.f64.floor(x) - high * TWO_64).to_u64() }
+}
+
+pub fn U128.text(a: U128) -> str {
+    if a.high == 0 { return "${a.low}" }
+    let ten = U128.of(10000000000000000000)
+    let (q, r) = a.parts(ten)
+    let tail = "${r.low}"
+    "${q.text()}${"0".repeat(19 - tail.len())}$tail"
+}
+pub fn U128.parse(s: str) -> Option<U128> {
+    let from: u64 = if s.starts_with("+") { 1 } else { 0 }
+    if from == s.len() { return .None }
+    let out = U128.of(0)
+    for i in from..s.len() {
+        let c = s.byte(i)
+        if c < '0' || c > '9' { return .None }
+        let .Some(more) = out.checked_mul(U128.of(10)) else { return .None }
+        let .Some(next) = more.checked_add(U128.of((c - 48).to_u64())) else { return .None }
+        out = next
+    }
+    .Some(out)
+}
+/// A number that is written out.
+pub fn U128.read(s: str) -> U128 { sure(U128.parse(s)) }
+
+// Signed.
+
+pub fn I128.of(x: u64) -> I128 { I128 { high: 0, low: x } }
+pub fn I128.of_signed(x: i64) -> I128 { I128 { high: if x < 0 { -1 } else { 0 }, low: x.to_u64() } }
+pub fn I128.bits(a: I128) -> U128 { U128 { high: a.high.to_u64(), low: a.low } }
+pub fn I128.is_zero(a: I128) -> bool { a.high == 0 && a.low == 0 }
+/// How far from zero it is.
+pub fn I128.unsigned_abs(a: I128) -> U128 { if a.high < 0 { U128.of(0).wrapping_sub(a.bits()) } else { a.bits() } }
+fn sized(size: U128, below: bool) -> Option<I128> {
+    if below { return if size.high > TOP || (size.high == TOP && size.low > 0) { .None } else { .Some(U128.of(0).wrapping_sub(size).signed()) } }
+    if size.high >= TOP { .None } else { .Some(size.signed()) }
+}
+pub fn I128.wrapping_add(a: I128, b: I128) -> I128 { a.bits().wrapping_add(b.bits()).signed() }
+pub fn I128.wrapping_sub(a: I128, b: I128) -> I128 { a.bits().wrapping_sub(b.bits()).signed() }
+pub fn I128.wrapping_mul(a: I128, b: I128) -> I128 { a.bits().wrapping_mul(b.bits()).signed() }
+pub fn I128.checked_add(a: I128, b: I128) -> Option<I128> {
+    let sum = a.wrapping_add(b)
+    if (a.high < 0) == (b.high < 0) && (sum.high < 0) != (a.high < 0) { .None } else { .Some(sum) }
+}
+pub fn I128.checked_sub(a: I128, b: I128) -> Option<I128> {
+    let left = a.wrapping_sub(b)
+    if (a.high < 0) != (b.high < 0) && (left.high < 0) != (a.high < 0) { .None } else { .Some(left) }
+}
+pub fn I128.checked_mul(a: I128, b: I128) -> Option<I128> {
+    let .Some(size) = a.unsigned_abs().checked_mul(b.unsigned_abs()) else { return .None }
+    sized(size, (a.high < 0) != (b.high < 0))
+}
+pub fn I128.checked_div(a: I128, b: I128) -> Option<I128> {
+    if b.is_zero() { return .None }
+    sized(a.unsigned_abs().parts(b.unsigned_abs()).0, (a.high < 0) != (b.high < 0))
+}
+pub fn I128.checked_rem(a: I128, b: I128) -> Option<I128> {
+    // The least number by -1 is too much, also when only the rest is asked for.
+    if a.checked_div(b).is_none() { return .None }
+    sized(a.unsigned_abs().parts(b.unsigned_abs()).1, a.high < 0)
+}
+pub fn I128.add(a: I128, b: I128) -> I128 { sure(a.checked_add(b)) }
+pub fn I128.sub(a: I128, b: I128) -> I128 { sure(a.checked_sub(b)) }
+pub fn I128.mul(a: I128, b: I128) -> I128 { sure(a.checked_mul(b)) }
+pub fn I128.div(a: I128, b: I128) -> I128 { sure(a.checked_div(b)) }
+pub fn I128.rem(a: I128, b: I128) -> I128 { sure(a.checked_rem(b)) }
+pub fn I128.neg(a: I128) -> I128 { I128.of(0).sub(a) }
+pub fn I128.abs(a: I128) -> I128 { if a.high < 0 { a.neg() } else { a } }
+pub fn I128.signum(a: I128) -> I128 { I128.of_signed(if a.high < 0 { -1 } else if a.is_zero() { 0 } else { 1 }) }
+pub fn I128.rem_euclid(a: I128, b: I128) -> I128 {
+    let r = a.rem(b)
+    if r.high < 0 { r.wrapping_add(b.unsigned_abs().signed()) } else { r }
+}
+pub fn I128.and(a: I128, b: I128) -> I128 { a.bits().and(b.bits()).signed() }
+pub fn I128.or(a: I128, b: I128) -> I128 { a.bits().or(b.bits()).signed() }
+pub fn I128.xor(a: I128, b: I128) -> I128 { a.bits().xor(b.bits()).signed() }
+pub fn I128.flip(a: I128) -> I128 { a.bits().flip().signed() }
+pub fn I128.shl(a: I128, n: u64) -> I128 { a.bits().shl(n).signed() }
+pub fn I128.shr(a: I128, n: u64) -> I128 {
+    if a.high >= 0 { return a.bits().shr(n).signed() }
+    a.bits().flip().shr(n).flip().signed()
+}
+pub fn I128.count_ones(a: I128) -> u32 { a.bits().count_ones() }
+pub fn I128.leading_zeros(a: I128) -> u32 { a.bits().leading_zeros() }
+pub fn I128.trailing_zeros(a: I128) -> u32 { a.bits().trailing_zeros() }
+pub fn I128.checked_pow(a: I128, n: u32) -> Option<I128> {
+    let .Some(size) = a.unsigned_abs().checked_pow(n) else { return .None }
+    sized(size, a.high < 0 && n & 1 == 1)
+}
+pub fn I128.pow(a: I128, n: u32) -> I128 { sure(a.checked_pow(n)) }
+pub fn I128.to_f64(a: I128) -> f64 { if a.high < 0 { -a.unsigned_abs().to_f64() } else { a.bits().to_f64() } }
+pub fn I128.of_f64(x: f64) -> I128 {
+    let size = U128.of_f64(std.f64.abs(x))
+    let most = U128 { high: TOP - 1, low: std.u64.MAX }
+    if x < 0.0 { return if size > most { I128 { high: std.i64.MIN, low: 0 } } else { size.signed().neg() } }
+    if size > most { most.signed() } else { size.signed() }
+}
+pub fn I128.text(a: I128) -> str { if a.high < 0 { "-${a.unsigned_abs().text()}" } else { a.bits().text() } }
+pub fn I128.parse(s: str) -> Option<I128> {
+    if !s.starts_with("-") { return if U128.parse(s) is .Some(x) { sized(x, false) } else { .None } }
+    if s.starts_with("-+") { return .None }
+    if U128.parse(s[1..s.len()]) is .Some(x) { sized(x, true) } else { .None }
+}
+pub fn I128.read(s: str) -> I128 { sure(I128.parse(s)) }

@@ -31,6 +31,7 @@ fn short(text: str) -> str {
 fn digits(kind: str, v: std.json.Value) -> Option<str> {
     let text = v.encode()
     if !v.is_number() || text.contains(".") || text.contains("e") || text.contains("E") { return .None }
+    if fuzz.broad(kind) { return if text.starts_with("-") && (kind == "u128" || text == "-0") { .None } else { .Some(text) } }
     if kind == "u64" { return if v.as_u64().is_some() { .Some(text) } else { .None } }
     let .Some(n) = v.as_i64() else { return .None }
     let (least, most) = fuzz.limits(kind)
@@ -54,6 +55,15 @@ pub fn fits_kind(k: kinds.Kind, v: std.json.Value) -> bool {
         .List => {
             if !v.is_array() { return false }
             for i in 0..v.len() { if !fits_kind(k.parts[0], v.at(i) ?? .Null) { return false } }
+            return v.len() == (kinds.fixed(k) ?? v.len())
+        },
+        .Set => {
+            if !v.is_array() { return false }
+            let seen: Set<str> = Set.new()
+            for i in 0..v.len() {
+                let x = v.at(i) ?? .Null
+                if !fits_kind(k.parts[0], x) || !seen.insert(x.encode()) { return false }
+            }
             return true
         },
         .Tuple => {
@@ -88,7 +98,7 @@ pub fn fits_kind(k: kinds.Kind, v: std.json.Value) -> bool {
         .Scalar => {},
     }
     let kind = k.name.clone()
-    if fuzz.whole(kind) { return digits(kind, v).is_some() }
+    if fuzz.whole(kind) || fuzz.broad(kind) { return digits(kind, v).is_some() }
     if kind == "f64" || kind == "f32" { return v.as_f64().is_some() }
     if kind == "bool" { return v.is_bool() }
     if kind == "char" {
@@ -110,7 +120,7 @@ fn by_key(v: std.json.Value) -> Map<str, std.json.Value> {
 
 pub fn same(kind: str, a: std.json.Value, b: std.json.Value, tolerance: f64) -> bool { same_kind(kinds.read(kind), a, b, tolerance) }
 
-/// Whether two results are equal. The order of a map's keys doesn't count.
+/// Whether two results are equal. The order of a map's keys, and of what is in a set, doesn't count.
 fn same_kind(k: kinds.Kind, a: std.json.Value, b: std.json.Value, tolerance: f64) -> bool {
     if k.shape == .Maybe {
         if a.is_null() || b.is_null() { return a.is_null() && b.is_null() }
@@ -127,6 +137,7 @@ fn same_kind(k: kinds.Kind, a: std.json.Value, b: std.json.Value, tolerance: f64
             for i in 0..k.parts.len() { if !same_kind(k.parts[i], a.at(i) ?? .Null, b.at(i) ?? .Null, tolerance) { return false } }
             return true
         },
+        .Set => return canonical(k, a) == canonical(k, b),
         .Table => {
             let (xs, ys) = (by_key(a), by_key(b))
             if xs.len() != ys.len() { return false }
@@ -149,7 +160,7 @@ fn same_kind(k: kinds.Kind, a: std.json.Value, b: std.json.Value, tolerance: f64
         _ => {},
     }
     let kind = k.name.clone()
-    if fuzz.whole(kind) {
+    if fuzz.whole(kind) || fuzz.broad(kind) {
         let .Some(x) = digits(kind, a) else { return false }
         let .Some(y) = digits(kind, b) else { return false }
         return x == y
@@ -164,12 +175,17 @@ fn same_kind(k: kinds.Kind, a: std.json.Value, b: std.json.Value, tolerance: f64
     a == b
 }
 
-/// A result's text with maps in the order of their keys, so that equal results have equal texts.
+/// A result's text with maps in the order of their keys and sets in order, so that equal results have equal texts.
 fn canonical(k: kinds.Kind, v: std.json.Value) -> str {
     if v.is_null() { return "null" }
     match k.shape {
         .Maybe => canonical(k.parts[0], v),
         .List => "[${std.text.join([canonical(k.parts[0], v.at(i) ?? .Null) for i in 0..v.len()], ",")}]",
+        .Set => {
+            let items = [canonical(k.parts[0], v.at(i) ?? .Null) for i in 0..v.len()]
+            items.sort()
+            "[${std.text.join(items, ",")}]"
+        },
         .Tuple => "[${std.text.join([canonical(k.parts[i], v.at(i) ?? .Null) for i in 0..v.len()], ",")}]",
         .Record => "{${std.text.join(["${std.json.encode(k.names[i])}:${canonical(k.parts[i], v.get(k.names[i]) ?? .Null)}" for i in 0..k.names.len()], ",")}}",
         .Union => {

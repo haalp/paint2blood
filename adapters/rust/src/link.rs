@@ -91,7 +91,8 @@ impl Project {
     }
 
     fn descend(&self, mut at: Vec<String>, path: &[String], mut used: usize, depth: usize) -> Option<(usize, String, usize)> {
-        while used < path.len() {
+        // The last name can be a file and also something that this one passes on; it is the latter that can be used.
+        while used + 1 < path.len() {
             let mut deeper = at.clone();
             deeper.push(path[used].clone());
             if !self.places.contains_key(&deeper) { break }

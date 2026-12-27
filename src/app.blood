@@ -247,8 +247,9 @@ const FULL: u64 = 100_000_000
 /// What the original replied, one line per input, and why it stopped early, if it did.
 struct Asked { replies: Vec<str>, problem: str }
 
-/// An input that hangs or stops the original is marked and left out, up to `spare` times.
-fn ask_original(item: rules.Item, inputs: Vec<Vec<str>>, language: str, root: str, scratch: str, seconds: u64, spare: u64) -> Asked
+/// An input that hangs or stops the original is marked and left out, up to `spare` times. It takes `each` stops to
+/// count as one of those: they cost less time than something that hangs.
+fn ask_original(item: rules.Item, inputs: Vec<Vec<str>>, language: str, root: str, scratch: str, seconds: u64, spare: u64, each: u64) -> Asked
     needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Stop } {
     // Random inputs can ask for any amount of memory or output. Node sets aside far more than it uses, so only its output is held.
     let argv: Vec<str> = ["sh", "-c", "ulimit -f 200000 2>/dev/null; ${if language == "typescript" { "" } else { "ulimit -v 4000000 2>/dev/null; " }}exec \"$@\"", "sh"]
@@ -256,6 +257,7 @@ fn ask_original(item: rules.Item, inputs: Vec<Vec<str>>, language: str, root: st
     for a in ["run", root.clone(), "$scratch/original"] { argv.push(a.clone()) }
     let out = Asked { replies: [], problem: "" }
     let stops: u64 = 0
+    let stopped: u64 = 0
     while true {
         let left = [inputs[k].clone() for k in out.replies.len()..inputs.len()]
         let ran = child.run(argv, requests(item, left), scratch, seconds)?
@@ -264,8 +266,8 @@ fn ask_original(item: rules.Item, inputs: Vec<Vec<str>>, language: str, root: st
         for line in ran.out[0..end].lines() { out.replies.push(line.clone()) }
         if out.replies.len() >= inputs.len() { break }
         if end > 0 && ran.out.len() > FULL { continue }
-        stops += 1
-        if stops > spare {
+        if ran.timed_out { stops += 1 } else { stopped += 1 }
+        if stops + stopped / each > spare {
             out.problem = if ran.timed_out { "the original took over ${seconds}s; give it a smaller domain in paint.json" }
                 else { "the original stopped its process: ${ran.err.trim().replace("\n", " ")}" }
             break
@@ -382,7 +384,19 @@ fn compare(p: Project, o: Options, seed: u64, mut timings: str, mut speeds: Vec<
             continue
         }
         let inputs = fuzz.cases(item, p.domains.get(item.key) ?? .Null, o.cases, seed)
-        let asked = ask_original(item, inputs, p.language, p.root, p.scratch, o.timeout, 2)?
+        let asked = ask_original(item, inputs, p.language, p.root, p.scratch, o.timeout, 2, 1)?
+        let small = false
+        // Many of these grow fast with their input, or fail on lists that don't fit together: small ones may do.
+        for most in [20u64, 8] {
+            if asked.problem.is_empty() || item.f.params.is_empty() { break }
+            let fewer = fuzz.cases(item, p.domains.get(item.key) ?? .Null, o.cases, seed, most)
+            let again = ask_original(item, fewer, p.language, p.root, p.scratch, std.num.min(o.timeout, 3), 4, 40)?
+            if again.problem.is_empty() {
+                inputs = fewer
+                asked = again
+                small = true
+            }
+        }
         let wants = asked.replies.clone()
         if wants.is_empty() {
             rows.push(verdict.Row { key: item.key.clone(), lines: item.f.lines, status: .Weak, detail: asked.problem.clone() })
@@ -396,6 +410,7 @@ fn compare(p: Project, o: Options, seed: u64, mut timings: str, mut speeds: Vec<
             row.status = .Weak
             row.detail = asked.problem.clone()
         }
+        if small && row.status == .Painted { row.detail.push(", with small numbers and short lists") }
         if o.bench && row.status == .Painted {
             // Only calls that return: raising costs very different amounts in different languages.
             let calm: Vec<Vec<str>> = []
@@ -508,14 +523,14 @@ fn copy_sources(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError
 }
 
 /// Whether `draft` knows a kind: scalars, lists and options everywhere, tuples but not from TypeScript, dicts from Python and Go,
-/// records and choices from Python and Rust, unions from Rust.
+/// records and choices from Python and Rust, unions and sets from Rust.
 fn familiar(k: kinds.Kind, language: str) -> bool {
     let known = match k.shape {
         .Scalar | .List | .Maybe => true,
         .Tuple => language != "typescript",
         .Table => language != "typescript",
         .Record | .Choice => language == "python" || language == "rust",
-        .Union => language == "rust",
+        .Union | .Set => language == "rust",
     }
     if !known { return false }
     for p in k.parts { if !familiar(p, language) { return false } }
@@ -565,9 +580,11 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     let helpers = std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/helpers/src/$helper.blood")?
     // The C library's powers and logarithms, which Python and Rust use, are in a file of their own.
     let with_libm = helper == "py" || helper == "rust"
+    let wide = if helper == "rust" { std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/helpers/src/wide.blood")? } else { "" }
     let libm = if with_libm { std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/helpers/src/libm.blood")? } else { "" }
     let names: Vec<str> = [helper.clone()]
     if with_libm { names.push("libm") }
+    if helper == "rust" { names.push("wide") }
     for name in names {
         if std.sys.Fs.exists("$port/src/$name.blood")? && !std.sys.Fs.read_text("$port/src/$name.blood")?.starts_with(helpers.lines()[0]) {
             fail Stop { message: "draft needs the name $port/src/$name.blood for its helpers; rename yours" }
@@ -651,6 +668,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     }
     std.sys.write_text("$trial/src/$helper.blood", helpers)?
     if with_libm { std.sys.write_text("$trial/src/libm.blood", libm)? }
+    if !wide.is_empty() { std.sys.write_text("$trial/src/wide.blood", wide)? }
     write_drafts(trial, p.items, d, true)?
     // The compiler names the functions it refuses; drop those and go on.
     let problem = build(trial)?
@@ -703,6 +721,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     if d.bodies.len() > 0 {
         std.sys.write_text("$port/src/$helper.blood", helpers)?
         if with_libm { std.sys.write_text("$port/src/libm.blood", libm)? }
+        if !wide.is_empty() { std.sys.write_text("$port/src/wide.blood", wide)? }
         write_drafts(port, p.items, d, false)?
     }
     for i in p.items {

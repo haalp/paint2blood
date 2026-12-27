@@ -7,46 +7,251 @@ use std::collections::BTreeMap;
 use syn::visit::Visit;
 use syn::visit_mut::{self, VisitMut};
 
-/// The traits that `i64` has, so that a function that asks for nothing else can be taken for it.
-const TRAITS: [&str; 22] = ["Ord", "PartialOrd", "Eq", "PartialEq", "Copy", "Clone", "Debug", "Display", "Default", "Hash", "Sized", "Add", "Sub", "Mul",
-    "Div", "Rem", "Neg", "AddAssign", "SubAssign", "MulAssign", "Sum", "ToString"];
+/// The traits that every type here has that can stand for a type parameter.
+const COMMON: [&str; 12] = ["PartialOrd", "PartialEq", "Clone", "Debug", "Display", "Default", "Sized", "ToString", "Send", "Sync", "Unpin", "Any"];
+const EXACT: [&str; 3] = ["Ord", "Eq", "Hash"];
+const NUMERIC: [&str; 14] = ["Copy", "Add", "Sub", "Mul", "Div", "Rem", "AddAssign", "SubAssign", "MulAssign", "DivAssign", "RemAssign", "Neg", "Sum", "Product"];
+const BITWISE: [&str; 11] = ["BitAnd", "BitOr", "BitXor", "Shl", "Shr", "Not", "BitAndAssign", "BitOrAssign", "BitXorAssign", "ShlAssign", "ShrAssign"];
 
-struct Named<'a>(&'a HashSet<String>);
+type Bounds = syn::punctuated::Punctuated<TypeParamBound, Token![+]>;
+
+/// Whether a type meets a bound: a number, a `String` or a list of bytes.
+fn meets(t: &str, bound: &str, of: &str) -> bool {
+    let whole = matches!(t, "i64" | "u64" | "usize" | "i32" | "u32" | "u8");
+    let real = t == "f64" || t == "f32";
+    match bound {
+        "Display" | "ToString" | "Default" | "PartialOrd" if t == "Vec<u8>" => bound == "Default" || bound == "PartialOrd",
+        "Neg" => of.is_empty() && (real || t.starts_with('i')),
+        b if COMMON.contains(&b) => of.is_empty(),
+        b if EXACT.contains(&b) => !real && of.is_empty(),
+        b if NUMERIC.contains(&b) => (whole || real) && (of.is_empty() || of == t),
+        b if BITWISE.contains(&b) => whole && (of.is_empty() || of == t),
+        "Into" => of == t,
+        "From" => of == t || matches!((t, of), ("i64", "i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "bool") | ("u64", "u8" | "u16" | "u32" | "bool") | ("f64", "i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "f32") | ("String", "&str" | "char")),
+        "AsRef" | "Borrow" => matches!((t, of), ("String", "str") | ("Vec<u8>", "[u8]")),
+        _ => false,
+    }
+}
+
+/// The type to take for a type parameter with these bounds: the one it can be turned into when they name one, and
+/// otherwise `i64`.
+fn stand_in(all: &[&Bounds]) -> Option<Type> {
+    let mut asks: Vec<(String, String)> = vec![];
+    for b in all.iter().flat_map(|b| b.iter()) {
+        match b {
+            TypeParamBound::Lifetime(_) => {}
+            TypeParamBound::Trait(t) => {
+                let last = t.path.segments.last()?;
+                let of = match &last.arguments {
+                    PathArguments::AngleBracketed(a) => a.args.iter().find_map(|a| if let GenericArgument::Type(t) = a { Some(t.to_token_stream().to_string().replace(' ', "")) } else { None }).unwrap_or_default(),
+                    PathArguments::None => String::new(),
+                    _ => return None,
+                };
+                asks.push((last.ident.to_string(), of));
+            }
+            _ => return None,
+        }
+    }
+    let named = asks.iter().find_map(|(name, of)| match (name.as_str(), of.as_str()) {
+        ("Into", of) => Some(of),
+        ("AsRef" | "Borrow", "str") => Some("String"),
+        ("AsRef" | "Borrow", "[u8]") => Some("Vec<u8>"),
+        _ => None,
+    });
+    let t = named.unwrap_or("i64");
+    if !asks.iter().all(|(name, of)| meets(t, name, of)) { return None }
+    parse_str(t).ok()
+}
+
+/// Puts types in the place of type parameters.
+struct Named<'a>(&'a HashMap<String, Type>);
 
 impl VisitMut for Named<'_> {
+    fn visit_type_mut(&mut self, t: &mut Type) {
+        if let Type::Path(p) = t {
+            if let Some(to) = p.path.get_ident().filter(|_| p.qself.is_none()).and_then(|i| self.0.get(&i.to_string())) { *t = to.clone(); return }
+        }
+        visit_mut::visit_type_mut(self, t);
+    }
     fn visit_path_mut(&mut self, p: &mut syn::Path) {
-        if p.leading_colon.is_none() && p.segments[0].arguments.is_none() && self.0.contains(&p.segments[0].ident.to_string()) {
-            p.segments[0].ident = Ident::new("i64", p.segments[0].ident.span());
+        let to = if p.leading_colon.is_none() && p.segments[0].arguments.is_none() { self.0.get(&p.segments[0].ident.to_string()) } else { None };
+        // `T::default()`; a list has no name that can stand there.
+        if let Some(Type::Path(to)) = to {
+            if let Some(name) = to.path.get_ident() { p.segments[0].ident = Ident::new(&name.to_string(), p.segments[0].ident.span()) }
         }
         visit_mut::visit_path_mut(self, p);
     }
-}
-
-fn fits(bounds: &syn::punctuated::Punctuated<TypeParamBound, Token![+]>) -> bool {
-    bounds.iter().all(|b| match b {
-        TypeParamBound::Trait(t) => t.path.segments.last().is_some_and(|s| TRAITS.contains(&s.ident.to_string().as_str())),
-        _ => false,
-    })
-}
-
-/// Takes the type parameters of `f` for `i64` where that is allowed.
-fn whole_numbers(f: &mut ItemFn) {
-    let g = &f.sig.generics;
-    let names: HashSet<String> = g.params.iter().filter_map(|p| if let GenericParam::Type(t) = p { Some(t.ident.to_string()) } else { None }).collect();
-    let plain = g.params.iter().all(|p| match p {
-        GenericParam::Type(t) => fits(&t.bounds),
-        GenericParam::Lifetime(_) => true,
-        GenericParam::Const(_) => false,
-    }) && g.where_clause.iter().flat_map(|w| &w.predicates).all(|w| match w {
-        WherePredicate::Type(t) => fits(&t.bounds) && matches!(&t.bounded_ty, Type::Path(p) if p.path.get_ident().is_some_and(|i| names.contains(&i.to_string()))),
-        _ => true,
-    });
-    if names.is_empty() || !plain {
-        return;
+    fn visit_macro_mut(&mut self, m: &mut Macro) {
+        fn put(all: TokenStream, to: &HashMap<String, Type>) -> TokenStream {
+            all.into_iter().map(|t| match t {
+                TokenTree::Ident(i) => to.get(&i.to_string()).map_or_else(|| TokenTree::Ident(i.clone()).into(), |t| t.to_token_stream()),
+                TokenTree::Group(g) => { let mut new = proc_macro2::Group::new(g.delimiter(), put(g.stream(), to)); new.set_span(g.span()); TokenTree::Group(new).into() }
+                t => t.into(),
+            }).collect()
+        }
+        m.tokens = put(std::mem::take(&mut m.tokens), self.0);
     }
-    f.sig.generics.params = f.sig.generics.params.iter().filter(|p| matches!(p, GenericParam::Lifetime(_))).cloned().collect();
-    f.sig.generics.where_clause = None;
+}
+
+/// What stands for each type parameter, or nothing when one of them can't have anything. `more`: other places with bounds
+/// for them, by their names there.
+fn stand_ins(g: &Generics, more: &HashMap<String, Vec<Bounds>>) -> Option<HashMap<String, Type>> {
+    let mut bounds: BTreeMap<String, Vec<&Bounds>> = BTreeMap::new();
+    for p in &g.params {
+        match p {
+            GenericParam::Type(t) => drop(bounds.insert(t.ident.to_string(), vec![&t.bounds])),
+            GenericParam::Lifetime(_) => {}
+            GenericParam::Const(_) => return None,
+        }
+    }
+    for w in g.where_clause.iter().flat_map(|w| &w.predicates) {
+        let WherePredicate::Type(t) = w else { continue };
+        let Type::Path(p) = &t.bounded_ty else { return None };
+        bounds.get_mut(&p.path.get_ident()?.to_string())?.push(&t.bounds);
+    }
+    for (name, all) in &mut bounds { all.extend(more.get(name).into_iter().flatten()) }
+    bounds.into_iter().map(|(name, all)| Some((name, stand_in(&all)?))).collect()
+}
+
+fn only_lifetimes(g: &mut Generics) {
+    g.params = g.params.iter().filter(|p| matches!(p, GenericParam::Lifetime(_))).cloned().collect();
+    g.where_clause = None;
+}
+
+/// Takes the type parameters of `f` for types that they allow, also those written as `impl Into<f64>`.
+fn whole_numbers(f: &mut ItemFn) {
+    for a in &mut f.sig.inputs {
+        let FnArg::Typed(a) = a else { continue };
+        let of = match &mut *a.ty { Type::Reference(r) => &mut r.elem, _ => &mut a.ty };
+        if let Type::ImplTrait(i) = &**of { if let Some(t) = stand_in(&[&i.bounds]) { **of = t } }
+    }
+    if !f.sig.generics.params.iter().any(|p| matches!(p, GenericParam::Type(_))) { return }
+    let Some(names) = stand_ins(&f.sig.generics, &HashMap::new()) else { return };
+    only_lifetimes(&mut f.sig.generics);
     Named(&names).visit_item_fn_mut(f);
+}
+
+/// The names of the type arguments of `Heap<T>`, when each of them is one.
+fn parameters(t: &Type) -> Option<(String, Vec<String>)> {
+    let Type::Path(p) = t else { return None };
+    let PathArguments::AngleBracketed(a) = &p.path.segments.last()?.arguments else { return None };
+    let names: Option<Vec<String>> = a.args.iter().filter(|a| !matches!(a, GenericArgument::Lifetime(_))).map(|a| match a {
+        GenericArgument::Type(Type::Path(p)) => p.path.get_ident().map(|i| i.to_string()),
+        _ => None,
+    }).collect();
+    Some((p.path.segments.last()?.ident.to_string(), names?))
+}
+
+fn generics(i: &Item) -> Option<(&Ident, &Generics)> {
+    match i { Item::Struct(s) => Some((&s.ident, &s.generics)), Item::Enum(e) => Some((&e.ident, &e.generics)), _ => None }
+}
+
+/// A generic type of the project as it is written, and what it is taken for: `Heap::<i64>`.
+pub struct Made { pub item: Item, pub args: Vec<Type> }
+
+/// Drops the type arguments where they are those that the type is taken for, so that `Heap<i64>` is `Heap`.
+struct Taken<'a>(&'a HashMap<String, Made>);
+
+impl VisitMut for Taken<'_> {
+    fn visit_path_mut(&mut self, p: &mut syn::Path) {
+        visit_mut::visit_path_mut(self, p);
+        for s in &mut p.segments {
+            let (Some(made), PathArguments::AngleBracketed(a)) = (self.0.get(&s.ident.to_string()), &s.arguments) else { continue };
+            let given: Vec<String> = a.args.iter().filter(|a| !matches!(a, GenericArgument::Lifetime(_))).map(|a| a.to_token_stream().to_string()).collect();
+            if given == made.args.iter().map(|t| t.to_token_stream().to_string()).collect::<Vec<_>>() { s.arguments = PathArguments::None }
+        }
+    }
+}
+
+/// Takes the file's generic types for one type each, with their methods: `Heap<T>` with `T: Ord` is a `Heap` of whole
+/// numbers. Gives back the types, and the implementations as they were.
+fn settle_types(file: &mut File) -> (HashMap<String, Made>, HashMap<usize, ItemImpl>) {
+    let (mut made, mut names): (HashMap<String, Made>, HashMap<String, HashMap<String, Type>>) = Default::default();
+    for item in &file.items {
+        let Some((name, g)) = generics(item) else { continue };
+        let own: Vec<String> = g.params.iter().filter_map(|p| if let GenericParam::Type(t) = p { Some(t.ident.to_string()) } else { None }).collect();
+        if own.is_empty() || g.params.iter().any(|p| !matches!(p, GenericParam::Type(_))) { continue }
+        // Its implementations may ask for more than it does.
+        let mut more: HashMap<String, Vec<Bounds>> = HashMap::new();
+        for i in &file.items {
+            let Item::Impl(i) = i else { continue };
+            let on = match &*i.self_ty { Type::Reference(r) => &*r.elem, t => t };
+            let Some((of, args)) = parameters(on) else { continue };
+            if *name != of || args.len() != own.len() { continue }
+            let place = |n: &Ident| args.iter().position(|a| n == a).map(|k| own[k].clone());
+            for p in &i.generics.params { if let GenericParam::Type(t) = p { if let Some(n) = place(&t.ident) { more.entry(n).or_default().push(t.bounds.clone()) } } }
+            for w in i.generics.where_clause.iter().flat_map(|w| &w.predicates) {
+                let WherePredicate::Type(t) = w else { continue };
+                let Type::Path(p) = &t.bounded_ty else { continue };
+                if let Some(n) = p.path.get_ident().and_then(place) { more.entry(n).or_default().push(t.bounds.clone()) }
+            }
+        }
+        let Some(all) = stand_ins(g, &more) else { continue };
+        made.insert(name.to_string(), Made { item: item.clone(), args: own.iter().map(|n| all[n].clone()).collect() });
+        names.insert(name.to_string(), all);
+    }
+    if made.is_empty() { return (made, HashMap::new()) }
+    let mut whole = HashMap::new();
+    for (at, item) in file.items.iter_mut().enumerate() {
+        match item {
+            Item::Struct(ItemStruct { ident, generics, .. }) | Item::Enum(ItemEnum { ident, generics, .. }) => {
+                let Some(all) = names.get(&ident.to_string()) else { continue };
+                only_lifetimes(generics);
+                Named(all).visit_item_mut(item);
+            }
+            Item::Impl(i) => {
+                let on = match &*i.self_ty { Type::Reference(r) => &*r.elem, t => t };
+                let Some((of, args)) = parameters(on) else { continue };
+                let Some(made) = made.get(&of) else { continue };
+                let all: HashMap<String, Type> = args.into_iter().zip(made.args.iter().cloned()).collect();
+                if i.generics.params.iter().any(|p| match p { GenericParam::Type(t) => !all.contains_key(&t.ident.to_string()), GenericParam::Lifetime(_) => false, _ => true }) { continue }
+                whole.insert(at, i.clone());
+                only_lifetimes(&mut i.generics);
+                Named(&all).visit_item_impl_mut(i);
+            }
+            _ => {}
+        }
+    }
+    (made, whole)
+}
+
+/// Writes out other names for types that have type parameters, and those for a slice, which has no size of its own:
+/// `Graph<i64>` for `type Graph<V> = BTreeMap<V, V>`.
+struct Aliases(HashMap<String, ItemType>);
+
+impl Aliases {
+    fn of(file: &File) -> Aliases {
+        Aliases(file.items.iter().filter_map(|i| match i {
+            Item::Type(t) if !t.generics.params.is_empty() || matches!(&*t.ty, Type::Slice(_)) => Some((t.ident.to_string(), t.clone())),
+            _ => None,
+        }).collect())
+    }
+}
+
+impl VisitMut for Aliases {
+    fn visit_type_mut(&mut self, t: &mut Type) {
+        visit_mut::visit_type_mut(self, t);
+        let Type::Path(p) = &*t else { return };
+        if p.qself.is_some() || p.path.segments.len() != 1 { return }
+        let Some(alias) = self.0.get(&p.path.segments[0].ident.to_string()) else { return };
+        let given = arguments(t);
+        let names: Vec<String> = alias.generics.params.iter().filter_map(|p| if let GenericParam::Type(t) = p { Some(t.ident.to_string()) } else { None }).collect();
+        if given.len() != names.len() { return }
+        let all = names.into_iter().zip(given.into_iter().cloned()).collect();
+        let mut to = (*alias.ty).clone();
+        Named(&all).visit_type_mut(&mut to);
+        *t = to;
+        // It may have been another such name.
+        if matches!(t, Type::Path(p) if self.0.contains_key(&p.path.segments[0].ident.to_string())) { self.visit_type_mut(t) }
+    }
+    /// `Graph::new()` is `BTreeMap::new()`.
+    fn visit_expr_path_mut(&mut self, e: &mut ExprPath) {
+        visit_mut::visit_expr_path_mut(self, e);
+        if e.path.segments.len() != 2 { return }
+        let Some(Type::Path(to)) = self.0.get(&e.path.segments[0].ident.to_string()).map(|a| &*a.ty) else { return };
+        let Some(last) = to.path.segments.last() else { return };
+        e.path.segments[0] = PathSegment { ident: last.ident.clone(), arguments: PathArguments::None };
+    }
 }
 
 /// What a function that changes its arguments was: which ones, and what it gave back itself.
@@ -70,8 +275,9 @@ fn ident(e: &Expr) -> Option<Ident> {
     }
 }
 
-/// Where a function came from that was a method: its type, its own name, and its source if that isn't the project's text.
-pub struct Method { pub of: String, pub name: String, pub code: Option<String> }
+/// Where a function came from that was a method: its type, its own name, what its implementation starts with, and its
+/// source if that isn't the project's text. `shows` is the format that calls it, when it writes the value as text.
+pub struct Method { pub of: String, pub name: String, pub head: String, pub code: Option<String>, pub shows: Option<&'static str> }
 
 /// Tokens with `self` as `this` and `Self` as the type. `named`: what the implementation says its own types are.
 fn plainly(tokens: TokenStream, of: Option<&Ident>, named: &HashMap<String, TokenStream>) -> TokenStream {
@@ -102,7 +308,7 @@ fn plainly(tokens: TokenStream, of: Option<&Ident>, named: &HashMap<String, Toke
 
 /// The operators and conversions that the file's types have, as they are written: other functions may use them.
 pub fn is_operator(i: &ItemImpl) -> bool {
-    const KNOWN: [&str; 25] = ["Add", "Sub", "Mul", "Div", "Rem", "Neg", "Not", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "AddAssign", "SubAssign", "MulAssign", "DivAssign",
+    const KNOWN: [&str; 26] = ["Debug", "Add", "Sub", "Mul", "Div", "Rem", "Neg", "Not", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "AddAssign", "SubAssign", "MulAssign", "DivAssign",
         "RemAssign", "PartialEq", "Eq", "PartialOrd", "Ord", "From", "Default", "Display", "Index"];
     i.trait_.as_ref().is_some_and(|(_, t, _)| t.segments.last().is_some_and(|s| KNOWN.contains(&s.ident.to_string().as_str())))
 }
@@ -116,7 +322,7 @@ pub fn operators(file: &File, text: &str) -> Vec<String> {
 }
 
 /// Puts the methods of the file's own types next to its functions: `fn area(&self)` of `Shape` is `fn Shape_area(this: &Shape)`.
-fn free_methods(file: &mut File, linked: &mut link::Linked) -> HashMap<String, Method> {
+fn free_methods(file: &mut File, linked: &mut link::Linked, whole: &HashMap<usize, ItemImpl>) -> HashMap<String, Method> {
     let mut taken: HashSet<String> = file.items.iter().filter_map(|i| if let Item::Fn(f) = i { Some(f.sig.ident.to_string()) } else { None }).collect();
     let own: HashSet<String> = file.items.iter().filter_map(|i| match i {
         Item::Struct(s) if s.generics.params.is_empty() => Some(s.ident.to_string()),
@@ -132,11 +338,25 @@ fn free_methods(file: &mut File, linked: &mut link::Linked) -> HashMap<String, M
         if is_test(&i.attrs) || !own.contains(&of.to_string()) || i.generics.params.iter().any(|g| !matches!(g, GenericParam::Lifetime(_))) { continue }
         if i.trait_.as_ref().is_some_and(|(_, t, _)| t.segments.last().is_some_and(|s| s.ident == "Clone")) { continue }
         let named: HashMap<String, TokenStream> = i.items.iter().filter_map(|x| if let ImplItem::Type(t) = x { Some((t.ident.to_string(), t.ty.to_token_stream())) } else { None }).collect();
+        let source = whole.get(&at).unwrap_or(i).clone();
+        let mut bare = source.generics.clone();
+        bare.params = bare.params.into_iter().filter(|p| !matches!(p, GenericParam::Lifetime(_))).collect();
+        let (g, _, w) = bare.split_for_impl();
+        let on = match &*source.self_ty { Type::Reference(r) => &*r.elem, t => t };
+        let head = quote::quote!(impl #g #on #w).to_string();
+        let shows = match i.trait_.as_ref().and_then(|(_, t, _)| t.segments.last()).map(|s| s.ident.to_string()).as_deref() { Some("Display") => Some("{}"), Some("Debug") => Some("{:?}"), _ => None };
+        let written: HashMap<String, TokenStream> = source.items.iter().filter_map(|x| if let ImplItem::Type(t) = x { Some((t.ident.to_string(), t.ty.to_token_stream())) } else { None }).collect();
         i.items.retain(|x| {
             let ImplItem::Fn(f) = x else { return true };
             let name = f.sig.ident.to_string();
             let free = format!("{of}_{name}");
             let mut sig = f.sig.clone();
+            // It adds to a text that it is handed, whatever stands behind that.
+            if shows.is_some() {
+                let Some(FnArg::Typed(to)) = sig.inputs.iter_mut().nth(1) else { return true };
+                *to.ty = parse_quote!(&mut String);
+                sig.output = parse_quote!(-> Result<(), String>);
+            }
             if let Some(FnArg::Receiver(r)) = sig.inputs.first() {
                 if r.colon_token.is_some() { return true }
                 let own = match (&r.reference, &r.mutability) {
@@ -152,12 +372,13 @@ fn free_methods(file: &mut File, linked: &mut link::Linked) -> HashMap<String, M
             let whole = ItemFn { attrs: f.attrs.clone(), vis: f.vis.clone(), sig, block: Box::new(f.block.clone()) };
             let Ok(whole) = syn::parse2::<ItemFn>(plainly(whole.to_token_stream(), Some(&of), &named)) else { return true };
             let code = (!named.is_empty()).then(|| {
+                let f = source.items.iter().find_map(|x| match x { ImplItem::Fn(x) if x.sig.ident == f.sig.ident => Some(x), _ => None }).unwrap_or(f);
                 let (sig, block) = (&f.sig, &f.block);
-                plainly(quote::quote!(#sig #block), None, &named).to_string()
+                plainly(quote::quote!(#sig #block), None, &written).to_string()
             });
             if at >= linked.own { if let Some(home) = linked.homes.get(&of.to_string()).cloned() { linked.homes.insert(free.clone(), home); } }
             taken.insert(free.clone());
-            found.insert(free, Method { of: of.to_string(), name, code });
+            found.insert(free, Method { of: of.to_string(), name, head: head.clone(), code, shows });
             freed.push(Item::Fn(whole));
             false
         });
@@ -431,17 +652,51 @@ fn lift(file: &mut File, homes: &mut HashMap<String, String>) {
     file.items.extend(inner.into_iter().map(Item::Fn));
 }
 
+/// `fn relu(xs: &mut Vec<f32>) -> &mut Vec<f32>` that gives back the very reference it was handed gives nothing.
+fn own_reference(f: &mut ItemFn) {
+    struct Returns<'a>(&'a Ident, bool);
+    impl VisitMut for Returns<'_> {
+        fn visit_expr_closure_mut(&mut self, _: &mut ExprClosure) {}
+        fn visit_item_mut(&mut self, _: &mut Item) {}
+        fn visit_expr_return_mut(&mut self, r: &mut ExprReturn) {
+            if r.expr.as_ref().and_then(|e| ident(e)).is_some_and(|i| i == *self.0) { r.expr = None } else { self.1 = false }
+        }
+    }
+    let ReturnType::Type(_, t) = &f.sig.output else { return };
+    let Type::Reference(TypeReference { mutability: Some(_), elem, .. }) = &**t else { return };
+    let mut given = f.sig.inputs.iter().filter_map(|a| match a {
+        FnArg::Typed(PatType { pat, ty, .. }) => match (&**pat, &**ty) { (Pat::Ident(p), Type::Reference(r)) if r.mutability.is_some() => Some((p.ident.clone(), r.elem.clone())), _ => None },
+        _ => None,
+    });
+    let (Some((name, of)), None) = (given.next(), given.next()) else { return };
+    if of.to_token_stream().to_string() != elem.to_token_stream().to_string() { return }
+    let mut b = (*f.block).clone();
+    if !matches!(b.stmts.last(), Some(Stmt::Expr(e, None)) if ident(e).is_some_and(|i| i == name)) { return }
+    b.stmts.pop();
+    let mut returns = Returns(&name, true);
+    returns.visit_block_mut(&mut b);
+    if !returns.1 { return }
+    *f.block = b;
+    f.sig.output = ReturnType::Default;
+}
+
 fn changed(f: &ItemFn) -> Vec<usize> {
     f.sig.inputs.iter().enumerate().filter(|(_, a)| matches!(a, FnArg::Typed(a) if matches!(&*a.ty, Type::Reference(r) if r.mutability.is_some()))).map(|(i, _)| i).collect()
 }
 
-pub fn plain(file: &mut File, linked: &mut link::Linked) -> (HashMap<String, Changes>, HashMap<String, Method>) {
-    let methods = free_methods(file, linked);
+pub fn plain(file: &mut File, linked: &mut link::Linked) -> (HashMap<String, Changes>, HashMap<String, Method>, HashMap<String, Made>) {
+    let mut aliases = Aliases::of(file);
+    if !aliases.0.is_empty() { aliases.visit_file_mut(file) }
+    let (made, whole) = settle_types(file);
+    if !made.is_empty() { Taken(&made).visit_file_mut(file) }
+    let methods = free_methods(file, linked, &whole);
     lift(file, &mut linked.homes);
     let mut all = BTreeMap::new();
     for item in &mut file.items {
         let Item::Fn(f) = item else { continue };
         whole_numbers(f);
+        if !made.is_empty() { Taken(&made).visit_item_fn_mut(f) }
+        own_reference(f);
         let at = changed(f);
         let named = f.sig.inputs.iter().all(|a| matches!(a, FnArg::Typed(a) if matches!(&*a.pat, Pat::Ident(_))));
         if !at.is_empty() && named && !matches!(&f.sig.output, ReturnType::Type(_, t) if has_reference(t)) {
@@ -490,5 +745,5 @@ pub fn plain(file: &mut File, linked: &mut link::Linked) -> (HashMap<String, Cha
         };
         out.insert(name, Changes { at: at.clone(), names, slices, output, gives: value.is_some(), problem });
     }
-    (out, methods)
+    (out, methods, made)
 }

@@ -28,6 +28,9 @@ pub fn whole(kind: str) -> bool {
     kind == "i64" || kind == "i32" || kind == "i16" || kind == "i8" || kind == "u64" || kind == "u32" || kind == "u16" || kind == "u8"
 }
 
+/// The integers of 128 bits, which Rust has.
+pub fn broad(kind: str) -> bool { kind == "u128" || kind == "i128" }
+
 /// The smallest and largest value of an integer type, cut to what an i64 holds.
 pub fn limits(kind: str) -> (i64, i64) {
     match kind {
@@ -37,7 +40,7 @@ pub fn limits(kind: str) -> (i64, i64) {
         "u8" => (0, 255),
         "u16" => (0, 65_535),
         "u32" => (0, 4_294_967_295),
-        "u64" => (0, std.i64.MAX),
+        "u64" | "u128" => (0, std.i64.MAX),
         _ => (std.i64.MIN, std.i64.MAX),
     }
 }
@@ -88,9 +91,9 @@ fn exact(k: kinds.Kind, v: std.json.Value) -> bool {
     match k.shape {
         .Scalar | .Choice => verdict.fits_kind(k, v),
         .Maybe => v.is_null() || exact(k.parts[0], v),
-        .List => {
+        .List | .Set => {
             for i in 0..v.len() { if !exact(k.parts[0], v.at(i) ?? .Null) { return false } }
-            v.is_array()
+            v.is_array() && v.len() == (kinds.fixed(k) ?? v.len())
         },
         .Tuple => {
             for i in 0..k.parts.len() { if !exact(k.parts[i], v.at(i) ?? .Null) { return false } }
@@ -147,7 +150,23 @@ fn has_field(k: kinds.Kind, name: str) -> bool {
     false
 }
 
+/// One of the values that the original's own text has, now and then, when one fits.
+fn hinted(k: kinds.Kind, mut rng: std.rand.Rng, domain: std.json.Value, n: u64) -> Option<std.json.Value> {
+    let all = domain.get("hints") ?? .Null
+    if all.len() == 0 || n < 12 || rng.below(3) > 0 { return .None }
+    let fit: Vec<std.json.Value> = []
+    for i in 0..all.len() {
+        let v = all.at(i) ?? .Null
+        if verdict.fits_kind(k, v) { fit.push(v) }
+    }
+    if fit.is_empty() { .None } else { .Some(fit[rng.below(fit.len())].clone()) }
+}
+
 fn length(mut rng: std.rand.Rng, domain: std.json.Value, n: u64) -> u64 {
+    if hinted(kinds.read("u16"), mut rng, domain, n) is .Some(v) {
+        let size = v.as_u64() ?? 0
+        if size > 1 && size <= 256 { return size }
+    }
     let low = bound(domain, "length", 0).as_u64() ?? 0
     let high = bound(domain, "length", 1).as_u64() ?? 8
     if n == 0 || high <= low { low } else { between(mut rng, low, high) }
@@ -158,11 +177,22 @@ fn sample(k: kinds.Kind, mut rng: std.rand.Rng, domain: std.json.Value, n: u64) 
     match k.shape {
         .List => {
             let items: Vec<str> = []
-            for _i in 0..length(mut rng, domain, n) {
+            for _i in 0..kinds.fixed(k) ?? length(mut rng, domain, n) {
                 let at = PAST + rng.below(40)
                 items.push(sample(k.parts[0], mut rng, domain, at))
             }
             return "[${std.text.join(items, ", ")}]"
+        },
+        .Set => {
+            let size = length(mut rng, domain, n)
+            let items: Set<str> = Set.new()
+            // A narrow domain may not have that many different values.
+            for _i in 0..size * 4 {
+                if items.len() == size { break }
+                let at = PAST + rng.below(40)
+                items.insert(sample(k.parts[0], mut rng, domain, at))
+            }
+            return "[${std.text.join(items.items(), ", ")}]"
         },
         .Table => {
             let size = length(mut rng, domain, n)
@@ -222,7 +252,22 @@ fn sample(k: kinds.Kind, mut rng: std.rand.Rng, domain: std.json.Value, n: u64) 
         if kind == "f64" || kind == "f32" { return float(v.as_f64() ?? 0.0) }
         return v.encode()
     }
-    if whole(kind) {
+    if broad(kind) && n > 20 && n % 5 == 0 && (domain.get("range") ?? .Null).is_null() {
+        // Up to 37 digits, which both types have.
+        let text = if kind == "i128" && rng.below(2) == 0 { "-" } else { "" }
+        text.push("${between(mut rng, 1, 9)}")
+        for _i in 0..rng.below(37) { text.push("${rng.below(10)}") }
+        return text
+    }
+    if (whole(kind) || broad(kind) || kind == "f64" || kind == "f32") && hinted(k, mut rng, domain, n) is .Some(v) {
+        if kind == "f64" || kind == "f32" { return float(v.as_f64() ?? 0.0) }
+        // Right at a limit, or next to it.
+        let (least, most) = limits(kind)
+        let x = v.as_i64() ?? 0
+        let by = rng.range_i64(-1, 1)
+        return if x > least && x < most { "${x + by}" } else { "$x" }
+    }
+    if whole(kind) || broad(kind) {
         let (least, most) = limits(kind)
         // A domain around a tuple or record may be wider than one of its types.
         let low = std.num.clamp(bound(domain, "range", 0).as_i64() ?? std.num.max(least, -1000), least, most)
@@ -245,10 +290,19 @@ fn sample(k: kinds.Kind, mut rng: std.rand.Rng, domain: std.json.Value, n: u64) 
         let low = bound(domain, "range", 0).as_u64() ?? 0
         let high = bound(domain, "range", 1).as_u64() ?? 0
         if high > low { return "${between(mut rng, low, high)}" }
+        if hinted(kinds.read("str"), mut rng, domain, n) is .Some(v) { for c in (v.as_str() ?? "").chars() { return "${c.to_u64()}" } }
         for c in LETTERS[if n < LETTERS.len() { n } else { rng.below(LETTERS.len()) }].chars() { return "${c.to_u64()}" }
     }
     if n < WORDS.len() { return std.json.encode(WORDS[n].clone()) }
     let text = ""
+    if hinted(k, mut rng, domain, n) is .Some(v) {
+        // Mostly by itself; also a few of them, or with something around it.
+        text = (v.as_str() ?? "").clone()
+        let how = rng.below(6)
+        if how < 3 { return std.json.encode(text) }
+        for _i in 0..how - 2 { if hinted(k, mut rng, domain, n) is .Some(w) { text.push(w.as_str() ?? "") } else { text.push(LETTERS[rng.below(LETTERS.len())]) } }
+        return std.json.encode(text)
+    }
     for _i in 0..rng.below(15) { text.push(LETTERS[rng.below(LETTERS.len())]) }
     std.json.encode(text)
 }
@@ -267,8 +321,18 @@ fn close(mut rng: std.rand.Rng, n: u64) -> std.json.Value {
     std.json.Value.parse("{\"length\": [$size, $size], \"range\": [0, $high]}") ?? .Null
 }
 
-/// Up to `count` distinct argument lists.
-pub fn cases(item: rules.Item, domains: std.json.Value, count: u64, seed: u64) -> Vec<Vec<str>> {
+/// A domain that adds to another one what is written in the original.
+fn with_hints(domain: std.json.Value, hints: Vec<str>) -> std.json.Value {
+    if hints.is_empty() { return domain.clone() }
+    let out = std.json.object()
+    if domain is .Object { keys, values } { for i in 0..keys.len() { out.push(keys[i], values[i].clone()) } }
+    out.push("hints", std.json.Value.parse("[${std.text.join(hints, ",")}]") ?? .Null)
+    out.finish()
+}
+
+/// Up to `count` distinct argument lists. `most` is above 0 for an original that takes too long or stops on ordinary
+/// inputs: no number is larger, and lists are short.
+pub fn cases(item: rules.Item, domains: std.json.Value, count: u64, seed: u64, most: u64 = 0) -> Vec<Vec<str>> {
     let own = seed
     for b in std.bytes.of_str(item.key) { own = std.rand.splitmix_mix(own ^ b.to_u64()) }
     let rng = std.rand.seeded(own)
@@ -278,7 +342,7 @@ pub fn cases(item: rules.Item, domains: std.json.Value, count: u64, seed: u64) -
     for n in 0..count * 4 {
         if chosen.len() == count { break }
         let args: Vec<str> = []
-        let together: std.json.Value = if n > 40 && n % 3 == 0 { close(mut rng, n) } else { .Null }
+        let together: std.json.Value = if n > 40 && n % 3 == 0 { close(mut rng, n) } else if most > 0 { std.json.Value.parse("{\"range\": [0, $most], \"length\": [0, 6]}") ?? .Null } else { with_hints(.Null, item.f.hints) }
         for i in 0..item.f.params.len() {
             // Shift the edge cases per argument, so they meet each other in different pairs.
             let at = if i == 0 { n } else { (n * (i + 2) + i) % (count + 1) }

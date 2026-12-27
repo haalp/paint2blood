@@ -78,7 +78,16 @@ mod p2b {
     macro_rules! numbers { ($($t:ty)*) => { $(
         impl Arg for $t { fn arg(v: &Json) -> $t { match v { Json::Num(n) => n.parse().unwrap(), _ => panic!() } } }
     )* } }
-    numbers!(i8 i16 i32 i64 isize u8 u16 u32 u64 usize f32 f64);
+    numbers!(i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64);
+    /// Set when an argument was a value that its type doesn't have.
+    pub static BAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    macro_rules! above_zero { ($($t:ident $of:ty),*) => { $(
+        impl Arg for std::num::$t {
+            fn arg(v: &Json) -> Self { std::num::$t::new(<$of>::arg(v)).unwrap_or_else(|| { BAD.store(true, std::sync::atomic::Ordering::Relaxed); std::num::$t::new(1).unwrap() }) }
+        }
+        impl Reply for std::num::$t { fn put(&self, out: &mut String) -> bool { self.get().put(out) } }
+    )* } }
+    above_zero!(NonZeroI8 i8, NonZeroI16 i16, NonZeroI32 i32, NonZeroI64 i64, NonZeroIsize isize, NonZeroU8 u8, NonZeroU16 u16, NonZeroU32 u32, NonZeroU64 u64, NonZeroUsize usize);
     impl Arg for bool { fn arg(v: &Json) -> bool { matches!(v, Json::Bool(true)) } }
     impl Arg for char { fn arg(v: &Json) -> char { char::from_u32(u32::arg(v)).unwrap() } }
     impl Arg for String { fn arg(v: &Json) -> String { v.text().to_string() } }
@@ -87,6 +96,17 @@ mod p2b {
 
     impl<K: Arg + std::hash::Hash + Eq, V: Arg> Arg for std::collections::HashMap<K, V> { fn arg(v: &Json) -> Self { pairs(v) } }
     impl<K: Arg + Ord, V: Arg> Arg for std::collections::BTreeMap<K, V> { fn arg(v: &Json) -> Self { pairs(v) } }
+    fn items<T: Arg, S: std::iter::FromIterator<T>>(v: &Json) -> S { match v { Json::List(l) => l.iter().map(T::arg).collect(), _ => panic!() } }
+    impl<T: Arg + std::hash::Hash + Eq> Arg for std::collections::HashSet<T> { fn arg(v: &Json) -> Self { items(v) } }
+    impl<T: Arg + Ord> Arg for std::collections::BTreeSet<T> { fn arg(v: &Json) -> Self { items(v) } }
+    impl<T: Arg> Arg for std::collections::VecDeque<T> { fn arg(v: &Json) -> Self { items(v) } }
+    impl<T: Arg, const N: usize> Arg for [T; N] { fn arg(v: &Json) -> Self { std::convert::TryFrom::try_from(items::<T, Vec<T>>(v)).ok().unwrap() } }
+    impl<T: Arg> Arg for Box<T> { fn arg(v: &Json) -> Self { Box::new(T::arg(v)) } }
+    impl<T: Arg> Arg for std::rc::Rc<T> { fn arg(v: &Json) -> Self { std::rc::Rc::new(T::arg(v)) } }
+    impl<T: Arg> Arg for std::sync::Arc<T> { fn arg(v: &Json) -> Self { std::sync::Arc::new(T::arg(v)) } }
+    impl Arg for std::cmp::Ordering {
+        fn arg(v: &Json) -> Self { match v.text() { "Less" => std::cmp::Ordering::Less, "Equal" => std::cmp::Ordering::Equal, _ => std::cmp::Ordering::Greater } }
+    }
     fn pairs<K: Arg, V: Arg, M: std::iter::FromIterator<(K, V)>>(v: &Json) -> M {
         match v { Json::List(l) => l.iter().map(|p| (K::arg(p.at(0)), V::arg(p.at(1)))).collect(), _ => panic!() }
     }
@@ -106,7 +126,7 @@ mod p2b {
 
     pub trait Reply { fn put(&self, out: &mut String) -> bool; }
     macro_rules! shown { ($($t:ty)*) => { $( impl Reply for $t { fn put(&self, out: &mut String) -> bool { out.push_str(&self.to_string()); true } } )* } }
-    shown!(i8 i16 i32 i64 isize u8 u16 u32 u64 usize bool);
+    shown!(i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize bool);
     impl Reply for f64 { fn put(&self, out: &mut String) -> bool { out.push_str(&format!("{self:?}")); self.is_finite() } }
     impl Reply for f32 { fn put(&self, out: &mut String) -> bool { out.push_str(&format!("{self:?}")); self.is_finite() } }
     impl Reply for str {
@@ -122,15 +142,23 @@ mod p2b {
     impl Reply for char { fn put(&self, out: &mut String) -> bool { (*self as u32).put(out) } }
     impl Reply for String { fn put(&self, out: &mut String) -> bool { self.as_str().put(out) } }
     impl<T: Reply + ?Sized> Reply for &T { fn put(&self, out: &mut String) -> bool { (**self).put(out) } }
-    impl<T: Reply> Reply for [T] {
-        fn put(&self, out: &mut String) -> bool {
-            out.push('[');
-            let mut ok = true;
-            for (i, x) in self.iter().enumerate() { if i > 0 { out.push(',') } ok &= x.put(out) }
-            out.push(']');
-            ok
-        }
+    fn put_items<'a, T: Reply + 'a>(all: impl Iterator<Item = &'a T>, out: &mut String) -> bool {
+        out.push('[');
+        let mut ok = true;
+        for (i, x) in all.enumerate() { if i > 0 { out.push(',') } ok &= x.put(out) }
+        out.push(']');
+        ok
     }
+    impl<T: Reply> Reply for [T] { fn put(&self, out: &mut String) -> bool { put_items(self.iter(), out) } }
+    impl<T: Reply, const N: usize> Reply for [T; N] { fn put(&self, out: &mut String) -> bool { put_items(self.iter(), out) } }
+    impl<T: Reply> Reply for std::collections::VecDeque<T> { fn put(&self, out: &mut String) -> bool { put_items(self.iter(), out) } }
+    impl<T: Reply> Reply for std::collections::HashSet<T> { fn put(&self, out: &mut String) -> bool { put_items(self.iter(), out) } }
+    impl<T: Reply> Reply for std::collections::BTreeSet<T> { fn put(&self, out: &mut String) -> bool { put_items(self.iter(), out) } }
+    impl<T: Reply + ?Sized> Reply for Box<T> { fn put(&self, out: &mut String) -> bool { (**self).put(out) } }
+    impl<T: Reply + ?Sized> Reply for std::rc::Rc<T> { fn put(&self, out: &mut String) -> bool { (**self).put(out) } }
+    impl<T: Reply + ?Sized> Reply for std::sync::Arc<T> { fn put(&self, out: &mut String) -> bool { (**self).put(out) } }
+    impl Reply for std::cmp::Ordering { fn put(&self, out: &mut String) -> bool { format!("{self:?}").put(out) } }
+    impl Reply for () { fn put(&self, out: &mut String) -> bool { out.push_str("[]"); true } }
     fn put_pairs<'a, K: Reply + 'a, V: Reply + 'a>(all: impl Iterator<Item = (&'a K, &'a V)>, out: &mut String) -> bool {
         out.push('[');
         let mut ok = true;
@@ -180,7 +208,9 @@ fn main() {
     }
     let mut out = std::io::stdout();
     for r in lines {
+        p2b::BAD.store(false, std::sync::atomic::Ordering::Relaxed);
         let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| p2b_call(r.get("module").text(), r.get("name").text(), r.get("args"))));
+        if p2b::BAD.load(std::sync::atomic::Ordering::Relaxed) { writeln!(out, "{{\"skip\":\"an argument its type doesn't have\"}}").unwrap(); continue }
         writeln!(out, "{}", reply.unwrap_or_else(|_| "{\"error\":\"panic\"}".into())).unwrap();
     }
 }
