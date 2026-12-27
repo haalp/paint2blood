@@ -193,6 +193,7 @@ On folders of [TheAlgorithms/Go](https://github.com/TheAlgorithms/Go) at commit
   `stack_pop(this: Vec<i64>) -> (i64, Vec<i64>)`, around a function that works in place, which other drafts call without a copy.
   What it changed before an error isn't compared.
 - A pointer that comes back is an `Option`. Those that go in are never nil.
+- Methods of a generic type are taken for the first type that its constraint allows, as generic functions are.
 
 In TypeScript, with `draft PORT --seed 11`:
 
@@ -288,7 +289,7 @@ How much of a real project that covers, from `scan`:
 | [mergeone](https://github.com/haalp/mergeone) gateway | Go | 65 of 276 |
 | [rust-anything](https://github.com/erkamyaman/rust-anything) | Rust | 1,425 of 8,137 |
 
-A generic function is taken for one type that its constraint allows, `int` before the others in Go and Python and `number` in
+A generic function, and in Go and Rust a generic type, is taken for one type that its constraint allows, `int` before the others in Go and Python and `number` in
 TypeScript: `Max[T cmp.Ordered](xs []T)` is `max(xs: Vec<i64>)`, and `head<T>(xs: T[])` is `head(xs: Vec<f64>)`. Classes with behavior and functions with side effects are left out, and `scan`
 says so for each one.
 

@@ -342,7 +342,7 @@ func (p *project) setters(k *pkg) string {
 		for _, x := range fieldsOf(t) {
 			fields = append(fields, "&x."+x.name)
 		}
-		cases += fmt.Sprintf("\tcase *%s:\n\t\treturn []any{%s}\n", name, strings.Join(fields, ", "))
+		cases += fmt.Sprintf("\tcase *%s:\n\t\treturn []any{%s}\n", name+k.made[name].spelled, strings.Join(fields, ", "))
 	}
 	if cases != "" {
 		cases = "\tswitch x := x.(type) {\n" + cases + "\t}\n"

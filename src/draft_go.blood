@@ -531,8 +531,8 @@ fn steady(n: Node, body: Node) -> bool {
     true
 }
 
-/// A call that changes something, without its arguments that are worked out before.
-pub fn settled(n: Node) -> Node { Node { a: [x.clone() for x in n.a if !early(x, n)], ..n.clone() } }
+/// An expression without what its calls work out before they change anything.
+pub fn settled(n: Node) -> Node { Node { a: [settled(x) for x in n.a if !early(x, n)], ..n.clone() } }
 
 fn early(x: Node, call: Node) -> bool {
     if x.k == "lend" || (!copies(x.t) && x.t != "str") { return false }
@@ -551,6 +551,27 @@ fn replaced(n: Node, on: Node) -> bool {
     for t in targets(n) { if within(on, t) || n.k == "lend" && overlaps(t, on) { return true } }
     for x in n.a { if replaced(x, on) { return true } }
     false
+}
+
+/// What setting a place reads: where in a list it is, and the list itself when a call in `value` may replace that.
+pub fn read_by(to: Node, value: Node) -> Vec<Node> {
+    if to.k == "field" { return read_by(to.a[0], value) }
+    if to.k != "index" { return [] }
+    let out = read_by(to.a[0], value)
+    out.push(to.a[1].clone())
+    if gives_away(value, to.a[0]) { out.push(to.a[0].clone()) }
+    out
+}
+fn gives_away(n: Node, list: Node) -> bool {
+    if n.k == "lend" && within(list, n.a[0]) { return true }
+    for x in n.a { if gives_away(x, list) { return true } }
+    false
+}
+
+/// Whether a call takes nothing that refers to memory but `on` itself.
+pub fn only_takes(n: Node, on: Node) -> bool {
+    for x in n.a { if !copies(x.t) && x.t != "str" && !same(if x.k == "lend" || x.k == "addr" { x.a[0] } else { x }, on) { return false } }
+    n.k.starts_with("own")
 }
 
 /// Whether something in it changes, but for all of it.
@@ -878,16 +899,8 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
         },
         "return" if n.a.is_empty() => "${gap}return\n",
         "run" => {
-            let out = ""
-            let call = n.a[0].clone()
-            for i in 0..call.a.len() {
-                if !early(call.a[i], n.a[0]) { continue }
-                let held = fresh("next", mut m)
-                out.push("${gap}let $held: ${shown(call.a[i].t)} = ${owned(expr(call.a[i], mut m)?, call.a[i].t)}\n")
-                call.a[i] = Node { k: "name", v: held, t: call.a[i].t.clone(), a: [] }
-            }
-            out.push("$gap${if call.t == "()" { "" } else { "let ${fresh("unused", mut m)} = " }}${expr(call, mut m)?.t}\n")
-            out
+            let ignored = if n.a[0].t == "()" { "" } else { "let ${fresh("unused", mut m)} = " }
+            "$gap$ignored${expr(n.a[0], mut m)?.t}\n"
         },
         "return" => {
             let c = expr(n.a[0], mut m)?
@@ -975,7 +988,8 @@ pub fn body(item: rules.Item, tree: Body, known: Map<str, rules.Function>, recor
     let takes: Vec<str> = []
     let passes: Vec<str> = []
     let nothing = tree.gives == "()"
-    let back: Vec<str> = if nothing { [] } else { ["given"] }
+    let each = members(tree.gives)
+    let back: Vec<str> = if nothing { [] } else if each.len() == 1 { ["given"] } else { ["given.$i${if copies(each[i]) { "" } else { ".clone()" }}" for i in 0..each.len()] }
     for p in item.f.params {
         let name = prime.function_name(p.name)
         let changes = tree.changes.contains(p.name)
@@ -988,12 +1002,12 @@ pub fn body(item: rules.Item, tree: Body, known: Map<str, rules.Function>, recor
     let own = prime.function_name(item.f.name)
     head.push("    ${if nothing { "" } else { "let given = " }}${own}_in_place(${std.text.join(passes, ", ")})?\n")
     head.push("    ${if back.len() == 1 { back[0].clone() } else { "(${std.text.join(back, ", ")})" }}\n}\n\n/// Part of $own.\n${if m.wraps { WRAP.clone() } else { "" }}")
-    "${head}pub fn ${own}_in_place(${std.text.join(takes, ", ")})${if nothing { "" } else { " -> ${plural(tree.gives)}" }} fails { paint.Raise } {\n$out"
+    "${head}pub fn ${own}_in_place(${std.text.join(takes, ", ")})${if nothing { "" } else { " -> ${if each.len() == 1 { shown(each[0]) } else { "(${std.text.join([shown(t) for t in each], ", ")})" }}" }} fails { paint.Raise } {\n$out"
 }
 
-/// `shown` for what a function gives, which may be a tuple.
-fn plural(t: str) -> str {
-    if !t.starts_with("(") { return shown(t) }
+/// The types of what a function gives, one or several.
+fn members(t: str) -> Vec<str> {
+    if !t.starts_with("(") { return [t.clone()] }
     let out: Vec<str> = []
     let deep: u64 = 0
     let from: u64 = 1
@@ -1002,11 +1016,11 @@ fn plural(t: str) -> str {
         if c == '<' { deep += 1 }
         if c == '>' { deep -= 1 }
         if (c == ',' && deep == 0) || i == t.len() - 1 {
-            out.push(shown(t[from..i].trim()))
+            out.push(t[from..i].trim().clone())
             from = i + 1
         }
     }
-    "(${std.text.join(out, ", ")})"
+    out
 }
 
 const WRAP: str = "@overflow(wrap)\n"

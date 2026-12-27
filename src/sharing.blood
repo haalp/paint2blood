@@ -95,9 +95,10 @@ fn finished(name: str, value: draft_go.Node, s: Seen) -> bool {
     true
 }
 
-/// `whole` is everything the statement reads.
-fn share(q: str, value: draft_go.Node, whole: draft_go.Node, mut s: Seen) {
+/// `whole` is everything the statement reads. With `anew` the variable gets another value, and lets go of what it had.
+fn share(q: str, value: draft_go.Node, whole: draft_go.Node, anew: bool, mut s: Seen) {
     for r in sources(value) {
+        if r == q && anew { continue }
         if r != q && finished(r, whole, s) { s.moves.push((q.clone(), r.clone())) } else { s.pairs.push((q.clone(), r.clone())) }
     }
 }
@@ -111,7 +112,7 @@ fn store(to: draft_go.Node, value: draft_go.Node, whole: draft_go.Node, mut s: S
         // x = append(x, ..)
         s.grown.insert(q.clone())
         if partial(value) { s.parts.insert(q.clone()) }
-        if refers(draft_go.element(value.t)) { for i in 1..value.a.len() { share(q, value.a[i], whole, mut s) } }
+        if refers(draft_go.element(value.t)) { for i in 1..value.a.len() { share(q, value.a[i], whole, false, mut s) } }
         return
     }
     if value.k == "slice" && draft_go.same(to, unsliced(value)) {
@@ -125,7 +126,7 @@ fn store(to: draft_go.Node, value: draft_go.Node, whole: draft_go.Node, mut s: S
         s.grown.insert(q.clone())
     }
     if partial(value) { s.parts.insert(q.clone()) }
-    share(q, value, whole, mut s)
+    share(q, value, whole, (to.k == "name" && !s.pointers.contains(q)) || draft_go.only_takes(value, to), mut s)
 }
 
 fn unsliced(n: draft_go.Node) -> draft_go.Node { if n.k == "slice" { unsliced(n.a[0]) } else { n.clone() } }
@@ -165,7 +166,11 @@ fn worked_out(n: draft_go.Node) -> Vec<draft_go.Node> {
         "if" | "range" => [n.a[0].clone()],
         "try" => [n.a[0].clone(), n.a[1].clone()],
         "switch" => [if i == 0 { n.a[0].clone() } else { n.a[i].a[0].clone() } for i in 0..n.a.len()],
-        "run" => [draft_go.settled(n.a[0])],
+        "set" => {
+            let out = draft_go.read_by(n.a[0], n.a[1])
+            out.push(n.a[1].clone())
+            out
+        },
         _ => n.a.clone(),
     }
 }
@@ -177,7 +182,7 @@ fn lends(n: draft_go.Node, mut out: Vec<str>) {
 
 /// Go doesn't say whether `x.n + x.next()` reads x.n before or after the call changes it.
 fn at_once(n: draft_go.Node) fails { draft.Cannot } {
-    let all = draft_go.Node { k: "list", v: "", t: "", a: worked_out(n) }
+    let all = draft_go.settled(draft_go.Node { k: "list", v: "", t: "", a: worked_out(n) })
     let lent: Vec<str> = []
     lends(all, mut lent)
     for r in lent {

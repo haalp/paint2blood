@@ -17,7 +17,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -120,7 +119,42 @@ func (p *project) imported(path string) *pkg {
 			return k
 		}
 	}
-	return nil
+	inside, ok := strings.CutPrefix(path, p.path)
+	if !ok || path == "" || inside != "" && inside[0] != '/' {
+		return nil
+	}
+	if k, known := p.others[path]; known {
+		return k
+	}
+	// One outside of what is ported still says what its types and constraints are.
+	p.others[path] = nil
+	dir := filepath.Join(p.root, inside)
+	names, _ := filepath.Glob(filepath.Join(dir, "*.go"))
+	for _, name := range names {
+		if fits, err := build.Default.MatchFile(dir, filepath.Base(name)); err != nil || !fits || strings.HasSuffix(name, "_test.go") || inside != "" && nested(dir) {
+			continue
+		}
+		if f, err := parser.ParseFile(p.fset, name, nil, parser.SkipObjectResolution); err == nil {
+			if p.others[path] == nil {
+				p.others[path] = p.newPkg(dir, f)
+			}
+			p.others[path].files = append(p.others[path].files, f)
+		}
+	}
+	if k := p.others[path]; k != nil {
+		k.declare()
+	}
+	return p.others[path]
+}
+
+func (p *project) newPkg(dir string, f *ast.File) *pkg {
+	rel, _ := filepath.Rel(p.root, dir)
+	module := filepath.ToSlash(rel)
+	if module == "." {
+		module = f.Name.Name
+	}
+	return &pkg{dir: dir, module: module, types: map[string]*declared{}, functions: map[string]bool{}, vars: map[string]bool{}, constants: map[string]bool{},
+		errors: map[string]bool{}, chosen: map[*ast.FuncDecl]string{}, made: map[string]made{}}
 }
 
 func importsOf(f *ast.File) map[string]string {
@@ -137,26 +171,30 @@ func importsOf(f *ast.File) map[string]string {
 }
 
 // spell writes a type for the generated file, which imports each package under a name of its own.
-func spell(f *ast.File, e ast.Expr, imports map[string]string) string {
+func (p *project) spell(k *pkg, f *ast.File, e ast.Expr, imports map[string]string) string {
 	switch t := e.(type) {
 	case *ast.StarExpr:
-		return "*" + spell(f, t.X, imports)
+		return "*" + p.spell(k, f, t.X, imports)
 	case *ast.SelectorExpr:
 		path := importsOf(f)[t.X.(*ast.Ident).Name]
 		if imports[path] == "" {
 			imports[path] = "__p2bPkg" + strconv.Itoa(len(imports))
 		}
-		return imports[path] + "." + t.Sel.Name
+		made := ""
+		if of := p.imported(path); of != nil {
+			made = of.made[t.Sel.Name].spelled
+		}
+		return imports[path] + "." + t.Sel.Name + made
 	case *ast.ParenExpr:
-		return spell(f, t.X, imports)
+		return p.spell(k, f, t.X, imports)
 	case *ast.ArrayType:
-		return "[]" + spell(f, t.Elt, imports)
+		return "[]" + p.spell(k, f, t.Elt, imports)
 	case *ast.Ellipsis:
-		return "[]" + spell(f, t.Elt, imports)
+		return "[]" + p.spell(k, f, t.Elt, imports)
 	case *ast.MapType:
-		return "map[" + spell(f, t.Key, imports) + "]" + spell(f, t.Value, imports)
+		return "map[" + p.spell(k, f, t.Key, imports) + "]" + p.spell(k, f, t.Value, imports)
 	}
-	return e.(*ast.Ident).Name
+	return e.(*ast.Ident).Name + k.made[e.(*ast.Ident).Name].spelled
 }
 
 // results lists a function's result types without a trailing error, and says whether there was one.
@@ -192,13 +230,20 @@ type pkg struct {
 	vars, constants map[string]bool
 	errors          map[string]bool          // variables that always hold the same error
 	chosen          map[*ast.FuncDecl]string // the types a generic function is ported for, as in [int, string]
+	made            map[string]made          // the same for a generic type
 	files           []*ast.File
+}
+
+type made struct {
+	of      []ast.Expr
+	spelled string
 }
 
 type project struct {
 	root, path string // the directory of go.mod, and its module path
 	fset       *token.FileSet
 	pkgs       []*pkg
+	others     map[string]*pkg // those outside of what is ported, by import path
 	skipped    []string
 	at         *pkg // the package whose functions are described: only it sees its own fields
 	homes      map[*ast.FuncDecl]method
@@ -235,7 +280,7 @@ func load(src string) *project {
 	if !info.IsDir() {
 		only, src = src, filepath.Dir(src)
 	}
-	p := &project{fset: token.NewFileSet()}
+	p := &project{fset: token.NewFileSet(), others: map[string]*pkg{}}
 	p.root, p.path = findRoot(src)
 	byDir := map[string]*pkg{}
 	err = filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
@@ -264,13 +309,7 @@ func load(src string) *project {
 		}
 		dir := filepath.Dir(path)
 		if byDir[dir] == nil {
-			rel, _ := filepath.Rel(p.root, dir)
-			module := filepath.ToSlash(rel)
-			if module == "." {
-				module = f.Name.Name
-			}
-			byDir[dir] = &pkg{dir: dir, module: module, types: map[string]*declared{}, functions: map[string]bool{}, vars: map[string]bool{}, constants: map[string]bool{},
-				errors: map[string]bool{}, chosen: map[*ast.FuncDecl]string{}}
+			byDir[dir] = p.newPkg(dir, f)
 			p.pkgs = append(p.pkgs, byDir[dir])
 		}
 		byDir[dir].files = append(byDir[dir].files, f)
@@ -281,25 +320,43 @@ func load(src string) *project {
 	}
 	slices.SortFunc(p.pkgs, func(a, b *pkg) int { return strings.Compare(a.dir, b.dir) })
 	for _, k := range p.pkgs {
-		for _, f := range k.files {
-			for _, d := range f.Decls {
-				switch d := d.(type) {
-				case *ast.FuncDecl:
-					if d.Recv == nil {
-						k.functions[d.Name.Name] = true
+		k.declare()
+	}
+	p.settle()
+	p.homes, p.methods = map[*ast.FuncDecl]method{}, map[string]method{}
+	p.each(func(k *pkg, f *ast.File, d *ast.FuncDecl) {
+		p.homes[d] = method{k, f, d}
+		if d.Type.TypeParams != nil && d.Recv == nil {
+			if one, ok := p.choose(k, f, d.Type.TypeParams, d); ok {
+				d.Type.TypeParams = nil
+				k.chosen[d] = one.spelled
+			}
+		}
+	})
+	p.plain()
+	return p
+}
+
+// declare notes what the package has under which name.
+func (k *pkg) declare() {
+	for _, f := range k.files {
+		for _, d := range f.Decls {
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				if d.Recv == nil {
+					k.functions[d.Name.Name] = true
+				}
+			case *ast.GenDecl:
+				for _, s := range d.Specs {
+					if t, ok := s.(*ast.TypeSpec); ok {
+						k.types[t.Name.Name] = &declared{t, f}
 					}
-				case *ast.GenDecl:
-					for _, s := range d.Specs {
-						if t, ok := s.(*ast.TypeSpec); ok {
-							k.types[t.Name.Name] = &declared{t, f}
-						}
-						if v, ok := s.(*ast.ValueSpec); ok {
-							for _, n := range v.Names {
-								if d.Tok == token.CONST {
-									k.constants[n.Name] = true
-								} else {
-									k.vars[n.Name] = true
-								}
+					if v, ok := s.(*ast.ValueSpec); ok {
+						for _, n := range v.Names {
+							if d.Tok == token.CONST {
+								k.constants[n.Name] = true
+							} else {
+								k.vars[n.Name] = true
 							}
 						}
 					}
@@ -307,42 +364,7 @@ func load(src string) *project {
 			}
 		}
 	}
-	for _, k := range p.pkgs {
-		k.findErrors()
-	}
-	p.homes, p.methods = map[*ast.FuncDecl]method{}, map[string]method{}
-	p.each(func(k *pkg, f *ast.File, d *ast.FuncDecl) {
-		p.homes[d] = method{k, f, d}
-		if d.Type.TypeParams != nil && d.Recv == nil {
-			p.choose(k, f, d)
-		}
-	})
-	for _, k := range p.pkgs {
-		k.plainCalls()
-	}
-	return p
-}
-
-// plainCalls writes f[int](x) as f(x), now that f takes an int. Calls with another type stay, and don't type-check.
-func (k *pkg) plainCalls() {
-	chosen := map[string]string{}
-	for d, types := range k.chosen {
-		chosen[d.Name.Name] = types
-	}
-	for _, f := range k.files {
-		ast.Inspect(f, func(n ast.Node) bool {
-			if c, ok := n.(*ast.CallExpr); ok {
-				if at, ok := c.Fun.(*ast.IndexExpr); ok {
-					name, ok := at.X.(*ast.Ident)
-					of, is := at.Index.(*ast.Ident)
-					if ok && is && chosen[name.Name] == "["+of.Name+"]" {
-						c.Fun = name
-					}
-				}
-			}
-			return true
-		})
-	}
+	k.findErrors()
 }
 
 // findErrors notes the variables made with errors.New or fmt.Errorf that nothing in the package sets again.
@@ -388,17 +410,17 @@ func (k *pkg) findErrors() {
 	}
 }
 
-// choose writes one type in the place of each type parameter, the first of these that its constraint allows.
-func (p *project) choose(k *pkg, f *ast.File, d *ast.FuncDecl) {
+// choose writes one type in the place of each type parameter in `where`, the first of these that its constraint allows.
+func (p *project) choose(k *pkg, f *ast.File, params *ast.FieldList, where any) (made, bool) {
 	open, names := map[string]ast.Expr{}, []string{}
-	for _, field := range d.Type.TypeParams.List {
+	for _, field := range params.List {
 		for _, n := range field.Names {
 			open[n.Name] = nil
 			names = append(names, n.Name)
 		}
 	}
 	for range names { // a constraint may name another parameter
-		for _, field := range d.Type.TypeParams.List {
+		for _, field := range params.List {
 			for _, n := range field.Names {
 				if open[n.Name] == nil {
 					open[n.Name] = p.allowed(k, f, field.Type, open)
@@ -406,16 +428,17 @@ func (p *project) choose(k *pkg, f *ast.File, d *ast.FuncDecl) {
 			}
 		}
 	}
-	spelled := []string{}
+	out, spelled := made{}, []string{}
 	for _, name := range names {
 		if open[name] == nil {
-			return
+			return made{}, false
 		}
-		spelled = append(spelled, spell(f, open[name], map[string]string{}))
+		out.of = append(out.of, open[name])
+		spelled = append(spelled, p.spell(k, f, open[name], map[string]string{}))
 	}
-	d.Type.TypeParams = nil
-	swap(reflect.ValueOf(d), open)
-	k.chosen[d] = "[" + strings.Join(spelled, ", ") + "]"
+	out.spelled = "[" + strings.Join(spelled, ", ") + "]"
+	swap(where, open)
+	return out, true
 }
 
 var candidates = []string{"int", "float64", "string", "uint", "int64", "uint64", "int32", "uint32", "uint8", "bool"}
@@ -533,30 +556,6 @@ func (p *project) members(k *pkg, f *ast.File, e ast.Expr) func(name string) boo
 		}
 	}
 	return nil
-}
-
-// swap puts the chosen types where the names of type parameters stand.
-func swap(v reflect.Value, to map[string]ast.Expr) {
-	switch v.Kind() {
-	case reflect.Pointer:
-		if !v.IsNil() {
-			swap(v.Elem(), to)
-		}
-	case reflect.Interface:
-		if id, ok := v.Interface().(*ast.Ident); ok && to[id.Name] != nil {
-			v.Set(reflect.ValueOf(to[id.Name]))
-		} else if !v.IsNil() {
-			swap(v.Elem(), to)
-		}
-	case reflect.Slice:
-		for i := range v.Len() {
-			swap(v.Index(i), to)
-		}
-	case reflect.Struct:
-		for i := range v.NumField() {
-			swap(v.Field(i), to)
-		}
-	}
 }
 
 func nested(dir string) bool {
@@ -1068,7 +1067,7 @@ func prepare(root, work string) {
 			var args, sent, names, watched, fields, loads, lets []string
 			changed := p.changed(d)
 			for i, x := range inputs(d) {
-				t, by := spell(f, pointed(x.kind), imports), ""
+				t, by := p.spell(k, f, pointed(x.kind), imports), ""
 				if isPointer(x.kind) {
 					by = "&"
 				}
@@ -1098,7 +1097,7 @@ func prepare(root, work string) {
 			var values, outputs, kept []string
 			for i, t := range returned {
 				values = append(values, fmt.Sprintf("__p2bV%d", i))
-				outputs = append(outputs, fmt.Sprintf("r%d %s", i, spell(f, t, imports)))
+				outputs = append(outputs, fmt.Sprintf("r%d %s", i, p.spell(k, f, t, imports)))
 				kept = append(kept, fmt.Sprintf("kept[i].r%d", i))
 			}
 			taken, failure := values, "nil"

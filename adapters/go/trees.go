@@ -7,7 +7,6 @@ import (
 	"go/ast"
 	"go/constant"
 	"go/importer"
-	"go/parser"
 	"go/token"
 	"go/types"
 	"os"
@@ -55,22 +54,10 @@ func (c *checker) Import(path string) (*types.Package, error) {
 	if found := c.done[path]; found != nil {
 		return found, nil
 	}
-	dir := filepath.Join(c.p.root, strings.TrimPrefix(path, c.p.path))
-	for _, k := range c.p.pkgs {
-		if k.dir == dir {
-			return c.check(path, k.files), nil
-		}
+	if k := c.p.imported(path); k != nil {
+		return c.check(path, k.files), nil
 	}
-	files := []*ast.File{}
-	names, _ := filepath.Glob(filepath.Join(dir, "*.go"))
-	for _, name := range names {
-		if !strings.HasSuffix(name, "_test.go") {
-			if f, err := parser.ParseFile(c.p.fset, name, nil, parser.SkipObjectResolution); err == nil {
-				files = append(files, f)
-			}
-		}
-	}
-	return c.check(path, files), nil
+	return nil, fmt.Errorf("no package %s", path)
 }
 
 func (c *checker) check(path string, files []*ast.File) *types.Package {
@@ -102,6 +89,9 @@ func (c *checker) grows(f *types.Func) bool {
 	}
 	var from func(e ast.Expr) bool
 	from = func(e ast.Expr) bool {
+		if t := c.info.TypeOf(e); t != nil && !refers(t) {
+			return false
+		}
 		switch e := e.(type) {
 		case *ast.Ident:
 			return given[c.info.ObjectOf(e)]

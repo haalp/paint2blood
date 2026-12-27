@@ -854,6 +854,15 @@ func Uses(n int) (int, error) {
 	return c.calls, nil // panics for 0
 }
 
+func (s *Stack) Two() (low int, rest []int, ok bool) {
+	if len(*s) < 2 {
+		return 0, nil, false
+	}
+	low, rest = (*s)[0], append([]int{}, (*s)[1:]...)
+	(*s)[0] = 5
+	return low, rest, true
+}
+
 func set(p *int, v int)    { *p = v }
 func swap(a, b *int)       { *a, *b = *b, *a }
 func Swapped(a, b int) int { swap(&a, &b); set(&a, a+b); return a*10 + b }
@@ -951,12 +960,43 @@ func clear(xs []int)              { for i := range xs { xs[i] = 0 } }
 func Part(xs []int) int           { clear(xs[1:]); return xs[0] } // a function that changes a value nobody keeps
 '''
 
+# Generic types are taken for one type each, with their methods.
+GENERIC = r'''package pile
+
+import "example.com/pile/rules"
+
+type List[T comparable] struct {
+	items []T
+	size  int
+}
+type Table[K comparable, V rules.Ordered] struct{ of map[K]V }
+type Queue[T any] []T
+
+func New[T comparable](xs ...T) *List[T] { return &List[T]{items: append([]T{}, xs...), size: len(xs)} }
+func (l *List[T]) Add(x T)               { l.items = append(l.items, x); l.size++ }
+func (l *List[E]) Index(x E) int {
+	for i, y := range l.items {
+		if y == x {
+			return i
+		}
+	}
+	return -1
+}
+func (l List[_]) Len() int               { return l.size }
+func (t *Table[K, V]) Put(k K, v V)      { t.of[k] = v }
+func (t *Table[K, V]) Get(k K) (V, bool) { v, ok := t.of[k]; return v, ok }
+func (q *Queue[T]) Push(x T)             { *q = append(*q, x) }
+func Uses(n int) int                     { l := List[int]{}; l.Add(n); l.Add(3); return l.Index(3)*10 + l.Len() }
+func Max[T rules.Ordered](a, b T) T      { if a > b { return a }; return b }
+func Of(h rules.Hold) int                { return h.N + 1 }
+'''
+
 LEFT = r'''package left
 
 import "example.com/left/sub"
 
 type tree struct{ left *tree }
-type list[T any] struct{ xs []T }
+type list[T interface{ Name() string }] struct{ xs []T }
 
 func (t *tree) Depth() int { return 1 } // uses tree, whose field left has an unsupported type
 func (l list[T]) Len() int { return len(l.xs) } // is a method of the generic type list
@@ -1043,6 +1083,22 @@ class DraftGo(unittest.TestCase):
             self.assertIn(line, text)
         done = run("bench", port)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_methods_of_generic_types(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            (root / "go.mod").write_text("module example.com/pile\n\ngo 1.22\n")
+            (root / "pile").mkdir()
+            (root / "rules").mkdir()
+            (root / "pile/pile.go").write_text(GENERIC)
+            # Outside of what is ported, but still read for its types.
+            (root / "rules/rules.go").write_text("package rules\n\ntype Ordered interface{ ~int | ~string }\ntype Hold struct{ N int }\n")
+            port = root / "port"
+            self.assertEqual(run("prime", root / "pile", port).returncode, 0)
+            out = run("draft", port, "--seed", 5).stdout
+            self.assertIn("10 of 10 unwritten functions drafted", out)
+            self.assertIn("pub fn list_add(this: List, x: i64) -> List", (port / "src/pile.blood").read_text())
+            self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
 
     def test_what_shares_memory_is_refused(self):
         _, out = self.draft("shaky", SHAKY)

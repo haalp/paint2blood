@@ -32,6 +32,24 @@ func (c *checker) record(t *types.Named) string {
 	return "struct " + name
 }
 
+// refers: a value of this type leads to memory elsewhere.
+func refers(t types.Type) bool {
+	switch t := t.Underlying().(type) {
+	case *types.Basic:
+		return false
+	case *types.Array:
+		return refers(t.Elem())
+	case *types.Struct:
+		for i := range t.NumFields() {
+			if refers(t.Field(i).Type()) {
+				return true
+			}
+		}
+		return false
+	}
+	return true
+}
+
 func isPointerType(t types.Type) bool {
 	_, ok := types.Unalias(t).(*types.Pointer)
 	return ok
