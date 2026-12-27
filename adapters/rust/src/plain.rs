@@ -280,6 +280,7 @@ fn only_lifetimes(g: &mut Generics) {
 
 /// A generic function as a closure, for a call with other types than the ones it is taken for.
 pub fn as_closure(f: &ItemFn) -> Option<ExprClosure> {
+    if !changed(f).is_empty() { return None }
     let any: HashMap<String, Type> = f.sig.generics.params.iter().filter_map(|p| if let GenericParam::Type(t) = p { Some((t.ident.to_string(), parse_quote!(_))) } else { None }).collect();
     let mut f = f.clone();
     f.sig.generics.params.clear();
@@ -360,32 +361,34 @@ impl VisitMut for Taken<'_> {
 }
 
 /// Leaves the lifetimes out where a type has nothing else in its brackets: `Input<'h>` is `Input`.
+/// Next to types they go as well, as those say which form of the type it is.
 struct Lasting<'a>(&'a HashMap<String, usize>);
 
 impl VisitMut for Lasting<'_> {
     fn visit_path_segment_mut(&mut self, s: &mut PathSegment) {
         visit_mut::visit_path_segment_mut(self, s);
-        if let PathArguments::AngleBracketed(a) = &s.arguments {
-            if self.0.contains_key(&s.ident.to_string()) && a.args.iter().all(|a| matches!(a, GenericArgument::Lifetime(_))) { s.arguments = PathArguments::None }
+        if let (PathArguments::AngleBracketed(a), true) = (&mut s.arguments, self.0.contains_key(&s.ident.to_string())) {
+            a.args = std::mem::take(&mut a.args).into_iter().filter(|a| !matches!(a, GenericArgument::Lifetime(_))).collect();
+            if a.args.is_empty() { s.arguments = PathArguments::None }
         }
     }
 }
 
-/// The file's types that only have lifetimes are read without them. Gives back how many each has, and the implementations
+/// The file's types that have lifetimes are read without them. Gives back how many each has, and the implementations
 /// as they were.
 fn settle_lifetimes(file: &mut File) -> (HashMap<String, usize>, HashMap<usize, ItemImpl>) {
-    let only = |g: &Generics| !g.params.is_empty() && g.params.iter().all(|p| matches!(p, GenericParam::Lifetime(_)));
-    let all: HashMap<String, usize> = file.items.iter().filter_map(generics).filter(|(_, g)| only(g)).map(|(n, g)| (n.to_string(), g.params.len())).collect();
+    let lasts = |p: &GenericParam| matches!(p, GenericParam::Lifetime(_));
+    let all: HashMap<String, usize> = file.items.iter().filter_map(generics).map(|(n, g)| (n.to_string(), g.params.iter().filter(|p| lasts(p)).count())).filter(|(_, n)| *n > 0).collect();
     let mut whole = HashMap::new();
     if all.is_empty() { return (all, whole) }
     for (at, item) in file.items.iter_mut().enumerate() {
         match item {
-            Item::Struct(ItemStruct { ident, generics, .. }) | Item::Enum(ItemEnum { ident, generics, .. }) if all.contains_key(&ident.to_string()) => generics.params.clear(),
-            Item::Impl(i) if only(&i.generics) || i.generics.params.is_empty() && i.self_ty.to_token_stream().to_string().contains("'_") => {
+            Item::Struct(ItemStruct { ident, generics, .. }) | Item::Enum(ItemEnum { ident, generics, .. }) if all.contains_key(&ident.to_string()) => generics.params = std::mem::take(&mut generics.params).into_iter().filter(|p| !lasts(p)).collect(),
+            Item::Impl(i) if i.generics.params.iter().any(lasts) || i.generics.params.is_empty() && i.self_ty.to_token_stream().to_string().contains("'_") => {
                 let on = match &*i.self_ty { Type::Reference(r) => &*r.elem, t => t };
                 if !all.contains_key(&type_name(on)) { continue }
                 whole.insert(at, i.clone());
-                i.generics.params.clear();
+                i.generics.params = std::mem::take(&mut i.generics.params).into_iter().filter(|p| !lasts(p)).collect();
             }
             _ => {}
         }
@@ -757,7 +760,7 @@ fn free_methods(file: &mut File, linked: &mut link::Linked, whole: &HashMap<usiz
                 let (mut sig, on) = (f.sig.clone(), &i.self_ty);
                 if let Some(FnArg::Receiver(r)) = sig.inputs.first() {
                     let (m, by) = (&r.mutability, r.reference.is_some());
-                    sig.inputs[0] = match (by, m) { (true, Some(_)) => return None, (true, None) => parse_quote!(this: &#on), (false, m) => parse_quote!(#m this: #on) };
+                    sig.inputs[0] = match (by, m) { (true, Some(_)) => parse_quote!(this: &mut #on), (true, None) => parse_quote!(this: &#on), (false, m) => parse_quote!(#m this: #on) };
                 }
                 sig.generics = i.generics.clone();
                 sig.ident = Ident::new(&free, f.sig.ident.span());
@@ -1172,6 +1175,23 @@ fn changed(f: &ItemFn) -> Vec<usize> {
     f.sig.inputs.iter().enumerate().filter(|(_, a)| matches!(a, FnArg::Typed(a) if matches!(&*a.ty, Type::Reference(r) if r.mutability.is_some()))).map(|(i, _)| i).collect()
 }
 
+/// Whether all references in what `f` gives are to what its arguments refer to in turn, `Option<&'a T>` for a `&mut Iter<'a, T>`,
+/// and not to what it changes.
+fn lasts_longer(f: &ItemFn, t: &Type) -> bool {
+    struct Named(HashSet<String>, bool);
+    impl<'a> Visit<'a> for Named {
+        fn visit_type_reference(&mut self, r: &'a TypeReference) {
+            match &r.lifetime { Some(l) if r.mutability.is_none() => drop(self.0.insert(l.ident.to_string())), _ => self.1 = false }
+            syn::visit::visit_type_reference(self, r);
+        }
+    }
+    let mut named = Named(HashSet::new(), true);
+    named.visit_type(t);
+    let own = f.sig.inputs.iter().filter_map(|a| match a { FnArg::Typed(PatType { ty, .. }) => if let Type::Reference(TypeReference { mutability: Some(_), lifetime, .. }) = &**ty { Some(lifetime.as_ref().map(|l| l.ident.to_string())) } else { None }, _ => None });
+    // Without a name it is another one than all that have one.
+    named.1 && !named.0.contains("_") && own.flatten().all(|l| !named.0.contains(&l))
+}
+
 /// What `plain` found: see the fields of `Module`.
 /// `args`: what the file has for the type parameters of each generic type, by where that lives.
 /// `lifetimes`: the types that have those, and how many.
@@ -1202,7 +1222,7 @@ pub fn plain(file: &mut File, name: &str, text: &str, linked: &mut link::Linked,
         own_reference(f);
         let at = changed(f);
         let named = f.sig.inputs.iter().all(|a| matches!(a, FnArg::Typed(a) if matches!(&*a.pat, Pat::Ident(_))));
-        if !at.is_empty() && named && !matches!(&f.sig.output, ReturnType::Type(_, t) if has_reference(ok_type(t).unwrap_or(t))) {
+        if !at.is_empty() && named && !matches!(&f.sig.output, ReturnType::Type(_, t) if has_reference(ok_type(t).unwrap_or(t)) && !lasts_longer(f, t)) {
             all.insert(f.sig.ident.to_string(), (at, matches!(f.sig.output, ReturnType::Type(..))));
         }
     }
@@ -1217,6 +1237,16 @@ pub fn plain(file: &mut File, name: &str, text: &str, linked: &mut link::Linked,
         found.insert(linked.homes.get(&of.to_string()).cloned().unwrap_or(format!("{name}.{of}")), used.1);
     }
     listed(file, &mut made, &mut linked.homes, None);
+    // Those that change what they are handed are read the same way as the others.
+    generic.retain(|_, f| {
+        let at = changed(f);
+        if at.is_empty() { return true }
+        let lists = f.sig.inputs.iter().enumerate().filter_map(|(i, a)| match a { FnArg::Typed(PatType { pat, .. }) if at.contains(&i) => if let Pat::Ident(p) = &**pat { Some(p.ident.to_string()) } else { None }, _ => None }).collect();
+        let mut taken = Names(HashSet::new());
+        taken.visit_item_fn(f);
+        Loops { lists, taken: taken.0 }.visit_block_mut(&mut f.block);
+        move_calls(&mut f.block, &all)
+    });
     let mut out = HashMap::new();
     for item in &mut file.items {
         let Item::Fn(f) = item else { continue };

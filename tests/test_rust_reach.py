@@ -229,6 +229,186 @@ impl CharClass { pub fn size(&self) -> usize { self.set.len() * 2 } }
 """,
 }
 
+# Sets of ranges over a trait whose methods have bodies, for two types, that are changed in place.
+SETS = {"Cargo.toml": MANIFEST, "src/interval.rs": r'''use core::fmt::Debug;
+
+/// Ranges in order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Set<I> { ranges: Vec<I>, folded: bool }
+
+impl<I: Interval> Set<I> {
+    pub fn new<T: IntoIterator<Item = I>>(intervals: T) -> Set<I> {
+        let ranges: Vec<I> = intervals.into_iter().collect();
+        let folded = ranges.is_empty();
+        let mut set = Set { ranges, folded };
+        set.canonicalize();
+        set
+    }
+    pub fn push(&mut self, mut interval: I) {
+        let Err(i) = self.ranges.binary_search(&interval) else { return; };
+        let mut start = i;
+        if let Some(before_i) = i.checked_sub(1) {
+            let before = &self.ranges[before_i];
+            if let Some(union) = before.union(&interval) { interval = union; start = before_i; }
+        }
+        let mut end = i;
+        for after_i in i..self.ranges.len() {
+            let after = &self.ranges[after_i];
+            let Some(union) = interval.union(after) else { break; };
+            interval = union;
+            end = after_i + 1;
+        }
+        self.ranges.splice(start..end, core::iter::once(interval));
+        self.folded = false;
+    }
+    pub fn iter(&self) -> SetIter<'_, I> { SetIter(self.ranges.iter()) }
+    pub fn intervals(&self) -> &[I] { &self.ranges }
+    pub fn intersect(&mut self, other: &Set<I>) {
+        if self.ranges.is_empty() { return; }
+        if other.ranges.is_empty() { self.ranges.clear(); self.folded = true; return; }
+        let drain_end = self.ranges.len();
+        let mut ita = 0..drain_end;
+        let mut itb = 0..other.ranges.len();
+        let mut a = ita.next().unwrap();
+        let mut b = itb.next().unwrap();
+        loop {
+            if let Some(ab) = self.ranges[a].intersect(&other.ranges[b]) { self.ranges.push(ab); }
+            let (it, aorb) = if self.ranges[a].upper() < other.ranges[b].upper() { (&mut ita, &mut a) } else { (&mut itb, &mut b) };
+            match it.next() { Some(v) => *aorb = v, None => break }
+        }
+        self.ranges.drain(..drain_end);
+        self.folded = self.folded && other.folded;
+    }
+    fn canonicalize(&mut self) {
+        if self.is_canonical() { return; }
+        self.ranges.sort();
+        assert!(!self.ranges.is_empty());
+        let mut canonical_index = 0;
+        for next_index in 1..self.ranges.len() {
+            let (before, after) = self.ranges.split_at_mut(next_index);
+            let canonical = &mut before[canonical_index];
+            let next = &after[0];
+            if let Some(union) = canonical.union(next) { *canonical = union; }
+            else { canonical_index += 1; if canonical_index != next_index { before[canonical_index] = *next; } }
+        }
+        self.ranges.truncate(canonical_index + 1);
+    }
+    fn is_canonical(&self) -> bool {
+        for pair in self.ranges.windows(2) {
+            if pair[0] >= pair[1] { return false; }
+            if pair[0].is_contiguous(&pair[1]) { return false; }
+        }
+        true
+    }
+}
+
+#[derive(Debug)]
+pub struct SetIter<'a, I>(core::slice::Iter<'a, I>);
+
+impl<'a, I> Iterator for SetIter<'a, I> {
+    type Item = &'a I;
+    fn next(&mut self) -> Option<&'a I> { self.0.next() }
+}
+
+pub trait Interval: Clone + Copy + Debug + Default + Eq + PartialEq + PartialOrd + Ord {
+    type Bound: Bound;
+    fn lower(&self) -> Self::Bound;
+    fn upper(&self) -> Self::Bound;
+    fn set_lower(&mut self, bound: Self::Bound);
+    fn set_upper(&mut self, bound: Self::Bound);
+    fn create(lower: Self::Bound, upper: Self::Bound) -> Self {
+        let mut int = Self::default();
+        if lower <= upper { int.set_lower(lower); int.set_upper(upper); } else { int.set_lower(upper); int.set_upper(lower); }
+        int
+    }
+    fn union(&self, other: &Self) -> Option<Self> {
+        if !self.is_contiguous(other) { return None; }
+        let lower = core::cmp::min(self.lower(), other.lower());
+        let upper = core::cmp::max(self.upper(), other.upper());
+        Some(Self::create(lower, upper))
+    }
+    fn intersect(&self, other: &Self) -> Option<Self> {
+        let lower = core::cmp::max(self.lower(), other.lower());
+        let upper = core::cmp::min(self.upper(), other.upper());
+        if lower <= upper { Some(Self::create(lower, upper)) } else { None }
+    }
+    fn is_contiguous(&self, other: &Self) -> bool {
+        let lower1 = self.lower().as_u32();
+        let upper1 = self.upper().as_u32();
+        let lower2 = other.lower().as_u32();
+        let upper2 = other.upper().as_u32();
+        core::cmp::max(lower1, lower2) <= core::cmp::min(upper1, upper2).saturating_add(1)
+    }
+}
+
+pub trait Bound: Copy + Clone + Debug + Eq + PartialEq + PartialOrd + Ord { fn as_u32(self) -> u32; }
+impl Bound for u8 { fn as_u32(self) -> u32 { u32::from(self) } }
+impl Bound for char { fn as_u32(self) -> u32 { u32::from(self) } }
+''', "src/lib.rs": r'''use crate::interval::{Interval, Set, SetIter};
+pub mod interval;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, PartialOrd, Ord)]
+pub struct CharRange { start: char, end: char }
+impl Interval for CharRange {
+    type Bound = char;
+    fn lower(&self) -> char { self.start }
+    fn upper(&self) -> char { self.end }
+    fn set_lower(&mut self, bound: char) { self.start = bound; }
+    fn set_upper(&mut self, bound: char) { self.end = bound; }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, PartialOrd, Ord)]
+pub struct ByteRange { start: u8, end: u8 }
+impl Interval for ByteRange {
+    type Bound = u8;
+    fn lower(&self) -> u8 { self.start }
+    fn upper(&self) -> u8 { self.end }
+    fn set_lower(&mut self, bound: u8) { self.start = bound; }
+    fn set_upper(&mut self, bound: u8) { self.end = bound; }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chars { set: Set<CharRange> }
+impl Chars {
+    pub fn new<I: IntoIterator<Item = CharRange>>(ranges: I) -> Chars { Chars { set: Set::new(ranges) } }
+    pub fn push(&mut self, range: CharRange) { self.set.push(range); }
+    pub fn iter(&self) -> CharsIter<'_> { CharsIter(self.set.iter()) }
+    pub fn ranges(&self) -> &[CharRange] { self.set.intervals() }
+    pub fn count(&self) -> usize { self.iter().filter(|r| r.start != r.end).count() }
+    pub fn intersect(&mut self, other: &Chars) { self.set.intersect(&other.set); }
+}
+
+#[derive(Debug)]
+pub struct CharsIter<'a>(SetIter<'a, CharRange>);
+impl<'a> Iterator for CharsIter<'a> { type Item = &'a CharRange; fn next(&mut self) -> Option<&'a CharRange> { self.0.next() } }
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bytes { set: Set<ByteRange> }
+impl Bytes {
+    pub fn new<I: IntoIterator<Item = ByteRange>>(ranges: I) -> Bytes { Bytes { set: Set::new(ranges) } }
+    pub fn push(&mut self, range: ByteRange) { self.set.push(range); }
+    pub fn iter(&self) -> BytesIter<'_> { BytesIter(self.set.iter()) }
+    pub fn intersect(&mut self, other: &Bytes) { self.set.intersect(&other.set); }
+    pub fn total(&self) -> usize { let mut n = 0; for r in self.iter() { n += r.end as usize; } n }
+}
+
+#[derive(Debug)]
+pub struct BytesIter<'a>(SetIter<'a, ByteRange>);
+impl<'a> Iterator for BytesIter<'a> { type Item = &'a ByteRange; fn next(&mut self) -> Option<&'a ByteRange> { self.0.next() } }
+
+/// Two ranges that go on in turn.
+pub fn in_turn(n: u8, m: u8) -> Vec<u8> {
+    let (mut a, mut b) = (0..n % 9, 3..m % 9);
+    let mut out = vec![];
+    loop {
+        match a.next() { Some(x) => out.push(x), None => break }
+        match b.next() { Some(x) => out.push(x), None => out.push(99) }
+    }
+    out.extend(b);
+    out
+}
+'''}
+
 # Ids that lists are indexed with, sizes, texts for debugging, derived orders and values that take the place of others.
 IDS = {"Cargo.toml": MANIFEST, "src/ids.rs": r'''#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, PartialOrd, Ord)]
 pub struct Id(u32);
@@ -367,6 +547,8 @@ class RustReach(unittest.TestCase):
             self.assertIn("2 of 2 unwritten functions drafted and matching the original", done.stdout, done.stdout + done.stderr)
 
     def test_a_generic_type_that_others_use(self): self.all_drafted(APART)
+
+    def test_sets_of_two_types(self): self.all_drafted(SETS)
 
     def test_ids_sizes_and_orders(self): self.all_drafted(IDS)
 

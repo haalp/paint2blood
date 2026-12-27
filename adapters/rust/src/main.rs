@@ -594,8 +594,11 @@ fn is_test(attrs: &[Attribute]) -> bool {
     })
 }
 
+/// What stands before the types of a generic type that has lifetimes as well.
+fn always(m: &Module, of: &str) -> String { "'static, ".repeat(m.lifetimes.get(of).copied().unwrap_or(0)) }
+
 /// How a type with lifetimes is written where its values are read: what those refer to is never freed.
-fn lasting(m: &Module) -> impl Iterator<Item = (String, String)> + '_ { m.lifetimes.iter().map(|(name, n)| (name.clone(), format!("{name}::<{}>", vec!["'static"; *n].join(", ")))) }
+fn lasting(m: &Module) -> impl Iterator<Item = (String, String)> + '_ { m.lifetimes.iter().filter(|(name, _)| !m.made.contains_key(*name)).map(|(name, n)| (name.clone(), format!("{name}::<{}>", vec!["'static"; *n].join(", ")))) }
 
 /// Whether a Clone that is written by hand does what a derived one does: `Self { a: self.a, b: self.b.clone() }`.
 fn clones_all(i: &ItemImpl) -> bool {
@@ -611,7 +614,7 @@ fn scope(m: &Module) -> Scope {
     let (module, file) = (m.name.as_str(), &m.file);
     let mut s = Scope { imports: HashMap::new(), functions: HashSet::new(), constants: HashSet::new(), statics: HashSet::new(), types: HashSet::new(),
         data: HashMap::new(), idle: HashSet::new(), traits: HashSet::new(), methods: HashSet::new(), homes: m.linked.homes.clone(), indexes: m.linked.indexes.clone(), sizes: HashMap::new(), rounds: HashSet::new(), unseen: HashSet::new(), odd: HashSet::new(), held: HashSet::new(),
-        made: m.made.iter().map(|(n, x)| { let args = &x.args; (n.clone(), format!("{}::<{}>", x.of, quote::quote!(#(#args),*))) }).chain(lasting(m)).collect() };
+        made: m.made.iter().map(|(n, x)| { let args = &x.args; (n.clone(), format!("{}::<{}{}>", x.of, always(m, &x.of), quote::quote!(#(#args),*))) }).chain(lasting(m)).collect() };
     // One can be made from others that come later.
     loop {
         let before = s.sizes.len();
@@ -1153,7 +1156,7 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
     let scopes: HashMap<usize, Scope> = there.iter().map(|n| {
         let mut s = scope(&modules[*n]);
         // The types in `Heap::<Job>` are looked for from outside of the module.
-        let made = modules[*n].made.iter().map(|(name, x)| (name.clone(), format!("{}::<{}>", x.of, x.args.iter().map(|t| owned(t, &s, &format!("m{n}"))).collect::<Vec<_>>().join(", ")))).chain(lasting(&modules[*n])).collect();
+        let made = modules[*n].made.iter().map(|(name, x)| (name.clone(), format!("{}::<{}{}>", x.of, always(&modules[*n], &x.of), x.args.iter().map(|t| owned(t, &s, &format!("m{n}"))).collect::<Vec<_>>().join(", ")))).chain(lasting(&modules[*n])).collect();
         s.made = made;
         (*n, s)
     }).collect();

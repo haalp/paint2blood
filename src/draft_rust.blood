@@ -14,7 +14,7 @@ pub struct Node { pub k: str, pub v: str, pub t: str, pub a: Vec<Node> }
 pub struct Body { pub key: str, pub problem: str, pub changes: Vec<str>, pub body: Node, pub parts: Vec<Part> }
 
 @derive(std.Json)
-pub struct Part { pub name: str, pub params: Vec<rules.Param>, pub body: Node }
+pub struct Part { pub name: str, pub params: Vec<rules.Param>, pub changes: Vec<str>, pub body: Node }
 
 /// A piece of Blood. `place`: it names something that must be cloned to be kept.
 /// `loose`: it needs parentheses inside a larger expression. `bare`: a number without its type.
@@ -550,7 +550,7 @@ fn branch(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } { kep
 fn own(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
     // One of the parts of this draft.
     if n.v.starts_with("+") {
-        let args = [typed(x, depth, mut m)? for x in n.a]
+        let args = [if x.k == "mut" { "mut ${place(x.a[0], depth, mut m)?}" } else { typed(x, depth, mut m)? } for x in n.a]
         return "${named(n.v[1..])}(${std.text.join(args, ", ")})?"
     }
     let .Some(f) = m.known.lookup(n.v) else { fail cannot("a call to ${n.v}, which can't be painted") }
@@ -834,6 +834,7 @@ fn call(n: Node, depth: u64, mut m: Maker) -> Code fails { draft.Cannot } {
             let c = "rust.from_bytes(${typed(n.a[0], depth, mut m)?}, ${bits(n.t) / 8}, ${n.v == "from_be_bytes"})"
             code(turned(c, "u64", n.t))
         },
+        "below" => code("rust.below(${typed(n.a[0], depth, mut m)?}, ${typed(n.a[1], depth, mut m)?})"),
         "found" | "maybe_found" => code("rust.${n.v}(${typed(n.a[0], depth, mut m)?})"),
         "heap_of" => {
             let order = ordering("a_", "b_", first_of(n.t), m)?
@@ -2559,7 +2560,9 @@ pub fn drafted(item: rules.Item, b: Body, known: Map<str, rules.Function>, digit
         let i = item.clone()
         i.f.name = p.name.clone()
         i.f.params = [rules.Param { name: x.name.clone(), kind: shown(x.kind) } for x in p.params]
-        let takes = ["${named(x.name)}: ${x.kind}" for x in i.f.params]
+        let takes = ["${if p.changes.contains(x.name) { "mut " } else { "" }}${named(x.name)}: ${x.kind}" for x in i.f.params]
+        // Those are changed where they are.
+        i.f.params = [x.clone() for x in i.f.params if !p.changes.contains(x.name)]
         let gives = if p.body.t == "()" { "" } else { " -> ${shown(p.body.t)}" }
         out.push("}\n\n/// Part of ${named(item.f.name)}.\nfn ${named(p.name)}(${std.text.join(takes, ", ")})$gives fails { paint.Raise } {\n")
         out.push(body(i, p.body, [], known, digits)?)

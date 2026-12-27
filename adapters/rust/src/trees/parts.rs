@@ -1,7 +1,7 @@
 //! Functions that a draft needs for itself: a generic one for other types than those that it is taken for, and what the
 //! project's own traits give a number. They stand next to the drafted function and are no functions of the port.
 use super::*;
-use crate::plain::{plainly, Named};
+use crate::plain::{plainly, Element, Named};
 use syn::visit_mut::{self, VisitMut};
 
 pub struct Part { key: String, pub tree: Value }
@@ -91,6 +91,83 @@ fn forms(pattern: &Type, of: &str, args: &[Type], any: &HashSet<String>, names: 
     last.ident == of && given.len() == args.len() && given.iter().zip(args).all(|(p, t)| p.to_token_stream().to_string().contains("::") || fits(p, t, any, names))
 }
 
+/// Reads `let (a, b) = xs.split_at_mut(n);` as `n` alone, with `a[i]` and `b[i]` as the places in `xs` that they are.
+struct Halves(usize);
+
+impl VisitMut for Halves {
+    fn visit_block_mut(&mut self, b: &mut Block) {
+        for at in 0..b.stmts.len() {
+            // What follows is short enough to stand in both.
+            if let Some((names, i)) = either(&b.stmts[at]).filter(|_| (1..4).contains(&(b.stmts.len() - at - 1))) {
+                let rest = Block { brace_token: b.brace_token, stmts: b.stmts[at + 1..].to_vec() };
+                let with = |all: &[Expr]| { let mut rest = rest.clone(); for (n, e) in names.iter().zip(all) { Element(n, e).visit_block_mut(&mut rest) } rest };
+                let (c, x, y) = (&i.0, with(&i.1), with(&i.2));
+                b.stmts.truncate(at);
+                b.stmts.push(Stmt::Expr(parse_quote!(if #c #x else #y), None));
+                return self.visit_block_mut(b);
+            }
+            let Some((sides, list, n)) = halves(&b.stmts[at]) else { continue };
+            self.0 += 1;
+            let mid = Ident::new(&format!("split{}", if self.0 == 1 { String::new() } else { self.0.to_string() }), Span::call_site());
+            let mut rest: Vec<Stmt> = b.stmts[at + 1..].to_vec();
+            let mut side = Side { sides: &sides, list: &list, mid: &mid };
+            rest.iter_mut().for_each(|s| side.visit_stmt_mut(s));
+            let mut left = HashSet::new();
+            rest.iter().for_each(|s| crate::link::words(s.to_token_stream(), &mut left));
+            if sides.iter().any(|s| left.contains(&s.to_string())) { continue }
+            b.stmts.truncate(at);
+            b.stmts.push(parse_quote!(let #mid: usize = #n;));
+            b.stmts.push(parse_quote!(assert!(#mid <= #list.len());));
+            b.stmts.extend(rest);
+            return self.visit_block_mut(b);
+        }
+        visit_mut::visit_block_mut(self, b);
+    }
+}
+
+/// `let (a, b) = if c { (&mut x, &mut y) } else { (&mut z, &mut w) };`: the names, `c`, and what they are in both cases.
+fn either(s: &Stmt) -> Option<(Vec<Ident>, (Expr, Vec<Expr>, Vec<Expr>))> {
+    let Stmt::Local(syn::Local { pat, init: Some(LocalInit { expr, diverge: None, .. }), .. }) = s else { return None };
+    let Expr::If(ExprIf { cond, then_branch, else_branch: Some((_, other)), .. }) = &**expr else { return None };
+    let Expr::Block(other) = &**other else { return None };
+    fn all(b: &Block) -> Option<Vec<Expr>> {
+        let [Stmt::Expr(e, None)] = &b.stmts[..] else { return None };
+        let each: Vec<&Expr> = if let Expr::Tuple(t) = e { t.elems.iter().collect() } else { vec![e] };
+        each.into_iter().map(|e| match e { Expr::Reference(r) if r.mutability.is_some() && matches!(&*r.expr, Expr::Path(_)) => Some((*r.expr).clone()), _ => None }).collect()
+    }
+    let name = |p: &Pat| if let Pat::Ident(p) = p { Some(p.ident.clone()) } else { None };
+    let names: Vec<Ident> = if let Pat::Tuple(t) = pat { t.elems.iter().map(name).collect::<Option<_>>()? } else { vec![name(pat)?] };
+    let (x, y) = (all(then_branch)?, all(&other.block)?);
+    (names.len() == x.len() && x.len() == y.len()).then(|| (names, ((**cond).clone(), x, y)))
+}
+
+fn halves(s: &Stmt) -> Option<([Ident; 2], Expr, Expr)> {
+    let Stmt::Local(syn::Local { pat: Pat::Tuple(t), init: Some(LocalInit { expr, diverge: None, .. }), .. }) = s else { return None };
+    let Expr::MethodCall(m) = &**expr else { return None };
+    let (Some(Pat::Ident(a)), Some(Pat::Ident(b)), 2) = (t.elems.first(), t.elems.last(), t.elems.len()) else { return None };
+    let mut place = &*m.receiver;
+    while let Expr::Field(f) = place { place = &f.base }
+    (m.method == "split_at_mut" && m.args.len() == 1 && matches!(place, Expr::Path(_))).then(|| ([a.ident.clone(), b.ident.clone()], (*m.receiver).clone(), m.args[0].clone()))
+}
+
+struct Side<'a> { sides: &'a [Ident; 2], list: &'a Expr, mid: &'a Ident }
+
+impl VisitMut for Side<'_> {
+    fn visit_expr_mut(&mut self, e: &mut Expr) {
+        visit_mut::visit_expr_mut(self, e);
+        let (list, mid) = (self.list, self.mid);
+        let which = |e: &Expr| if let Expr::Path(p) = e { self.sides.iter().position(|s| p.path.is_ident(s)) } else { None };
+        match e {
+            Expr::Index(x) if !matches!(&*x.index, Expr::Range(_)) => if let Some(side) = which(&x.expr) {
+                let i = &x.index;
+                *e = if side == 0 { parse_quote!(#list[p2b_below(#i, #mid)]) } else { parse_quote!(#list[#mid + (#i)]) };
+            },
+            Expr::MethodCall(m) if m.method == "len" => if let Some(side) = which(&m.receiver) { *e = if side == 0 { parse_quote!(#mid) } else { parse_quote!((#list.len() - #mid)) } },
+            _ => {}
+        }
+    }
+}
+
 fn params(g: &Generics) -> Vec<String> { g.params.iter().filter_map(|p| if let GenericParam::Type(t) = p { Some(t.ident.to_string()) } else { None }).collect() }
 
 /// Puts the form of a generic type where a value of it is written with only its name.
@@ -100,6 +177,10 @@ impl VisitMut for Literal {
     fn visit_expr_struct_mut(&mut self, s: &mut ExprStruct) {
         if s.path.get_ident().is_some_and(|i| *i == self.0) { s.path = Ident::new(&self.1, Span::call_site()).into() }
         visit_mut::visit_expr_struct_mut(self, s);
+    }
+    fn visit_expr_call_mut(&mut self, c: &mut ExprCall) {
+        if let Expr::Path(p) = &mut *c.func { if p.path.get_ident().is_some_and(|i| *i == self.0) { p.path = Ident::new(&self.1, Span::call_site()).into() } }
+        visit_mut::visit_expr_call_mut(self, c);
     }
 }
 
@@ -117,7 +198,7 @@ impl<'b> Walk<'b> {
         match self.see(&x.t) {
             Record(of) => {
                 // An order that is written by hand would be a function of its own.
-                if !still(&x) || !derives(&self.scope.data[&of], "PartialOrd") { return no("an order of this type") }
+                if !still(&x) || self.scope.functions.contains(&format!("{of}_cmp")) || self.item(&of).is_none_or(|i| !derives(&i, "PartialOrd")) { return no("an order of this type") }
                 for (name, t) in self.fields(&of) { let t = self.ty(&t)?; self.order_keys(node("field", name, t, vec![x.clone()]), out)? }
             }
             Bool | Char | Str => out.push(x),
@@ -131,6 +212,12 @@ impl<'b> Walk<'b> {
         let mut all = vec![];
         self.order_keys(x, &mut all)?;
         Ok(match all.len() { 0 => return no("an order of this type"), 1 => all.remove(0), _ => node("tuple", "", Tuple(all.iter().map(|x| x.t.clone()).collect()), all) })
+    }
+
+    /// `x.cmp(y)`.
+    pub fn compared(&mut self, x: Node, y: Node) -> Out<Node> {
+        let (x, y) = if matches!(self.see(&x.t), Record(of) if !self.scope.functions.contains(&format!("{of}_cmp"))) { (self.ordered(x)?, self.ordered(y)?) } else { (x, y) };
+        Ok(node("method", "cmp", Order, vec![x, y]))
     }
 
     /// `size_of::<T>()`.
@@ -227,7 +314,7 @@ impl<'b> Walk<'b> {
         for name in names {
             let mut fields = vec![];
             for (n, t) in self.fields(&name) { let t = self.ty(&t)?; fields.push(json!({"name": n, "kind": self.text(&t)?})) }
-            out.push(json!({"name": name, "params": fields, "body": {"k": "type", "v": "", "t": "", "a": []}}));
+            out.push(json!({"name": name, "params": fields, "changes": [], "body": {"k": "type", "v": "", "t": "", "a": []}}));
         }
         Ok(out)
     }
@@ -287,6 +374,7 @@ impl<'b> Walk<'b> {
     }
 
     pub fn direct(&self, f: &mut ItemFn) {
+        Halves(0).visit_item_fn_mut(f);
         if self.file.items.iter().any(|i| matches!(i, Item::Trait(_))) { Direct(self).visit_item_fn_mut(f) }
     }
 
@@ -379,7 +467,12 @@ impl<'b> Walk<'b> {
     /// `gives`: what it has to give, when that is known.
     pub fn generic_call(&mut self, name: &str, f: &ItemFn, args: &[&Expr], gives: Option<&str>) -> Out<Node> {
         let mut a = vec![];
-        for e in args { a.push(self.expr(e)?) }
+        for (i, e) in args.iter().enumerate() {
+            let changes = matches!(f.sig.inputs.get(i), Some(FnArg::Typed(p)) if matches!(&*p.ty, Type::Reference(r) if r.mutability.is_some()));
+            if !changes { a.push(self.expr(e)?); continue }
+            let to = self.target(match e { Expr::Reference(r) => &r.expr, e => e })?;
+            a.push(node("mut", "", to.t.clone(), vec![to]));
+        }
         let mut names = HashMap::new();
         if let (Some(m), ReturnType::Type(_, t)) = (gives.and_then(|g| self.made.get(g)), &f.sig.output) {
             forms(ok_or_some(t), &m.of, &m.args, &params(&f.sig.generics).into_iter().collect(), &mut names);
@@ -387,17 +480,25 @@ impl<'b> Walk<'b> {
         self.part(name, f.clone(), names, a)
     }
 
+    /// `Buffer { .. }` without its arguments is what the function gives.
+    pub fn form_given(&self, f: &mut ItemFn, output: Option<&Type>) {
+        let Some(t) = output.cloned().or(match &f.sig.output { ReturnType::Type(_, t) => Some((**t).clone()), _ => None }) else { return };
+        let form = type_name(ok_or_some(&t));
+        let of = self.base(&form);
+        if of != form { Literal(of, form).visit_item_fn_mut(f) }
+    }
+
     fn part(&mut self, name: &str, mut f: ItemFn, mut names: HashMap<String, Type>, a: Vec<Node>) -> Out<Node> {
         if f.sig.inputs.len() != a.len() { return no(format!("{name}() with other arguments")) }
         for (p, x) in f.sig.inputs.iter().zip(&a) {
             let FnArg::Typed(p) = p else { return no("a method") };
-            if matches!(&*p.ty, Type::Reference(r) if r.mutability.is_some()) { return no(format!("a call to {name}, which changes what it is handed, for other types")) }
+            if x.k != "mut" && matches!(&*p.ty, Type::Reference(r) if r.mutability.is_some()) { return no(format!("a call to {name}, which changes what it is handed, for other types")) }
             let t = match &*p.ty { Type::Reference(r) => &*r.elem, t => t };
             let Type::Path(t) = t else { continue };
             // `FpResult<T>`, which something made for `FpResult<f32>` is handed to.
             if let (Record(have), PathArguments::AngleBracketed(a)) = (self.see(&x.t), &t.path.segments.last().unwrap().arguments) {
                 let given = self.special.borrow().iter().find(|s| s.name == have).map(|s| s.args.clone()).or_else(|| self.made.get(&have).map(|m| m.args.clone()));
-                for (n, t) in a.args.iter().zip(given.into_iter().flatten()) { names.entry(n.to_token_stream().to_string()).or_insert(t); }
+                for (n, t) in a.args.iter().filter(|a| !matches!(a, GenericArgument::Lifetime(_))).zip(given.into_iter().flatten()) { names.entry(n.to_token_stream().to_string()).or_insert(t); }
             }
             let Some(i) = t.path.get_ident().map(|i| i.to_string()) else { continue };
             let open = params(&f.sig.generics).contains(&i) || !names.contains_key(&i) && i.len() == 1;
@@ -417,14 +518,16 @@ impl<'b> Walk<'b> {
         Named(&names).visit_item_fn_mut(&mut f);
         self.direct(&mut f);
         f.sig.ident = Ident::new(&key, Span::call_site());
-        // `Buffer { .. }` without its arguments is what the function gives.
-        if let ReturnType::Type(_, t) = &f.sig.output {
-            let form = type_name(ok_or_some(t));
-            let of = self.base(&form);
-            if of != form { Literal(of, form).visit_item_fn_mut(&mut f) }
-        }
+        self.form_given(&mut f, None);
         let mut takes = vec![];
-        for (p, x) in f.sig.inputs.iter().zip(&a) {
+        let mut handed = vec![];
+        for (p, x) in f.sig.inputs.iter_mut().zip(&a) {
+            if let (FnArg::Typed(p), "mut") = (&mut *p, x.k) {
+                let (Pat::Ident(n), Type::Reference(r)) = (&mut *p.pat, &*p.ty) else { return no("a pattern for what is changed") };
+                n.mutability = Some(Default::default());
+                handed.push(n.ident.to_string().trim_start_matches("r#").to_string());
+                *p.ty = (*r.elem).clone();
+            }
             let FnArg::Typed(p) = p else { unreachable!() };
             let t = self.ty(&p.ty)?;
             self.same(&x.t, &t)?;
@@ -435,7 +538,9 @@ impl<'b> Walk<'b> {
         if !self.parts.borrow().iter().any(|p| p.key == key) {
             let before = self.parts.borrow().len();
             self.parts.borrow_mut().push(Part { key: key.clone(), tree: Value::Null });
-            let tree = self.another().whole(&f, None);
+            let mut w = self.another();
+            w.handed = handed.clone();
+            let tree = w.whole(&f, None);
             // What it needed itself goes with it when it can't be drafted.
             if tree.is_err() || takes.iter().any(|t| self.text(t).is_err()) { self.parts.borrow_mut().truncate(before) }
             let tree = tree?;
@@ -444,7 +549,7 @@ impl<'b> Walk<'b> {
                 let name = if let Pat::Ident(p) = &*p.pat { p.ident.to_string() } else { format!("arg{i}") };
                 Ok(json!({"name": name, "kind": self.text(t)?}))
             }).collect::<Out<_>>()?;
-            let tree = json!({"name": own, "params": named, "body": tree});
+            let tree = json!({"name": own, "params": named, "changes": handed, "body": tree});
             self.parts.borrow_mut().iter_mut().find(|p| p.key == key).unwrap().tree = tree;
         }
         Ok(node("own", format!("+{own}"), gives, a))

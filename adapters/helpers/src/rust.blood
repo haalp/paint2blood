@@ -882,6 +882,8 @@ pub fn digits(n: u64, base: u64, upper_: bool) -> str {
     back.reverse()
     back.into_str() ?? ""
 }
+/// `i`, which has to be less than `n`: anything else traps.
+pub fn below(i: u64, n: u64) -> u64 { n - 1 - (n - 1 - i) }
 pub fn plus(s: str) -> str { if s.starts_with("-") || s == "NaN" { s.clone() } else { joined(["+", s.clone()]) } }
 /// Zeros up to a width, after the sign and after `head` characters like 0x.
 pub fn zeros(s: str, width: u64, head: u64) -> str {
