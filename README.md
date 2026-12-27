@@ -256,6 +256,9 @@ changes the object gives it back: `Stack.pop` is `stack_pop(this: Stack) -> (i64
 its annotation, from what `__init__` and the methods put into it, or from `types`. `check` tries methods on objects with any values in their fields, also
 ones that the class itself wouldn't get to. A class is left out when a field has no clear type, when another method adds fields, or when it says itself how attributes are read or set.
 
+A method that yields, such as `__iter__`, gives a list of all of it, and loops over the object use that. `len(x)`, `x[i]`, `y in x` and conditions go
+to the class's own methods.
+
 Draft also knows
 `combinations`, `permutations`, `product`, `chain`, `accumulate` and `pairwise`, as whole lists.
 What `draft` leaves out gets a stub, and `check` compares it like the rest.

@@ -125,6 +125,8 @@ class Changes:
                 out |= inside - bound(n)
             elif isinstance(n, (ast.Subscript, ast.Attribute)) and isinstance(n.ctx, (ast.Store, ast.Del)):
                 out.add(owner(n))
+            elif isinstance(n, ast.Subscript) and isinstance(n.value, ast.Attribute) and isinstance(n.value.value, ast.Name) and self.adds(key, n.value):
+                out.add(owner(n))
             elif isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name):
                 if self.kinds[key].get(n.target.id, "").startswith(("Vec<", "Map<", "Set<", "Option<Vec<", "Option<Map<", "Option<Set<")) or "{" in self.kinds[key].get(n.target.id, ""):
                     out.add(n.target.id)
@@ -143,6 +145,12 @@ class Changes:
             if isinstance(to, ast.Name) and to.id in out and self.stores[key].count(to.id) == 1 and reached(value):
                 out.add(reached(value))
         return out - {None}
+
+    def adds(self, key, n):
+        """Whether reading this field of an argument adds the key, as a defaultdict does."""
+        fields = self.types.fields.get(self.types.class_in(self.kinds[key].get(n.value.id, "")))
+        made = fields.made_by(n.attr) if fields else None
+        return bool(made) and self.types.comes_from(fields.module, made.func, ("collections",), "defaultdict")
 
     def flat(self, kind):
         """Whether nothing inside a list, dict or set can be changed itself."""

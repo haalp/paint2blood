@@ -5,7 +5,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # Every function and method here must be drafted and match.
 FINE = '''from __future__ import annotations
-from collections import deque
+from collections import Counter, defaultdict, deque
 
 class Stack:
     def __init__(self, limit: int = 10) -> None:
@@ -131,6 +131,51 @@ def deepest(pile: Pile | None) -> int:
         n += len(pile)
         pile = pile.under
     return n
+
+class Shelf:
+    def __init__(self) -> None:
+        self.books: list[int] = []
+        self.next: Shelf | None = None
+
+    def __iter__(self):
+        yield from self.next or []
+        for b in self.books:
+            if b == 7:
+                return
+            yield b * 2
+
+    def small(self, most: int):
+        for b in self:
+            if b < most:
+                yield b
+
+    def total(self) -> int:
+        return sum(self) + sum(1 for b in self if b > 0)
+
+    def as_text(self) -> str:
+        return ", ".join(str(b) for b in self) + str(len(list(self)))
+
+def books_in(shelf: Shelf | None) -> int:
+    n = 0
+    if shelf is not None:
+        for b in shelf:
+            n += b
+    return n
+
+class Roads:
+    def __init__(self) -> None:
+        self.ways = defaultdict(list)
+        self.uses = Counter()
+
+    def add(self, a: int, b: int) -> None:
+        self.ways[a].append(b)
+        self.uses[b] += 1
+
+    def ends(self, a: int) -> int:
+        return sum(self.ways[a]) + len(self.ways) + self.uses[a]
+
+    def nothing(self) -> bool:
+        return self.ways[0] == []
 
 class Place:
     def double(self, x: int) -> int:

@@ -4,8 +4,10 @@ from python_changes import is_path
 
 FORBIDDEN = {"__new__", "__setattr__", "__getattr__", "__getattribute__", "__delattr__", "__get__", "__set__", "__init_subclass__", "__del__"}
 # Methods of a kind of their own that become functions like any other.
-SPECIAL = {"__len__", "__contains__", "__getitem__", "__setitem__", "__bool__", "__eq__", "__lt__", "__str__", "__repr__", "__init__"}
+SPECIAL = {"__len__", "__contains__", "__getitem__", "__setitem__", "__bool__", "__eq__", "__lt__", "__str__", "__repr__", "__init__", "__iter__"}
 NUMBERS = ("i64", "f64")
+# Functions of Python's that go over what they are given.
+OVER = {"list", "tuple", "set", "sorted", "sum", "min", "max", "any", "all", "enumerate", "zip", "map", "filter"}
 
 
 def parts(kind):
@@ -129,6 +131,10 @@ class Guess:
 
     def item(self, kind):
         """What going over a value gives."""
+        found = self.types.class_in(kind) if "{" in kind or "." in kind else None
+        if found:
+            method = self.types.functions[found[0]].get(function_name(found[1], "__iter__"))
+            return parts(self.types.place(*found[:1], method.name, "return", method.returns))[1][0] if method else ""
         head, inner = parts(kind)
         return "str" if kind == "str" else inner[0] if head in ("Vec", "Map", "Set") else inner[0] if head == "()" and len(set(inner)) == 1 else ""
 
@@ -194,6 +200,11 @@ class Guess:
             return self.types.place(*called, "return", self.types.functions[called[0]][called[1]].returns)
         if self.types.comes_from(self.module, n.func, ("collections",), "deque"):
             return (self.over(n.args[0]) if n.args else "Vec<?>") if len(n.args) < 2 and not n.keywords else ""
+        if self.types.comes_from(self.module, n.func, ("collections",), "Counter") and not n.args and not n.keywords:
+            return "Map<?, i64>"
+        if self.types.comes_from(self.module, n.func, ("collections",), "defaultdict") and len(n.args) == 1 and not n.keywords:
+            inner = {"int": "i64", "float": "f64", "str": "str", "list": "Vec<?>", "set": "Set<?>", "dict": "Map<?, ?>"}.get(getattr(n.args[0], "id", ""), "")
+            return inner and f"Map<?, {inner}>"
         if isinstance(n.func, ast.Attribute) and n.func.attr in ("copy", "pop", "popleft") and len(n.args) < 2:
             on = self.of(n.func.value)
             return on if n.func.attr == "copy" else self.item(on) if parts(on)[0] == "Vec" else ""
@@ -293,6 +304,11 @@ class Fields:
         head, inner = parts(found)
         return self.types.built("Optional", inner) if head == "Option" and "?" not in found else found
 
+    def made_by(self, x):
+        """The call that gives a field its value, when all that do are the same."""
+        calls = {ast.unparse(value): value for _, value in self.values.get(x, []) if isinstance(value, ast.Call)}
+        return next(iter(calls.values())) if len(calls) == 1 and all(isinstance(value, ast.Call) for _, value in self.values[x]) else None
+
     def filled(self, x, kind):
         """What the methods put into a list, dict or set that starts empty."""
         out = kind
@@ -336,8 +352,8 @@ class Fields:
                         put(around(keys, whole("Map", [guess.of(a) for a in n.args])))
                 elif isinstance(n, ast.Call) and n.args and leads(n.args[0]) is not None and ast.unparse(n.func).split(".")[-1] == "heappush" and len(n.args) == 2:
                     put(around(leads(n.args[0]), guess.of(n.args[1]) and whole("Vec", [guess.of(n.args[1])])))
-                elif isinstance(n, ast.Assign):
-                    for to in n.targets:
+                elif isinstance(n, (ast.Assign, ast.AugAssign)):
+                    for to in n.targets if isinstance(n, ast.Assign) else [n.target]:
                         if isinstance(to, ast.Subscript) and leads(to):
                             put(around(leads(to), guess.of(n.value)))
         return out
@@ -377,6 +393,89 @@ class Apart(ast.NodeTransformer):
         if isinstance(n.value, ast.Name) and n.value.id == self.this:
             return ast.copy_location(ast.Name("this_" + n.attr, n.ctx), n)
         return self.generic_visit(n)
+
+
+class Gathers(ast.NodeTransformer):
+    """Puts what a generator yields into a list, `out`, and gives that back."""
+
+    def __init__(self, out):
+        self.out, self.fine = out, True
+
+    def visit_Expr(self, n):
+        value = n.value
+        if isinstance(value, ast.Yield) and value.value:
+            return self.put(n, "append", value.value)
+        if isinstance(value, ast.YieldFrom):
+            over = value.value
+            if isinstance(over, ast.BoolOp) and isinstance(over.op, ast.Or) and len(over.values) == 2 and ast.unparse(over.values[1]) in ("[]", "()") and is_path(over.values[0]):
+                there = ast.Compare(copy.deepcopy(over.values[0]), [ast.IsNot()], [ast.Constant(None)])
+                return ast.fix_missing_locations(ast.copy_location(ast.If(there, [self.put(n, "extend", self.all_of(over.values[0]))], []), n))
+            return self.put(n, "extend", self.all_of(over))
+        return self.generic_visit(n)
+
+    def all_of(self, n):
+        return ast.Call(ast.Name("list", ast.Load()), [n], [])
+
+    def put(self, n, how, value):
+        call = ast.Call(ast.Attribute(ast.Name(self.out, ast.Load()), how, ast.Load()), [self.visit(value)], [])
+        return ast.fix_missing_locations(ast.copy_location(ast.Expr(call), n))
+
+    def visit_Return(self, n):
+        return ast.copy_location(ast.Return(ast.copy_location(ast.Name(self.out, ast.Load()), n)), n)
+
+    def visit_Yield(self, n):
+        self.fine = False  # what is sent to it
+        return n
+
+    visit_YieldFrom = visit_Lambda = visit_FunctionDef = visit_Yield
+
+
+def yields(method):
+    return any(isinstance(n, (ast.Yield, ast.YieldFrom)) for x in method.body for n in ast.walk(x))
+
+
+def as_list(types, module, cls, made):
+    """A method that goes over something as one that gives a list of all of it, or False when it isn't that simple."""
+    if yields(made):
+        names = {n.id for n in ast.walk(made) if isinstance(n, ast.Name)}
+        out = next(x for x in ("out", "gathered", "gathered_") if x not in names)
+        if any(isinstance(n, ast.While) and isinstance(n.test, ast.Constant) for n in ast.walk(made)):
+            return False  # perhaps without an end
+        inner = ""
+        text = made.returns
+        if isinstance(text, ast.Subscript) and any(types.comes_from(module, text.value, ("typing", "collections.abc"), x) for x in ("Iterator", "Iterable", "Generator")):
+            inner = types.kind(module, text.slice.elts[0] if isinstance(text.slice, ast.Tuple) else text.slice)
+        if not inner:
+            guess = Guess(types, module, made, made.name)
+            inner = all_merged(guess.of(n.value) for n in ast.walk(made) if isinstance(n, ast.Yield) and n.value)
+        gathers = Gathers(out)
+        body = [gathers.visit(x) for x in made.body]
+        if not gathers.fine or not clear(inner):
+            return False
+        kind = ast.Name("list", ast.Load())
+        kind.kind_text = whole("Vec", [inner])
+        first = ast.AnnAssign(ast.Name(out, ast.Store()), kind, ast.List([], ast.Load()), 1)
+        made.body = [first, *body, ast.Return(ast.Name(out, ast.Load()))]
+        for x in (first, made.body[-1]):
+            ast.fix_missing_locations(ast.copy_location(x, made.body[1]))
+        made.returns = kind
+        return True
+    # return iter(xs)
+    ends = [n for n in ast.walk(made) if isinstance(n, ast.Return)]
+    if made.method != "__iter__" or not ends or not all(isinstance(n.value, ast.Call) and ast.unparse(n.value.func) == "iter" and len(n.value.args) == 1 for n in ends):
+        return made.method != "__iter__"
+    text = made.returns
+    inner = types.kind(module, text.slice) if isinstance(text, ast.Subscript) else ""
+    if not inner:
+        guess = Guess(types, module, made, made.name)
+        inner = all_merged(guess.item(guess.of(n.value.args[0])) for n in ends)
+    if not clear(inner):
+        return False
+    for n in ends:
+        n.value.func = ast.copy_location(ast.Name("list", ast.Load()), n.value.func)
+    made.returns = ast.Name("list", ast.Load())
+    made.returns.kind_text = whole("Vec", [inner])
+    return True
 
 
 def constructor(types, module, name, method):
@@ -457,7 +556,9 @@ def add_methods(project, types, every=False):
                 made.name, made.method, made.decorator_list = function_name(name, n.name), n.name, []
                 made.asked = any(ast.unparse(d) == "property" for d in n.decorator_list)
                 made.type_params = [*getattr(node, "type_params", []), *getattr(n, "type_params", [])]
-                functions[made.name] = made
+                types.enter(module, made)
+                if as_list(types, module, name, made):
+                    functions[made.name] = made
     for module, imports, functions, _, _, _, _, homes in project:
         for name, node in functions.items():
             types.enter(module, node)
@@ -496,6 +597,15 @@ class Direct(ast.NodeTransformer):
     def call(self, n, name, *args, named=()):
         return ast.fix_missing_locations(ast.copy_location(ast.Call(ast.copy_location(ast.Name(name, ast.Load()), n), list(args), list(named)), n))
 
+    def over(self, n):
+        """What a loop goes over: the list that an object's own __iter__ gives."""
+        name = self.method(n, "__iter__")
+        return self.call(n, name, self.visit(n)) if name else self.visit(n)
+
+    def visit_For(self, n):
+        n.iter, n.body, n.orelse = self.over(n.iter), [self.visit(x) for x in n.body], [self.visit(x) for x in n.orelse]
+        return n
+
     def visit_Call(self, n):
         if getattr(n, "raw", False) or getattr(n, "sized", False):
             return n
@@ -520,6 +630,10 @@ class Direct(ast.NodeTransformer):
         if special and len(n.args) == 1 and not n.keywords and self.method(n.args[0], special):
             name = self.method(n.args[0], special)
             return self.size(n, name, self.visit(n.args[0])) if special == "__len__" else self.call(n, name, self.visit(n.args[0]))
+        if getattr(n.func, "id", "") in OVER or isinstance(n.func, ast.Attribute) and n.func.attr in ("join", "extend"):
+            n.args = [self.over(x) for x in n.args]
+            n.func, n.keywords = self.visit(n.func), [ast.keyword(k.arg, self.visit(k.value)) for k in n.keywords]
+            return n
         n = self.generic_visit(n)
         return self.call(n, name, *n.args, named=n.keywords) if name else n
 
@@ -570,7 +684,7 @@ class Direct(ast.NodeTransformer):
         return ast.fix_missing_locations(ast.copy_location(called, n))
 
     def visit_comprehension(self, n):
-        n.iter, n.ifs = self.visit(n.iter), [self.asks(x) for x in n.ifs]
+        n.iter, n.ifs = self.over(n.iter), [self.asks(x) for x in n.ifs]
         return n
 
     def visit_If(self, n):

@@ -13,7 +13,7 @@ proof ROOT          which of the functions named on stdin don't call Blood when 
 profile SRC SCRIPT ARG...   run a script, and print how long the functions under SRC took
 observe SRC [SCRIPT ARG...]   run a script, or else the doctests under SRC, and print the types that functions without annotations were used with
 """
-import ast, builtins, collections, contextlib, copy, dis, importlib, importlib.util, inspect, itertools, json, math, os, pathlib, re, signal, string, sys, textwrap, time
+import ast, builtins, collections, contextlib, copy, dis, functools, importlib, importlib.util, inspect, itertools, json, math, os, pathlib, re, signal, string, sys, textwrap, time
 from python_classes import Fields, Guess, add_methods, clear, is_static
 from python_changes import MUTATORS, Changes, direct, given_to, is_new, owner
 
@@ -584,12 +584,20 @@ QUEUES = {}
 
 
 def held_as(made, name, value):
-    """A list as the deque that a class keeps in this field."""
+    """A list or dict as the deque, Counter or defaultdict that a class keeps in this field."""
     if made not in QUEUES:
         source = ast.parse(textwrap.dedent(inspect.getsource(made)))
-        QUEUES[made] = {to.attr for n in ast.walk(source) if isinstance(n, (ast.Assign, ast.AnnAssign)) and isinstance(n.value, ast.Call) and ast.unparse(n.value.func).split(".")[-1] == "deque"
+        QUEUES[made] = {to.attr: n.value for n in ast.walk(source) if isinstance(n, (ast.Assign, ast.AnnAssign)) and isinstance(n.value, ast.Call)
                         for to in (n.targets if isinstance(n, ast.Assign) else [n.target]) if isinstance(to, ast.Attribute)}
-    return collections.deque(value) if name in QUEUES[made] and isinstance(value, list) else value
+    call = QUEUES[made].get(name)
+    kind = ast.unparse(call.func).split(".")[-1] if call else ""
+    if kind == "deque" and isinstance(value, list):
+        return collections.deque(value)
+    if kind == "Counter" and isinstance(value, dict):
+        return collections.Counter(value)
+    if kind == "defaultdict" and isinstance(value, dict) and call.args:
+        return collections.defaultdict(eval(ast.unparse(call.args[0]), sys.modules[made.__module__].__dict__), value)
+    return value
 
 
 def build(k, v):
@@ -787,9 +795,25 @@ class Trees:
         if made == "defaultdict" and len(value.args) == 1 and isinstance(value.args[0], ast.Name) and value.args[0].id not in {*self.local, *self.functions, *self.names}:
             return kinds.get(value.args[0].id)
 
+    def default_of(self, n):
+        """What a missing key gives in a variable or a field that is always a Counter or a defaultdict, or None."""
+        if isinstance(n, ast.Name):
+            return self.defaults.get(n.id)
+        found = self.types.class_in(self.guess.of(n.value)) if isinstance(n, ast.Attribute) else None
+        fields = self.types.fields.get(found)
+        made = fields.made_by(n.attr) if fields and found[0] == self.module else None
+        return made and self.missing(made)
+
+    def counts(self, n):
+        """Whether it is a Counter, which reading doesn't change."""
+        if isinstance(n, ast.Name):
+            return n.id in self.counters
+        found = self.types.class_in(self.guess.of(n.value))
+        return self.member(self.types.fields[found].made_by(n.attr).func, "collections") == "Counter"
+
     def lookup(self, n):
         """`d[k]` in a dict that gives something for a missing key. Reading one from a defaultdict would also add it."""
-        value = self.defaults.get(n.value.id) if isinstance(n.value, ast.Name) else None
+        value = self.default_of(n.value)
         return value and tree("method", "get", self.expr(n.value), self.expr(n.slice), self.expr(value))
 
     def inner_functions(self, node):
@@ -1105,7 +1129,7 @@ class Trees:
         if self.odd and (isinstance(n, ast.Compare) and any(isinstance(op, (ast.Eq, ast.NotEq, ast.In, ast.NotIn)) for op in n.ops)
                          or isinstance(n, ast.Call) and getattr(n.func, "attr", "") in ("index", "count", "remove")):
             for x in [n.left, *n.comparators] if isinstance(n, ast.Compare) else [n.func.value]:
-                kind = "" if isinstance(x, ast.Constant) else self.known.of(x)
+                kind = "" if isinstance(x, (ast.Constant, ast.List, ast.Dict, ast.JoinedStr)) else self.known.of(x)
                 if kind is None:
                     text = self.guess.of(x)
                     kind = shape(text) if text and "?" not in text and text != "none" else None
@@ -1135,9 +1159,10 @@ class Trees:
             return tree("concat", "", *parts)
         if isinstance(n, ast.Subscript):
             if not isinstance(n.slice, ast.Slice):
-                if isinstance(n.value, ast.Name) and n.value.id in self.defaults:
-                    if n.value.id not in self.counters:
-                        return tree("method", "missing", self.expr(n.value), self.expr(n.slice), self.expr(self.defaults[n.value.id]))
+                default = self.default_of(n.value)
+                if default is not None:
+                    if not self.counts(n.value):
+                        return tree("method", "missing", self.expr(n.value), self.expr(n.slice), self.expr(default))
                     return self.lookup(n)
                 return tree("index", "", self.expr(n.value), self.expr(n.slice))
             s, whole = n.slice, tree("none")
@@ -1319,8 +1344,9 @@ class Trees:
             if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute):
                 on = c.func.value
                 # d[k].append(x) on a defaultdict makes the list first.
-                if isinstance(on, ast.Subscript) and isinstance(on.value, ast.Name) and on.value.id in self.defaults and not c.keywords:
-                    made = tree("method", "setdefault", self.expr(on.value), self.expr(on.slice), self.expr(self.defaults[on.value.id]))
+                default = self.default_of(on.value) if isinstance(on, ast.Subscript) and not c.keywords else None
+                if default is not None:
+                    made = tree("method", "setdefault", self.expr(on.value), self.expr(on.slice), self.expr(default))
                     return tree("do", "", tree("method", c.func.attr, made, *map(self.expr, c.args)))
                 if c.func.attr == "sort" and c.keywords and not c.args and isinstance(on, ast.Name):
                     return tree("refill", "", self.expr(on), self.expr(ast.Call(ast.Name("sorted", ast.Load()), [on], c.keywords)))
@@ -1759,6 +1785,14 @@ def inside(v):
     return [v, *(y for x in vars(v).values() for y in inside(x))] if hasattr(v, "__dict__") else []
 
 
+def all_of(over):
+    """What a generator gives, as a list."""
+    out = list(itertools.islice(over, 100001))
+    if len(out) > 100000:
+        raise MemoryError  # perhaps it has no end
+    return out
+
+
 def original(request):
     """The function as the project wrote it. A wired one would be compared with itself."""
     module, name = bring(request["module"]), request["name"]
@@ -1772,6 +1806,8 @@ def original(request):
             if inspect.isfunction(found) and "__init__" not in vars(made) and made.__base__ is object and not name[i + 1:].startswith("__"):
                 found = found.__get__(made())  # a class that is only a place for its methods
             found = found.fget if isinstance(found, property) else found.__func__ if isinstance(found, staticmethod) else found
+    if inspect.isgeneratorfunction(found) or inspect.isfunction(found) and found.__name__ == "__iter__":
+        return functools.wraps(found)(lambda *args: all_of(found(*args)))
     if hasattr(found, "__paint2blood__"):
         sys.exit(f"{request['module']}.{request['name']} calls Blood here; the original is needed")
     return found

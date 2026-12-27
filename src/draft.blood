@@ -2344,7 +2344,7 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
                 let made = if c.k == "own" { call_own(c, mut m)? } else { call_inner(c, mut m)? }
                 return if made.kind == "none" { "$gap${made.t}\n" } else { "${gap}let _gone = ${made.t}\n" }
             }
-            if c.k == "method" && !c.a.is_empty() && c.a[0].k == "method" && c.a[0].v == "setdefault" && c.a[0].a.len() == 3 && c.a[0].a[0].k == "name" {
+            if c.k == "method" && !c.a.is_empty() && c.a[0].k == "method" && c.a[0].v == "setdefault" && c.a[0].a.len() == 3 && (c.a[0].a[0].k == "name" || c.a[0].a[0].k == "field") {
                 // d.setdefault(k, []).append(x): first the one, then the other.
                 let first = c.a[0].clone()
                 let target = Node { k: "index", v: "", a: [first.a[0].clone(), first.a[1].clone()] }
@@ -2428,14 +2428,18 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
 /// The name of a value taken out of a dict while a statement changes it.
 const HELD: str = " held"
 
-/// Whether a place is the value of a key in a dict that has a name.
-fn inside_table(n: Node, mut m: Maker) -> bool { n.k == "index" && n.a[0].k == "name" && is_table(m.kinds.lookup(n.a[0].v) ?? "") }
+/// Whether a place is the value of a key in a dict that has a name, or is a field.
+fn inside_table(n: Node, mut m: Maker) -> bool {
+    if n.k != "index" || n.a[1].k == "attr" { return false }
+    if n.a[0].k == "name" { return is_table(m.kinds.lookup(n.a[0].v) ?? "") }
+    n.a[0].k == "field" && is_table(try { expr(n.a[0], "", mut m)?.kind.clone() } catch { Cannot { .. } => "" })
+}
 
 /// A statement that changes `d[k]`: the value is taken out, changed as a variable, and put back.
 fn through(target: Node, inner: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
     let on = expr(target.a[0], "", mut m)?
     if on.kind.contains("?") { fail wrong("looking up", on) }
-    deep(m, target.a[0].v, m.tree)?
+    for r in roots(target.a[0]) { deep(m, r, m.tree)? }
     let pair = draft_rust.inside(on.kind)
     m.temporaries += 1
     let id = m.temporaries
