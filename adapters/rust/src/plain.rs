@@ -577,7 +577,7 @@ fn settle_types(file: &mut File, traits: &Traits, everywhere: &dyn Fn(&str) -> O
                 whole.insert(at, i.clone());
                 only_lifetimes(&mut i.generics);
                 // What one argument says of another is known now.
-                let (from, name, args) = ((*i.self_ty).clone(), Ident::new(&of, proc_macro2::Span::call_site()), &made.args);
+                let (from, name, args) = (match &*i.self_ty { Type::Reference(r) => &*r.elem, t => t }.clone(), Ident::new(&of, proc_macro2::Span::call_site()), &made.args);
                 Same(&from, &parse_quote!(#name<#(#args),*>)).visit_item_impl_mut(i);
                 Named(&all).visit_item_impl_mut(i);
             }
@@ -702,7 +702,9 @@ fn free_methods(file: &mut File, linked: &mut link::Linked, whole: &HashMap<usiz
     for at in own_first.into_iter().chain(others) {
         let item = &mut file.items[at];
         let Item::Impl(i) = item else { continue };
-        let on = match &*i.self_ty { Type::Reference(r) if r.mutability.is_none() => &*r.elem, t => t };
+        let on = match &*i.self_ty { Type::Reference(r) => &*r.elem, t => t };
+        // `self` of `impl Write for &mut Page` is `&mut self` of `Page`.
+        let handed = matches!(&*i.self_ty, Type::Reference(r) if r.mutability.is_some());
         let Type::Path(p) = on else { continue };
         let Some(of) = p.path.get_ident().cloned() else { continue };
         if is_test(&i.attrs) || !own.contains(&of.to_string()) || i.generics.params.iter().any(|g| !matches!(g, GenericParam::Lifetime(_))) { continue }
@@ -714,6 +716,7 @@ fn free_methods(file: &mut File, linked: &mut link::Linked, whole: &HashMap<usiz
         let source = settled.unwrap_or(i).clone();
         let mut bare = source.generics.clone();
         if !source.self_ty.to_token_stream().to_string().contains('\'') { bare.params = bare.params.into_iter().filter(|p| !matches!(p, GenericParam::Lifetime(_))).collect(); }
+        let more = link::methods_own(&source.self_ty, &mut bare);
         let (g, _, w) = bare.split_for_impl();
         let on = match &*source.self_ty { Type::Reference(r) => &*r.elem, t => t };
         let head = quote::quote!(impl #g #on #w).to_string();
@@ -731,8 +734,9 @@ fn free_methods(file: &mut File, linked: &mut link::Linked, whole: &HashMap<usiz
                 sig.output = parse_quote!(-> std::result::Result<(), String>);
             }
             if let Some(FnArg::Receiver(r)) = sig.inputs.first() {
-                if r.colon_token.is_some() { return true }
+                if r.colon_token.is_some() || handed && r.reference.is_some() { return true }
                 let own = match (&r.reference, &r.mutability) {
+                    (None, _) if handed => parse_quote!(this: &mut #of),
                     (Some(_), Some(_)) => parse_quote!(this: &mut #of),
                     (Some(_), None) => parse_quote!(this: &#of),
                     (None, Some(_)) => parse_quote!(mut this: #of),
@@ -762,9 +766,11 @@ fn free_methods(file: &mut File, linked: &mut link::Linked, whole: &HashMap<usiz
                 Written(on).visit_item_fn_mut(&mut g);
                 Some(g)
             });
-            let code = (!named.is_empty()).then(|| {
+            let code = (!named.is_empty() || !more.params.is_empty() || handed).then(|| {
                 let f = source.items.iter().find_map(|x| match x { ImplItem::Fn(x) if x.sig.ident == f.sig.ident => Some(x), _ => None }).unwrap_or(f);
-                let (sig, block) = (&f.sig, &f.block);
+                let (mut sig, block) = (f.sig.clone(), &f.block);
+                link::add(&mut sig.generics, &more);
+                if let (true, Some(x @ FnArg::Receiver(_))) = (handed, sig.inputs.first_mut()) { *x = parse_quote!(&mut self) }
                 plainly(quote::quote!(#sig #block), None, &written).to_string()
             });
             if at >= linked.own { if let Some(home) = linked.homes.get(&of.to_string()).cloned() { linked.homes.insert(free.clone(), format!("{home}_{name}")); } }

@@ -373,11 +373,13 @@ impl Project {
         if number(&of) || i.generics.params.iter().any(|p| matches!(p, GenericParam::Type(t) if t.ident == of)) { return }
         given(&mut i);
         let hidden = i.trait_.is_some();
+        let more = methods_own(&i.self_ty, &mut i.generics);
         for x in &i.items {
             let name = match x { ImplItem::Fn(f) => &f.sig.ident, ImplItem::Const(c) if hidden => &c.ident, _ => continue };
             if hidden && self.owns(m, &of, name) { continue }
             let mut x = x.clone();
             if let ImplItem::Fn(ImplItemFn { vis, .. }) | ImplItem::Const(ImplItemConst { vis, .. }) = &mut x { *vis = parse_quote!(pub) }
+            if let ImplItem::Fn(f) = &mut x { add(&mut f.sig.generics, &more) }
             // One by one, so that one that can't be built leaves the others.
             out.methods.push((of.clone(), name.to_string(), ItemImpl { trait_: None, items: vec![x], ..i.clone() }.to_token_stream().to_string()));
         }
@@ -407,6 +409,28 @@ impl Project {
         left.extend(self.named(n, item.to_token_stream()));
         item
     }
+}
+
+/// Takes out the type parameters that only the methods of `on` have, once those aren't a trait's: `T` of
+/// `impl<T: Into<i64>> From<T> for Value`. The compiler refuses them there, or even crashes.
+pub fn methods_own(on: &Type, g: &mut Generics) -> Generics {
+    let (mut out, mut names) = (Generics::default(), HashSet::new());
+    words(on.to_token_stream(), &mut names);
+    let (keep, more): (Vec<_>, Vec<_>) = std::mem::take(&mut g.params).into_iter().partition(|p| !matches!(p, GenericParam::Type(t) if !names.contains(&t.ident.to_string())));
+    let moved: HashSet<String> = more.iter().filter_map(|p| if let GenericParam::Type(t) = p { Some(t.ident.to_string()) } else { None }).collect();
+    (g.params, out.params) = (keep.into_iter().collect(), more.into_iter().collect());
+    if moved.is_empty() { return out }
+    if let Some(w) = &mut g.where_clause {
+        let (keep, more): (Vec<_>, Vec<_>) = std::mem::take(&mut w.predicates).into_iter().partition(|p| { let mut names = HashSet::new(); words(p.to_token_stream(), &mut names); names.is_disjoint(&moved) });
+        w.predicates = keep.into_iter().collect();
+        if !more.is_empty() { out.make_where_clause().predicates = more.into_iter().collect() }
+    }
+    out
+}
+
+pub fn add(g: &mut Generics, more: &Generics) {
+    g.params.extend(more.params.iter().cloned());
+    if let Some(w) = &more.where_clause { g.make_where_clause().predicates.extend(w.predicates.iter().cloned()) }
 }
 
 fn given(i: &mut ItemImpl) {

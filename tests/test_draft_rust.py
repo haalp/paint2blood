@@ -1067,6 +1067,27 @@ impl Dynamic {
 """,
 }
 
+# Traits whose types only the methods know, and one that is implemented for a reference that can change.
+FROMS = r"""#[derive(Clone, Debug, PartialEq)]
+pub enum Value { Null, Number(i64), List(Vec<Value>) }
+impl From<i64> for Value { fn from(n: i64) -> Self { Value::Number(n / 2) } }
+impl<T: Into<Value>> From<Vec<T>> for Value { fn from(all: Vec<T>) -> Self { Value::List(all.into_iter().map(Into::into).collect()) } }
+impl<T> From<Option<T>> for Value where T: Into<Value> { fn from(x: Option<T>) -> Self { match x { None => Value::Null, Some(x) => x.into() } } }
+pub trait Turned<S> { fn turned(&self, by: S) -> i64; }
+#[derive(Clone, Debug)]
+pub enum Way { Left, Right(i64) }
+impl<S: Into<i64> + Copy> Turned<S> for Way { fn turned(&self, by: S) -> i64 { match self { Way::Left => by.into(), Way::Right(n) => n ^ by.into() } } }
+pub fn depth(v: &Value) -> usize { match v { Value::List(all) => 1 + all.iter().map(depth).max().unwrap_or(0), _ => 0 } }
+pub trait Prints { type Done; fn number(self, n: u8) -> Result<Self::Done, String>; fn pair(self, a: u8, b: u8) -> Result<Self::Done, String>; }
+#[derive(Debug)]
+pub struct Page<W> { to: W, lines: u32 }
+impl<'a, W: std::io::Write> Prints for &'a mut Page<W> {
+    type Done = ();
+    fn number(self, n: u8) -> Result<(), String> { if n > 200 { return Err("large".into()) } self.lines = self.lines.wrapping_add(1); Ok(()) }
+    fn pair(mut self, a: u8, b: u8) -> Result<(), String> { self.lines /= 2; if a > b { self.lines += 1 } Ok(()) }
+}
+"""
+
 # Down a tree of maps, where each node is made when it is missing.
 WALKS = r"""use std::collections::{BTreeMap, HashMap};
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1379,6 +1400,11 @@ pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_al
                 (crate / name).write_text(text)
             self.assertIn("Wrote 10 stubs", run("prime", crate, port).stdout)
             self.assertIn("10 of 10 unwritten functions drafted and matching", run("draft", port, "--seed", 5).stdout)
+
+    def test_types_that_only_methods_have(self):
+        port, out = self.draft("froms", FROMS, "--seed", 5)
+        self.assertIn("4 of 4 unwritten functions drafted and matching", out)
+        self.assertIn("pub fn page_number(this: Page, n: u8) -> Page", (port / "src/froms.blood").read_text())
 
     def test_going_down_a_tree_of_maps(self):
         port, out = self.draft("walks", WALKS, "--seed", 5)
