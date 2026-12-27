@@ -787,6 +787,7 @@ impl<'a> Visit<'a> for Uses<'_> {
             Some(path) if parts.len() == 1 => path.clone(),
             Some(path) => format!("{path}::{}", parts[1..].join("::")),
             None if matches!(first, "std" | "core" | "alloc" | "crate" | "super" | "self") => parts.join("::"),
+            None if parts.len() > 1 && first.starts_with(|c: char| c.is_lowercase()) && width(first).is_none() && first != "str" && !self.local.contains(first) => return self.note("module", first, &format!("the crate {first}")),
             None => return, // the prelude, a primitive type, or something only the compiler can tell
         };
         if is_std(&full) {
@@ -1257,6 +1258,8 @@ fn rustc(file: &Path, out: &Path, src: &str, how: Build) -> std::result::Result<
         if lines.is_empty() { lines.push(0) }
         errors.extend(lines.into_iter().map(|l| (l, message.clone())));
     }
+    // A compiler that crashes doesn't say on what.
+    if errors.is_empty() && done.status.code() == Some(101) { return Err(vec![(0, "the compiler crashes on it".into())]) }
     if errors.is_empty() { fail(format!("rustc: {} {}", done.status, said.lines().last().unwrap_or(""))) }
     Err(errors)
 }

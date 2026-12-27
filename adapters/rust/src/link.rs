@@ -169,6 +169,54 @@ impl Project {
         None
     }
 
+    /// The path in the standard library that a path in file `m` leads to, when a file of the project only passes it on.
+    fn outside(&self, m: usize, path: &[String], depth: usize) -> Option<Vec<String>> {
+        if depth > 8 || path.is_empty() { return None }
+        let mut at = self.path_of(m);
+        let mut used = 0;
+        match path[0].as_str() {
+            "std" | "core" | "alloc" => return Some(path.to_vec()),
+            "crate" => { at.clear(); used = 1 }
+            "self" => used = 1,
+            "super" => while path.get(used).is_some_and(|p| p == "super") { at.pop()?; used += 1 },
+            first => {
+                if self.has(m, first) { return None }
+                if let Some((_, to)) = self.uses[m].iter().find(|(name, to)| name == first && to.first() != path.first()) {
+                    return self.outside(m, &to.iter().chain(&path[1..]).cloned().collect::<Vec<_>>(), depth + 1);
+                }
+            }
+        }
+        while used < path.len() {
+            let deeper = [&at[..], &path[used..used + 1]].concat();
+            if !self.places.contains_key(&deeper) { break }
+            at = deeper;
+            used += 1;
+        }
+        let n = *self.places.get(&at)?;
+        let name = path.get(used)?;
+        if (n == m && used == 0) || self.has(n, name) { return None }
+        // One that is named goes before all that a `*` brings.
+        let named = self.uses[n].iter().find(|(as_, _)| as_ == name).map(|(_, to)| to.iter().chain(&path[used + 1..]).cloned().collect::<Vec<_>>());
+        if let Some(whole) = named { return self.outside(n, &whole, depth + 1) }
+        self.uses[n].iter().filter(|(as_, to)| as_ == "*" && is_std(&to[0])).map(|(_, to)| to.iter().chain(&path[used..]).cloned().collect()).next()
+    }
+
+    /// `use crate::io::Write;` as `use std::io::Write;`, when that is what `crate::io` passes on.
+    fn passed_on(&self, m: usize, u: &ItemUse) -> Option<Item> {
+        let mut all = vec![];
+        imports(&u.tree, "", &mut all);
+        let mut any = false;
+        let all: Vec<String> = all.into_iter().map(|(name, path)| {
+            let parts: Vec<String> = path.split("::").map(String::from).collect();
+            let std = if is_std(&path) || name == "*" || self.find_from(m, &parts, 0).is_some() { None } else { self.outside(m, &parts, 0) };
+            any |= std.is_some();
+            let path = std.map_or(path, |p| p.join("::"));
+            if name == "*" { format!("{path}::*") } else { format!("{path} as {name}") }
+        }).collect();
+        if !any { return None }
+        parse_str(&format!("use {{{}}};", all.join(", "))).ok()
+    }
+
     /// Everything of the project that `tokens` in file `m` names, once its paths are short.
     fn named(&self, m: usize, tokens: proc_macro2::TokenStream) -> Vec<(usize, String)> {
         let mut all = HashSet::new();
@@ -199,7 +247,7 @@ impl Project {
                     short.visit_impl_item_mut(f);
                     if let (true, ImplItem::Fn(f)) = (short.changed, f) { let (s, b) = (&f.sig, &f.block); out.sources.insert(first_token(s).byte_range().start, quote::quote!(#s #b).to_string()); }
                 },
-                Item::Use(_) => {}
+                Item::Use(u) => if let Some(new) = self.passed_on(m, u) { *i = new },
                 i => { short.locals.clear(); short.visit_item_mut(i) }
             }
         }
@@ -497,6 +545,17 @@ impl VisitMut for Short<'_> {
             return;
         }
         let Some((n, name, used)) = self.project.find(self.m, &parts, 0) else {
+            if parts.len() > 1 && !is_std(&parts[0]) {
+                if let Some(std) = self.project.outside(self.m, &parts, 0) {
+                    let last = p.segments.last().unwrap().arguments.clone();
+                    if p.segments.iter().rev().skip(1).all(|s| s.arguments.is_none()) {
+                        *p = parse_str(&std.join("::")).unwrap_or(p.clone());
+                        p.segments.last_mut().unwrap().arguments = last;
+                        self.changed = true;
+                        return;
+                    }
+                }
+            }
             if let ([one], Some(first)) = (&parts[..], p.segments.first()) { if first.arguments.is_empty() && *one != "Self" { if let Some(whole) = self.variant(&first.ident.clone()) { *p = whole } } }
             return;
         };

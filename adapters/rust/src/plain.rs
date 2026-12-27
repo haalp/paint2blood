@@ -132,7 +132,7 @@ fn stand_in(all: &[&Bounds], own: &Traits) -> Option<Type> {
         let TypeParamBound::Trait(t) = b else { continue };
         let last = t.path.segments.last()?;
         // What can be written to is a text.
-        if last.ident == "Write" && last.arguments.is_none() { return parse_str("String").ok() }
+        if last.ident == "Write" && last.arguments.is_none() { return parse_str(if t.path.segments.iter().any(|s| s.ident == "io") { "Vec<u8>" } else { "String" }).ok() }
         // A function that is handed over is a plain one.
         if let ("Fn" | "FnMut" | "FnOnce", PathArguments::Parenthesized(p)) = (last.ident.to_string().as_str(), &last.arguments) {
             let (inputs, output) = (&p.inputs, &p.output);
@@ -212,6 +212,7 @@ impl VisitMut for Named<'_> {
 /// What stands for each type parameter, or nothing when one of them can't have anything. `more`: other places with bounds
 /// for them, by their names there.
 fn stand_ins(g: &Generics, more: &HashMap<String, Vec<Bounds>>, own: &Traits) -> Option<HashMap<String, Type>> {
+    let borrowed: Bounds = parse_quote!(Into<String>);
     let mut bounds: BTreeMap<String, Vec<&Bounds>> = BTreeMap::new();
     let mut items: HashMap<String, Vec<&Bounds>> = HashMap::new();
     for p in &g.params {
@@ -224,6 +225,15 @@ fn stand_ins(g: &Generics, more: &HashMap<String, Vec<Bounds>>, own: &Traits) ->
     for w in g.where_clause.iter().flat_map(|w| &w.predicates) {
         let WherePredicate::Type(t) = w else { continue };
         if let Some(n) = part_of(&t.bounded_ty) { items.entry(n).or_default().push(&t.bounds) }
+        // `String: Borrow<Q>` says what `Q` is.
+        if t.bounded_ty.to_token_stream().to_string() == "String" {
+            for b in &t.bounds {
+                let TypeParamBound::Trait(b) = b else { continue };
+                let last = b.path.segments.last()?;
+                if last.ident != "Borrow" { continue }
+                if let PathArguments::AngleBracketed(a) = &last.arguments { if let Some(all) = a.args.first().and_then(|a| bounds.get_mut(&a.to_token_stream().to_string())) { all.push(&borrowed) } }
+            }
+        }
         // The compiler sees to what is asked of other types.
         let Type::Path(p) = &t.bounded_ty else { continue };
         if let Some(all) = p.path.get_ident().and_then(|i| bounds.get_mut(&i.to_string())) { all.push(&t.bounds) }

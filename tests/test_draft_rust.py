@@ -876,6 +876,20 @@ impl Picture {
 }
 """
 
+WRITES = """use std::collections::BTreeMap;
+use std::borrow::Borrow;
+use std::io;
+#[derive(Clone, Debug, PartialEq)]
+pub struct Table { map: BTreeMap<String, i64> }
+impl Table {
+    pub fn get<Q>(&self, key: &Q) -> Option<&i64> where String: Borrow<Q>, Q: ?Sized + Ord + Eq { self.map.get(key) }
+    pub fn has<Q>(&self, key: &Q) -> bool where String: Borrow<Q>, Q: ?Sized + Ord + Eq { self.map.contains_key(key) }
+}
+pub fn indent<W>(out: &mut W, n: usize, s: &[u8]) -> io::Result<()> where W: ?Sized + io::Write { for _ in 0..n % 5 { out.write_all(s)?; } Ok(()) }
+pub fn mark<W: io::Write>(out: &mut W, first: bool) -> io::Result<()> { if first { Ok(()) } else { out.write_all(b",") } }
+pub fn digits(n: u64) -> usize { let mut b = itoa::Buffer::new(); b.format(n).len() }
+"""
+
 EMPTIES = """#[derive(Clone, Debug, PartialEq)]
 pub struct Out;
 #[derive(Clone, Debug, PartialEq)]
@@ -1117,6 +1131,29 @@ pub fn hand(t: Hand) -> i64 { match t { Hand::A(n) => n, _ => 0 } }
     def test_a_generic_type_with_many_arguments(self):
         _, out = self.draft("pictures", PICTURES, "--seed", 5)
         self.assertIn("6 of 6 unwritten functions drafted and matching", out)
+
+    def test_bytes_that_are_written_to_and_borrowed_keys(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d, "writes.rs")
+            path.write_text(WRITES)
+            self.assertIn("writes.digits: depends on the crate itoa", run("scan", path).stdout)
+        _, out = self.draft("writes", WRITES, "--seed", 5)
+        self.assertIn("4 of 4 unwritten functions drafted and matching", out)
+
+    def test_a_file_that_only_passes_on_the_standard_library(self):
+        with tempfile.TemporaryDirectory() as d:
+            crate = pathlib.Path(d, "crate")
+            crate.mkdir()
+            (crate / "io.rs").write_text("use std::io as imp;\npub use self::imp::{Error, ErrorKind};\npub use std::io::Write;\n")
+            (crate / "lib.rs").write_text("pub mod io;\npub mod told;\n")
+            (crate / "told.rs").write_text("""use crate::io;
+use crate::io::Write;
+pub enum Fault { Io(io::Error), Bad(i64) }
+pub fn half(n: i64) -> Result<i64, Fault> { if n % 2 == 1 { return Err(Fault::Bad(n)) } Ok(n / 2) }
+pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_all(&[n, n]); v.len() + n as usize }
+""")
+            port = pathlib.Path(d, "port")
+            self.assertIn("Wrote 2 stubs", run("prime", crate, port).stdout)
 
     def test_results_without_fields(self):
         # Two of these always give the same but for how many there are.

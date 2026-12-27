@@ -2141,6 +2141,13 @@ impl Walk<'_> {
                 _ => no(format!("{name}() on a char")),
             },
             Str => self.on_text(on, name, args, simple),
+            // Bytes can be written to, and that never fails.
+            List(x) if self.see(x) == Num("u8") && (name == "write_all" && args.len() == 1 || name == "flush" && args.is_empty()) => {
+                let fine = node("some", "", Outcome(Box::new(Unit)), vec![node("unit", "", Unit, vec![])]);
+                if name == "flush" { return Ok(fine) }
+                let more = self.std_method(on, "extend_from_slice", args, m)?;
+                Ok(node("block", "value", fine.t.clone(), vec![more, fine]))
+            }
             List(x) => self.on_list(on, (**x).clone(), name, args, m, simple),
             Maybe(x) | Outcome(x) => self.on_maybe(on, (**x).clone(), matches!(t, Maybe(_)), name, args, simple),
             Heap(x) => {
