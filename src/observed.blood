@@ -1,0 +1,69 @@
+/// The types that a script used functions with, for those without annotations.
+namespace observed
+
+/// The key in the file that `types` writes. It tells such a file from others.
+pub const MARK: str = "observed types"
+
+/// A function that lacks annotations. `types` has what was learned, in Python's words, by argument and for "return";
+/// `problems` says why the rest is missing. `calls` returned, and `more` came after them.
+@derive(std.Json)
+pub struct Function { pub key: str, pub calls: u64, pub more: bool, pub types: Map<str, str>, pub problems: Vec<str> }
+
+@derive(std.Json)
+pub struct Seen { pub functions: Vec<Function>, pub skipped: Vec<str> }
+
+/// Whether a value has the shape of observed types: functions with a text for each argument.
+pub fn sound(types: std.json.Value) -> bool {
+    if types is .Object { values, .. } {
+        for v in values.view_of() {
+            if v is .Object { values: texts, .. } { for t in texts.view_of() { if !t.is_str() { return false } } } else { return false }
+        }
+        return true
+    }
+    false
+}
+
+/// The facts with a type for everything that has none, to see what else is in the way.
+pub fn guess(found: rules.Facts) -> rules.Facts {
+    let out = found.clone()
+    for i in 0..out.functions.len() {
+        for k in 0..out.functions[i].params.len() { if out.functions[i].params[k].kind.is_empty() { out.functions[i].params[k].kind = "i64" } }
+        if out.functions[i].returns.is_empty() { out.functions[i].returns = "i64" }
+    }
+    out
+}
+
+/// What was learned, as JSON text.
+pub fn types(seen: Seen) -> str {
+    let parts = ["${std.json.encode(f.key)}: ${std.json.encode(f.types)}" for f in seen.functions if f.types.len() > 0]
+    "{${std.text.join(parts, ", ")}}"
+}
+
+fn ready(items: Vec<rules.Item>) -> u64 { [i.key.clone() for i in items if i.reason.is_empty()].len() }
+
+/// A line for each function, and how many more can be painted. The items are from before and after.
+pub fn report(seen: Seen, before: Vec<rules.Item>, after: Vec<rules.Item>) -> str {
+    if seen.functions.is_empty() { return "Every function has its types written; there is nothing to learn." }
+    let reasons: Map<str, str> = Map.new()
+    for i in after { reasons.insert(i.key.clone(), i.reason.clone()) }
+    let width: u64 = 8
+    for f in seen.functions { width = std.num.max(width, std.text.char_count(f.key)) }
+    let out = ""
+    let complete: u64 = 0
+    for f in seen.functions {
+        let learned = std.text.join(["$name: ${f.types.lookup(name) ?? ""}" for name in f.types.keys_view()], ", ")
+        let reason = reasons.lookup(f.key) ?? ""
+        let what: Vec<str> = []
+        if !learned.is_empty() { what.push(learned) }
+        for p in f.problems { what.push(p.clone()) }
+        if f.problems.is_empty() {
+            complete += 1
+            if !reason.is_empty() { what.push("can't be painted: $reason") }
+        }
+        if f.calls > 0 { what.push(if f.more { "from the first ${f.calls} calls" } else if f.calls == 1 { "from 1 call" } else { "from ${f.calls} calls" }) }
+        out.push("${if reason.is_empty() { "░" } else { "·" }} ${app.pad(f.key, width)} ${std.text.join(what, "; ")}\n")
+    }
+    out.push("\nLearned the types of $complete of ${seen.functions.len()} functions that lack some. ")
+    out.push("${ready(after)} of ${after.len()} functions can be painted with them, ${ready(before)} without.")
+    out
+}

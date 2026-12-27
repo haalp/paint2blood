@@ -4,7 +4,7 @@ paint2blood is written in Blood. The one part that has to be in another language
 a small program in the source language that describes the code and calls the original functions.
 There is one each for Python, Go, TypeScript and Rust. A new language needs `facts`, `prepare`, `run` and `time`, a line in
 `language_of` and `adapter` in `src/app.blood`, and the pure part of its library in `src/rules.blood`. `trees` is only for
-`draft`. `wire` and `worth` need a few more commands, which only the Python adapter has.
+`draft`. `wire`, `worth` and `types` need a few more commands, which only the Python adapter has.
 
 ## `facts SRC`
 
@@ -117,6 +117,16 @@ For `worth`. Run the user's script under a profiler, throw away what it prints t
 called. `top` is false for methods and functions inside others, which `facts` doesn't list. `entries` are the calls that don't come from inside
 the function itself, `own` is the time in the function alone, and `total` includes what it calls; both are in seconds. When the script fails, print why
 to stderr and exit with an error.
+
+## `observe SRC [SCRIPT ARG...]`
+
+For `types`. Run the user's script, or the doctests under SRC when there is none, throw away what it prints to stdout, and print
+`{"functions": [{"key", "calls", "more", "types", "problems"}], "skipped": []}` with every top-level function that lacks an annotation. `types` has
+what was learned as Python annotations, by argument and for `return`; `problems` says why the rest is missing. `more` is true when only the first calls
+were looked at. `skipped` are modules that couldn't be imported for their doctests. The keys on stdin are the functions that only work on their
+input: those may be called again to see whether whole numbers and floats are the same to them.
+
+`facts SRC TYPES` takes a file with those `types` by key, and uses them where the source has no annotation.
 
 ## `trees SRC`
 

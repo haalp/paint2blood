@@ -252,6 +252,192 @@ if __name__ == "__main__":
         self.assertIn("only for Python for now", run("worth", ROOT / "examples/go", "--", "main.go").stderr)
 
 
+class Types(unittest.TestCase):
+    LIBRARY = """def scale(xs, by):
+    return [x * by for x in xs]
+
+def half(n):
+    if n < 0:
+        raise ValueError(n)
+    return n // 2
+
+def close(a, b):
+    return abs(a - b) < 0.5
+
+def digits(n):
+    return len(str(n))
+
+def ratio(a: int, b: int):
+    return 0 if b == 0 else a / b
+
+def first(xs, default=None):
+    return xs[0] if xs else default
+
+def size(xs):
+    return len(xs)
+
+def pick(table, key):
+    return table[key]
+
+def flag(on):
+    return not on
+
+def noisy(n):
+    print("noise", n)
+    return n
+
+def grow(xs):
+    xs.append(1)
+    return xs
+
+def unused(n):
+    return n
+
+def written(n: int) -> int:
+    return n
+
+def odd(f, n):
+    return f(n)
+
+def half_written(name: str, n) -> str:
+    return name * n
+
+def ends(xs):
+    return xs[0], xs[-1]
+
+def nobody(x):
+    raise KeyError(x)
+
+def deep(n):
+    return 0 if n == 0 else 1 + deep(n - 1)
+
+def refuses(n):
+    if not isinstance(n, int):
+        raise TypeError
+    return n
+"""
+    SCRIPT = """import sys
+sys.path.insert(0, sys.path[0] + "/lib")
+import m
+assert sys.argv[1:] == ["--seed", "x"]
+print(m.scale([1, 2], 3), m.scale([], 3))
+assert m.half(9) == 4
+try: m.half(-1)
+except ValueError: pass
+m.close(1, 1.25); m.close(2.5, 7)
+m.digits(1); m.digits(1.5)
+m.ratio(1, 2); m.ratio(1, 0)
+m.first([1, 2]); m.first([], 5); m.first([3], None)
+m.size([]); m.size([])
+m.pick({"a": 1.5}, "a")
+m.flag(True); m.flag(1)
+m.noisy(1); m.written(1); m.odd(abs, 1); m.half_written("a", 2)
+xs = [1]
+assert m.grow(xs) is xs and xs == [1, 1]
+m.ends(list(range(100000)))
+try: m.nobody("a")
+except KeyError: pass
+assert m.deep(900) == 900
+m.refuses(1)
+try: m.refuses("a")
+except TypeError: pass
+for i in range(1000): m.flag(1)
+"""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = pathlib.Path(self.dir.name)
+        (self.root / "lib").mkdir()
+        self.source, self.out, self.port = self.root / "lib/m.py", self.root / "seen.json", self.root / "port"
+        self.source.write_text(self.LIBRARY)
+
+    def learn(self, script=SCRIPT, *args):
+        (self.root / "go.py").write_text(script)
+        return run("types", self.root / "lib", "--out", self.out, "--", self.root / "go.py", *args)
+
+    def test_what_is_learned(self):
+        done = self.learn(self.SCRIPT, "--seed", "x")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.source.read_text(), self.LIBRARY)
+        out = done.stdout
+        for line in (r"░ m\.scale +xs: list\[int\], by: int, return: list\[int\]; from 2 calls", r"░ m\.half +n: int, return: int; from 2 calls",
+                     r"░ m\.close +a: float, b: float, return: bool; from 2 calls", r"· m\.digits +.*argument n was int and float, and it doesn't treat them the same",
+                     r"· m\.ratio +the result was int and float", r"░ m\.first +xs: list\[int\], default: int \| None, return: int; from 3 calls",
+                     r"· m\.size +return: int; argument xs was only an empty list", r"░ m\.pick +table: dict\[str, float\], key: str, return: float",
+                     r"· m\.flag +return: bool; argument on was bool and int; from the first 200 calls", r"· m\.noisy +n: int, return: int; can't be painted: uses print",
+                     r"· m\.grow +.*can't be painted: changes its argument xs", r"· m\.unused +it wasn't called", r"· m\.odd +.*argument f was a value of class builtin_function_or_method",
+                     r"░ m\.half_written +n: int; from 1 call\n", r"░ m\.ends +xs: list\[int\], return: tuple\[int, int\]", r"· m\.nobody +x: str; none of its calls returned",
+                     r"· m\.refuses +return: int; argument n was int and str"):
+            self.assertRegex(out, line)
+        self.assertNotIn("noise", out)
+        self.assertNotIn("m.written", out)
+        self.assertRegex(out, r"9 of 19 functions can be painted with them, 1 without")
+        kept = json.loads(self.out.read_text())["observed types"]
+        self.assertEqual(kept["m.half"], {"n": "int", "return": "int"})
+        self.assertNotIn("m.unused", kept)
+
+    def test_a_port_remembers_them(self):
+        self.source.write_text("def half(n):\n    return n // 2\n\ndef twice(n: float):\n    return n + n\n\ndef shout(s: str) -> str:\n    return s + '!'\n")
+        self.learn("import sys\nsys.path.insert(0, sys.path[0] + '/lib')\nimport m\nm.half(3); m.twice(2); m.twice(5)\n")
+        self.assertIn("1 of 3 functions can be painted", run("scan", self.source).stdout)
+        scanned = run("scan", self.source, "--types", self.out).stdout
+        self.assertIn("░ m.half(i64) -> i64", scanned)
+        self.assertIn("░ m.twice(f64) -> f64", scanned)  # with whole numbers for floats it still gives floats
+        self.assertIn("Wrote 3 stubs", run("prime", self.source, self.port, "--types", self.out).stdout)
+        self.out.unlink()
+        self.assertIn("3 of 3 unwritten functions drafted", run("draft", self.port, "--seed", 5).stdout)
+        self.assertIn("3 painted, 0 differ", run("check", self.port).stdout)
+        self.assertIn("Wrote 0 stubs for 3 functions", run("prime", self.source, self.port).stdout)
+        done = run("wire", self.port, "half", "--slower")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        asked = "import sys; sys.path.insert(0, sys.argv[1]); import m; print(m.half(9), m.half(9.5), hasattr(m.half, '__paint2blood__'))"
+        self.assertEqual(subprocess.run([sys.executable, "-c", asked, str(self.root / "lib")], capture_output=True, text=True).stdout, "4 4.0 True\n")
+        self.assertIn("3 painted, 0 differ", run("check", self.port).stdout)
+
+    def test_new_types_for_an_old_port(self):
+        self.source.write_text("def half(n):\n    return n // 2\n\ndef same(n: int) -> int:\n    return n\n")
+        run("prime", self.source, self.port)
+        config = json.loads((self.port / "paint.json").read_text())
+        self.assertNotIn("types", config)
+        config["domains"] = {"m.same": {"n": {"range": [0, 9]}}}
+        (self.port / "paint.json").write_text(json.dumps(config))
+        self.learn("import sys\nsys.path.insert(0, sys.path[0] + '/lib')\nimport m\nm.half(3)\n")
+        self.assertIn("Wrote 1 stubs for 2 functions", run("prime", self.source, self.port, "--types", self.out).stdout)
+        config["types"] = {"m.half": {"n": "int", "return": "int"}}
+        self.assertEqual(json.loads((self.port / "paint.json").read_text()), config)
+
+    def test_annotations_win(self):
+        self.source.write_text("def half(n: float):\n    return n / 2\n\ndef same(n) -> str:\n    return n\n")
+        self.out.write_text('{"observed types": {"m.half": {"n": "int", "return": "float"}, "m.same": {"n": "str", "return": "int"}, "m.gone": {"n": "int"}}}')
+        out = run("scan", self.source, "--types", self.out).stdout
+        self.assertIn("░ m.half(f64) -> f64", out)
+        self.assertIn("░ m.same(str) -> str", out)
+
+    def test_doctests(self):
+        self.source.write_text('def half(n):\n    """\n    >>> half(4)\n    2\n    >>> half(5)\n    "wrong"\n    """\n    return n // 2\n')
+        (self.root / "lib/broken.py").write_text("import nothing_like_this\n")
+        done = run("types", self.root / "lib", "--doctests", "--out", self.out)
+        self.assertIn("░ m.half   n: int, return: int; from 2 calls", done.stdout, done.stderr)
+        self.assertIn("no doctests from broken: ModuleNotFoundError", done.stderr)
+
+    def test_mistakes_are_explained(self):
+        lib = self.root / "lib"
+        self.assertIn("needs a script to run, or --doctests", run("types", lib).stderr)
+        self.assertIn("there is no script python", run("types", lib, "--", "python").stderr)
+        self.assertIn("only for Python", run("types", ROOT / "examples/go", "--doctests").stderr)
+        self.assertIn("ValueError: bad day", self.learn("raise ValueError('bad day')\n").stderr)
+        self.assertFalse(self.out.exists())
+        self.out.write_text('{"compilerOptions": {}}')
+        self.assertIn("is not a file that paint2blood types wrote", self.learn("print(1)\n").stderr)
+        self.assertEqual(self.out.read_text(), '{"compilerOptions": {}}')
+        self.assertIn("is not a file that paint2blood types wrote", run("scan", lib, "--types", self.out).stderr)
+        self.out.write_text('{"observed types": {"m.f": {"n": "int"}}}')
+        self.assertIn("--types is for scan and prime", run("check", self.port, "--types", self.out).stderr)
+        self.source.write_text("def f(n: int) -> int:\n    return n\n")
+        self.assertIn("there is nothing to learn", self.learn("print(1)\n").stdout)
+
+
 class Draft(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()

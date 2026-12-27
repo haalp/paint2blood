@@ -113,6 +113,32 @@ Start with rules.king_capture: if it took no time at all, the whole run would be
 A function's share includes what it calls. Give the script a job like your real one. What it prints isn't shown, it gets no input, and work in other
 processes or threads isn't counted reliably. The profiler slows down short calls most, so their share looks larger than it is.
 
+### Python without type annotations
+
+A function needs types before it can be ported. When the source doesn't write them, `types` learns them from calls: it runs a script of
+yours once, or the doctests, and notes what each function was given and what it returned.
+
+```text
+$ paint2blood types TheAlgorithms/other --doctests
+░ magicdiamondpattern.floyd         n: int, return: str; from 3 calls
+· greedy.build_menu                 name: list[str], value: list[int], weight: list[int]; the result was a list with a value of class Things inside; from 1 call
+· sdes.function                     it wasn't called
+...
+Learned the types of 8 of 12 functions that lack some. 17 of 49 functions can be painted with them, 11 without.
+```
+
+```sh
+paint2blood types src/mylib -- app.py                        # or --doctests; writes types.json
+paint2blood prime src/mylib blood/ --types types.json        # scan takes --types too; the port remembers them
+```
+
+Your files stay as they are, and an annotation in the source always wins. A type counts only when every value that was seen fits it. When whole
+numbers and floats both came in, the function is called again with floats only, and has to give equal results. An empty list says
+nothing about its items. It looks at the first 200 calls of a function and at 100 items of a long list, so a rarer type can be missed; `types.json` is
+plain text, and you can correct it. In 10 folders of TheAlgorithms/Python, 131 functions lack
+some types. The doctests made 29 more functions paintable, and `draft` matched 20 of them.
+Most of that project is annotated already, and code that passes objects, functions or iterators around gains little.
+
 `prime` turns `func ParsePort(s string) (int, error)` into this, and you fill it in:
 
 ```blood

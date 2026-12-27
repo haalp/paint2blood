@@ -1,0 +1,42 @@
+namespace observed
+
+fn parsed(text: str) -> std.json.Value { std.json.Value.parse(text) catch { std.json.Bad { .. } => .Null } }
+
+fn function(params: Vec<rules.Param>, returns: str) -> rules.Function {
+    rules.Function { module: "m", name: "f", line: 1, trouble: "", lines: 2, params: params.clone(), returns: returns.clone(), uses: [] }
+}
+
+fn item(reason: str) -> rules.Item { rules.Item { f: function([], "i64"), key: "m.f", reason: reason.clone(), calls: [] } }
+
+fn seen(calls: u64, types: Map<str, str>, problems: Vec<str>) -> Seen {
+    Seen { functions: [Function { key: "m.f", calls, more: calls == 200, types: types.clone(), problems: problems.clone() }], skipped: [] }
+}
+
+fn learned() -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    out.insert("n", "int")
+    out.insert("return", "list[str]")
+    out
+}
+
+test "only functions with a text for each argument are observed types" {
+    assert sound(parsed(r#"{"m.f": {"n": "int", "return": "list[str]"}, "m.g": {}}"#))
+    for text in ["[]", "null", r#"{"m.f": "int"}"#, r#"{"m.f": {"n": 1}}"#] { assert !sound(parsed(text)) }
+}
+
+test "a guess fills only what is missing" {
+    let params: Vec<rules.Param> = [rules.Param { name: "a", kind: "" }, rules.Param { name: "b", kind: "str" }]
+    let f = guess(rules.Facts { root: "", functions: [function(params, "")], skipped: [] }).functions[0].clone()
+    assert [f.params[0].kind.clone(), f.params[1].kind.clone(), f.returns.clone()] == ["i64", "str", "i64"]
+}
+
+test "what is learned is written by function" {
+    assert types(seen(3, learned(), [])) == r#"{"m.f": {"n":"int","return":"list[str]"}}"#
+    assert types(seen(0, Map.new(), ["it wasn't called"])) == "{}"
+}
+
+test "each function says what was learned or why not" {
+    assert report(seen(1, learned(), []), [item("no types")], [item("")]).starts_with("░ m.f      n: int, return: list[str]; from 1 call\n\nLearned the types of 1 of 1 functions that lack some. 1 of 1 functions can be painted with them, 0 without.")
+    assert report(seen(200, learned(), []), [item("no types")], [item("uses print")]).starts_with("· m.f      n: int, return: list[str]; can't be painted: uses print; from the first 200 calls\n")
+    assert report(seen(0, Map.new(), ["it wasn't called"]), [item("no types")], [item("no types")]).starts_with("· m.f      it wasn't called\n\nLearned the types of 0 of 1")
+}

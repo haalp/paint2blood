@@ -1,6 +1,6 @@
 """Python adapter for paint2blood. See adapters/README.md for the protocol. Standard library only.
 
-facts SRC   describe every top-level function under SRC, as JSON on stdout
+facts SRC [TYPES]   describe every top-level function under SRC, as JSON on stdout; TYPES is a file with observed types
 trees SRC   the bodies of those functions as plain trees, for `draft`
 prepare ROOT WORK   nothing to build for Python; reports the modules that can't be imported
 run ROOT WORK       call the original functions: one JSON request per line in, one reply per line out
@@ -11,8 +11,9 @@ homes ROOT          the file of each module named on stdin
 wire                what to write to make the project call Blood, from a plan on stdin
 proof ROOT          which of the functions named on stdin don't call Blood when the project is used
 profile SRC SCRIPT ARG...   run a script, and print how long the functions under SRC took
+observe SRC [SCRIPT ARG...]   run a script, or else the doctests under SRC, and print the types that functions without annotations were used with
 """
-import ast, builtins, copy, importlib, importlib.util, json, math, os, pathlib, re, string, sys, time
+import ast, builtins, copy, dis, importlib, importlib.util, inspect, itertools, json, math, os, pathlib, re, signal, string, sys, time
 
 SCALARS = {"int": "i64", "float": "f64", "str": "str", "bool": "bool"}
 MUTATORS = {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse", "update", "setdefault", "popitem"}
@@ -49,9 +50,10 @@ POWERS = "7b563025aca98ebd26cb6f73987f7a11b291cc975676fd4197e1d8a8e75ecd9f"
 
 class Types:
     """The kinds of annotations, with the dicts, tuples, literals and record classes of a whole project,
-    and where the names of its modules come from."""
+    and where the names of its modules come from. `observed` has annotations for functions that lack them."""
 
-    def __init__(self, project):
+    def __init__(self, project, observed=None):
+        self.observed = observed or {}
         self.homes = {module: homes for module, *_, homes in project}
         self.classes = {module: classes for module, *_, classes, _ in project}
         self.functions = {module: functions for module, _, functions, *_ in project}
@@ -122,6 +124,11 @@ class Types:
         if named("tuple", "Tuple") and len(inner) > 1:
             return f"({', '.join(inner)})"
         return ""
+
+    def place(self, module, function, name, node):
+        """The kind of an argument, or of the result when `name` is "return": as annotated, and otherwise as observed."""
+        found = node or ast.Constant(self.observed.get(f"{module}.{function}", {}).get(name))
+        return self.kind(module, found)
 
     def maybe(self, inner):
         return f"Option<{inner}>" if inner and not inner.startswith("Option<") else ""
@@ -889,10 +896,10 @@ def root_of(src):
     return src.parent if src.is_file() else src
 
 
-def facts(src):
+def facts(src, observed=None):
     found, skipped = [], []
     project = list(modules(src, skipped))
-    types = Types(project)
+    types = Types(project, observed and json.loads(pathlib.Path(observed).read_text(encoding="utf-8")))
     for module, imports, functions, variables, *_ in project:
         for name, node in functions.items():
             a = node.args
@@ -903,10 +910,10 @@ def facts(src):
                 trouble = "has a decorator"
             elif a.vararg or a.kwarg or a.kwonlyargs:
                 trouble = "uses *args, **kwargs or keyword-only arguments"
-            params = [{"name": x.arg, "kind": types.kind(module, x.annotation) if x.annotation else ""} for x in a.posonlyargs + a.args]
+            params = [{"name": x.arg, "kind": types.place(module, name, x.arg, x.annotation)} for x in a.posonlyargs + a.args]
             found.append({"module": module, "name": name, "line": node.lineno, "trouble": trouble,
                           "lines": node.end_lineno - node.lineno + 1, "params": params,
-                          "returns": types.kind(module, node.returns) if node.returns else "",
+                          "returns": types.place(module, name, "return", node.returns),
                           "uses": uses(node, {p["name"]: p["kind"] for p in params}, imports, variables, functions, module, types)})
     json.dump({"root": str(root_of(src)), "functions": found, "skipped": skipped}, sys.stdout)
 
@@ -1110,29 +1117,18 @@ def digits():
     print(json.dumps({"tolerant": False, "powers": seen.hexdigest() == POWERS, "carries": sum([1.0, 1e100, 1.0, -1e100]) == 2.0}))
 
 
-def profile(src, script, *args):
-    """Run a script as Python would, without its output, and print the time of each function under SRC that it called."""
-    import cProfile, traceback, types
-    channel = os.fdopen(os.dup(1), "w", encoding="utf-8")
-    os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
-    paths, top, found, process = {}, {}, {}, os.getpid()
-    for module, _, functions, *_ in modules(src, [], paths):
-        for name, node in functions.items():
-            top[os.path.realpath(paths[module]), node.first, name] = f"{module}.{name}"
-    files = {os.path.realpath(path): module for module, path in paths.items()}
+def play(script, args, watching):
+    """Run a script as Python would, inside the context `watching`. Whether this is still the process that began it."""
+    import traceback, types
+    process = os.getpid()
     main = types.ModuleType("__main__")
     main.__file__ = os.path.abspath(script)
     sys.modules["__main__"], sys.argv, sys.path[0] = main, [script, *args], os.path.dirname(os.path.realpath(script))
-    profiler, began = cProfile.Profile(), time.perf_counter()
     try:
         with open(script, "rb") as f:
             code = compile(f.read(), main.__file__, "exec", dont_inherit=True)
-        try:
-            profiler.enable()
+        with watching:
             exec(code, main.__dict__)
-        finally:
-            profiler.disable()
-            seconds = time.perf_counter() - began
     except SystemExit as error:
         if isinstance(error.code, int) and error.code:
             print(f"it ended with exit code {int(error.code)}", file=sys.stderr)
@@ -1141,8 +1137,23 @@ def profile(src, script, *args):
     except BaseException as error:
         traceback.print_exception(type(error), error, error.__traceback__.tb_next)
         sys.exit(1)
-    if os.getpid() != process:  # a copy that the script made of itself
+    return os.getpid() == process  # or a copy that the script made of itself
+
+
+def profile(src, script, *args):
+    """Run a script as Python would, without its output, and print the time of each function under SRC that it called."""
+    import cProfile
+    channel = os.fdopen(os.dup(1), "w", encoding="utf-8")
+    os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+    paths, top, found = {}, {}, {}
+    for module, _, functions, *_ in modules(src, [], paths):
+        for name, node in functions.items():
+            top[os.path.realpath(paths[module]), node.first, name] = f"{module}.{name}"
+    files = {os.path.realpath(path): module for module, path in paths.items()}
+    profiler, began = cProfile.Profile(), time.perf_counter()
+    if not play(script, args, profiler):
         return
+    seconds = time.perf_counter() - began
     for e in profiler.getstats():
         file = "" if isinstance(e.code, str) else os.path.realpath(e.code.co_filename)
         if file not in files or e.code.co_name.startswith("<"):
@@ -1155,6 +1166,320 @@ def profile(src, script, *args):
         for name, more in (("calls", e.callcount), ("entries", e.callcount - e.reccallcount), ("own", e.inlinetime), ("total", e.totaltime)):
             one[name] += more
     channel.write(json.dumps({"seconds": seconds, "functions": list(found.values())}))
+    channel.close()
+
+
+CALLS = 200  # of one function; the ones after them aren't looked at
+ITEMS = 100  # looked at in one list or dict
+ROOM = 1000  # values looked at in one argument or result
+
+
+class Odd:
+    """Stands for a value of a class that has no kind."""
+
+    def __init__(self, name):
+        self.name = name
+
+
+def keep(v, room, depth=0):
+    """A copy of a value as it is now, with evenly spaced items of a long list. `room` counts down the values in it, and gets
+    "part" when something was left out."""
+    made = type(v)
+    room[0] -= 1
+    if v is None or made in (int, float, bool):
+        return v
+    if made is str:
+        if len(v) > ROOM:
+            room.append("part")
+        return v[:ROOM]
+    if made not in (list, tuple, dict) or depth > 8 or made is tuple and len(v) > ITEMS:
+        room.append("part")
+        return Odd(made.__name__)
+    if room[0] < 0 and made is not tuple:
+        room.append("part")
+        return made()
+    if made is tuple:
+        return tuple([keep(x, room, depth + 1) for x in v])
+    if len(v) > ITEMS:
+        room.append("part")
+    if made is dict:
+        return {k if type(k) in (int, str) else Odd(type(k).__name__): keep(x, room, depth + 1) for k, x in itertools.islice(v.items(), ITEMS)}
+    return [keep(v[i * (len(v) - 1) // (ITEMS - 1)] if len(v) > ITEMS else v[i], room, depth + 1) for i in range(min(len(v), ITEMS))]
+
+
+class Watched:
+    """A function that lacks annotations: all its arguments, and its calls."""
+
+    def __init__(self, module, name, node):
+        self.module, self.name, self.key = module, name, f"{module}.{name}"
+        self.args = {x.arg: x.annotation for x in node.args.posonlyargs + node.args.args}
+        self.returns = node.returns
+        self.missing = [x for x, annotation in [*self.args.items(), ("return", node.returns)] if not annotation]
+        self.calls, self.open, self.ends, self.done, self.code, self.globals = [], {}, 0, False, None, None
+
+
+class Call:
+    """The arguments of one call, whether they are whole, and its result unless it raised."""
+
+    def __init__(self, args, whole):
+        self.args, self.whole, self.returned, self.result = args, whole, False, None
+
+
+class Watch:
+    """While this context lasts, the calls of functions are written down. `wanted` has them by file, first line and name.
+    Looks and copies, but never calls anything of the script's own."""
+
+    def __init__(self, wanted):
+        self.wanted, self.seen = wanted, {}
+
+    def find(self, code):
+        if id(code) not in self.seen:  # the code is kept too, so that no other gets its id
+            found = self.wanted.get((os.path.realpath(code.co_filename), code.co_firstlineno, code.co_name))
+            self.seen[id(code)] = code, None if code.co_flags & (inspect.CO_GENERATOR | inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR) else found
+        return self.seen[id(code)][1]
+
+    def begin(self, f, frame):
+        f.code, f.globals, values, room = frame.f_code, frame.f_globals, frame.f_locals, [ROOM]
+        try:
+            call = Call({x: keep(values[x], room) for x in f.args}, len(room) == 1)
+        except Exception:
+            call = Call({x: Odd("value that changed meanwhile") for x in f.args}, False)
+        f.calls.append(call)
+        f.open[id(frame)] = call  # in place of one that raised, when Python uses the frame again
+
+    def end(self, f, frame, value):
+        call, f.ends = f.open.pop(id(frame), None), f.ends + 1
+        if call:
+            try:
+                call.result = keep(value, [ROOM])
+            except Exception:
+                call.result = Odd("value that changed meanwhile")
+            call.returned = True
+        f.done = len(f.calls) >= CALLS and not f.open or f.ends > 10 * CALLS  # calls that raised stay open
+
+    def __enter__(self):
+        if sys.version_info < (3, 12):
+            import threading
+            threading.setprofile(self.slowly)
+            sys.setprofile(self.slowly)
+            return
+        # Python stops telling about a place in the code once that is answered with DISABLE, so the rest runs at full speed.
+        tool, off = sys.monitoring, sys.monitoring.DISABLE
+        def start(code, _):
+            f = self.find(code)
+            if not f or len(f.calls) >= CALLS:
+                return off
+            self.begin(f, sys._getframe(1))
+        def back(code, _, value):
+            f = self.find(code)
+            if not f or f.done:
+                return off
+            self.end(f, sys._getframe(1), value)
+        tool.use_tool_id(4, "paint2blood")
+        tool.register_callback(4, tool.events.PY_START, start)
+        tool.register_callback(4, tool.events.PY_RETURN, back)
+        tool.set_events(4, tool.events.PY_START | tool.events.PY_RETURN)
+
+    def slowly(self, frame, event, value):
+        """The same before Python 3.12, which tells about every call to the end."""
+        f = self.find(frame.f_code) if event in ("call", "return") else None
+        if not f or f.done:
+            return
+        if event == "call":
+            if len(f.calls) < CALLS:
+                self.begin(f, frame)
+        elif value is not None or frame.f_code.co_code[frame.f_lasti] == dis.opmap["RETURN_VALUE"]:  # and not an exception
+            self.end(f, frame, value)
+
+    def __exit__(self, *_):
+        if sys.version_info < (3, 12):
+            import threading
+            sys.setprofile(None)
+            threading.setprofile(None)
+        else:
+            sys.monitoring.set_events(4, 0)
+            sys.monitoring.free_tool_id(4)
+
+
+class Unclear(Exception):
+    """Why some values have no type together."""
+
+
+def meet(values, mixed):
+    """The annotation that all these values fit. `mixed` grows when that takes whole numbers for floats."""
+    real = [v for v in values if v is not None]
+    if not real:
+        raise Unclear("only None")
+    for v in real:
+        if type(v) is Odd:
+            raise Unclear(f"a value of class {v.name}")
+    names = sorted({type(v).__name__ for v in real})
+    if names == ["float", "int"]:
+        mixed.append(out := "float")
+    elif len(names) > 1:
+        raise Unclear(" and ".join(names))
+    elif names[0] in SCALARS:
+        out = names[0]
+    elif names[0] == "tuple":
+        sizes = sorted({len(v) for v in real})
+        if len(sizes) > 1 or sizes[0] < 2:
+            raise Unclear(f"a tuple of {' and '.join(map(str, sizes))} items")
+        out = f"tuple[{', '.join(within('tuple', column, mixed) for column in zip(*real))}]"
+    elif not any(real):
+        raise Unclear(f"only an empty {names[0]}")
+    elif names[0] == "list":
+        out = f"list[{within('list', [x for v in real for x in v], mixed)}]"
+    else:
+        keys = within("dict", [k for v in real for k in v], mixed)
+        if keys not in ("int", "str"):
+            raise Unclear(f"a dict with keys that are {keys}")
+        out = f"dict[{keys}, {within('dict', [x for v in real for x in v.values()], mixed)}]"
+    return out + " | None" if len(real) < len(values) else out
+
+
+def within(what, values, mixed):
+    try:
+        return meet(values, mixed)
+    except Unclear as why:
+        raise Unclear(f"a {what} with {why} inside") from None
+
+
+def as_floats(k, v):
+    """A new copy of a value, with floats for the whole numbers where its kind says so."""
+    if v is None or k[0] == "Option":
+        return None if v is None else as_floats(k[1], v)
+    if k[0] == "Vec":
+        return [as_floats(k[1], x) for x in v]
+    if k[0] == "Map":
+        return {a: as_floats(k[2], b) for a, b in v.items()}
+    if k[0] == "()":
+        return tuple(as_floats(p, x) for p, x in zip(k[1:], v))
+    return float(v) if k[0] == "f64" and type(v) is int else v
+
+
+def alike(a, b):
+    """Whether two results are equal, when 2 and 2.0 are."""
+    if {type(a), type(b)} <= {int, float}:
+        return a == b or a != a and b != b
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, (list, tuple)):
+        return len(a) == len(b) and all(map(alike, a, b))
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(alike(x, b[k]) for k, x in a.items())
+    return a == b
+
+
+class Late(BaseException):
+    pass
+
+
+def with_floats(f, kinds):
+    """The results when every whole number in the place of a float is a float too, or None when they aren't equal to those
+    of the script: then the function doesn't treat the two the same."""
+    def late(*_):
+        raise Late
+    call, out = f.globals.get(f.name), []
+    if getattr(call, "__code__", None) is not f.code:
+        return None
+    before = signal.signal(signal.SIGALRM, late)
+    signal.setitimer(signal.ITIMER_REAL, 2)
+    try:
+        for c in f.calls:
+            sent = {x: as_floats(kinds[x], v) for x, v in c.args.items()}
+            if repr(sent) == repr(c.args):
+                again, returned = c.result, c.returned
+            elif not c.whole:
+                return None
+            else:
+                try:
+                    again, returned = keep(call(*sent.values()), [ROOM]), True
+                except Exception:
+                    returned = False
+            if returned != c.returned or returned and not alike(again, c.result):
+                return None
+            if returned:
+                out.append(again)
+    except (SystemExit, Late):
+        return None
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+    return out
+
+
+def learn(f, types, pure):
+    """The annotations that a function's calls show, by argument, and why others are missing."""
+    found, problems, kinds, mixed = {}, [], {}, []
+    def one(x, what, values):
+        among = []
+        try:
+            text = meet(values, among)
+        except Unclear as why:
+            problems.append(f"{what} was {why}")
+            return
+        if among and (x == "return" or f.key not in pure):
+            problems.append(f"{what} was int and float")
+            return
+        found[x] = text
+        mixed.extend(x for _ in among[:1])
+    if not f.calls:
+        return found, ["it wasn't called"]
+    for x, annotation in f.args.items():
+        if x in f.missing:
+            one(x, f"argument {x}", [c.args[x] for c in f.calls])
+        kind = types.kind(f.module, annotation or ast.Constant(found.get(x)))
+        kinds[x] = shape(kind) if kind else [""]
+    results = [c.result for c in f.calls if c.returned]
+    if any(repr(as_floats(kinds[x], v)) != repr(v) for c in f.calls for x, v in c.args.items()):
+        # Only a function whose arguments all have a type, and that touches nothing else, can be asked.
+        asked = f.key in pure and all(k != [""] for k in kinds.values())
+        results = with_floats(f, kinds) if asked else None
+    if results is None:
+        for x in mixed:
+            del found[x]
+            problems.append(f"argument {x} was int and float" + (", and it doesn't treat them the same" if asked else ""))
+        if not mixed and "return" in f.missing:
+            problems.append("the result for whole numbers isn't the one for floats")
+    elif not results:
+        problems.append("none of its calls returned")
+    elif "return" in f.missing:
+        one("return", "the result", results)
+    return found, problems
+
+
+def observe(src, script=None, *args):
+    """Run a script, or the doctests under SRC, and print the types that functions without annotations were used with.
+    The functions that may be called once more, because they only work on their input, come on stdin."""
+    channel = os.fdopen(os.dup(1), "w", encoding="utf-8")
+    pure, skipped, paths, wanted = set(sys.stdin.read().split()), [], {}, {}
+    os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+    project = list(modules(src, [], paths))
+    for module, _, functions, *_ in project:
+        for name, node in functions.items():
+            f = Watched(module, name, node)
+            if f.missing:
+                wanted[os.path.realpath(paths[module]), node.first, name] = f
+    if script and wanted:
+        if not play(script, args, Watch(wanted)):
+            return
+    elif wanted:
+        import doctest
+        find_modules(str(root_of(src)))
+        process = os.getpid()
+        with Watch(wanted):
+            for module in paths:
+                try:
+                    doctest.testmod(bring(module))
+                except (Exception, SystemExit) as error:
+                    skipped.append(f"{module}: {type(error).__name__}: {error}".replace("\n", " "))
+                if os.getpid() != process:
+                    return
+    types, out = Types(project), []
+    for f in wanted.values():
+        found, problems = learn(f, types, pure)
+        out.append({"key": f.key, "calls": len(f.calls), "more": len(f.calls) >= CALLS, "types": found, "problems": problems})
+    channel.write(json.dumps({"functions": out, "skipped": skipped}))
     channel.close()
 
 
@@ -1171,4 +1496,4 @@ def wire():
 
 if __name__ == "__main__":
     {"facts": facts, "trees": trees, "digits": digits, "prepare": prepare, "run": run, "time": clock, "homes": homes, "root": lambda src: print(root_of(src)), "wire": wire,
-     "proof": proof, "profile": profile}[sys.argv[1]](*sys.argv[2:])
+     "proof": proof, "profile": profile, "observe": observe}[sys.argv[1]](*sys.argv[2:])
