@@ -308,7 +308,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Clock }
     let timing = std.os.args().len() > 0
     let op = ""
     let bodies: Vec<str> = []
-    let reader = std.io.StdinLineReader.new(std.io.Options.default())
+    let reader = std.io.StdinLineReader.new(std.io.Options.bounded(1 << 28))
     while reader.next_line()? is .Some(line) {
         if timing {
             let tab = line.find("\t") ?? 0

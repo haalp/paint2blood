@@ -498,6 +498,14 @@ m.real(1, [1.5]); m.wrong(1); m.closed(["a"]); m.pushes([1])
         config["types"] = {"m.half": {"n": "int", "return": "int"}}
         self.assertEqual(json.loads((self.port / "paint.json").read_text()), config)
 
+    def test_an_input_over_a_megabyte(self):
+        self.source.write_text("def size(s: str) -> int:\n    return len(s)\n")
+        run("prime", self.source, self.port)
+        config = json.loads((self.port / "paint.json").read_text())
+        config["domains"] = {"m.size": {"s": {"values": ["a" * n for n in range(20)] + ["a" * 1_100_000]}}}
+        (self.port / "paint.json").write_text(json.dumps(config))
+        self.assertRegex(run("draft", self.port, "--seed", 5).stdout, r"█ m\.size ")
+
     def test_annotations_win(self):
         self.source.write_text("def half(n: float):\n    return n / 2\n\ndef same(n) -> str:\n    return n\n")
         self.out.write_text('{"observed types": {"m.half": {"n": "int", "return": "float"}, "m.same": {"n": "str", "return": "int"}, "m.gone": {"n": "int"}}}')
