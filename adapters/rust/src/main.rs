@@ -1032,19 +1032,32 @@ fn encoding(item: &Item, ns: &str, s: &Scope) -> String {
 /// The inside of a tuple.
 fn listed(all: &[String]) -> String { all.iter().map(|x| format!("{x},")).collect() }
 
+/// The lines of a text that grows, without counting all of it again each time.
+#[derive(Default)]
+struct Counted { at: usize, ends: usize }
+
+impl Counted {
+    fn lines(&mut self, text: &str) -> usize {
+        self.ends += text.as_bytes()[self.at..].iter().filter(|b| **b == b'\n').count();
+        self.at = text.len();
+        self.ends + (!text.is_empty() && !text.ends_with('\n')) as usize
+    }
+}
+
 /// Write the copied functions. Also returns each function's lines in the result. What only helps them has a key that
 /// starts with `#`, and stays out when it is in `dropped`.
 fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<String>) -> (String, Vec<(String, usize, usize)>) {
     let mut out = String::from("#![allow(warnings)] extern crate alloc;\n");
+    let (mut on, mut glued) = (Counted::default(), Counted::default());
     let (mut calls, mut times, mut places) = (String::new(), String::new(), vec![]);
     let (mut glue, mut glue_places, mut keys) = (String::new(), vec![], vec![]);
     for (i, text) in modules.first().map(|m| &m.macros[..]).unwrap_or_default().iter().enumerate() {
         let key = format!("#macro {i}");
         if dropped.contains(&key) { continue }
-        let start = out.lines().count() + 1;
+        let start = on.lines(&out) + 1;
         out += text;
         out.push('\n');
-        places.push((key, start, out.lines().count()));
+        places.push((key, start, on.lines(&out)));
     }
     // Every file is a module of its own, with what it uses of the others brought in by name.
     let mut there: Vec<usize> = (0..modules.len()).filter(|n| modules[*n].functions().any(|f| wanted.contains(&format!("{}.{}", modules[*n].name, f.sig.ident)))).collect();
@@ -1086,9 +1099,9 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
         }
     }
     for (n, name, users) in others.values() {
-        let from = glue.lines().count() + 1;
+        let from = glued.lines(&glue) + 1;
         glue += &encoding(&scopes[n].data[name], &format!("m{n}"), &scopes[n]);
-        for k in users { glue_places.push((k.clone(), from, glue.lines().count())) }
+        for k in users { glue_places.push((k.clone(), from, glued.lines(&glue))) }
     }
     for n in there {
         let (m, s) = (&modules[n], &scopes[&n]);
@@ -1115,14 +1128,14 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
                 Item::Struct(ItemStruct { ident, attrs, .. }) | Item::Enum(ItemEnum { ident, attrs, .. }) | Item::Type(ItemType { ident, attrs, .. }) if own && !is_test(attrs) => {
                     let name = ident.to_string();
                     let users = passed.get(&(n, name.clone())).filter(|_| s.data.contains_key(&name));
-                    let start = out.lines().count() + 1;
+                    let start = on.lines(&out) + 1;
                     let Some(users) = users else { extras.push((format!("type {name}"), copied(m.linked.types.get(&name).unwrap_or(item), cloned.contains(&(n, name.clone())) && !m.clones(&name)))); continue };
                     out += &copied(m.linked.types.get(&name).unwrap_or(item), !m.clones(&name));
-                    let from = glue.lines().count() + 1;
+                    let from = glued.lines(&glue) + 1;
                     glue += &encoding(&s.data[&name], &ns, s);
                     for k in users {
-                        places.push((k.clone(), start, out.lines().count()));
-                        glue_places.push((k.clone(), from, glue.lines().count()));
+                        places.push((k.clone(), start, on.lines(&out)));
+                        glue_places.push((k.clone(), from, glued.lines(&glue)));
                     }
                 }
                 _ => {}
@@ -1134,15 +1147,15 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
         for (what, text) in extras {
             let key = format!("#{}.{what}", m.name);
             if dropped.contains(&key) { continue }
-            let start = out.lines().count() + 1;
+            let start = on.lines(&out) + 1;
             out += text.trim_end();
             out += "\n";
-            places.push((key, start, out.lines().count()));
+            places.push((key, start, on.lines(&out)));
         }
         for f in m.functions() {
             let name = f.sig.ident.to_string();
             let key = format!("{}.{name}", m.name);
-            let start = out.lines().count() + 1;
+            let start = on.lines(&out) + 1;
             let from = first_token(&f.sig).byte_range().start;
             let text = m.linked.sources.get(&from).map_or(&m.text[from..f.block.span().byte_range().end], |s| s.as_str());
             let method = m.methods.get(&name);
@@ -1157,7 +1170,7 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
                 let key = format!("#{key}");
                 if !dropped.contains(&key) && !is_test(&f.attrs) {
                     out += &text;
-                    places.push((key, start, out.lines().count()));
+                    places.push((key, start, on.lines(&out)));
                 }
                 continue;
             }
@@ -1214,23 +1227,23 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
             calls += &format!("({:?}, {name:?}) => {{ {lets}let v = {}; {reply} }}\n", m.name, called(&pass));
             times += &format!("({:?}, {name:?}) => {{ let inputs: Vec<({})> = all.iter().map(|r| ({})).collect();\np2b::best(inputs.len(), || {{ for x in std::hint::black_box(&inputs) {{ std::hint::black_box({}); }} }}) }}\n",
                 m.name, listed(&types), listed(&decode), called(&send));
-            places.push((key.clone(), start, out.lines().count()));
+            places.push((key.clone(), start, on.lines(&out)));
             keys.push(key);
         }
         out += "}\n";
     }
-    let start = out.lines().count() + 1;
+    let start = on.lines(&out) + 1;
     out += &format!("fn p2b_call(module: &str, name: &str, r: &p2b::Json) -> String {{ match (module, name) {{\n{calls}_ => \"{{\\\"skip\\\":\\\"unknown\\\"}}\".into() }} }}\n");
     // The call and timing arms belong to their function too, for error messages.
     for (i, k) in keys.iter().enumerate() {
         places.push((k.clone(), start + 1 + i, start + 1 + i));
     }
-    let start = out.lines().count() + 1;
+    let start = on.lines(&out) + 1;
     out += &format!("fn p2b_time(module: &str, name: &str, all: &[&p2b::Json]) -> f64 {{ match (module, name) {{\n{times}_ => 0.0 }} }}\n");
     for (i, k) in keys.iter().enumerate() {
         places.push((k.clone(), start + 1 + 2 * i, start + 2 + 2 * i));
     }
-    let start = out.lines().count();
+    let start = on.lines(&out);
     places.extend(glue_places.into_iter().map(|(k, from, to)| (k, start + from, start + to)));
     (out + &glue + include_str!("runtime.rs"), places)
 }
