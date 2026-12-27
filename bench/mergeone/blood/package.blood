@@ -1,1 +1,1 @@
-Package { name: "mergeone_bench", entry: "app.main", toolchain: "0.0.22" }
+Package { name: "mergeone_bench", entry: "app.main", toolchain: "0.0.25" }
