@@ -47,7 +47,7 @@ brew trust --formula haalp/tap/paint2blood && brew install haalp/tap/paint2blood
 ```
 
 The script puts the latest release in `~/.local/share/paint2blood` and a link in `~/.local/bin`. Run it again to update. You also need
-[Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) and the tools of the language you port from. paint2blood
+[Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) and the tools of the language you port from. paint2blood
 builds itself the first time you run it.
 
 ## Try it
@@ -360,7 +360,7 @@ functions needs that language, so each one has a small [adapter](adapters/). Sup
 - Matching on sampled inputs isn't a proof.
 - Rust functions are copied out with the constants, types and functions of the crate that they use. One that needs more is set aside, with the compiler's reason.
 - `draft` writes only simple functions. A Go string that isn't UTF-8, or half of a surrogate pair in TypeScript, can't be a Blood `str`, so a port traps there.
-- Blood is pre-alpha and changes often. This was tested with 0.0.23 on Linux x86-64. The tool builds with the Blood you have, and a
+- Blood is pre-alpha and changes often. This was tested with 0.0.25 on Linux x86-64. The tool builds with the Blood you have, and a
   new port names that version. A later Blood may refuse a port that names an older one: raise `toolchain` in its `package.blood`.
 
 ## Tests
