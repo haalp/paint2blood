@@ -516,6 +516,11 @@ fn compare(p: Project, o: Options, seed: u64, mut timings: str, mut speeds: Vec<
             // Only calls that return: raising costs very different amounts in different languages.
             let calm: Vec<Vec<str>> = []
             for k in 0..inputs.len() { if wants[k].starts_with("{\"ok\"") && gots[k].starts_with("{\"ok\"") { calm.push(inputs[k].clone()) } }
+            // One that only ever fails has nothing to time.
+            if calm.is_empty() {
+                rows.push(row)
+                continue
+            }
             let (theirs, ours) = bench_one(binary, item, calm, p.language, p.root, p.scratch)?
             let ratio = ""
             ratio.push_f64(theirs / ours, 1)
