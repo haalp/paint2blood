@@ -54,6 +54,8 @@ jobs:
           path: |
             out/${{ matrix.name }}/*.txt
             out/${{ matrix.name }}/result.json
+            out/${{ matrix.name }}/*.port/paint.json
+            out/${{ matrix.name }}/*.port/src
   table:
     needs: measure
     if: always()
