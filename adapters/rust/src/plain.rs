@@ -192,9 +192,9 @@ impl Named<'_> {
 
 impl VisitMut for Named<'_> {
     fn visit_type_mut(&mut self, t: &mut Type) {
-        // `P::Part` of an `Rgb<u8>` is `<Rgb<u8>>::Part`.
-        if let Type::Path(p) = t { if p.qself.is_none() { if let Some((of, rest)) = self.whole(&p.path) { *t = parse_quote!(<#of>::#rest); return } } }
         if let Some(to) = part_of(t).and_then(|n| self.0.get(&n)) { *t = to.clone(); return }
+        // What a list gives is known by now; `P::Part` of an `Rgb<u8>` is `<Rgb<u8>>::Part`.
+        if let Type::Path(p) = t { if p.qself.is_none() { if let Some((of, rest)) = self.whole(&p.path) { *t = parse_quote!(<#of>::#rest); return } } }
         if let Type::Path(p) = t {
             if let Some(to) = p.path.get_ident().filter(|_| p.qself.is_none()).and_then(|i| self.0.get(&i.to_string())) { *t = to.clone(); return }
         }

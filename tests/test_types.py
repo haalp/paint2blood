@@ -248,7 +248,9 @@ pub fn borrowed(xs: &[(&str, i32)], o: Option<&[u8]>, g: &Grid) -> usize {
 }
 pub fn hidden(h: Hidden) -> i32 { h.a }
 pub fn nested(n: Node) -> usize { n.next.len() }
-pub fn cloned(o: Vec<Odd>) -> usize { o.to_vec().len() }
+pub fn cloned(o: Vec<Odd>) -> i32 { o.to_vec().iter().fold(0, |n, x| n ^ x.a) }
+pub fn beside(o: Option<(&str, Odd)>) -> i32 { o.map_or(0, |x| x.1.a) }
+pub fn left(o: Vec<Odd>) -> std::iter::Peekable<std::vec::IntoIter<Odd>> { o.into_iter().peekable() }
 pub fn method(t: Twice) -> i32 { t.twice() }
 pub fn forever(s: &'static str) -> usize { s.len() }
 pub fn shown(s: &Shape) -> String { format!("{:?}", s) }
@@ -399,14 +401,16 @@ class Types(unittest.TestCase):
         count = self.COUNT.format("str", "u64", "words", "0", "1", "{}")
         sums = 'if m.len() == 0 { fail paint.Raise { kind: "error" } }\n    let a: i64 = 0\n    let b: u64 = 0\n    for k in m.keys_view() {\n        a += k\n        if m.get_view(k) is .Some(v) { b += v.1.len() }\n    }\n    (a, b)'
         side = 'if s.side == "Left" && d == "Left" { ("Left", s.at.len()) } else { ("Right", s.meta.len()) }'
+        # It clones once, and nothing else does.
+        cloned = "let n: i32 = 0\n    for x in o { n = n ^ (x.a + 1) }\n    n"
         borrowed = "let n = g.len()\n    for x in xs { n += x.0.len() }\n    if o is .Some(b) { n += b.len() }\n    n"
         self.painted({"geo": {
-            "flip": "Point { x: 0.0 - p.x, label: p.label.clone() }", "swap": "(t.1, t.0)", "count": count.replace("{}", ""), "sum": sums, "side": side, "borrowed": borrowed, "hidden": "h.a", "method": "t.a * 2",
+            "flip": "Point { x: 0.0 - p.x, label: p.label.clone() }", "swap": "(t.1, t.0)", "count": count.replace("{}", ""), "sum": sums, "side": side, "borrowed": borrowed, "hidden": "h.a", "method": "t.a * 2", "cloned": cloned,
         }}, {"geo": {
             "flip": ["Point { x: 0.0 - p.x, label: .None }"], "swap": ["t"], "count": [count.replace("{}", self.LOSE)],
-            "sum": [sums.replace("a += k", "a -= k")], "side": [side.replace('"Right"', '"right"')], "borrowed": [borrowed.replace("g.len()", "0")], "hidden": ["0"], "method": ["t.a + t.a + 1"],
+            "sum": [sums.replace("a += k", "a -= k")], "side": [side.replace('"Right"', '"right"')], "borrowed": [borrowed.replace("g.len()", "0")], "hidden": ["0"], "method": ["t.a + t.a + 1"], "cloned": [cloned.replace("x.a + 1", "x.a"), cloned.replace("+ 1", "+ 2")],
         }}, {
-            "nested": "not written", "cloned": "missing or unsupported type",
+            "nested": "not written", "beside": "missing or unsupported type", "left": "return type is missing or unsupported",
             "Twice_twice": "not written",
             "shown": "doesn't compile on its own", "forever": "doesn't compile on its own",
         })

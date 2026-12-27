@@ -534,10 +534,20 @@ struct Scope {
     sizes: HashMap<String, u64>, // the constants that can be the length of an array
     rounds: HashSet<String>, // the types that contain themselves
     unseen: HashSet<String>, // the names of fields that are left out, and of their types
+    odd: HashSet<String>, // the types whose Clone is written by hand, and those with one of them inside
+    held: HashSet<String>, // those of them with an iterator that is cloned to see what is left of it
     made: HashMap<String, String>, // how the types that are generic are written outside their module: `Heap::<i64>`
 }
 
 impl Scope {
+    /// Whether something of type `t` is cloned on its way in or out by a Clone that can do anything.
+    fn altered(&self, t: &Type) -> bool {
+        let mut names = HashSet::new();
+        link::words(t.to_token_stream(), &mut names);
+        let copies = passing(t, "x", true).is_some_and(|p| p != "x.clone()" && p.contains(".clone()")) || names.contains("Fuse") || names.contains("Peekable");
+        names.iter().any(|n| self.held.contains(n) || copies && self.odd.contains(n))
+    }
+
     /// Where `name` of file `module` lives, with its name there.
     fn place(&self, module: &str, name: &str) -> String { self.homes.get(name).cloned().unwrap_or_else(|| format!("{module}.{name}")) }
 
@@ -586,10 +596,20 @@ fn is_test(attrs: &[Attribute]) -> bool {
 /// How a type with lifetimes is written where its values are read: what those refer to is never freed.
 fn lasting(m: &Module) -> impl Iterator<Item = (String, String)> + '_ { m.lifetimes.iter().map(|(name, n)| (name.clone(), format!("{name}::<{}>", vec!["'static"; *n].join(", ")))) }
 
+/// Whether a Clone that is written by hand does what a derived one does: `Self { a: self.a, b: self.b.clone() }`.
+fn clones_all(i: &ItemImpl) -> bool {
+    let Some(f) = i.items.iter().find_map(|x| match x { ImplItem::Fn(f) if f.sig.ident == "clone" => Some(f), _ => None }) else { return false };
+    let [Stmt::Expr(Expr::Struct(s), None)] = &f.block.stmts[..] else { return false };
+    s.rest.is_none() && s.fields.iter().all(|f| {
+        let (Member::Named(name), text) = (&f.member, f.expr.to_token_stream().to_string()) else { return false };
+        [format!("self . {name}"), format!("self . {name} . clone ()"), "PhantomData".into()].contains(&text)
+    })
+}
+
 fn scope(m: &Module) -> Scope {
     let (module, file) = (m.name.as_str(), &m.file);
     let mut s = Scope { imports: HashMap::new(), functions: HashSet::new(), constants: HashSet::new(), statics: HashSet::new(), types: HashSet::new(),
-        data: HashMap::new(), idle: HashSet::new(), traits: HashSet::new(), methods: HashSet::new(), homes: m.linked.homes.clone(), sizes: HashMap::new(), rounds: HashSet::new(), unseen: HashSet::new(),
+        data: HashMap::new(), idle: HashSet::new(), traits: HashSet::new(), methods: HashSet::new(), homes: m.linked.homes.clone(), sizes: HashMap::new(), rounds: HashSet::new(), unseen: HashSet::new(), odd: HashSet::new(), held: HashSet::new(),
         made: m.made.iter().map(|(n, x)| { let args = &x.args; (n.clone(), format!("{}::<{}>", x.of, quote::quote!(#(#args),*))) }).chain(lasting(m)).collect() };
     // One can be made from others that come later.
     loop {
@@ -629,8 +649,12 @@ fn scope(m: &Module) -> Scope {
             }
         }
     }
+    let by_hand: HashSet<String> = file.items.iter().filter_map(|i| if let Item::Impl(i) = i { Some(i) } else { None })
+        .filter(|i| i.trait_.as_ref().is_some_and(|(_, t, _)| t.segments.last().unwrap().ident == "Clone") && !clones_all(i)).map(|i| type_name(&i.self_ty)).collect();
+    let by_hand = |n: &String| by_hand.contains(n) || m.made.get(n).is_some_and(|x| by_hand.contains(&x.of));
     for name in s.data.keys() {
         if let Item::Struct(_) | Item::Enum(_) = &s.data[name] {
+            let mut iterates = false;
             // Everything it leads to.
             let (mut seen, mut left) = (HashSet::new(), vec![name.clone()]);
             while let Some(n) = left.pop() {
@@ -641,9 +665,14 @@ fn scope(m: &Module) -> Scope {
                     Item::Enum(e) => e.variants.iter().flat_map(|v| &v.fields).for_each(|f| link::words(f.ty.to_token_stream(), &mut inside)),
                     i => link::words(i.to_token_stream(), &mut inside),
                 }
+                iterates |= inside.contains("Fuse") || inside.contains("Peekable");
                 left.extend(inside.into_iter().filter(|n| s.data.contains_key(n) && seen.insert(n.clone())));
             }
             if seen.contains(name) { s.rounds.insert(name.clone()); }
+            if by_hand(name) || seen.iter().any(&by_hand) {
+                s.odd.insert(name.clone());
+                if iterates { s.held.insert(name.clone()); }
+            }
         }
     }
     // A type that has no kind can't be copied out either.
@@ -873,7 +902,7 @@ fn describe(m: &Module, s: &Scope, f: &ItemFn) -> Value {
         if matches!(&*a.ty, Type::Reference(r) if r.mutability.is_some()) {
             trouble = "changes its arguments";
         }
-        let k = if let Type::BareFn(f) = &*a.ty { place.function(f) } else if passing(&a.ty, "x", true).is_some() { place.kind(&a.ty, &[]) } else { String::new() };
+        let k = if let Type::BareFn(f) = &*a.ty { place.function(f) } else if passing(&a.ty, "x", true).is_some() && !s.altered(&a.ty) { place.kind(&a.ty, &[]) } else { String::new() };
         params.push(json!({"name": name, "kind": k}));
     }
     local.visit_block(&f.block);
@@ -901,6 +930,7 @@ fn describe(m: &Module, s: &Scope, f: &ItemFn) -> Value {
         ReturnType::Default => String::new(),
         // Whether it fails is an answer.
         ReturnType::Type(_, t) if ok_type(t).is_some_and(is_unit) => "()".into(),
+        ReturnType::Type(_, t) if s.altered(t) => String::new(),
         ReturnType::Type(_, t) => match place.kind(ok_type(t).unwrap_or(t), &[]) { k if k.is_empty() => wrap("Vec", place.given(t)), k => k },
     };
     let (from, to) = (first_token(&f.sig).start().line, f.block.span().end().line);
