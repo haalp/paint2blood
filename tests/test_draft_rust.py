@@ -1067,6 +1067,51 @@ impl Dynamic {
 """,
 }
 
+# Down a tree of maps, where each node is made when it is missing.
+WALKS = r"""use std::collections::{BTreeMap, HashMap};
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Node { pub below: HashMap<char, Node>, pub ends: bool, pub seen: u32 }
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Words { pub root: Node, pub count: usize }
+impl Words {
+    pub fn insert(&mut self, word: &str) -> bool {
+        let mut node = &mut self.root;
+        for c in word.chars() {
+            node.seen = node.seen.wrapping_add(1);
+            node = node.below.entry(c).or_default();
+        }
+        let new = !node.ends;
+        node.ends = true;
+        if new { self.count = self.count.wrapping_add(1) }
+        new
+    }
+    pub fn last(&mut self, word: &str) -> u32 {
+        let mut node = &mut self.root;
+        for c in word.chars() { node = node.below.entry(c).or_insert_with(Node::default); }
+        node.seen /= 2;
+        node.seen
+    }
+}
+#[derive(Debug)]
+pub struct Tree(BTreeMap<u8, Box<Tree>>);
+impl Tree {
+    pub fn new() -> Self { Tree(BTreeMap::new()) }
+    pub fn add(&mut self, keys: &[u8]) {
+        let mut at = self;
+        for k in keys.iter().take(5) { at = at.0.entry(*k % 4).or_insert_with(|| Box::new(Tree::new())); }
+        at.0.insert(9, Box::new(Tree::new()));
+    }
+}
+impl Tree { pub fn plain(&mut self, keys: &[u8]) { let mut at = self; for k in keys { at = at.0.entry(*k % 3).or_default(); } at.0.clear(); } }
+impl Default for Tree { fn default() -> Self { let mut t = Tree::new(); t.0.insert(7, Box::new(Tree::new())); t } }
+pub fn stops(w: &mut Words, word: &str) -> bool {
+    let mut node = &mut w.root;
+    for c in word.chars() { if c == 'x' { return false } node = node.below.entry(c).or_default(); }
+    node.ends = true;
+    true
+}
+"""
+
 # A trait that asks for what is in another crate, and what is written to under names from other files.
 INKS = {
     "lib.rs": r"""pub mod kinds; pub mod inks; pub mod io; pub mod notes; pub mod marks;
@@ -1334,6 +1379,14 @@ pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_al
                 (crate / name).write_text(text)
             self.assertIn("Wrote 10 stubs", run("prime", crate, port).stdout)
             self.assertIn("10 of 10 unwritten functions drafted and matching", run("draft", port, "--seed", 5).stdout)
+
+    def test_going_down_a_tree_of_maps(self):
+        port, out = self.draft("walks", WALKS, "--seed", 5)
+        self.assertIn("6 of 7 unwritten functions drafted and matching", out)
+        # It can leave on the way.
+        self.assertRegex(out, r"░ walks\.stops +can't translate the value of an entry\(\) here")
+        done = run("check", port, "--all", "--seed", 6)
+        self.assertIn("6 painted, 0 differ", done.stdout)
 
     def test_traits_of_other_crates_and_writers(self):
         with tempfile.TemporaryDirectory() as d:

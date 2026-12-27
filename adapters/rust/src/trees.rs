@@ -574,7 +574,7 @@ impl Walk<'_> {
     fn block(&mut self, b: &Block) -> Out<Node> { self.within(|w| w.statements(&b.stmts)) }
 
     fn statements(&mut self, all: &[Stmt]) -> Out<Node> {
-        if let Some(all) = opened_first(all) { return self.statements(&all) }
+        if let Some(all) = opened_first(all).or_else(|| gone_down(all, self.file)) { return self.statements(&all) }
         let mut out = vec![];
         let mut t = Unit;
         let t_;
@@ -2770,6 +2770,74 @@ fn asks_on(on: &Expr, name: &str, args: &[&Expr]) -> Option<Expr> {
 fn gives_reference(p: &Pat, body: &Expr) -> bool {
     let Pat::TupleStruct(s) = p else { return false };
     matches!((s.elems.first(), body), (Some(Pat::Ident(PatIdent { ident, .. })), Expr::Path(b)) if b.path.is_ident(ident)) && matches!(s.elems.first(), Some(Pat::Ident(i)) if i.by_ref.is_some() && i.mutability.is_some())
+}
+
+/// `let mut node = &mut self.root; for c in key { node = node.children.entry(c).or_default(); }` and what comes after it:
+/// every node on the way is taken out, and put back when the last one has changed.
+fn gone_down(all: &[Stmt], file: &File) -> Option<Vec<Stmt>> {
+    let at = all.iter().position(|s| matches!(s, Stmt::Local(syn::Local { pat: Pat::Ident(p), .. }) if p.mutability.is_some()))?;
+    let at = (at..all.len()).find(|i| walks(&all[*i..]).is_some())?;
+    let (name, from, l, before, map, key, new) = walks(&all[at..])?;
+    let (over, p, label, rest) = (&l.expr, &l.pat, &l.label, &all[at + 2..]);
+    // What leaves early would put nothing back.
+    let leaves = |t: proc_macro2::TokenStream| { let mut names = HashSet::new(); link::words(t.clone(), &mut names); ["return", "break", "continue"].iter().any(|w| names.contains(*w)) || t.to_string().contains('?') };
+    if label.is_some() || leaves(l.to_token_stream()) || rest.iter().any(|s| leaves(s.to_token_stream())) { return None }
+    let (rest, given): (&[Stmt], Option<&Expr>) = match rest { [rest @ .., Stmt::Expr(e, None)] => (rest, Some(e)), rest => (rest, None) };
+    let (keep, give): (Option<Stmt>, Option<Stmt>) = given.map(|e| (parse_quote!(let given_after = #e;), Stmt::Expr(parse_quote!(given_after), None))).unzip();
+    // What the map has can be in a box, which the name that goes down isn't.
+    let has = file.items.iter().filter_map(|i| if let Item::Struct(s) = i { Some(&s.fields) } else { None })
+        .flat_map(|f| f.members().zip(f)).find(|(m, _)| *m == map).and_then(|(_, f)| arguments(&f.ty).get(1).map(|t| (*t).clone()))?;
+    let (boxed, has) = if type_name(&has) == "Box" { (true, arguments(&has).first().map(|t| (*t).clone())?) } else { (false, has) };
+    let new: Expr = match new { None => parse_quote!(#has::default()), Some(new) if boxed => parse_quote!(*#new), Some(new) => new };
+    let found: Expr = if boxed { parse_quote!((**found_node).clone()) } else { parse_quote!(found_node.clone()) };
+    let back: Expr = if boxed { parse_quote!(Box::new(#name)) } else { parse_quote!(#name) };
+    let new: Block = parse_quote!({
+        let mut #name = #from.clone();
+        let mut nodes_above = vec![];
+        let mut keys_above = vec![];
+        for #p in #over {
+            #(#before)*
+            let next_key = #key;
+            let next_node = match #name.#map.get(&next_key) { Some(found_node) => #found, None => #new };
+            keys_above.push(next_key);
+            nodes_above.push(#name);
+            #name = next_node;
+        }
+        #(#rest)*
+        #keep
+        while let Some(mut node_above) = nodes_above.pop() {
+            node_above.#map.insert(keys_above.pop().unwrap(), #back);
+            #name = node_above;
+        }
+        #from = #name;
+        #give
+    });
+    Some(all[..at].iter().cloned().chain(new.stmts).collect())
+}
+
+/// The name that goes down, where it starts, the loop, what that does before the step, the map, the key and a new node when
+/// it isn't the default.
+fn walks(all: &[Stmt]) -> Option<(&Ident, Expr, &ExprForLoop, &[Stmt], Member, &Expr, Option<Expr>)> {
+    let [Stmt::Local(syn::Local { pat: Pat::Ident(PatIdent { ident: name, mutability: Some(_), .. }), init: Some(LocalInit { expr: from, diverge: None, .. }), .. }), Stmt::Expr(Expr::ForLoop(l), _), ..] = all else { return None };
+    let from = match &**from {
+        Expr::Reference(ExprReference { mutability: Some(_), expr, .. }) => (**expr).clone(),
+        Expr::Path(p) if p.path.is_ident("this") => parse_quote!(*this),
+        _ => return None,
+    };
+    let [before @ .., Stmt::Expr(Expr::Assign(step), Some(_))] = &l.body.stmts[..] else { return None };
+    let is = |e: &Expr| matches!(e, Expr::Path(p) if p.path.is_ident(name));
+    let (true, Expr::MethodCall(new)) = (is(&step.left), &*step.right) else { return None };
+    let Expr::MethodCall(entry) = &*new.receiver else { return None };
+    let Expr::Field(map) = &*entry.receiver else { return None };
+    if entry.method != "entry" || entry.args.len() != 1 || !is(&map.base) { return None }
+    let new = match (new.method.to_string().as_str(), new.args.first()) {
+        ("or_default", None) => None,
+        ("or_insert", Some(x)) => Some(x.clone()),
+        ("or_insert_with", Some(Expr::Closure(f))) if f.inputs.is_empty() => Some((*f.body).clone()),
+        ("or_insert_with", Some(Expr::Path(f))) => Some(parse_quote!(#f())),
+        _ => return None,
+    };
+    Some((name, from, l, before, map.member.clone(), &entry.args[0], new))
 }
 
 /// `let x = match place { None => return, Some(ref mut x) => x };` as a check, and then `let x = place.as_mut().unwrap();`.
