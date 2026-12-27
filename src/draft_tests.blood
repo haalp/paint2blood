@@ -64,7 +64,7 @@ test "a list with two names can't change" {
     let rows = n("bin", "*", [n("list", "", [row]), int("3")])
     let changed: Vec<Node> = [n("set", "", [name("a"), rows.clone()]), n("put", "", [n("index", "", [name("a"), int("0")]), int("1"), name("x")]), n("return", "", [name("a")])]
     assert drafted([param("x", "i64")], "Vec<Vec<i64>>", changed, false) == "no: a list inside a that other names may share"
-    assert drafted([param("x", "i64")], "Vec<Vec<i64>>", [n("return", "", [rows])], false) == "    return py.repeated([py.repeated(py.ints([0]), 3)], 3)\n"
+    assert drafted([param("x", "i64")], "Vec<Vec<i64>>", [n("return", "", [rows])], false) == "    return py.repeated([py.repeated([0], 3)], 3)\n"
 }
 
 test "text is quoted" {
