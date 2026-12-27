@@ -233,7 +233,7 @@ on 3, with a median of 1.3x. Run it yourself with `ports/es-toolkit/run.sh`.
 | From | Types | A failure is | Needs |
 |---|---|---|---|
 | Python 3.10+ | `int`, `float`, `str`, `bool`, `list`, `dict`, `tuple`, optional, string `Literal`, dataclasses, `NamedTuple`, `TypedDict` | the exception's class | `python3` |
-| Go | all integers, floats, `string`, `bool`, slices, maps, several results, structs with exported fields | `error`, or a panic | `go` |
+| Go | all integers, floats, `string`, `bool`, slices, maps, `...T`, several results, structs with exported fields, generic functions | `error`, or a panic | `go` |
 | TypeScript | `number`, `string`, `boolean`, arrays, tuples, `Record`, `Map`, object types, string unions, `null` and `undefined` | the error's class | `node` 20+ |
 | Rust | all integers but 128-bit, floats, `&str`, `String`, `char`, `bool`, `Vec`, slices, tuples, `HashMap`, `BTreeMap`, structs, enums, `Option`, `Result` | `Err`, or a panic | `cargo` |
 
@@ -246,7 +246,9 @@ How much of a real project that covers, from `scan`:
 | [mergeone](https://github.com/haalp/mergeone) gateway | Go | 65 of 276 |
 | [rust-anything](https://github.com/erkamyaman/rust-anything) | Rust | 1,425 of 8,137 |
 
-Generics, classes with behavior and functions with side effects are left out, and `scan` says so for each one.
+A generic Go function is taken for the first type its constraint allows, `int` before the others: `Max[T cmp.Ordered](xs []T)` is
+`max(xs: Vec<i64>)`. Generics in Python and TypeScript, classes with behavior and functions with side effects are left out, and `scan`
+says so for each one.
 
 ## Is it faster?
 

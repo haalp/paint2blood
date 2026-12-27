@@ -46,7 +46,7 @@ fn library(language: str) -> Library {
                 encoding/binary encoding/hex encoding/json errors hash/adler32 hash/crc32 hash/crc64 hash/fnv html maps math
                 math/big math/bits path regexp slices sort strconv strings unicode unicode/utf16 unicode/utf8
                 """),
-            members: words("fmt.Sprint fmt.Sprintf fmt.Sprintln fmt.Errorf"),
+            members: words("fmt.Sprint fmt.Sprintf fmt.Sprintln fmt.Errorf io.EOF io.ErrUnexpectedEOF"),
             impure: words("print println recover"),
         },
         "typescript" => Library {

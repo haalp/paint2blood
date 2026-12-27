@@ -157,6 +157,27 @@ func (c *checker) grows(f *types.Func) bool {
 	return found
 }
 
+// fixed: e names a variable that always holds the same error, of the project or of the standard library.
+func (c *checker) fixed(e ast.Expr) bool {
+	id, ok := e.(*ast.Ident)
+	if s, is := e.(*ast.SelectorExpr); is {
+		id, ok = s.Sel, true
+	}
+	if !ok {
+		return false
+	}
+	v, ok := c.info.Uses[id].(*types.Var)
+	if !ok || v.Pkg() == nil || v.Parent() != v.Pkg().Scope() || !isErrorType(v.Type()) {
+		return false
+	}
+	path := v.Pkg().Path()
+	if path != c.p.path && !strings.HasPrefix(path, c.p.path+"/") {
+		return !strings.Contains(path, ".") // only the standard library's
+	}
+	of := c.p.imported(path)
+	return of != nil && of.errors[v.Name()]
+}
+
 type maker struct {
 	c       *checker
 	names   map[types.Object]string
@@ -444,9 +465,6 @@ func (m *maker) call(e *ast.CallExpr) Node {
 		}
 		return node("method", f.Name(), t, append([]Node{m.expr(s.X)}, m.all(e.Args)...)...)
 	}
-	if e.Ellipsis.IsValid() {
-		no("a call with ...")
-	}
 	t := together(signature.Results())
 	if t == "" {
 		no("a call to %s", f.Name())
@@ -461,7 +479,18 @@ func (m *maker) call(e *ast.CallExpr) Node {
 		if m.c.grows(f) {
 			kind = "own!" // it may write past the end of an argument
 		}
-		return node(kind, module+"."+f.Name(), t, m.all(e.Args)...)
+		args := m.all(e.Args)
+		if last := signature.Params().Len() - 1; signature.Variadic() && !e.Ellipsis.IsValid() {
+			of := blood(signature.Params().At(last).Type())
+			if of == "" {
+				no("a call to %s", f.Name())
+			}
+			args = append(args[:last:last], node("list", "", of, args[last:]...))
+		}
+		return node(kind, module+"."+f.Name(), t, args...)
+	}
+	if e.Ellipsis.IsValid() {
+		no("a call with ...")
 	}
 	return node("call", path+"."+f.Name(), t, m.all(e.Args)...)
 }
@@ -543,6 +572,16 @@ func (m *maker) failure(e ast.Expr) bool {
 	}
 	if id, ok := e.(*ast.Ident); ok && m.nonnil[m.c.info.ObjectOf(id)] {
 		return true
+	}
+	if m.c.fixed(e) {
+		return true
+	}
+	made := e
+	if u, ok := e.(*ast.UnaryExpr); ok && u.Op == token.AND {
+		made = u.X
+	}
+	if _, ok := made.(*ast.CompositeLit); ok && m.harmless(e) {
+		return true // a value of the project's own error type
 	}
 	if c, ok := e.(*ast.CallExpr); ok {
 		if f := m.function(c); f != nil && (f.FullName() == "errors.New" || f.FullName() == "fmt.Errorf") && m.harmless(e) {

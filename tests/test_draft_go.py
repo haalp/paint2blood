@@ -577,6 +577,105 @@ func TearLater(xs []int) []int { // slices that share memory and grow
 }
 '''
 
+# Generic functions, taken for one type, functions with any number of arguments, and errors that are always set.
+OPEN = '''package open
+
+import (
+	"cmp"
+	"errors"
+	"io"
+)
+
+type Number interface{ ~int | ~float64 }
+type Real interface{ ~float32 | ~float64 }
+type Text interface{ ~string | ~[]byte }
+
+type bad struct{ at int }
+
+func (b *bad) Error() string { return "bad" }
+
+var ErrEmpty = errors.New("empty")
+var ErrMoved = errors.New("moved")
+
+func moved() { ErrMoved = nil }
+
+func Biggest[T cmp.Ordered](xs []T) (T, error) {
+	var best T
+	if len(xs) == 0 {
+		return best, ErrEmpty
+	}
+	best = xs[0]
+	for _, x := range xs {
+		if x > best {
+			best = x
+		}
+	}
+	return best, nil
+}
+
+func Sum[T Number](xs ...T) T {
+	var total T
+	for _, x := range xs {
+		total += x
+	}
+	return total
+}
+
+func Uniq[S ~[]E, E comparable](xs S) S {
+	seen, out := make(map[E]bool), S{}
+	for _, x := range xs {
+		if !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func Double[T Real](x T) T { return x * 2 }
+func Size[T Text](x T) int { return len(x) }
+func Zero[T any]() T       { var x T; return x }
+
+func Joined(first string, rest ...string) string {
+	for _, x := range rest {
+		first += "," + x
+	}
+	return first
+}
+
+func Calls(a int, xs []int) int { return Sum(a, a, 3) + Sum(xs...) + Sum[int]() }
+func Joins(a string) string     { return Joined(a) + Joined(a, "x", a) }
+
+func Half(a int) (int, error) {
+	if a < 0 {
+		return 0, io.EOF
+	}
+	if a%2 == 1 {
+		return 0, &bad{a}
+	}
+	return a / 2, nil
+}
+'''
+
+# What a type parameter or an error variable leaves open is refused.
+CLOSED = '''package closed
+
+import (
+	"errors"
+	"fmt"
+)
+
+type Named interface{ comparable; Name() string }
+
+var ErrMoved = errors.New("moved")
+
+func Move() { ErrMoved = nil }
+
+func Moved(a int) (int, error)     { return a, ErrMoved } // reads the module variable ErrMoved
+func Name[T Named](x T) string     { return x.Name() } // is generic
+func Print[T fmt.Stringer](x T) string { return x.String() } // is generic
+'''
+
 
 def run(*args):
     return subprocess.run([str(ROOT / "paint2blood"), *map(str, args)], capture_output=True, text=True)
@@ -615,6 +714,25 @@ class DraftGo(unittest.TestCase):
         names = re.findall(r"^func (\w+)", SEVERAL, re.M)
         self.assertIn(f"{len(names)} of {len(names)} unwritten functions drafted", out)
         self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+
+    def test_generics_and_any_number_of_arguments(self):
+        port, out = self.draft("open", OPEN, "--seed", 5)
+        names = re.findall(r"^func ([A-Z]\w*)", OPEN, re.M)
+        self.assertIn(f"{len(names)} of {len(names)} unwritten functions drafted", out)
+        self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+        text = (port / "src/open.blood").read_text()
+        for line in ["biggest(xs: Vec<i64>) -> i64", "double(x: f64) -> f64", "size(x: str) -> i64", "joined(first: str, rest: Vec<str>) -> str"]:
+            self.assertIn(line, text)
+        self.assertEqual(run("bench", port).returncode, 0)
+
+    def test_what_a_type_leaves_open_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            (root / "go.mod").write_text("module example.com/closed\n\ngo 1.22\n")
+            (root / "closed.go").write_text(CLOSED)
+            out = run("scan", root).stdout
+            for name, why in re.findall(r"^func (\w+)[\[(].*// (.+)$", CLOSED, re.M):
+                self.assertIn(f"closed.{name}: {why}", out)
 
     def test_what_is_not_sure_is_refused(self):
         port, out = self.draft("refused", REFUSED)

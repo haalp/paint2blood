@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -74,6 +75,8 @@ func (p *project) kind(k *pkg, f *ast.File, e ast.Expr, open ...*ast.TypeSpec) s
 		if inner := p.kind(k, f, t.Elt, open...); inner != "" && t.Len == nil {
 			return "Vec<" + inner + ">"
 		}
+	case *ast.Ellipsis:
+		return p.kind(k, f, &ast.ArrayType{Elt: t.Elt}, open...)
 	case *ast.MapType:
 		key, inner := p.kind(k, f, t.Key, open...), p.kind(k, f, t.Value, open...)
 		if inner != "" && (key == "str" || len(key) > 1 && len(key) < 4 && (key[0] == 'i' || key[0] == 'u')) {
@@ -149,6 +152,8 @@ func spell(f *ast.File, e ast.Expr, imports map[string]string) string {
 		return spell(f, t.X, imports)
 	case *ast.ArrayType:
 		return "[]" + spell(f, t.Elt, imports)
+	case *ast.Ellipsis:
+		return "[]" + spell(f, t.Elt, imports)
 	case *ast.MapType:
 		return "map[" + spell(f, t.Key, imports) + "]" + spell(f, t.Value, imports)
 	}
@@ -186,6 +191,8 @@ type pkg struct {
 	dir, module     string
 	functions       map[string]bool
 	vars, constants map[string]bool
+	errors          map[string]bool          // variables that always hold the same error
+	chosen          map[*ast.FuncDecl]string // the types a generic function is ported for, as in [int, string]
 	files           []*ast.File
 }
 
@@ -258,7 +265,8 @@ func load(src string) *project {
 			if module == "." {
 				module = f.Name.Name
 			}
-			byDir[dir] = &pkg{dir: dir, module: module, types: map[string]*declared{}, functions: map[string]bool{}, vars: map[string]bool{}, constants: map[string]bool{}}
+			byDir[dir] = &pkg{dir: dir, module: module, types: map[string]*declared{}, functions: map[string]bool{}, vars: map[string]bool{}, constants: map[string]bool{},
+				errors: map[string]bool{}, chosen: map[*ast.FuncDecl]string{}}
 			p.pkgs = append(p.pkgs, byDir[dir])
 		}
 		byDir[dir].files = append(byDir[dir].files, f)
@@ -294,7 +302,254 @@ func load(src string) *project {
 			}
 		}
 	}
+	for _, k := range p.pkgs {
+		k.findErrors()
+	}
+	p.each(func(k *pkg, f *ast.File, d *ast.FuncDecl) {
+		if d.Type.TypeParams != nil {
+			p.choose(k, f, d)
+		}
+	})
+	for _, k := range p.pkgs {
+		k.plainCalls()
+	}
 	return p
+}
+
+// plainCalls writes f[int](x) as f(x), now that f takes an int. Calls with another type stay, and don't type-check.
+func (k *pkg) plainCalls() {
+	chosen := map[string]string{}
+	for d, types := range k.chosen {
+		chosen[d.Name.Name] = types
+	}
+	for _, f := range k.files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			if c, ok := n.(*ast.CallExpr); ok {
+				if at, ok := c.Fun.(*ast.IndexExpr); ok {
+					name, ok := at.X.(*ast.Ident)
+					of, is := at.Index.(*ast.Ident)
+					if ok && is && chosen[name.Name] == "["+of.Name+"]" {
+						c.Fun = name
+					}
+				}
+			}
+			return true
+		})
+	}
+}
+
+// findErrors notes the variables made with errors.New or fmt.Errorf that nothing in the package sets again.
+func (k *pkg) findErrors() {
+	for _, f := range k.files {
+		for _, d := range f.Decls {
+			g, ok := d.(*ast.GenDecl)
+			if !ok || g.Tok != token.VAR {
+				continue
+			}
+			for _, s := range g.Specs {
+				v := s.(*ast.ValueSpec)
+				for i, n := range v.Names {
+					if len(v.Values) != len(v.Names) {
+						break
+					}
+					if c, ok := v.Values[i].(*ast.CallExpr); ok {
+						if s, ok := c.Fun.(*ast.SelectorExpr); ok {
+							x, _ := s.X.(*ast.Ident)
+							k.errors[n.Name] = x != nil && (x.Name == "errors" && s.Sel.Name == "New" || x.Name == "fmt" && s.Sel.Name == "Errorf")
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, f := range k.files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.AssignStmt:
+				for _, e := range n.Lhs {
+					if id, ok := e.(*ast.Ident); ok && n.Tok != token.DEFINE {
+						delete(k.errors, id.Name)
+					}
+				}
+			case *ast.UnaryExpr:
+				if id, ok := n.X.(*ast.Ident); ok && n.Op == token.AND {
+					delete(k.errors, id.Name)
+				}
+			}
+			return true
+		})
+	}
+}
+
+// choose writes one type in the place of each type parameter, the first of these that its constraint allows.
+func (p *project) choose(k *pkg, f *ast.File, d *ast.FuncDecl) {
+	open, names := map[string]ast.Expr{}, []string{}
+	for _, field := range d.Type.TypeParams.List {
+		for _, n := range field.Names {
+			open[n.Name] = nil
+			names = append(names, n.Name)
+		}
+	}
+	for range names { // a constraint may name another parameter
+		for _, field := range d.Type.TypeParams.List {
+			for _, n := range field.Names {
+				if open[n.Name] == nil {
+					open[n.Name] = p.allowed(k, f, field.Type, open)
+				}
+			}
+		}
+	}
+	spelled := []string{}
+	for _, name := range names {
+		if open[name] == nil {
+			return
+		}
+		spelled = append(spelled, spell(f, open[name], map[string]string{}))
+	}
+	d.Type.TypeParams = nil
+	swap(reflect.ValueOf(d), open)
+	k.chosen[d] = "[" + strings.Join(spelled, ", ") + "]"
+}
+
+var candidates = []string{"int", "float64", "string", "uint", "int64", "uint64", "int32", "uint32", "uint8", "bool"}
+
+// allowed is a type that fits a constraint, or nil when that can't be told.
+func (p *project) allowed(k *pkg, f *ast.File, e ast.Expr, open map[string]ast.Expr) ast.Expr {
+	if one := p.members(k, f, e); one != nil {
+		for _, name := range candidates {
+			if one(name) {
+				return ast.NewIdent(name)
+			}
+		}
+		return nil
+	}
+	if i, ok := e.(*ast.InterfaceType); ok && len(i.Methods.List) == 1 && len(i.Methods.List[0].Names) == 0 {
+		e = i.Methods.List[0].Type
+	}
+	if t, ok := e.(*ast.UnaryExpr); ok && t.Op == token.TILDE {
+		e = t.X
+	}
+	// ~[]E and ~map[K]V, once E, K and V are known.
+	fill := func(e ast.Expr) ast.Expr {
+		if id, ok := e.(*ast.Ident); ok {
+			if t, is := open[id.Name]; is {
+				return t
+			}
+			if scalars[id.Name] != "" {
+				return e
+			}
+		}
+		return nil
+	}
+	switch t := e.(type) {
+	case *ast.ArrayType:
+		if of := fill(t.Elt); of != nil && t.Len == nil {
+			return &ast.ArrayType{Elt: of}
+		}
+	case *ast.MapType:
+		if key, of := fill(t.Key), fill(t.Value); key != nil && of != nil {
+			return &ast.MapType{Key: key, Value: of}
+		}
+	}
+	return nil
+}
+
+// members tells which plain types a constraint allows, or is nil when it asks for more than being one of them.
+func (p *project) members(k *pkg, f *ast.File, e ast.Expr) func(name string) bool {
+	switch t := e.(type) {
+	case *ast.ParenExpr:
+		return p.members(k, f, t.X)
+	case *ast.UnaryExpr:
+		if t.Op == token.TILDE {
+			return p.members(k, f, t.X)
+		}
+	case *ast.BinaryExpr:
+		a, b := p.members(k, f, t.X), p.members(k, f, t.Y)
+		if a == nil {
+			return b // the other half, such as ~[]byte, is never chosen
+		}
+		if b == nil {
+			return a
+		}
+		return func(name string) bool { return a(name) || b(name) }
+	case *ast.InterfaceType:
+		every := []func(string) bool{}
+		for _, m := range t.Methods.List {
+			one := p.members(k, f, m.Type)
+			if len(m.Names) > 0 || one == nil {
+				return nil
+			}
+			every = append(every, one)
+		}
+		return func(name string) bool {
+			return !slices.ContainsFunc(every, func(one func(string) bool) bool { return !one(name) })
+		}
+	case *ast.Ident:
+		if s := k.types[t.Name]; s != nil {
+			if s.spec.TypeParams != nil {
+				return nil
+			}
+			if _, ok := s.spec.Type.(*ast.InterfaceType); !ok && !s.spec.Assign.IsValid() {
+				return nil
+			}
+			return p.members(k, s.file, s.spec.Type)
+		}
+		if t.Name == "any" || t.Name == "comparable" {
+			return func(string) bool { return true }
+		}
+		if scalars[t.Name] != "" {
+			return func(name string) bool { return name == t.Name }
+		}
+	case *ast.SelectorExpr:
+		x, ok := t.X.(*ast.Ident)
+		if !ok {
+			return nil
+		}
+		path := importsOf(f)[x.Name]
+		if of := p.imported(path); of != nil {
+			return p.members(of, f, t.Sel)
+		}
+		if path == "cmp" || path == "golang.org/x/exp/constraints" {
+			whole, unsigned, float := regexp.MustCompile(`^int`), regexp.MustCompile(`^uint`), regexp.MustCompile(`^float`)
+			switch t.Sel.Name {
+			case "Ordered":
+				return func(name string) bool { return name != "bool" }
+			case "Signed":
+				return whole.MatchString
+			case "Unsigned":
+				return unsigned.MatchString
+			case "Integer":
+				return func(name string) bool { return whole.MatchString(name) || unsigned.MatchString(name) }
+			case "Float":
+				return float.MatchString
+			}
+		}
+	}
+	return nil
+}
+
+// swap puts the chosen types where the names of type parameters stand.
+func swap(v reflect.Value, to map[string]ast.Expr) {
+	switch v.Kind() {
+	case reflect.Pointer:
+		if !v.IsNil() {
+			swap(v.Elem(), to)
+		}
+	case reflect.Interface:
+		if id, ok := v.Interface().(*ast.Ident); ok && to[id.Name] != nil {
+			v.Set(reflect.ValueOf(to[id.Name]))
+		} else if !v.IsNil() {
+			swap(v.Elem(), to)
+		}
+	case reflect.Slice:
+		for i := range v.Len() {
+			swap(v.Index(i), to)
+		}
+	case reflect.Struct:
+		for i := range v.NumField() {
+			swap(v.Field(i), to)
+		}
+	}
 }
 
 func nested(dir string) bool {
@@ -410,8 +665,8 @@ func (p *project) uses(k *pkg, f *ast.File, d *ast.FuncDecl) []Use {
 		case *ast.SelectorExpr:
 			if x, ok := n.X.(*ast.Ident); ok && !local[x.Name] && imports[x.Name] != "" {
 				path := imports[x.Name]
-				if of := p.imported(path); of != nil && of.types[n.Sel.Name] != nil {
-					return false // a type touches nothing
+				if of := p.imported(path); of != nil && (of.types[n.Sel.Name] != nil || of.errors[n.Sel.Name]) {
+					return false // a type touches nothing, and an error only says that something failed
 				}
 				if path == "unsafe" {
 					note("unsafe", "", "")
@@ -439,6 +694,7 @@ func (p *project) uses(k *pkg, f *ast.File, d *ast.FuncDecl) []Use {
 				note("function", n.Name, "")
 			case k.constants[n.Name]:
 				note("constant", n.Name, "")
+			case k.errors[n.Name]:
 			case k.vars[n.Name]:
 				note("variable", n.Name, "")
 			case n.Name == "print" || n.Name == "println" || n.Name == "recover":
@@ -473,9 +729,6 @@ func facts(src string) {
 			fn.Trouble = "is generic"
 		}
 		for i, field := range d.Type.Params.List {
-			if _, ok := field.Type.(*ast.Ellipsis); ok {
-				fn.Trouble = "takes a variable number of arguments"
-			}
 			names := field.Names
 			if len(names) == 0 {
 				names = []*ast.Ident{{Name: "arg" + strconv.Itoa(i)}}
@@ -772,6 +1025,12 @@ func prepare(root, work string) {
 					}
 				}
 				args, fields, loads, lets, sent := []string{}, []string{}, []string{}, []string{}, []string{}
+				original, spread := d.Name.Name+k.chosen[d], ""
+				if list := d.Type.Params.List; len(list) > 0 {
+					if _, ok := list[len(list)-1].Type.(*ast.Ellipsis); ok {
+						spread = "..."
+					}
+				}
 				for i, t := range types {
 					args = append(args, fmt.Sprintf("__p2bA%d", i))
 					fields = append(fields, fmt.Sprintf("a%d %s", i, t))
@@ -793,22 +1052,24 @@ func prepare(root, work string) {
 					kept = append(kept, "_")
 				}
 				fmt.Fprintf(&calls, "\tcase %q:\n%s\t\treturn __p2bWatch(%q, func() string {\n\t\t\t%s := %s(%s)\n\t\t\treturn __p2bReply(%s, %s)\n\t\t}, %s)\n",
-					d.Name.Name, strings.Join(lets, ""), strings.Join(names, " "), taken, d.Name.Name, given, failure, strings.Join(values, ", "), given)
+					d.Name.Name, strings.Join(lets, ""), strings.Join(names, " "), taken, original, given+spread, failure, strings.Join(values, ", "), given)
 				fmt.Fprintf(&times, `	case %q:
 		type input struct{ %s }
 		type output struct{ %s }
 		inputs := []input{}
 		for _, r := range batch {
+			_ = r
 			inputs = append(inputs, input{%s})
 		}
 		kept := make([]output, len(inputs))
 		return __p2bLoop(len(inputs), func() {
 			for i := range inputs {
 				x := &inputs[i]
+				_ = x
 				%s = %s(%s)
 			}
 		})
-`, d.Name.Name, strings.Join(fields, "; "), strings.Join(outputs, "; "), strings.Join(loads, ", "), strings.Join(kept, ", "), d.Name.Name, strings.Join(sent, ", "))
+`, d.Name.Name, strings.Join(fields, "; "), strings.Join(outputs, "; "), strings.Join(loads, ", "), strings.Join(kept, ", "), original, strings.Join(sent, ", ")+spread)
 			}
 		}
 		if n == 0 {
