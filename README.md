@@ -2,17 +2,17 @@
 
 **Port your Python, Go, TypeScript and Rust to [Blood](https://github.com/anomalyco/blood). It writes the functions, runs them against the originals, and keeps only what matches.**
 
-[![1,616 functions from open source projects; the 1,292 that paint2blood ported by itself turn red](assets/wall.gif)](https://paint2blood.dev)
+[![4,749 functions from open source projects; the 3,772 that paint2blood ported by itself turn red](assets/wall.gif)](https://paint2blood.dev)
 
 Each block is a real function from an open source project. Red ones were ported with no hand edits and gave the same answers as the
 original. **[See all of them, with both versions side by side](https://paint2blood.dev).**
 
 | | Ported by itself | Of |
 |---|---:|---:|
-| Rust: TheAlgorithms, chrono, memchr, base64 | 694 | 857 |
-| Python: TheAlgorithms, 7 folders | 380 | 486 |
-| TypeScript: es-toolkit, TheAlgorithms | 137 | 160 |
-| Go: TheAlgorithms, 4 folders | 81 | 113 |
+| Rust: TheAlgorithms, chrono, image and 10 more | 1,787 | 2,034 |
+| Python: TheAlgorithms, keon/algorithms | 1,264 | 1,770 |
+| Go: TheAlgorithms, gods, semver, go-humanize | 498 | 678 |
+| TypeScript: es-toolkit, TheAlgorithms | 223 | 267 |
 
 The second number is the functions it can take: ones that only work on their input. It lists the rest with the reason. What `draft` can't
 translate stays a typed stub for you or your coding agent, and gets the same check. Then it times both versions. The tool itself is
@@ -151,24 +151,19 @@ Your bodies are never overwritten. New functions get new stubs on the next run.
 
 `draft` translates the functions it knows how to, builds them, and compares each with the original. One that doesn't
 compile or gives another answer goes back to a stub, with the reason, and so does whatever calls it. The rest is yours to write.
-On folders of [TheAlgorithms/Python](https://github.com/TheAlgorithms/Python) at commit
-[`9059f70`](https://github.com/TheAlgorithms/Python/tree/9059f70e80e3be3c987b9e7c20d63f5053b0d440), with Python 3.13 and
-`draft PORT --seed 5 --cases 100 --timeout 2`:
 
-| Folder | Stubs | Drafted and matching | Drafted, not checked |
-|---|---:|---:|---:|
-| `maths` | 233 | 192 | 6 |
-| `conversions` | 69 | 50 | 3 |
-| `strings` | 69 | 49 | 7 |
-| `bit_manipulation` | 50 | 40 | 1 |
-| `dynamic_programming` | 36 | 22 | 2 |
-| `boolean_algebra` | 15 | 15 | 0 |
-| `searches` | 14 | 12 | 0 |
+[The coverage workflow](.github/workflows/coverage.yml) measures that from scratch on GitHub's machines, for the
+[projects of this list](bench/coverage/projects.json), and then checks everything again with 300 other inputs. What differs then isn't counted.
+Anyone can run it in a fork; [its runs](https://github.com/haalp/paint2blood/actions/workflows/coverage.yml) have every log. In Python, after
+`types --doctests`:
 
-Over the whole project, with `types --doctests` first: 2,673 functions, 1,109 stubs, 763 drafted and matching.
+| Project | Functions | Stubs | Drafted and matching | Drafted, not checked |
+|---|---:|---:|---:|---:|
+| [TheAlgorithms/Python](https://github.com/TheAlgorithms/Python) at `9059f70` | 2,687 | 1,377 | 988 | 42 |
+| [keon/algorithms](https://github.com/keon/algorithms) at `bd1d152` | 585 | 393 | 276 | 14 |
 
-"Not checked" means too few usable inputs to tell; give those a domain in `paint.json` and run `check`. Checking all of it again
-with 300 inputs and two other seeds found three functions, all in `maths`, that differ on an input the first run missed: two overflow 64 bits, one rounds to 94 digits.
+"Not checked" means too few usable inputs to tell; give those a domain in `paint.json` and run `check`. That second look
+found six: five in Python whose numbers outgrow 64 bits, where Blood stops instead of answering wrong, and a brute-force sudoku in Rust that takes too long there.
 
 Floats have to match to the last digit. For `**`, `math.exp` and `math.log`, `draft` uses the same steps as the C library Python
 gets them from on Linux ([`libm.blood`](adapters/helpers/src/libm.blood): no difference in 18 million inputs), after testing that your machine's
@@ -176,15 +171,14 @@ library gives those digits. If it doesn't, as with other C libraries, and for si
 `tolerance`. Sums follow your Python, as 3.12 and later round them better. A function inside another is written next to it, with its cache if it has one; when its types aren't written, its calls tell. A `deque` is a list, so taking from its front costs more. Classes and regular
 expressions aren't translated.
 
-On folders of [TheAlgorithms/Go](https://github.com/TheAlgorithms/Go) at commit
-[`5ba447e`](https://github.com/TheAlgorithms/Go/tree/5ba447ec5ff3d1213de65b92e726ee74c5d5cc19), with `draft PORT --seed 11`:
+In Go:
 
-| Folder | Stubs | Drafted and matching | Drafted, not checked |
-|---|---:|---:|---:|
-| `math` | 51 | 42 | 4 |
-| `strings` | 32 | 13 | 2 |
-| `dynamic` | 24 | 20 | 2 |
-| `conversion` | 6 | 6 | 0 |
+| Project | Functions | Stubs | Drafted and matching | Drafted, not checked |
+|---|---:|---:|---:|---:|
+| [TheAlgorithms/Go](https://github.com/TheAlgorithms/Go) at `5ba447e` | 723 | 460 | 349 | 29 |
+| [emirpasic/gods](https://github.com/emirpasic/gods) at `1d83d5a` | 688 | 151 | 97 | 5 |
+| [Masterminds/semver](https://github.com/Masterminds/semver) at `dd2b995` | 62 | 48 | 40 | 3 |
+| [dustin/go-humanize](https://github.com/dustin/go-humanize) at `40bf541` | 40 | 19 | 12 | 0 |
 
 `math.Log`, `Exp` and `Pow` take the same steps as Go on x86-64. Sines and the like, regular expressions, `any`, functions that arrive as arguments or in fields, and slices shared under two names are left out.
 
@@ -200,26 +194,35 @@ On folders of [TheAlgorithms/Go](https://github.com/TheAlgorithms/Go) at commit
 - A loop over a map is translated when no order gives another result: sums and counts of whole numbers, filling another map, a largest value, a list that is sorted next.
 - Methods of a generic type are taken for the first type that its constraint allows, as generic functions are.
 
-In TypeScript, with `draft PORT --seed 11`:
+In TypeScript:
 
-| Project | Stubs | Drafted and matching | Drafted, not checked |
-|---|---:|---:|---:|
-| [es-toolkit](https://github.com/toss/es-toolkit) at `e37c4e7`, `src` | 181 | 160 | 5 |
-| [TheAlgorithms/TypeScript](https://github.com/TheAlgorithms/TypeScript) at `19b4ced`, `--timeout 5` | 67 | 56 | 3 |
+| Project | Functions | Stubs | Drafted and matching | Drafted, not checked |
+|---|---:|---:|---:|---:|
+| [toss/es-toolkit](https://github.com/toss/es-toolkit) at `e37c4e7` | 834 | 181 | 160 | 5 |
+| [TheAlgorithms/TypeScript](https://github.com/TheAlgorithms/TypeScript) at `19b4ced` | 109 | 86 | 63 | 3 |
 
 A `Set`, a `Map` and an object used as one keep JavaScript's order and its rules for `NaN` and -0. Other objects are read when they are
 arguments and written when they are the result. A function that takes a function is handed a few simple ones, the same on both sides.
 What it changes in an array, `Map` or `Set` that it was handed is given back after its result, as in Python.
 Classes, `try`, `normalize`, lookaheads and arrays shared under two names are left out.
 
-In Rust, with `draft PORT --seed 5`; the last three with `--cases 100 --timeout 2`, on their `src`:
+In Rust, functions and methods:
 
-| Project | Functions and methods | Stubs | Drafted and matching | Drafted, not checked |
+| Project | Functions | Stubs | Drafted and matching | Drafted, not checked |
 |---|---:|---:|---:|---:|
-| [TheAlgorithms/Rust](https://github.com/TheAlgorithms/Rust) at `976f1cd`, `--timeout 5` | 1,039 | 664 | 526 | 33 |
-| [chrono](https://github.com/chronotope/chrono) at `e7742ad` | 537 | 128 | 113 | 6 |
-| [memchr](https://github.com/BurntSushi/memchr) at `9a17961` | 348 | 45 | 36 | 5 |
-| [base64](https://github.com/marshallpierce/rust-base64) at `fe14bcf` | 93 | 20 | 19 | 0 |
+| [TheAlgorithms/Rust](https://github.com/TheAlgorithms/Rust) at `976f1cd` | 1,229 | 1,026 | 952 | 22 |
+| [chronotope/chrono](https://github.com/chronotope/chrono) at `e7742ad` | 543 | 361 | 304 | 8 |
+| [image-rs/image](https://github.com/image-rs/image) at `e70e9fe` | 832 | 165 | 130 | 4 |
+| [rust-lang/libm](https://github.com/rust-lang/libm) at `8f7436d` | 290 | 142 | 112 | 2 |
+| [image-rs/imageproc](https://github.com/image-rs/imageproc) at `f28465e` | 390 | 93 | 72 | 5 |
+| [marshallpierce/rust-base64](https://github.com/marshallpierce/rust-base64) at `fe14bcf` | 93 | 65 | 52 | 4 |
+| [BurntSushi/memchr](https://github.com/BurntSushi/memchr) at `9a17961` | 348 | 55 | 50 | 4 |
+| [rust-itertools/itertools](https://github.com/rust-itertools/itertools) at `1cfc0a7` | 167 | 45 | 39 | 0 |
+| [serde-rs/json](https://github.com/serde-rs/json) at `fb0e084` | 354 | 30 | 28 | 1 |
+| [dtolnay/ryu](https://github.com/dtolnay/ryu) at `75f9e70` | 40 | 28 | 27 | 1 |
+| [rust-lang/log](https://github.com/rust-lang/log) at `38d4dd4` | 51 | 20 | 18 | 0 |
+| [dtolnay/itoa](https://github.com/dtolnay/itoa) at `9339ca9` | 8 | 3 | 2 | 0 |
+| [rust-lang/regex](https://github.com/rust-lang/regex) at `fde4946` | 132 | 1 | 1 | 0 |
 
 - A method is a function with its type in front: `fn area(&self)` of `Rect` is `rect_area(this: Rect)`.
 - One with `&mut` arguments gives what it changed back: `fn sort<T: Ord>(xs: &mut [T])` is `sort(xs: Vec<i64>) -> Vec<i64>`, around a
@@ -287,17 +290,6 @@ on 3, with a median of 1.3x. Run it yourself with `ports/es-toolkit/run.sh`.
 | Go | all integers, floats, `string`, `bool`, slices, maps, `...T`, several results, structs and pointers to them, lists and trees, `map[K]struct{}` as a set, methods, generic functions | `error`, or a panic | `go` |
 | TypeScript | `number`, `string`, `boolean`, arrays, tuples, `Record`, `Map`, object types, string unions, `null` and `undefined` | the error's class | `node` 20+ |
 | Rust | all integers, floats, `&str`, `String`, `char`, `bool`, `Vec`, `VecDeque`, slices, arrays, tuples, ranges, maps, sets, structs, enums, `Box`, `Option`, `Result`, `Ordering` | `Err`, or a panic | `cargo` |
-
-[The coverage workflow](.github/workflows/coverage.yml) measures the [projects of this list](bench/coverage/projects.json) again from scratch, and anyone can run it in a fork: its [runs](https://github.com/haalp/paint2blood/actions/workflows/coverage.yml) have the table and every log.
-
-How much of a real project that covers, from `scan`:
-
-| Project | Language | Can be painted |
-|---|---|---:|
-| [es-toolkit](https://github.com/toss/es-toolkit) | TypeScript | 181 of 834 |
-| [keon/algorithms](https://github.com/keon/algorithms) | Python | 305 of 583 |
-| [mergeone](https://github.com/haalp/mergeone) gateway | Go | 65 of 276 |
-| [rust-anything](https://github.com/erkamyaman/rust-anything) | Rust | 1,425 of 8,137 |
 
 A generic function, and in Go and Rust a generic type, is taken for one type that its constraint allows, `int` before the others in Go and Python and `number` in
 TypeScript: `Max[T cmp.Ordered](xs []T)` is `max(xs: Vec<i64>)`, and `head<T>(xs: T[])` is `head(xs: Vec<f64>)`. Classes with behavior and functions with side effects are left out, and `scan`

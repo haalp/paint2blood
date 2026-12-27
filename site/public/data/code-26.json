@@ -1,0 +1,1 @@
+{"868":["def sigmoid_function(value: float, deriv: bool = False) -> float:\n    if deriv:\n        return value * (1 - value)\n    return 1 / (1 + math.exp(-value))","pub fn sigmoid_function(value: f64, deriv: bool) -> f64 fails { paint.Raise } {\n    if deriv {\n        return value * (1.0 - value)\n    }\n    return py.divide(1.0, 1.0 + py.exp(-value)?)?\n}"]}

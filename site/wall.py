@@ -1,15 +1,16 @@
 """Turns the ports measured for the README into data/ for the page. The paths are the ones they were measured in."""
 import json,textwrap,re,glob,os,subprocess,ast,sys
-MEAS=open('/tmp/meas_dir').read().strip()
-G='https://github.com/'
-P=[*( (f'{MEAS}/{d}',f'/tmp/algo/{d}','python','TheAlgorithms/Python',G+'TheAlgorithms/Python/blob/9059f70e80e3be3c987b9e7c20d63f5053b0d440/'+d) for d in 'maths conversions strings bit_manipulation dynamic_programming boolean_algebra searches'.split()),
- *( (f'/tmp/wall/go-{d}',f'/tmp/gowork/algos/{d}','go','TheAlgorithms/Go',G+'TheAlgorithms/Go/blob/5ba447ec5ff3d1213de65b92e726ee74c5d5cc19/'+d) for d in 'math strings dynamic conversion'.split()),
- ('/tmp/wall/ts-es-toolkit','/tmp/tsw/est/src','typescript','es-toolkit',G+'toss/es-toolkit/blob/e37c4e76296699ac43204c732acedf4cd23ad1ba/src'),
- ('/tmp/wall/ts-algo','/tmp/tsw/algo','typescript','TheAlgorithms/TypeScript',G+'TheAlgorithms/TypeScript/blob/19b4ced/'),
- ('/tmp/wall/rs-algo','/tmp/rs/algo','rust','TheAlgorithms/Rust',G+'TheAlgorithms/Rust/blob/976f1cd/'),
- ('/tmp/wall/rs-chrono','/tmp/crates/chrono/src','rust','chrono',G+'chronotope/chrono/blob/e7742ad343abc486d11655b2b8e1a6520e6e82ec/src'),
- ('/tmp/wall/rs-memchr','/tmp/crates/memchr/src','rust','memchr',G+'BurntSushi/memchr/blob/9a179612d1a534ccd33546b9b21b44cc4ab3dfa6/src'),
- ('/tmp/wall/rs-rust-base64','/tmp/crates/rust-base64/src','rust','base64',G+'marshallpierce/rust-base64/blob/fe14bcf8e9c5ff6921926297a0783e8a24914632/src')]
+OUT,SOURCES=sys.argv[1:3] # the downloaded artifacts of the coverage workflow, and a folder for the projects' sources
+HERE=os.path.dirname(os.path.abspath(__file__))
+P=[]
+for r in json.load(open(HERE+'/../bench/coverage/projects.json')):
+    lang=r['name'].split('-')[0]; at=f"{SOURCES}/{r['name']}"
+    drafts=sorted(glob.glob(f"{OUT}/{r['name']}/*.draft.txt"))
+    if drafts and not os.path.exists(at):
+        subprocess.run(['git','init','-q',at],check=True); subprocess.run(['git','-C',at,'fetch','-q','--depth','1','https://github.com/'+r['repository'],r['commit']],check=True); subprocess.run(['git','-C',at,'checkout','-q','FETCH_HEAD'],check=True)
+    for d in drafts:
+        part=os.path.basename(d)[:-10]; inside='/'.join(x for x in (r['folder'].strip('.'),part if r['split'] else '') if x)
+        P.append((d[:-10],f'{at}/{inside}'.rstrip('/'),lang,r['repository'],f"https://github.com/{r['repository']}/blob/{r['commit']}/{inside}".rstrip('/'),part if r['split'] else ''))
 snake=lambda n:re.sub(r'(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])','_',n).lower()
 files={}
 def text(p):
@@ -32,9 +33,9 @@ def braces(t,i):
     return len(t)
 def original(lang,src,mod,name):
     of=''
-    if lang=='rust':
+    if lang in('rust','go'):
         # A method: its type comes first.
-        m=re.match(r'^([A-Z]\w*?)_([a-z_]\w*)$',name)
+        m=re.match(r'^([A-Za-z]\w*?)_([A-Za-z_]\w*)$',name) if lang=='go' else re.match(r'^([A-Z]\w*?)_([a-z_]\w*)$',name)
         if m: of,name=m[1],m[2]
     ext={'python':'.py','go':'.go','typescript':'.ts','rust':'.rs'}[lang]
     if lang=='python':
@@ -56,10 +57,10 @@ def original(lang,src,mod,name):
         if '_test' in p or '.test.' in p or 'node_modules' in p: continue
         r=os.path.relpath(p,src)[:-len(ext)]
         score=(r==m)*3+(r.endswith(m))*2+(os.path.dirname(r)==m)+(os.path.basename(os.path.dirname(r))==m.split('/')[-1])+(m in r)
-        rx={'go':rf'^func {re.escape(name)}\(','rust':rf'^\s*(?:pub(?:\([a-z]+\))? )?(?:const |unsafe )*fn {re.escape(name)}\b[^;{{]*\{{','typescript':rf'^(?:export )?(?:default )?(?:function {re.escape(name)}\b|(?:const|let) {re.escape(name)}\b)'}[lang]
+        rx={'go':(rf'^func \(\w* ?\*?{of}(?:\[[^\]]*\])?\) {re.escape(name)}\(' if of else rf'^func {re.escape(name)}[\[(]'),'rust':rf'^\s*(?:pub(?:\([a-z]+\))? )?(?:const |unsafe )*fn {re.escape(name)}\b[^;{{]*\{{','typescript':rf'^(?:export )?(?:default )?(?:function {re.escape(name)}\b|(?:const|let) {re.escape(name)}\b)'}[lang]
         for x in re.finditer(rx,text(p),re.M):
             s2=score
-            if of:
+            if of and lang=='rust':
                 heads=re.findall(r'^impl\b[^{]*',text(p)[:x.start()],re.M)
                 s2+=4*bool(heads and re.search(rf'\b{of}\b',heads[-1]))
             c.append((s2,p,x.start()))
@@ -80,25 +81,27 @@ def port(root,mod,name):
     ns=None
     fn=snake(name)
     c=[]
-    for p in glob.glob(f'{root}/src/**/*.blood',recursive=True):
-        if os.path.basename(p) in('app.blood','paint.blood','py.blood','libm.blood','golang.blood','ecma.blood','rust.blood'): continue
+    for p in glob.glob(f'{root}.port/src/**/*.blood',recursive=True):
+        if os.path.basename(p) in('app.blood','paint.blood','py.blood','libm.blood','golang.blood','ecma.blood','rust.blood','wide.blood','given.blood'): continue
         t=text(p)
         for x in re.finditer(rf'^pub fn {re.escape(fn)}_?\(',t,re.M):
-            r=os.path.relpath(p,root+'/src')[:-6]; m=re.sub(r'[^a-z0-9]+','_',snake(mod)); score=(re.sub(r'[^a-z0-9]+','_',r)==m)*3+(m.endswith(re.sub(r'[^a-z0-9]+','_',r)))
+            r=os.path.relpath(p,root+'.port/src')[:-6]; m=re.sub(r'[^a-z0-9]+','_',snake(mod)); score=(re.sub(r'[^a-z0-9]+','_',r)==m)*3+(m.endswith(re.sub(r'[^a-z0-9]+','_',r)))
             c.append((score,p,x.start()))
     if not c: return None
     s,p,i=max(c); t=text(p); e=t.find('\n}\n',i)+2
     while t[e:].startswith(f'\n\n/// Part of '): e=t.find('\n}\n',e+2)+2
     return t[i:e]
 out=[];code={}
-for k,(root,src,lang,proj,url) in enumerate(P):
-    if not os.path.exists(root+'.draft'): print('missing',root); continue
+for k,(root,src,lang,proj,url,_) in enumerate(P):
+    # What differs on the second look isn't red.
+    later=set(re.findall(r'^✗ (\S+)',open(root+'.check.txt').read(),re.M)) if os.path.exists(root+'.check.txt') else set()
     miss=[0,0];n=0
-    for l in open(root+'.draft'):
+    for l in open(root+'.draft.txt'):
         m=re.match(r'^(█|░|▒) (\S+) +(.*)$',l)
         if not m: continue
         st={'█':1,'▒':2,'░':0}[m[1]]; key=m[2]; mod,_,name=key.rpartition('.')
         if '::' in key and lang=='rust': mod,_,name=key.replace('::','.').rpartition('.')
+        if key in later: st=0; m=(l,'',key,'differs from the original on a second look')
         o=original(lang,src,mod,name); b=port(root,mod,name) if st==1 else None
         if not o: miss[0]+=1
         if st==1 and not b: miss[1]+=1
@@ -107,8 +110,9 @@ for k,(root,src,lang,proj,url) in enumerate(P):
         out.append([name,st,(o[0].count('\n')+1) if o else 6,k,why,(o[1]+f'#L{o[2]}') if o else ''])
         code[i]=[textwrap.dedent(o[0]) if o else '',b or '']
     print(os.path.basename(root),n,'missing original/port',miss)
-D=os.path.join(os.path.dirname(os.path.abspath(__file__)),'public/data'); os.makedirs(D,exist_ok=True)
-proj=[{'lang':l,'project':p,'folder':os.path.basename(s) if p!='es-toolkit' and s.count('/')>2 and l in('python','go') else '','url':u} for r,s,l,p,u in P]
+D=HERE+'/public/data'; os.makedirs(D,exist_ok=True)
+for old in glob.glob(D+'/code-*.json'): os.remove(old)
+proj=[{'lang':l,'project':p,'folder':f,'url':u} for r,s,l,p,u,f in P]
 json.dump({'projects':proj,'functions':out},open(D+'/wall.json','w'),separators=(',',':'),ensure_ascii=False)
 for k in range(len(P)):
     json.dump({i:code[i] for i,f in enumerate(out) if f[3]==k},open(f'{D}/code-{k}.json','w'),separators=(',',':'),ensure_ascii=False)

@@ -49,7 +49,7 @@ fetch('/data/wall.json').then(r => r.json()).then(({ projects, functions }) => {
     const b = document.createElement('button')
     b.type = 'button'
     b.className = `b s${state}`
-    b.style.width = Math.round(Math.min(110, 9 + lines * 1.7) * (innerWidth < 600 ? .72 : 1)) + 'px'
+    b.style.width = Math.round(Math.min(64, 5 + lines * .95) * (innerWidth < 600 ? .8 : 1)) + 'px'
     b.title = name
     b.setAttribute('aria-label', `${name}, ${NAMES[projects[k].lang]}, ${['left for you', 'painted', 'not checked'][state]}`)
     b.tabIndex = -1
@@ -106,7 +106,7 @@ fetch('/data/wall.json').then(r => r.json()).then(({ projects, functions }) => {
     for (const pre of document.querySelectorAll('.pair pre')) pre.scrollTo(0, 0)
     $('#sheet').hidden = false
   }
-  box.onclick = e => { const i = e.target.dataset?.i; if (i !== undefined) show(+i) }
+  box.onclick = e => { const i = e.target.dataset?.i; if (i !== undefined) show(+i).then(() => { if ($('#sheet').getBoundingClientRect().top > innerHeight - 160) $('#sheet').scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'center' }) }) }
   box.onkeydown = e => {
     const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: 1, ArrowUp: -1 }[e.key]
     if (!step || e.target.dataset.i === undefined) return
