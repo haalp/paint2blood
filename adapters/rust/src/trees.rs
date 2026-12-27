@@ -1321,7 +1321,7 @@ impl Walk<'_> {
                 Fault | Iter(_) | Range(_) | Heap(_) => no("a comparison of this type"),
                 Set(..) | Map(..) if op != "==" && op != "!=" => no("a comparison of this type"),
                 Record(_) | Choice(_) | Union(_) if op.len() == 1 || op.starts_with(['<', '>']) => {
-                    let (x, y) = (self.ordered(x)?, self.ordered(y)?);
+                    let (x, y) = (self.ordered(x, false)?, self.ordered(y, false)?);
                     Ok(node("cmp", op, Bool, vec![x, y]))
                 }
                 _ => Ok(node("cmp", op, Bool, vec![x, y])),
@@ -2839,9 +2839,10 @@ fn built(on: &Expr) -> Option<Expr> {
     let Expr::MethodCall(m) = on else { return None };
     fields.reverse();
     let text = |e: &Expr| match e { Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) => Some(s.value().replace('{', "{{").replace('}', "}}")), _ => None };
-    let (f, of) = (&m.receiver, m.args.first().and_then(text)?);
+    let (f, first) = (&m.receiver, m.args.first()?);
+    let of = text(first);
     let named = match m.method.to_string().as_str() { "debug_struct" => true, "debug_tuple" => false, _ => return None };
-    let (mut all, mut values) = (vec![], vec![]);
+    let (mut all, mut values): (Vec<String>, Vec<Expr>) = (vec![], vec![]);
     for x in fields {
         match (named, x.args.iter().collect::<Vec<_>>()[..].as_ref()) {
             (true, [name, v]) => { all.push(format!("{}: {{:?}}", text(name)?)); values.push((*v).clone()) }
@@ -2850,7 +2851,9 @@ fn built(on: &Expr) -> Option<Expr> {
         }
     }
     let all = all.join(", ");
-    let whole = if values.is_empty() { of } else if named { format!("{of} {{{{ {all} }}}}") } else { format!("{of}({all})") };
+    let none = values.is_empty();
+    let of = of.unwrap_or_else(|| { values.insert(0, first.clone()); "{}".into() });
+    let whole = if none { of } else if named { format!("{of} {{{{ {all} }}}}") } else { format!("{of}({all})") };
     Some(parse_quote!(write!(#f, #whole, #(#values),*)))
 }
 

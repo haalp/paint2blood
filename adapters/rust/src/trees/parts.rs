@@ -245,24 +245,26 @@ fn member(i: &TraitItem) -> Option<String> {
 
 impl<'b> Walk<'b> {
     /// What a derived order looks at, from the first to the last.
-    fn order_keys(&mut self, x: Node, out: &mut Vec<Node>) -> Out<()> {
+    fn order_keys(&mut self, x: Node, lists: bool, out: &mut Vec<Node>) -> Out<()> {
         fn still(n: &Node) -> bool { matches!(n.k, "name" | "int") || (matches!(n.k, "field" | "index" | "unbox") && n.a.iter().all(still)) }
         match self.see(&x.t) {
             Record(of) => {
                 // An order that is written by hand would be a function of its own.
                 if !still(&x) || self.scope.functions.contains(&format!("{of}_cmp")) || self.item(&of).is_none_or(|i| !derives(&i, "PartialOrd")) { return no("an order of this type") }
-                for (name, t) in self.fields(&of) { let t = self.ty(&t)?; self.order_keys(node("field", name, t, vec![x.clone()]), out)? }
+                for (name, t) in self.fields(&of) { let t = self.ty(&t)?; self.order_keys(node("field", name, t, vec![x.clone()]), lists, out)? }
             }
             Bool | Char | Str => out.push(x),
             t if is_whole(&t) => out.push(x),
+            List(t) if lists && is_whole(&self.see(&t)) => out.push(x),
             _ => return no("an order of this type"),
         }
         Ok(())
     }
 
-    pub fn ordered(&mut self, x: Node) -> Out<Node> {
+    /// `lists`: whether those can be in it, which only `cmp` has a way for.
+    pub fn ordered(&mut self, x: Node, lists: bool) -> Out<Node> {
         let mut all = vec![];
-        self.order_keys(x, &mut all)?;
+        self.order_keys(x, lists, &mut all)?;
         Ok(match all.len() { 0 => return no("an order of this type"), 1 => all.remove(0), _ => node("tuple", "", Tuple(all.iter().map(|x| x.t.clone()).collect()), all) })
     }
 
@@ -273,11 +275,11 @@ impl<'b> Walk<'b> {
         let (mut x, mut y) = (x, y);
         if x.k == "tuple" && y.k == "tuple" && x.a.iter().any(|x| own(self, &x.t)) {
             for n in [&mut x, &mut y] {
-                for i in 0..n.a.len() { if own(self, &n.a[i].t) { n.a[i] = self.ordered(n.a[i].clone())? } }
+                for i in 0..n.a.len() { if own(self, &n.a[i].t) { n.a[i] = self.ordered(n.a[i].clone(), true)? } }
                 n.t = Tuple(n.a.iter().map(|x| x.t.clone()).collect());
             }
         }
-        let (x, y) = if matches!(self.see(&x.t), Record(of) if !self.scope.functions.contains(&format!("{of}_cmp"))) { (self.ordered(x)?, self.ordered(y)?) } else { (x, y) };
+        let (x, y) = if matches!(self.see(&x.t), Record(of) if !self.scope.functions.contains(&format!("{of}_cmp"))) { (self.ordered(x, true)?, self.ordered(y, true)?) } else { (x, y) };
         Ok(node("method", "cmp", Order, vec![x, y]))
     }
 

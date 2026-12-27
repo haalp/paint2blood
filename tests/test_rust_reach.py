@@ -456,6 +456,16 @@ pub fn shown(b: u8) -> String {
     }
     core::str::from_utf8(&bytes[..len]).unwrap().to_string()
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Found { bytes: Vec<u8>, exact: bool }
+
+pub fn sorted(all: &mut Vec<Found>) { all.sort(); }
+
+pub struct Told { n: u32, sure: bool }
+impl std::fmt::Debug for Told {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { let tag = if self.sure { "Sure" } else { "Maybe" }; f.debug_tuple(tag).field(&self.n).finish() }
+}
 '''}
 
 # Ids that lists are indexed with, sizes, texts for debugging, derived orders and values that take the place of others.
