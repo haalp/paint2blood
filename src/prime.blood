@@ -161,6 +161,10 @@ fn codec(mut c: Codec, k: kinds.Kind) -> u64 {
             // Told by what it gives for a few numbers, as in runtime.rs. An argument is never written.
             write = if k.name.starts_with("fn(i64, i64)") {
                 "    let p2b_tried: [i64; 5] = [-7, 0, 1, 2, 40]\n    for p2b_i in 0..25 {\n        p2b_out.push(if p2b_i == 0 { \"[\" } else { \",\" })\n        p2b_out.push(std.json.encode(p2b_x(p2b_tried[p2b_i / 5], p2b_tried[p2b_i % 5])))\n    }\n    p2b_out.push(\"]\")\n"
+            } else if k.name.starts_with("fn(f64) ->") || k.name.starts_with("fn(f64, f64) ->") {
+                let two = k.name.starts_with("fn(f64, f64)")
+                let (times, given) = (if two { "25" } else { "5" }, if two { "p2b_tried[p2b_i / 5], p2b_tried[p2b_i % 5]" } else { "p2b_tried[p2b_i]" })
+                "    let p2b_tried: [f64; 5] = [-7.0, 0.0, 1.0, 2.0, 40.0]\n    for p2b_i in 0..$times {\n        p2b_out.push(if p2b_i == 0 { \"[\" } else { \",\" })\n        p2b_out.push(std.json.encode(p2b_x($given)))\n    }\n    p2b_out.push(\"]\")\n"
             } else { "    p2b_out.push(\"null\")\n" }
         } else {
             read = "    match p2b_v.as_str() ?? \"\" { \"Less\" => .Less, \"Greater\" => .Greater, _ => .Equal }\n"

@@ -904,7 +904,7 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
                     given.push(held)
                 } else { given.push(c) }
             }
-            let call = "${prime.module_namespace(f.module)}.${prime.function_name(f.name)}${if lends(n) { "_in_place" } else { "" }}(${std.text.join(given, ", ")})?"
+            let call = "${prime.module_namespace(f.module)}.${prime.function_name(f.name)}${if lends(n) || (!f.params.is_empty() && f.params[0].name == "this") { "_in_place" } else { "" }}(${std.text.join(given, ", ")})?"
             code(if before.is_empty() { call } else { "{\n$before$call\n}" })
         },
         "lend" => code("mut ${place(n.a[0], mut m)?}"),
@@ -1178,6 +1178,7 @@ fn indented(text: str) -> str {
 /// The body of a Blood function, indented, without its braces. One that changes arguments works on them in place in a
 /// function next to it, which other drafts call without a copy, and gives them back itself.
 pub fn body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, tolerant: bool) -> str fails { draft.Cannot } {
+    if !tree.a.is_empty() && tree.a[0].k == "fields" { return method(item, tree, known, tolerant)? }
     if item.f.changes.is_empty() { return whole_body(item, tree, known, tolerant)? }
     let (takes, gives, out) = (Vec.new<str>(), Vec.new<str>(), "")
     let nothing = tree.t == "none"
@@ -1198,6 +1199,48 @@ pub fn body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, toler
     out.push("    ${if back.len() == 1 { back[0].clone() } else { "(${std.text.join(back, ", ")})" }}\n}\n\n/// Part of $name.\n")
     out.push("pub fn ${name}_in_place(${std.text.join(takes, ", ")})${if nothing { "" } else { " -> ${shown(tree.t)}" }} fails { paint.Raise } {\n")
     out.push(whole_body(item, tree, known, tolerant)?)
+    out
+}
+
+/// A method: next to it a function that takes the fields one by one, which the other methods call.
+fn method(item: rules.Item, tree: Node, known: Map<str, rules.Function>, tolerant: bool) -> str fails { draft.Cannot } {
+    let fields = tree.a[0].clone()
+    let kind = item.f.params[0].kind.clone()
+    let made: Vec<str> = []
+    let flat = item.f.clone()
+    flat.params = [rules.Param { name: x.v.clone(), kind: x.t.clone() } for x in fields.a]
+    flat.changes = [x.v.clone() for x in fields.a if !x.a.is_empty()]
+    for i in 1..item.f.params.len() { flat.params.push(item.f.params[i].clone()) }
+    for x in item.f.changes { if x != "this" { flat.changes.push(x.clone()) } }
+    let (takes, gives, out) = (Vec.new<str>(), Vec.new<str>(), "")
+    for i in 0..flat.params.len() {
+        let p = flat.params[i].clone()
+        let own = i < fields.a.len()
+        let name = prime.function_name(p.name)
+        let changes = flat.changes.contains(p.name)
+        takes.push("${if changes { "mut " } else { "" }}$name: ${if own { shown(p.kind) } else { kinds.blood(kinds.read(p.kind)) }}")
+        // A field is named after this_.
+        let from = if own { "this.${prime.function_name(p.name[5..p.name.len()].clone())}" } else { name.clone() }
+        gives.push(if changes { "mut $name" } else { from.clone() })
+        if own { made.push("${prime.function_name(p.name[5..p.name.len()].clone())}: ${if changes { name.clone() } else if copies(p.kind) { from.clone() } else { "$from.clone()" }}") }
+        if !changes { continue }
+        for k in 0..flat.params.len() {
+            let q = flat.params[k].clone()
+            let apart = fields.v == "all" || (fields.v == "fields" && own && k < fields.a.len())
+            if k != i && !apart && aliases.may_share(p.kind, q.kind) { fail cannot("${p.name}, which changes and could be the same as ${q.name}") }
+        }
+        if !own && given(tree, p.name) > 0 { fail cannot("another value for ${p.name}, which also changes") }
+        out.push("    let $name = $from${if copies(p.kind) { "" } else { ".clone()" }}\n")
+    }
+    let nothing = tree.t == "none"
+    let name = prime.function_name(item.f.name)
+    let back: Vec<str> = if nothing { [] } else { ["given"] }
+    for x in item.f.changes { back.push(if x == "this" { "${kinds.record_name(kind[0..kind.find("{") ?? kind.len()].clone())} { ${std.text.join(made, ", ")} }" } else { prime.function_name(x) }) }
+    out.push("    ${if nothing { "" } else { "let given = " }}${name}_in_place(${std.text.join(gives, ", ")})?\n")
+    out.push("    ${if back.len() == 1 { back[0].clone() } else { "(${std.text.join(back, ", ")})" }}\n}\n\n/// Part of $name.\n")
+    out.push("pub fn ${name}_in_place(${std.text.join(takes, ", ")})${if nothing { "" } else { " -> ${shown(tree.t)}" }} fails { paint.Raise } {\n")
+    let rest = Node { a: [tree.a[i].clone() for i in 1..tree.a.len()], ..tree.clone() }
+    out.push(whole_body(rules.Item { f: flat, ..item.clone() }, rest, known, tolerant)?)
     out
 }
 

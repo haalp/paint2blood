@@ -306,6 +306,74 @@ function firstFrom(xs: number[], f: (x: number, i: number) => boolean): number {
 export function from(f: (x: number, i: number) => boolean): (xs: number[]) => number { return xs => firstFrom(xs, (x, i) => f(x, i)) }
 '''
 
+# A method takes its object as `this`, and gives it back when it changes it.
+CLASSES = r'''
+export class Stack<T> {
+  private items: T[] = []
+  private readonly most = 5
+  constructor(private limit: number = 9, first?: T) { if (first !== undefined) this.items.push(first) }
+  get size(): number { return this.items.length }
+  isEmpty(): boolean { return this.size === 0 }
+  push(x: T): this { if (this.size >= this.limit) throw new RangeError("full"); this.items.push(x); return this }
+  pop(): T | undefined { return this.items.pop() }
+  addAll(xs: T[]): number { for (const x of xs) { if (this.size < this.most) this.push(x) } return this.size }
+  clear() { this.items = [] }
+  drain(): T[] { const out: T[] = []; while (!this.isEmpty()) { const x = this.pop(); if (x !== undefined) out.push(x) } return out }
+  static twice(n: number): number { return n * 2 }
+}
+export class Counter {
+  counts = new Map<string, number>()
+  total = 0
+  last?: string
+  add(word: string, by: number = 1): number { this.counts.set(word, (this.counts.get(word) ?? 0) + by); this.total += by; this.last = word; return this.total }
+  most(): string { let best = "", n = -Infinity; for (const [k, v] of this.counts) if (v > n) { n = v; best = k } return best }
+  latest(): string { return this.last ?? "none" }
+}
+export class Point { constructor(public x: number, public y: number) {} 
+  move(dx: number, dy: number): void { this.x += dx; this.y += dy }
+  length(): number { return Math.sqrt(this.x * this.x + this.y * this.y) }
+  scale(by: number): Point { return new Point(this.x * by, this.y * by) } }
+export class Bag {
+  private xs: number[]
+  other: number[]
+  constructor(xs: number[]) { this.xs = xs; this.other = xs.slice() }
+  put(x: number): number[] { this.xs.push(x); return this.xs }
+  both(x: number): void { this.xs.push(x); this.other.push(x) } // two fields that could be the same array
+  sum(): number { return this.xs.reduce((a, b) => a + b, 0) }
+  swap(): void { [this.xs, this.other] = [this.other, this.xs] }
+}
+export class Late { private n: number; constructor(n: number) { if (n > 3) { this.n = n } else { this.n = 0; } } get(): number { return this.n } }
+export class Base { protected a = 1; up(): number { return ++this.a } }
+export class More extends Base { up(): number { return super.up() + 1 } }
+export class Hidden { #n = 1; next(): number { return this.#n++ } }
+export class Leaky { xs: number[] = []; own(): number[] { return this.xs } push(xs: number[]): number { for (const x of xs) this.xs.push(x); return this.xs.length } }
+export class Closed { private xs: number[] = []; push(xs: number[]): number { for (const x of xs) this.xs.push(x); return this.xs.length }
+  later(): () => number { return () => this.xs.length } whole(): number { return JSON.stringify(this).length } }
+export class Sets {
+  private head: number[] = [0, 1, 2]
+  private n: number = 0
+  find(i: number): number { this.n++; if (i < 0 || i >= this.head.length || !Number.isInteger(i)) return -1; if (this.head[i] !== i && this.n < 20) { this.head[i] = this.find(this.head[i]) } return this.head[i] }
+  same(a: number, b: number): boolean { return this.find(a) === this.find(b) }
+  mix(a: number): number { return this.n + this.find(a) } // n is read before the call
+  mixed(a: number): number { return this.find(a) + this.n }
+  many(): number[] { return [this.find(0), this.n, this.find(1)] }
+  loop(): number { let k = 0; while (this.find(k) >= 0 && k < 5) k++; return k }
+}
+function grow(xs: number[]): number { xs.push(xs.length); return xs.length }
+export function sums(n: number): number { const xs = [n]; return grow(xs) * grow(xs) - grow(xs) }
+export function last(n: number): number { const xs = [n]; const m = grow(xs); return m }
+export function reads(n: number): number { const xs = [n]; return xs.length + grow(xs) }
+export function shortcut(n: number): number { const xs = [n]; const b = n > 3 && grow(xs) > 1; return b ? xs.length : -1 }
+export abstract class Tree<T> {
+  protected heap: T[]
+  protected compare: (a: T, b: T) => boolean
+  key: (a: T) => number = a => 1
+  constructor(compare: (a: T, b: T) => boolean) { this.heap = []; this.compare = compare }
+  put(x: T): void { this.heap.push(x); if (this.heap.length > 1 && this.compare(x, this.heap[0])) this.heap.reverse() }
+  first(): boolean { return this.heap.length > 1 && this.compare(this.heap[0], this.heap[1]) }
+}
+'''
+
 # These give another result the second time that the function given back is called.
 KEPT = '''
 export function counted(n: number): () => number { let i = n; return () => i++ }
@@ -515,6 +583,27 @@ class DraftTypeScript(unittest.TestCase):
         self.assertTrue((port / "src/runes.blood").exists())
         done = run("check", port, "--all", "--seed", 6, "--cases", 1000)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_methods(self):
+        port, out = self.draft("classes", CLASSES, "--seed", 5)
+        for name in ["Stack_new", "Stack_size", "Stack_push", "Stack_pop", "Stack_addAll", "Stack_clear", "Stack_drain", "Stack_twice", "Counter_add", "Counter_most", "Counter_latest",
+                     "Point_new", "Point_move", "Point_length", "Bag_new", "Bag_sum", "Late_new", "Base_up", "Leaky_own", "Closed_push", "Sets_find", "Sets_same", "Sets_loop", "Tree_put", "Tree_first"]:
+            with self.subTest(name):
+                self.assertRegex(out, rf"█ classes\.{name} +drafted, \d+ inputs")
+        for name, why in [("Bag_put", "this_xs, which changes and could be the same as this_other"), ("Bag_swap", "this_xs, which changes and could be the same as this_other"),
+                          ("Leaky_push", "this_xs, which changes and could be the same as xs"), ("Sets_mix", "this_n used and changed in one statement"), ("reads", "xs used and changed in one statement")]:
+            with self.subTest(name):
+                self.assertRegex(out, rf"░ classes\.{name} +can't translate {why}")
+        self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+        text = (port / "src/classes.blood").read_text()
+        for line in ["stack_push(this: Stack, x: f64) -> Stack", "stack_pop(this: Stack) -> (Option<f64>, Stack)", "counter_add(this: Counter, word: str, by: f64) -> (f64, Counter)", "stack_twice(n: f64) -> f64"]:
+            self.assertIn(line, text)
+        self.assertRegex(run("bench", port).stdout, r"classes\.Stack_push +[\d.]+ .s +[\d.]+ .s")
+        out = run("scan", port.parent / "classes.ts").stdout
+        self.assertIn("· classes.More_up: is a method of a class that extends another", out)
+        self.assertIn("· classes.Hidden_next: is a method of a class with # names", out)
+        self.assertIn("· classes.Closed_later: return type is missing or unsupported", out)
+        self.assertIn("· classes.Closed_whole: changes outer variables", out)
 
     def test_shorter_ways_to_write_it(self):
         source = r'''

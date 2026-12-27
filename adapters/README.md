@@ -55,9 +55,10 @@ Its name has only letters, digits, `_`, `$`, `.`, `/` and `-`. What each adapter
   declares stands for what is under it, so `type ID string` is a `str`. A pointer is what it points to, and an `Option` as a result. One to a type that
   contains itself is an `Option<Box<T>>` in fields and lists, and as an argument that the function compares with nil. Methods
   are named, and what a function changes is given back, as in Rust.
-- TypeScript: interfaces and object types, not classes. One without a name is named after the function and argument. An enum of strings
+- TypeScript: interfaces and object types. The fields of a class are a record named after it, but only as `this` of its methods, `Type_method`, and what `Type_new` gives. One without a name is named after the function and argument. An enum of strings
   counts by its values. A function as an argument is one that takes and gives numbers, strings and booleans; the last arguments may
   be left out when they are something else, such as the whole array. The key of an object is taken for a string.
+  `typescript_classes.cjs` shows the compiler each method as a function that takes the fields first, `Stack_push(this_items, x)`.
   `typescript_curried.cjs` shows the compiler a function that gives back a function as one with the arguments of both; `run` calls the original twice.
 - Rust: structs, enums, and `type` names. A generic one is taken for one type, mostly `i64`. An enum is a union when any of its variants has values, and those can't
   be references. A field without a name is `f0`. Their methods are functions of
@@ -161,7 +162,8 @@ result may share with the arguments: ` 0 ` is the first one. Its nodes have `t`,
 `helpers/src/golang.blood`. TypeScript's have it too, with `text` for a string that may hold half of a surrogate pair and `none`
 for null or undefined; they go through `src/draft_ts.blood`, with the helpers in `helpers/src/ecma.blood`. `Set<f64>`, `Map<f64, V>`
 and `Dict<str, V>`, an object with any keys, are types of its own too, and `R:` stands before the name of an object type. `lend` is around an argument that the `own`
-it is in changes, and `run` is a call for its effect. The kinds below are Python's.
+it is in changes, and `run` is a call for its effect. The first statement of a method is `fields`, with a `name` for each field, around `skip` when the method
+changes it, and `v` says whether two fields (`fields`), or a field and an argument too (`all`), are surely never the same array. The kinds below are Python's.
 
 A node is `{"k": kind, "v": text, "a": [nodes]}`. Values:
 

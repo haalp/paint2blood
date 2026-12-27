@@ -83,3 +83,8 @@ test "unions are equal in the same variant with the same values" {
     assert !fits(kind, json("{\"A\":{}}")) && !fits(kind, json("{\"A\":{\"f0\":1},\"C\":{}}"))
     assert canonical(kinds.read(kind), json("{\"A\":{\"f0\":1}}")) == "{\"A\":{\"f0\":1}}"
 }
+
+test "what a function gives is compared as numbers" {
+    assert same("fn(f64) -> f64{\"half\"}", json("[-3.5, 0, 0.5, 1, 20]"), json("[-3.5, 0.0, 0.5, 1.0, 20.0]"), 0.0)
+    assert !same("fn(f64) -> f64{\"half\"}", json("[-3.5, 0, 0.5, 1, 20]"), json("[-3.5, 0.0, 0.5, 1.0, 21.0]"), 0.0)
+}

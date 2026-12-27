@@ -163,6 +163,8 @@ fn same_kind(k: kinds.Kind, a: std.json.Value, b: std.json.Value, tolerance: f64
             let .Some(i) = variant(k, a) else { return false }
             return variant(k, b) == .Some(i) && same_kind(kinds.part(k, i), a.get(k.names[i]) ?? .Null, b.get(k.names[i]) ?? .Null, tolerance)
         },
+        // What a function gives for a few numbers: 1 and 1.0 are the same.
+        .Choice => if k.name.ends_with("-> f64") && a.is_array() && b.is_array() { return same("Vec<f64>", a, b, tolerance) },
         _ => {},
     }
     let kind = k.name.clone()

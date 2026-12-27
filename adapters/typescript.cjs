@@ -6,7 +6,7 @@
 const fs = require("node:fs"), path = require("node:path"), os = require("node:os")
 const { execFileSync } = require("node:child_process")
 const Module = require("node:module")
-const { uncurry } = require("./typescript_curried.cjs")
+const { uncurry } = require("./typescript_curried.cjs"), { unclass } = require("./typescript_classes.cjs")
 
 const SKIP = new Set(["node_modules", "dist", "build", "coverage", "test", "tests", "__tests__", "vendor"])
 const GLOBALS_BY_MEMBER = new Set(["Math", "Object", "Array", "Number", "String", "JSON", "Symbol", "Reflect"])
@@ -124,7 +124,7 @@ function load(src) {
     target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.Preserve, moduleResolution: ts.ModuleResolutionKind.Bundler,
     allowImportingTsExtensions: true, composite: false, incremental: false, declaration: false }
   const host = ts.createCompilerHost(options, true), read = host.readFile, given = new Set(files.map(f => path.resolve(f)))
-  const written = new Map(), split = new Map()
+  const written = new Map(), split = new Map(), classes = new Map()
   /** A file of the project as it is written, also for its path without the ending. */
   const parsed = name => {
     const file = [name, name + ".ts", name + ".tsx", name + ".mts", name + ".cts", path.join(name, "index.ts")].find(f => given.has(f))
@@ -136,22 +136,28 @@ function load(src) {
     if (text === undefined) return
     const sf = ts.createSourceFile(name, text, version, true)
     if (!given.has(path.resolve(name))) return sf
-    const one = uncurry(ts, sf, declaredIn, parsed)
-    split.set(path.resolve(name), one.split)
-    return withTypes(ts, one.split.size ? ts.createSourceFile(name, one.text, version, true) : sf, version)
+    // As it stands when it can't be read any more after a change.
+    const changed = (from, to) => { const next = ts.createSourceFile(name, to, version, true); return next.parseDiagnostics.length ? from : next }
+    const loose = unclass(ts, sf), free = loose.methods.size ? changed(sf, loose.text) : sf
+    classes.set(path.resolve(name), free === sf ? { ...loose, methods: new Map() } : loose)
+    // Not methods: a function that one gives back sees what happens to its object later.
+    const one = uncurry(ts, free, (ts, s) => declaredIn(ts, s).filter(([x]) => !loose.methods.has(x)), parsed), flat = one.split.size ? changed(free, one.text) : free
+    split.set(path.resolve(name), flat === free ? new Map() : one.split)
+    return withTypes(ts, flat, version)
   }
   const program = ts.createProgram(files, options, host)
   const checker = program.getTypeChecker()
-  const functions = []
+  const functions = [], left = []
   const own = new Set(files.map(f => path.resolve(f)))
   for (const file of files) {
     const sf = program.getSourceFile(file)
     const module = moduleOf(root, file)
+    left.push(...classes.get(path.resolve(file)).left.map(x => ({ module, ...x })))
     for (const s of sf.statements) {
-      for (const [name, node] of declaredIn(ts, s)) functions.push({ module, name, node, whole: s, sf, split: split.get(path.resolve(file)).get(name) })
+      for (const [name, node] of declaredIn(ts, s)) functions.push({ module, name, node, whole: s, sf, split: split.get(path.resolve(file)).get(name), method: classes.get(path.resolve(file)).methods.get(name) })
     }
   }
-  return { ts, root, files, program, checker, functions, own }
+  return { ts, root, files, program, checker, functions, left, own }
 }
 
 /**
@@ -252,7 +258,7 @@ function describeType(c, type, name) {
   }
   if (["Set", "ReadonlySet"].includes(type.symbol?.name) && !declared(type.symbol)) return checker.getTypeArguments(type)[0].flags & F.String ? { kind: "Set<str>", shape: { is: "set" } } : undefined
   if (["Map", "ReadonlyMap"].includes(type.symbol?.name) && !declared(type.symbol)) return table("map", ...checker.getTypeArguments(type))
-  if (type.getCallSignatures().length && !c.result) return describeFunction(c, type)
+  if (type.getCallSignatures().length && (!c.result || c.field)) return describeFunction(c, type)
   const fields = checker.getPropertiesOfType(type), indexes = checker.getIndexInfosOfType(type)
   if (indexes.length === 1 && !fields.length) return table("dict", indexes[0].keyType, indexes[0].type)
   if (indexes.length || !fields.length || type.symbol?.flags & ts.SymbolFlags.Class) return
@@ -289,6 +295,37 @@ function describeParts(c, parts, name) {
 const capital = name => name[0].toUpperCase() + name.slice(1)
 const moduleOf = (root, file) => path.relative(root, file).replace(/\.[cm]?tsx?$/, "").split(path.sep).join("/")
 
+/** The fields of a class as one record. */
+function ofClass(f, fields) {
+  if (!fields.every(x => x.kind)) return
+  return { kind: `${f.module}.${f.method.type}{${fields.map(x => `${x.name}: ${x.kind}`).join(", ")}}`,
+    shape: { is: "record", type: f.method.type, module: f.module, fields: fields.map(x => ({ name: x.name, optional: false, of: x.shape })) } }
+}
+
+/** The arguments as a port has them: the fields that a method takes first are one, `this`. */
+function outside(f, params) {
+  const n = fieldsOf(f).length
+  if (!n) return params
+  return [{ name: "this", ...ofClass(f, params.slice(0, n).map((x, i) => ({ ...x, name: f.method.fields[i] }))) }, ...params.slice(n)]
+}
+/** The arguments of a class's methods, `this_x`, that one of them gives another array or value. */
+function rebinds(p, method) {
+  const { ts } = p, out = new Set()
+  const visit = n => {
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      const look = x => { if (ts.isIdentifier(x)) out.add(x.text); if (ts.isArrayLiteralExpression(x) || ts.isParenthesizedExpression(x) || ts.isObjectLiteralExpression(x)) ts.forEachChild(x, look) }
+      look(n.left)
+    }
+    ts.forEachChild(n, visit)
+  }
+  for (const f of p.functions) if (f.sf === method.sf && f.method?.type === method.method.type && f.method.how !== "new") visit(f.node.body)
+  return [...out].filter(x => isField(method, x))
+}
+
+/** The fields that a method takes first. */
+const fieldsOf = f => (["method", "get"].includes(f.method?.how) ? f.method.fields : [])
+const isField = (f, name) => fieldsOf(f).some(x => `this_${x}` === name)
+
 /** The described arguments and result of a function. */
 function signatureOf(p, f) {
   const { checker } = p, c = { p, module: f.module, node: f.node, open: [], result: false }
@@ -300,6 +337,7 @@ function signatureOf(p, f) {
     return { name: names[i], ...found }
   })
   const type = checker.getSignatureFromDeclaration(f.node).getReturnType()
+  if (f.method?.how === "new") return { params, returns: ofClass(f, checker.getPropertiesOfType(type).map(s => ({ name: s.name, ...describeType({ ...c, result: true, field: true }, checker.getTypeOfSymbolAtLocation(s, f.node), capital(s.name)) }))) }
   const result = { ...c, result: true }, returns = type.isUnion() ? describeType(result, type, capital(f.name) + "Result")
     : describeParts(result, [type], capital(f.name) + "Result")
   return { params, returns }
@@ -347,9 +385,9 @@ function changesOf(p) {
     }
     if (ts.isBlock(f.node.body)) ts.forEachChild(f.node.body, look)
     else given.push(strip(f.node.body))
-    const itself = given.map(e => (ts.isIdentifier(e) && names.includes(e.text) ? e.text : ""))
+    const itself = given.map(e => (ts.isIdentifier(e) && names.includes(e.text) && !isField(f, e.text) ? e.text : ""))
     const gives = itself.length && itself.every(x => x && x === itself[0]) ? itself[0] : ""
-    const known = params.every(x => !names.includes(x.name) || /^(Vec|Map|Set)</.test(x.kind ?? "")) && [...found.get(f)].every(x => names.includes(x))
+    const known = params.every(x => !names.includes(x.name) || (isField(f, x.name) ? x.kind : /^(Vec|Map|Set)</.test(x.kind ?? ""))) && [...found.get(f)].every(x => names.includes(x))
     const type = checker.getSignatureFromDeclaration(f.node).getReturnType(), silent = !!(type.flags & (ts.TypeFlags.Void | ts.TypeFlags.Undefined))
     const bad = names.length > 0 && (!known || (!gives && itself.some(Boolean)) || (!silent && !gives && !returns?.kind))
     p.changes.set(f, { names, gives, silent, trouble: bad ? names[0] : "" })
@@ -357,11 +395,15 @@ function changesOf(p) {
   return p.changes
 }
 
+const outsideNames = (f, names) => [...new Set(names.map(x => (isField(f, x) ? "this" : x)))]
+
 /** A result with what the function changed after it. */
 function withChanges(p, f, signature) {
   const c = changesOf(p).get(f)
   if (!c.names.length || c.trouble) return signature.returns
-  const all = [...(c.silent || c.gives ? [] : [signature.returns]), ...c.names.map(name => signature.params.find(x => x.name === name))]
+  const given = outside(f, signature.params)
+  const all = [...(c.silent || c.gives ? [] : [signature.returns]), ...outsideNames(f, c.names).map(name => given.find(x => x.name === name))]
+  if (!all.every(x => x?.kind)) return
   return all.length === 1 ? all[0] : { kind: `(${all.map(x => x.kind).join(", ")})`, shape: { is: "tuple", parts: all.map(x => x.shape) } }
 }
 
@@ -401,7 +443,7 @@ function uses(p, f, all = false) {
     if (inside(d)) {
       let from = d // a name taken out of an argument with { } or [ ] still shares its contents
       while (ts.isBindingElement(from)) from = from.parent.parent
-      if (deep && ts.isParameter(from) && from.parent === f.node) {
+      if ((deep || isField(f, e.text)) && ts.isParameter(from) && from.parent === f.node) {
         const c = all ? undefined : changesOf(p).get(f)
         if (!c || c.trouble || !c.names.includes(e.text)) note("mutates", e.text)
       }
@@ -473,8 +515,8 @@ function describe(p, f) {
   if (node.typeParameters) trouble = "is generic"
   if (node.asteriskToken || node.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword)) trouble = "is a generator or coroutine"
   const line = f.sf.getLineAndCharacterOfPosition(f.whole.getStart()).line
-  const params = signature.params.map(x => ({ name: x.name, kind: x.kind ?? "" }))
-  const c = changesOf(p).get(f), back = c.names.length && !c.trouble ? { changes: c.names, gives: c.gives } : {}
+  const params = outside(f, signature.params).map(x => ({ name: x.name, kind: x.kind ?? "" }))
+  const c = changesOf(p).get(f), back = c.names.length && !c.trouble ? { changes: outsideNames(f, c.names), gives: c.gives } : {}
   return { module: f.module, name: f.name, line: line + 1, lines: f.sf.getLineAndCharacterOfPosition(f.whole.end).line - line + 1,
     trouble, params, returns: withChanges(p, f, signature)?.kind ?? "", uses: uses(p, f), ...back }
 }
@@ -482,7 +524,7 @@ function describe(p, f) {
 function facts(src) {
   const p = load(src)
   const skipped = p.files.filter(f => p.program.getSyntacticDiagnostics(p.program.getSourceFile(f)).length).map(f => path.relative(p.root, f) + ": syntax error")
-  process.stdout.write(JSON.stringify({ root: path.resolve(src), functions: p.functions.map(f => describe(p, f)), skipped }))
+  process.stdout.write(JSON.stringify({ root: path.resolve(src), functions: [...p.functions.map(f => describe(p, f)), ...p.left], skipped }))
 }
 
 function prepare(src, work) {
@@ -495,14 +537,14 @@ function prepare(src, work) {
     const module = moduleOf(p.root, file)
     const mine = p.functions.filter(f => f.module === module && wanted.has(f.module + "." + f.name))
     for (const f of mine) {
-      const signature = signatureOf(p, f), { params } = signature, returns = withChanges(p, f, signature), c = changesOf(p).get(f)
-      shapes[f.module + "." + f.name] = { changes: c.trouble ? [] : c.names, own: !c.silent && !c.gives, rest: !!f.node.parameters.at(-1)?.dotDotDotToken, split: f.split, names: params.map(x => x.name), params: params.map(x => x.shape), returns: returns.shape }
+      const signature = signatureOf(p, f), params = outside(f, signature.params), returns = withChanges(p, f, signature), c = changesOf(p).get(f)
+      shapes[f.module + "." + f.name] = { method: f.method, changes: c.trouble ? [] : outsideNames(f, c.names), own: !c.silent && !c.gives, rest: !!f.node.parameters.at(-1)?.dotDotDotToken, split: f.split, names: params.map(x => x.name), params: params.map(x => x.shape), returns: returns.shape }
     }
     const text = ts.transpileModule(fs.readFileSync(file, "utf8"), { fileName: file, compilerOptions: { module: ts.ModuleKind.CommonJS,
       target: ts.ScriptTarget.ES2022, esModuleInterop: true, jsx: ts.JsxEmit.ReactJSX } }).outputText
     const to = path.join(out, module + ".js")
     fs.mkdirSync(path.dirname(to), { recursive: true })
-    fs.writeFileSync(to, `${text}\nexports.__paint2blood = { ${mine.map(f => f.name).join(", ")} };\n`)
+    fs.writeFileSync(to, `${text}\nexports.__paint2blood = { ${[...new Set(mine.map(f => f.method?.type ?? f.name))].join(", ")} };\n`)
   }
   fs.writeFileSync(path.join(out, "package.json"), '{"type":"commonjs"}\n')
   fs.writeFileSync(path.join(work, "shapes.json"), JSON.stringify(shapes))
@@ -519,7 +561,7 @@ function build(shape, v) {
     case "set": return new Set(v)
     case "map": return new Map(v.map(([key, x]) => [key, build(shape.of, x)]))
     case "record": {
-      const out = {}
+      const out = shape.type ? Object.create(shape.made.prototype) : {}
       for (const f of shape.fields) if (v[f.name] !== null || !f.optional) out[f.name] = build(f.of, v[f.name])
       return out
     }
@@ -527,14 +569,22 @@ function build(shape, v) {
   return v
 }
 
+/** A function in a result: what it gives for a few numbers, as src/prime.blood writes it. */
+function told(kind, f) {
+  const tried = [-7, 0, 1, 2, 40], takes = kind.slice(3, kind.indexOf(")")).split(", ")
+  if (takes.length > 2 || takes.some(x => x !== "f64")) return undefined
+  return takes.length === 1 ? tried.map(x => f(x)) : tried.flatMap(x => tried.map(y => f(x, y)))
+}
+
 /** The reverse of `build`, or undefined for a value that isn't of its shape. */
 function flat(shape, v) {
   const every = list => (list.includes(undefined) ? undefined : list)
   const pairs = entries => every(entries.map(([key, x]) => every([flat({ is: "leaf" }, key), flat(shape.of, x)])))
-  const object = v => typeof v === "object" && v !== null && [Object.prototype, null].includes(Object.getPrototypeOf(v))
+  const object = v => typeof v === "object" && v !== null && (shape.type ? [shape.made.prototype] : [Object.prototype, null]).includes(Object.getPrototypeOf(v))
   if (v === null || v === undefined) return null // whether nothing is allowed here is checked later
   switch (shape.is) {
     case "maybe": return flat(shape.of, v)
+    case "function": return typeof v === "function" ? told(shape.of, v) : undefined
     case "list": return Array.isArray(v) ? every(Array.from(v, x => flat(shape.of, x))) : undefined
     case "tuple": return Array.isArray(v) && v.length === shape.parts.length ? every(shape.parts.map((s, i) => flat(s, v[i]))) : undefined
     case "dict": return object(v) ? pairs(Object.entries(v)) : undefined
@@ -563,7 +613,12 @@ function opener(src, work) {
   }
   const shapes = JSON.parse(fs.readFileSync(path.join(work, "shapes.json"), "utf8"))
   return r => {
-    const shape = shapes[r.module + "." + r.name], split = shape.split, original = require(path.join(out, r.module + ".js")).__paint2blood[r.name]
+    const shape = shapes[r.module + "." + r.name], split = shape.split, { how, member, type } = shape.method ?? {}
+    const held = require(path.join(out, r.module + ".js")).__paint2blood, made = held[type]
+    const original = !how ? held[r.name] : how === "new" ? (...args) => new made(...args) : how === "static" ? (...args) => made[member](...args)
+      : how === "get" ? it => it[member] : (it, ...args) => it[member](...args)
+    const classes = x => { if (x?.type) x.made = made; for (const y of Object.values(x ?? {})) if (typeof y === "object") classes(y) }
+    if (how) { shape.params.forEach(classes); classes(shape.returns) }
     const call = !split ? original : (...args) => {
       const first = args.slice(0, split.at)
       return original(...(split.rest ? [...first.slice(0, -1), ...first.at(-1)] : first))(...args.slice(split.at))
@@ -609,7 +664,7 @@ function time(src, work) {
   fs.writeSync(1, JSON.stringify({ ns: best }) + "\n")
 }
 
-const trees = src => require("./typescript_trees.cjs").trees({ ...load(src), signatureOf, changesOf, declarationOf })
+const trees = src => require("./typescript_trees.cjs").trees({ ...load(src), signatureOf, changesOf, declarationOf, fieldsOf, rebinds })
 
 const commands = { facts, prepare, run, time, trees }
 const [command, ...args] = process.argv.slice(2)

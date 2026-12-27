@@ -458,7 +458,11 @@ function lower(p, f, tools) {
     for (const x of params) stands.delete(checker.getSymbolAtLocation(x.name))
     const t = c.silent || c.gives ? "none" : resultKind(p, checker.getSignatureFromDeclaration(target.node).getReturnType())
     if (t === "none" && !e) cannot(`a call to ${target.name} for its value`)
-    return node("own", `${target.module}.${target.name}`, t || cannot(`a call to ${target.name}`), all)
+    const done = node("own", `${target.module}.${target.name}`, t || cannot(`a call to ${target.name}`), all)
+    if (e || !pre || !all.some(x => x.k === "lend")) return done
+    // Before the statement, so that what it changes is seen by what comes after it.
+    done.rebinds = target.method ? p.rebinds(p, target) : []
+    return temporary("given", done)
   }
 
   const shown = n => (isString(n.t) ? n : ["f64", "bool"].includes(n.t) ? node("concat", "", "str", [n]) : cannot(`${n.t || n.k} as a string`))
@@ -1321,13 +1325,19 @@ function lower(p, f, tools) {
     for (const s of before) {
       if (s.k === "set" || s.k === "do") roots.add(root(s.a[0]))
       if (s.k === "let" && s.a[0].k === "take") roots.add(root(s.a[0].a[0]))
+      if (s.k === "let" && s.a[0].k === "own") for (const x of s.a[0].a) if (x.k === "lend") roots.add(root(x.a[0]))
     }
     const list = Array.isArray(out) ? out : [out]
+    // Where an element is set, its array was looked up before the call.
+    for (const s of before) for (const name of s.a?.[0]?.rebinds ?? []) if (list.some(n => n.k === "set" && n.a[0].k === "at" && root(n.a[0]) === name)) cannot(`${name} used and changed in one statement`)
     // What push(), sort() and reverse() give back is read from the changed array itself, once.
     const itself = before.length === 1 && before[0].k !== "let" && isVec(before[0].a[0].t) ? 1 : 0
     // What a statement sets is only named by it, not read.
     const target = name => list.filter(n => (n.k === "set" || n.k === "do") && root(n.a[0]) === name).length
     for (const name of roots) if (times(node("", "", "", list), name) > itself + target(name)) cannot(`${name} used and changed in one statement`)
+    // A call that is all of the statement stays in it.
+    const call = before.at(-1), one = list.length === 1 && ["let", "return"].includes(list[0].k) && list[0].a[0]
+    if (one && one.k === "name" && call?.k === "let" && call.v === one.v && call.a[0].k === "own") { before.pop(); list[0].a[0] = call.a[0] }
     return [before, out]
   }
   const simple = make => { const [before, out] = whole(make); return [...before, ...out] }
@@ -1699,7 +1709,9 @@ function lower(p, f, tools) {
       const starts = params.filter(x => x.v.type !== x.t || (writes(tree, x.v.name) && !mine.names.includes(x.v.name))).map(x => node("let", x.v.name, x.v.type, [fit(node("name", x.v.name, x.t), x.v.type)]))
       const unclear = n => n.t.includes("?") || n.a.some(unclear)
       if (unclear(tree)) cannot("a value whose type isn't clear")
-      return node("block", "", result, [...starts, ...start, ...out])
+      // A method's fields, and whether it changes them.
+      const own = p.fieldsOf(f).map((_, i) => node("name", params[i].v.name, params[i].t, mine.names.includes(params[i].v.name) ? [node("skip")] : []))
+      return node("block", "", result, [...(own.length ? [node("fields", f.method.apart, "", own)] : []), ...starts, ...start, ...out])
     }
   }
   cannot("a type that keeps growing")
