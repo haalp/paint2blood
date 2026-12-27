@@ -49,7 +49,7 @@ fn sources(n: draft_ts.Node) -> Vec<Source> {
     let out: Vec<Source> = []
     let d = depth(n.t)
     if d == 0 { return out }
-    if n.k == "name" { return [Source { name: n.v.clone(), up: 0, down: 0, from: 0 }] }
+    if n.k == "name" || n.k == "get" { return [Source { name: draft_ts.root(n), up: 0, down: 0, from: 0 }] }
     if n.k == "at" || (n.k == "call" && (n.v == "map.get" || n.v == "dict.get")) { return deeper(sources(n.a[0])) }
     if n.k == "list" {
         for x in n.a { for s in (if x.k == "spread" { copied(sources(x.a[0])) } else { wrapped(sources(x)) }) { out.push(s.clone()) } }
@@ -59,6 +59,8 @@ fn sources(n: draft_ts.Node) -> Vec<Source> {
     if n.k == "take" { return deeper(sources(n.a[0])) }
     if n.k == "call" || n.k == "sortby" || n.k == "own" {
         for x in n.a {
+            // The function may give back an array that it found in an object.
+            if x.k == "heap" { for y in x.a { for name in y.v.split(" ") { if !name.is_empty() { out.push(Source { name: name.clone(), up: 0, down: 0, from: 0 }) } } } }
             let own = depth(x.t)
             if own == 0 || core(x.t) != core(n.t) { continue }
             // Only the project's functions can give back an argument; the library makes a new array.
@@ -119,6 +121,7 @@ fn store(to: draft_ts.Node, value: draft_ts.Node, whole: draft_ts.Node, mut s: S
 fn changes(n: draft_ts.Node, name: str) -> bool {
     let to: Vec<draft_ts.Node> = if n.k == "set" || n.k == "do" || n.k == "take" || n.k == "lend" { [n.a[0].clone()] } else if n.k == "sets" { [n.a[i].clone() for i in 0..n.a.len() / 2] } else { [] }
     for t in to { if draft_ts.root(t) == name { return true } }
+    if n.k == "heap" && n.v.split(" ").contains(name) { return true }
     for x in n.a { if changes(x, name) { return true } }
     false
 }
@@ -145,8 +148,13 @@ fn over(xs: draft_ts.Node, inner: draft_ts.Node, s: Seen) fails { draft.Cannot }
 /// Arrays that expressions change or hand to a callback.
 fn inside(n: draft_ts.Node, mut s: Seen) fails { draft.Cannot } {
     if n.k == "take" { s.changed.push("${draft_ts.root(n.a[0])}:${level(n.a[0])}") }
+    if n.k == "own" && n.a.len() > 0 && n.a[n.a.len() - 1].k == "heap" {
+        let written = n.a[n.a.len() - 1].v.split(" ")
+        for x in n.a { for r in sources(x) { if x.k != "heap" && written.contains(r.name) { fail cannot("${r.name} handed to a function that changes it") } } }
+        for w in written { if !w.is_empty() { s.changed.push("$w:0") } }
+    }
     if n.k == "lend" { for k in 0..depth(n.t) { s.changed.push("${draft_ts.root(n)}:$k") } }
-    if n.k == "inner" { if s.inner.lookup(n.v) is .Some(f) { for i in 0..n.a.len() { keep(f.a[i + 1].v, 0, n.a[i], n, mut s) } } }
+    if n.k == "inner" { if s.inner.lookup(n.v) is .Some(f) { for i in 0..n.a.len() { if n.a[i].k != "lend" { keep(f.a[i + 1].v, 0, n.a[i], n, mut s) } } } }
     if n.k == "call" && n.v == "filled" && depth(n.a[1].t) > 0 { fail cannot("fill() with an array") }
     if n.k == "each" {
         over(n.a[0], n.a[3], s)?
@@ -252,4 +260,8 @@ pub fn check(tree: draft_ts.Node, params: Vec<rules.Param>) fails { draft.Cannot
     }
 }
 
-fn name_of(place: str) -> str { place[0..place.find(":") ?? place.len()].clone() }
+/// `xs:1` and `L:m.Node.items:0` without the level. A field is told by its object's type.
+fn name_of(place: str) -> str {
+    let parts = place.split(":")
+    if parts.len() > 2 { parts[1].clone() } else { parts[0].clone() }
+}

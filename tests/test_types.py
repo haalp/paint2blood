@@ -387,9 +387,9 @@ class Types(unittest.TestCase):
             "totals": [totals.replace(".to_f64()", ".to_f64() * 2.0")], "total": ["TotalResult { sum: arg0.size }"], "part": ["(p.x ?? 0.0) - (p.y ?? 2.0)"],
             "color": ['if c == "Red" { n } else { 0.0 - n }'],
         }}, {
-            "extra": "too few inputs", "hidden_change": "can't be painted +changes its argument p", "sets_field": "changes its argument p",
-            "taken": "changes its argument xs", "sets_key": "not written", "nested": "missing or unsupported type",
-            "thing": "missing or unsupported type", "named": "missing or unsupported type",
+            "extra": "too few inputs", "hidden_change": "can't be painted +changes its argument p", "sets_field": "not written",
+            "taken": "changes its argument xs", "sets_key": "not written", "nested": "not written",
+            "thing": "not written", "named": "missing or unsupported type",
         })
 
     @unittest.skipUnless(shutil.which("cargo"), "needs cargo")

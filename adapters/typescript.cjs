@@ -6,7 +6,7 @@
 const fs = require("node:fs"), path = require("node:path"), os = require("node:os")
 const { execFileSync } = require("node:child_process")
 const Module = require("node:module")
-const { uncurry } = require("./typescript_curried.cjs"), { unclass } = require("./typescript_classes.cjs")
+const { uncurry } = require("./typescript_curried.cjs"), { unclass, namesOf } = require("./typescript_classes.cjs")
 
 const SKIP = new Set(["node_modules", "dist", "build", "coverage", "test", "tests", "__tests__", "vendor"])
 const GLOBALS_BY_MEMBER = new Set(["Math", "Object", "Array", "Number", "String", "JSON", "Symbol", "Reflect"])
@@ -131,6 +131,9 @@ function load(src) {
     if (file && !written.has(file)) written.set(file, ts.createSourceFile(file, read(file), options.target, true))
     return written.get(file)
   }
+  // The classes that a type or a `new` names. Their objects are handed around, so their methods take them whole.
+  const used = new Map()
+  if (files.some(f => /\bclass\s/.test(read(f) ?? ""))) for (const f of files) namesOf(ts, parsed(path.resolve(f)), used)
   host.getSourceFile = (name, version) => {
     const text = read(name)
     if (text === undefined) return
@@ -138,7 +141,7 @@ function load(src) {
     if (!given.has(path.resolve(name))) return sf
     // As it stands when it can't be read any more after a change.
     const changed = (from, to) => { const next = ts.createSourceFile(name, to, version, true); return next.parseDiagnostics.length ? from : next }
-    const loose = unclass(ts, sf), free = loose.methods.size ? changed(sf, loose.text) : sf
+    const loose = unclass(ts, sf, used), free = loose.methods.size ? changed(sf, loose.text) : sf
     classes.set(path.resolve(name), free === sf ? { ...loose, methods: new Map() } : loose)
     // Not methods: a function that one gives back sees what happens to its object later.
     const one = uncurry(ts, free, (ts, s) => declaredIn(ts, s).filter(([x]) => !loose.methods.has(x)), parsed), flat = one.split.size ? changed(free, one.text) : free
@@ -157,7 +160,10 @@ function load(src) {
       for (const [name, node] of declaredIn(ts, s)) functions.push({ module, name, node, whole: s, sf, split: split.get(path.resolve(file)).get(name), method: classes.get(path.resolve(file)).methods.get(name) })
     }
   }
-  return { ts, root, files, program, checker, functions, left, own }
+  const p = { ts, root, files, program, checker, functions, left, own, classes, objects: new Map(), named: new Map(), shapes: {} }
+  // Types get their names in the same order each time.
+  functions.forEach(f => signatureOf(p, f))
+  return p
 }
 
 /**
@@ -229,6 +235,8 @@ function describeType(c, type, name) {
   if (!parts.length) return
   if (parts.length < all.length) {
     const inner = describeParts(c, parts, name)
+    // Inside itself a type is only named, behind a pointer.
+    if (inner?.shape.is === "again") inner.kind = `Box<${inner.kind}>`
     const none = all.some(t => t.flags & F.Null) ? null : undefined
     return inner && inner.shape.is !== "maybe" ? { kind: `Option<${inner.kind}>`, shape: { is: "maybe", of: inner.shape, undefined: none === undefined } } : undefined
   }
@@ -236,7 +244,8 @@ function describeType(c, type, name) {
   if (type.flags & F.Number) return leaf("f64")
   if (type.flags & F.String) return leaf("str")
   if (type.flags & F.Boolean) return leaf("bool")
-  if (!(type.flags & F.Object) || c.open.includes(type)) return
+  if (!(type.flags & F.Object)) return
+  if (c.open.includes(type)) { const known = c.p.objects.get(type); return known && { kind: known.name, shape: { is: "again", name: known.name } } }
   c = { ...c, open: [...c.open, type] }
   if (checker.isArrayType(type)) {
     const inner = describeType(c, checker.getTypeArguments(type)[0], name + "Item")
@@ -259,24 +268,54 @@ function describeType(c, type, name) {
   if (["Set", "ReadonlySet"].includes(type.symbol?.name) && !declared(type.symbol)) return checker.getTypeArguments(type)[0].flags & F.String ? { kind: "Set<str>", shape: { is: "set" } } : undefined
   if (["Map", "ReadonlyMap"].includes(type.symbol?.name) && !declared(type.symbol)) return table("map", ...checker.getTypeArguments(type))
   if (type.getCallSignatures().length && (!c.result || c.field)) return describeFunction(c, type)
-  const fields = checker.getPropertiesOfType(type), indexes = checker.getIndexInfosOfType(type)
+  const isClass = type.symbol?.flags & ts.SymbolFlags.Class && declared(type.symbol)
+  const own = isClass ? c.p.classes.get(path.resolve(type.symbol.declarations[0].getSourceFile().fileName))?.known.get(type.symbol.name) : undefined
+  const fields = own ? own.map(x => checker.getPropertyOfType(type, x)) : checker.getPropertiesOfType(type), indexes = checker.getIndexInfosOfType(type)
   if (indexes.length === 1 && !fields.length) return table("dict", indexes[0].keyType, indexes[0].type)
-  if (indexes.length || !fields.length || type.symbol?.flags & ts.SymbolFlags.Class) return
+  if (indexes.length || !fields.length || !fields.every(Boolean) || type.symbol?.flags & ts.SymbolFlags.Class && !own) return
   if (type.getCallSignatures().length || type.getConstructSignatures().length) return
   // Types such as Error and Date have only simple fields, but aren't only their fields.
   if (fields.some(s => s.declarations?.length && !declared(s) || !/^[A-Za-z_$][\w$]*$/.test(s.name) || s.name === "__proto__")) return
   let module = c.module
   const given = !type.aliasTypeArguments && declared(type.aliasSymbol) ? type.aliasSymbol
-    : type.symbol?.flags & ts.SymbolFlags.Interface && !checker.getTypeArguments(type).length ? type.symbol : undefined
-  if (given) {
-    name = given.name
-    module = moduleOf(c.p.root, given.declarations.find(d => c.p.own.has(path.resolve(d.getSourceFile().fileName))).getSourceFile().fileName)
+    : type.symbol?.flags & ts.SymbolFlags.Interface && !checker.getTypeArguments(type).length ? type.symbol : own ? type.symbol : undefined
+  // A generic one that contains itself needs one name everywhere: that of the first type it is taken for.
+  const known = given ?? [type.aliasSymbol, type.symbol].find(s => declared(s) && s.flags & (ts.SymbolFlags.Interface | ts.SymbolFlags.TypeAlias))
+  if (known && (given || recursive(c, type))) {
+    name = known.name
+    module = moduleOf(c.p.root, known.declarations.find(d => c.p.own.has(path.resolve(d.getSourceFile().fileName))).getSourceFile().fileName)
+    const full = `${module}.${name}`
+    if (!c.p.named.has(full)) c.p.named.set(full, type)
+    if (c.p.named.get(full) !== type && (own || !given)) return
   }
   if (!PLAIN.test(module + name)) return
-  const inner = fields.map(s => describeType(c, checker.getTypeOfSymbolAtLocation(s, c.node), name + capital(s.name)))
-  if (!inner.every(Boolean)) return
-  return { kind: `${module}.${name}{${fields.map((s, i) => `${s.name}: ${inner[i].kind}`).join(", ")}}`, shape: { is: "record",
-    fields: fields.map((s, i) => ({ name: s.name, optional: !!(s.flags & ts.SymbolFlags.Optional), of: inner[i].shape })) } }
+  const before = c.p.objects.get(type)
+  c.p.objects.set(type, { name: `${module}.${name}`, fields: fields.map(s => s.name) })
+  const inner = fields.map(s => describeType(own ? { ...c, field: true } : c, fieldType(c.p, s, c.node), name + capital(s.name)))
+  if (!inner.every(x => x && x.shape.is !== "again")) { if (!before) c.p.objects.delete(type); return }
+  const shape = { is: "record", ...(own ? { type: name, module } : {}),
+    fields: fields.map((s, i) => ({ name: s.name, optional: !!(s.flags & ts.SymbolFlags.Optional), of: inner[i].shape })) }
+  c.p.shapes[`${module}.${name}`] = shape
+  return { shape, kind: `${module}.${name}{${fields.map((s, i) => `${s.name}: ${inner[i].kind}`).join(", ")}}` }
+}
+
+/** What a field can hold: `readonly n = 1` isn't only 1 in a port. */
+const fieldType = ({ checker }, s, node) => { const t = checker.getTypeOfSymbolAtLocation(s, node); return t.isUnion() ? t : checker.getBaseTypeOfLiteralType(t) }
+
+/** Whether a type leads back to itself. */
+function recursive({ p: { ts, checker }, node }, type) {
+  const seen = new Set()
+  const reach = t => {
+    if (t.isUnion()) return t.types.some(reach)
+    if (!(t.flags & ts.TypeFlags.Object)) return false
+    if (checker.isArrayType(t) || checker.isTupleType(t)) return checker.getTypeArguments(t).some(reach)
+    if (seen.has(t)) return t === type
+    seen.add(t)
+    const s = t.symbol
+    if (s?.declarations?.some(d => /[\\/]lib\.[^\\/]*\.d\.ts$/.test(d.getSourceFile().fileName))) return (checker.getTypeArguments(t) ?? []).some(reach)
+    return checker.getIndexInfosOfType(t).some(x => reach(x.type)) || checker.getPropertiesOfType(t).some(x => reach(checker.getTypeOfSymbolAtLocation(x, node)))
+  }
+  return reach(type)
 }
 
 /** The kind of a union without null and undefined. */
@@ -304,30 +343,25 @@ function ofClass(f, fields) {
 
 /** The arguments as a port has them: the fields that a method takes first are one, `this`. */
 function outside(f, params) {
+  if (params[0]?.name === "this_self") return [{ ...params[0], name: "this" }, ...params.slice(1)]
   const n = fieldsOf(f).length
   if (!n) return params
   return [{ name: "this", ...ofClass(f, params.slice(0, n).map((x, i) => ({ ...x, name: f.method.fields[i] }))) }, ...params.slice(n)]
 }
 /** The arguments of a class's methods, `this_x`, that one of them gives another array or value. */
-function rebinds(p, method) {
-  const { ts } = p, out = new Set()
-  const visit = n => {
-    if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
-      const look = x => { if (ts.isIdentifier(x)) out.add(x.text); if (ts.isArrayLiteralExpression(x) || ts.isParenthesizedExpression(x) || ts.isObjectLiteralExpression(x)) ts.forEachChild(x, look) }
-      look(n.left)
-    }
-    ts.forEachChild(n, visit)
-  }
-  for (const f of p.functions) if (f.sf === method.sf && f.method?.type === method.method.type && f.method.how !== "new") visit(f.node.body)
-  return [...out].filter(x => isField(method, x))
-}
+const rebinds = (p, method) => p.functions.filter(f => f.sf === method.sf && f.method?.type === method.method.type && f.method.how !== "new")
+  .flatMap(f => [...rebound(p, f)]).filter(x => isField(method, x))
 
 /** The fields that a method takes first. */
-const fieldsOf = f => (["method", "get"].includes(f.method?.how) ? f.method.fields : [])
+const fieldsOf = f => (["method", "get"].includes(f.method?.how) && !f.method.whole ? f.method.fields : [])
 const isField = (f, name) => fieldsOf(f).some(x => `this_${x}` === name)
 
 /** The described arguments and result of a function. */
 function signatureOf(p, f) {
+  if (!f.signature) f.signature = readSignature(p, f)
+  return f.signature
+}
+function readSignature(p, f) {
   const { checker } = p, c = { p, module: f.module, node: f.node, open: [], result: false }
   const names = f.node.parameters.map((x, i) => (p.ts.isIdentifier(x.name) ? x.name.text : `arg${i}`))
   const params = f.node.parameters.map((x, i) => {
@@ -337,7 +371,7 @@ function signatureOf(p, f) {
     return { name: names[i], ...found }
   })
   const type = checker.getSignatureFromDeclaration(f.node).getReturnType()
-  if (f.method?.how === "new") return { params, returns: ofClass(f, checker.getPropertiesOfType(type).map(s => ({ name: s.name, ...describeType({ ...c, result: true, field: true }, checker.getTypeOfSymbolAtLocation(s, f.node), capital(s.name)) }))) }
+  if (f.method?.how === "new") return { params, returns: describeType(c, type) }
   const result = { ...c, result: true }, returns = type.isUnion() ? describeType(result, type, capital(f.name) + "Result")
     : describeParts(result, [type], capital(f.name) + "Result")
   return { params, returns }
@@ -375,8 +409,21 @@ function changesOf(p) {
       visit(f.node.body)
     }
   }
+  // An object can be changed through any name for it: then everything given that leads to one of its type counts.
+  const written = new Map(p.functions.map(f => [f, writtenTypes(p, f)]))
+  for (let more = true; more;) {
+    more = false
+    for (const [f, types] of written) for (const g of callsOf(p, f)) for (const t of written.get(g)) if (!types.has(t)) { types.add(t); more = true }
+  }
+  // The fields that get another value, also in the methods that a method calls on its own object.
+  const moved = new Map(p.functions.map(f => [f, new Set([...rebound(p, f)].filter(x => isField(f, x)))]))
+  for (let more = true; more;) {
+    more = false
+    for (const [f, names] of moved) for (const g of callsOf(p, f)) for (const x of moved.get(g)) if (isField(f, x) && !names.has(x)) { names.add(x); more = true }
+  }
   p.changes = new Map()
   for (const f of p.functions) {
+    for (const x of signatureOf(p, f).params) if ([...written.get(f)].some(t => leadsTo(x.kind ?? "", t))) found.get(f).add(x.name)
     const { params, returns } = signatureOf(p, f)
     const names = params.filter(x => found.get(f).has(x.name)).map(x => x.name), given = []
     const look = n => {
@@ -385,17 +432,93 @@ function changesOf(p) {
     }
     if (ts.isBlock(f.node.body)) ts.forEachChild(f.node.body, look)
     else given.push(strip(f.node.body))
-    const itself = given.map(e => (ts.isIdentifier(e) && names.includes(e.text) && !isField(f, e.text) ? e.text : ""))
+    const again = rebound(p, f)
+    const itself = given.map(e => (ts.isIdentifier(e) && !again.has(e.text) && names.includes(e.text) && !isField(f, e.text) ? e.text : ""))
     const gives = itself.length && itself.every(x => x && x === itself[0]) ? itself[0] : ""
-    const known = params.every(x => !names.includes(x.name) || (isField(f, x.name) ? x.kind : /^(Vec|Map|Set)</.test(x.kind ?? ""))) && [...found.get(f)].every(x => names.includes(x))
+    const known = params.every(x => !names.includes(x.name) || (isField(f, x.name) ? x.kind : /^(Vec|Map|Set|Option<Box)</.test(x.kind ?? "") || /^(Option<)?[^<("]+\{/.test(x.kind ?? ""))) && [...found.get(f)].every(x => names.includes(x))
     const type = checker.getSignatureFromDeclaration(f.node).getReturnType(), silent = !!(type.flags & (ts.TypeFlags.Void | ts.TypeFlags.Undefined))
-    const bad = names.length > 0 && (!known || (!gives && itself.some(Boolean)) || (!silent && !gives && !returns?.kind))
-    p.changes.set(f, { names, gives, silent, trouble: bad ? names[0] : "" })
+    const bad = names.length > 0 && (!known || (!gives && itself.some(x => x && !/^(Option<)?[^<("]+\{/.test(params.find(y => y.name === x)?.kind ?? ""))) || (!silent && !gives && !returns?.kind))
+    p.changes.set(f, { names, moved: moved.get(f), gives, silent, trouble: bad ? names[0] : "" })
   }
   return p.changes
 }
 
-const outsideNames = (f, names) => [...new Set(names.map(x => (isField(f, x) ? "this" : x)))]
+const outsideNames = (f, names) => [...new Set(names.map(x => (isField(f, x) || x === "this_self" ? "this" : x)))]
+
+/** Whether a kind has a type in it, by its name. */
+const leadsTo = (kind, name) => kind.split(/[^\w./$-]+/).includes(name)
+
+/** The function that a method is called, a getter is read or an object is made by: `s.push`, `s.size`, `new Stack`. */
+function methodOf(p, e) {
+  const { ts, checker } = p, made = ts.isNewExpression(e)
+  let s = checker.getSymbolAtLocation(made ? e.expression : e.name)
+  if (s && s.flags & ts.SymbolFlags.Alias) s = checker.getAliasedSymbol(s)
+  const d = s && declarationOf(s)
+  let c = made ? d : d?.parent
+  if (!c || !ts.isClassDeclaration(c) || !c.name || !(made || ts.isMethodDeclaration(d) || ts.isGetAccessor(d))) return
+  // An object of a class that extends this one has the method of its own class.
+  const on = !made && checker.getNonNullableType(checker.getTypeAtLocation(e.expression)).symbol?.valueDeclaration
+  if (on && on !== c && ts.isClassDeclaration(on) && on.name) c = on
+  const still = !made && d.modifiers?.some(m => m.kind === ts.SyntaxKind.StaticKeyword)
+  return p.functions.find(g => g.sf === c.getSourceFile() && g.method?.type === c.name.text && (made ? g.method.how === "new" : g.method.member === s.name && g.method.how !== "super" && (g.method.how === "static") === !!still))
+}
+
+/** The functions of the project that a function calls. */
+function callsOf(p, f) {
+  const { ts, checker } = p, out = new Set()
+  const visit = n => {
+    let g
+    if (ts.isPropertyAccessExpression(n) || ts.isNewExpression(n)) g = methodOf(p, n)
+    else if (ts.isIdentifier(n)) {
+      let s = checker.getSymbolAtLocation(n)
+      if (s && s.flags & ts.SymbolFlags.Alias) s = checker.getAliasedSymbol(s)
+      const d = s && declarationOf(s)
+      g = d && p.functions.find(g => g.whole === d || g.node === d || ts.isVariableDeclaration(d) && g.node === d.initializer)
+    }
+    if (g && g !== f) out.add(g)
+    ts.forEachChild(n, visit)
+  }
+  f.node.parameters.forEach(visit)
+  visit(f.node.body)
+  return out
+}
+
+/** The object types that a function changes, whichever name leads to them. */
+function writtenTypes(p, f) {
+  const { ts, checker } = p, out = new Set()
+  const objectOf = e => { const t = checker.getNonNullableType(checker.getTypeAtLocation(e)); return p.objects.get(t)?.name }
+  const target = e => {
+    if (ts.isArrayLiteralExpression(e)) return e.elements.forEach(target)
+    if (ts.isObjectLiteralExpression(e)) return e.properties.forEach(x => target(ts.isPropertyAssignment(x) ? x.initializer : x.name ?? x.expression))
+    while (e) {
+      if (ts.isPropertyAccessExpression(e)) { const name = objectOf(e.expression); if (name) out.add(name) }
+      e = ts.isIdentifier(e) ? undefined : e.expression
+    }
+  }
+  const visit = n => {
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) target(n.left)
+    if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(n.operator)) target(n.operand)
+    if (ts.isDeleteExpression(n)) target(n.expression)
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && MUTATORS.has(n.expression.name.text) && !methodOf(p, n.expression)) target(n.expression.expression)
+    ts.forEachChild(n, visit)
+  }
+  visit(f.node.body)
+  return out
+}
+
+/** The arguments that get another value. */
+function rebound(p, f) {
+  const { ts } = p, out = new Set()
+  const visit = n => {
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
+      const look = x => { if (ts.isIdentifier(x)) out.add(x.text); if (ts.isArrayLiteralExpression(x) || ts.isParenthesizedExpression(x) || ts.isObjectLiteralExpression(x)) ts.forEachChild(x, look) }
+      look(n.left)
+    }
+    ts.forEachChild(n, visit)
+  }
+  visit(f.node.body)
+  return out
+}
 
 /** A result with what the function changed after it. */
 function withChanges(p, f, signature) {
@@ -465,7 +588,11 @@ function uses(p, f, all = false) {
   }
   const reference = id => {
     const up = id.parent
-    if (ts.isPropertyAccessExpression(up) && up.name === id) return
+    if (ts.isPropertyAccessExpression(up) && up.name === id) {
+      const g = methodOf(p, up)
+      if (g) note("function", g.name, g.sf === f.sf ? "" : g.module)
+      return
+    }
     if ((ts.isPropertyAssignment(up) || ts.isMethodDeclaration(up) || ts.isBindingElement(up)) && (up.name === id || up.propertyName === id)) return
     if (id.text === "undefined") return
     const symbol = symbolOf(id), d = symbol && declarationOf(symbol)
@@ -475,6 +602,11 @@ function uses(p, f, all = false) {
     if (p.program.isSourceFileDefaultLibrary(file) || /[\\/]node_modules[\\/]@types[\\/]node[\\/]/.test(file.fileName)) {
       const member = ts.isPropertyAccessExpression(up) && up.expression === id && GLOBALS_BY_MEMBER.has(id.text)
       return note("builtin", member ? `${id.text}.${up.name.text}` : id.text)
+    }
+    if (ts.isClassDeclaration(d)) {
+      const g = ts.isNewExpression(up) && up.expression === id ? methodOf(p, up) : undefined
+      if (g) return note("function", g.name, g.sf === f.sf ? "" : g.module)
+      if (ts.isNewExpression(up) && p.objects.has(checker.getTypeAtLocation(up)) || ts.isPropertyAccessExpression(up) && methodOf(p, up)?.method.how === "static") return
     }
     const target = p.functions.find(g => g.sf === file && (g.whole === d || g.node === d.initializer || g.node === d))
     if (target) return note("function", target.name, target.sf === f.sf ? "" : target.module)
@@ -517,7 +649,7 @@ function describe(p, f) {
   const line = f.sf.getLineAndCharacterOfPosition(f.whole.getStart()).line
   const params = outside(f, signature.params).map(x => ({ name: x.name, kind: x.kind ?? "" }))
   const c = changesOf(p).get(f), back = c.names.length && !c.trouble ? { changes: outsideNames(f, c.names), gives: c.gives } : {}
-  return { module: f.module, name: f.name, line: line + 1, lines: f.sf.getLineAndCharacterOfPosition(f.whole.end).line - line + 1,
+  return { module: f.module, name: f.name, line: f.method?.line ?? line + 1, lines: f.method?.lines ?? f.sf.getLineAndCharacterOfPosition(f.whole.end).line - line + 1,
     trouble, params, returns: withChanges(p, f, signature)?.kind ?? "", uses: uses(p, f), ...back }
 }
 
@@ -544,15 +676,20 @@ function prepare(src, work) {
       target: ts.ScriptTarget.ES2022, esModuleInterop: true, jsx: ts.JsxEmit.ReactJSX } }).outputText
     const to = path.join(out, module + ".js")
     fs.mkdirSync(path.dirname(to), { recursive: true })
-    fs.writeFileSync(to, `${text}\nexports.__paint2blood = { ${[...new Set(mine.map(f => f.method?.type ?? f.name))].join(", ")} };\n`)
+    fs.writeFileSync(to, `${text}\nexports.__paint2blood = { ${[...new Set([...mine.flatMap(f => (f.method ? [f.method.type, ...(f.method.base ? [f.method.base] : [])] : [f.name])), ...Object.values(p.shapes).filter(x => x.type && x.module === module).map(x => x.type)])].join(", ")} };\n`)
   }
   fs.writeFileSync(path.join(out, "package.json"), '{"type":"commonjs"}\n')
-  fs.writeFileSync(path.join(work, "shapes.json"), JSON.stringify(shapes))
+  fs.writeFileSync(path.join(work, "shapes.json"), JSON.stringify({ functions: shapes, records: p.shapes }))
 }
+
+/** What `opener` finds: the shapes of the project's types by name, and its classes. */
+let records, classOf
+const within = new Set()
 
 /** The JavaScript value for a decoded one: maps come as lists of pairs, and null can mean undefined. */
 function build(shape, v) {
   switch (shape.is) {
+    case "again": return build(records[shape.name], v)
     case "function": return GIVEN[shape.of][v]
     case "maybe": return v !== null ? build(shape.of, v) : shape.undefined ? undefined : null
     case "list": return v.map(x => build(shape.of, x))
@@ -561,7 +698,7 @@ function build(shape, v) {
     case "set": return new Set(v)
     case "map": return new Map(v.map(([key, x]) => [key, build(shape.of, x)]))
     case "record": {
-      const out = shape.type ? Object.create(shape.made.prototype) : {}
+      const out = shape.type ? Object.create(classOf(shape).prototype) : {}
       for (const f of shape.fields) if (v[f.name] !== null || !f.optional) out[f.name] = build(f.of, v[f.name])
       return out
     }
@@ -580,10 +717,11 @@ function told(kind, f) {
 function flat(shape, v) {
   const every = list => (list.includes(undefined) ? undefined : list)
   const pairs = entries => every(entries.map(([key, x]) => every([flat({ is: "leaf" }, key), flat(shape.of, x)])))
-  const object = v => typeof v === "object" && v !== null && (shape.type ? [shape.made.prototype] : [Object.prototype, null]).includes(Object.getPrototypeOf(v))
+  const object = v => typeof v === "object" && v !== null && (shape.type ? [classOf(shape).prototype] : [Object.prototype, null]).includes(Object.getPrototypeOf(v))
   if (v === null || v === undefined) return null // whether nothing is allowed here is checked later
   switch (shape.is) {
     case "maybe": return flat(shape.of, v)
+    case "again": return flat(records[shape.name], v)
     case "function": return typeof v === "function" ? told(shape.of, v) : undefined
     case "list": return Array.isArray(v) ? every(Array.from(v, x => flat(shape.of, x))) : undefined
     case "tuple": return Array.isArray(v) && v.length === shape.parts.length ? every(shape.parts.map((s, i) => flat(s, v[i]))) : undefined
@@ -591,8 +729,11 @@ function flat(shape, v) {
     case "set": return v instanceof Set ? every(Array.from(v, x => flat({ is: "leaf" }, x))) : undefined
     case "map": return v instanceof Map ? pairs([...v]) : undefined
     case "record": {
-      if (!object(v) || Reflect.ownKeys(v).some(key => !shape.fields.some(f => f.name === key))) return undefined
+      // One that leads back to itself has no end.
+      if (!object(v) || within.has(v) || Reflect.ownKeys(v).some(key => !shape.fields.some(f => f.name === key))) return undefined
+      within.add(v)
       const values = every(shape.fields.map(f => flat(f.of, v[f.name])))
+      within.delete(v)
       return values && Object.fromEntries(shape.fields.map((f, i) => [f.name, values[i]]))
     }
   }
@@ -611,14 +752,14 @@ function opener(src, work) {
       return resolve.call(this, request, parent, false, { paths: [root] }) // packages come from the project
     }
   }
-  const shapes = JSON.parse(fs.readFileSync(path.join(work, "shapes.json"), "utf8"))
+  const { functions: shapes, records: all } = JSON.parse(fs.readFileSync(path.join(work, "shapes.json"), "utf8"))
+  records = all
+  classOf = shape => shape.made ?? Object.defineProperty(shape, "made", { value: require(path.join(out, shape.module + ".js")).__paint2blood[shape.type] }).made
   return r => {
-    const shape = shapes[r.module + "." + r.name], split = shape.split, { how, member, type } = shape.method ?? {}
+    const shape = shapes[r.module + "." + r.name], split = shape.split, { how, member, type, base } = shape.method ?? {}
     const held = require(path.join(out, r.module + ".js")).__paint2blood, made = held[type]
     const original = !how ? held[r.name] : how === "new" ? (...args) => new made(...args) : how === "static" ? (...args) => made[member](...args)
-      : how === "get" ? it => it[member] : (it, ...args) => it[member](...args)
-    const classes = x => { if (x?.type) x.made = made; for (const y of Object.values(x ?? {})) if (typeof y === "object") classes(y) }
-    if (how) { shape.params.forEach(classes); classes(shape.returns) }
+      : how === "super" ? (it, ...args) => held[base].prototype[member].call(it, ...args) : how === "get" ? it => it[member] : (it, ...args) => it[member](...args)
     const call = !split ? original : (...args) => {
       const first = args.slice(0, split.at)
       return original(...(split.rest ? [...first.slice(0, -1), ...first.at(-1)] : first))(...args.slice(split.at))
@@ -664,7 +805,7 @@ function time(src, work) {
   fs.writeSync(1, JSON.stringify({ ns: best }) + "\n")
 }
 
-const trees = src => require("./typescript_trees.cjs").trees({ ...load(src), signatureOf, changesOf, declarationOf, fieldsOf, rebinds })
+const trees = src => require("./typescript_trees.cjs").trees({ ...load(src), signatureOf, changesOf, declarationOf, fieldsOf, rebinds, methodOf, describeFunction, fieldType })
 
 const commands = { facts, prepare, run, time, trees }
 const [command, ...args] = process.argv.slice(2)

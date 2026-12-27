@@ -381,6 +381,90 @@ export abstract class Tree<T> {
 }
 '''
 
+# Objects that lead to their own type, and objects in arrays: every name for one stays that.
+LINKS = r'''
+class Link<T> { constructor(public value: T, public next?: Link<T>) {} }
+export class Chain<T> {
+  private head?: Link<T>
+  private size = 0
+  push(value: T): void { this.head = new Link(value, this.head); this.size++ }
+  pop(): T | undefined { const top = this.head; if (!top) return undefined; this.head = top.next; this.size--; return top.value }
+  last(): T { let at = this.head!; while (at.next) at = at.next; return at.value } // a TypeError for an empty one
+  reverse(): void { let done: Link<T> | undefined; let at = this.head; while (at) { const next = at.next; at.next = done; done = at; at = next } this.head = done }
+  drop(value: T): boolean {
+    let at = this.head, before: Link<T> | undefined
+    while (at && at.value !== value) { before = at; at = at.next }
+    if (!at) return false
+    if (before) before.next = at.next
+    else this.head = at.next
+    this.size--
+    return true
+  }
+  items(): T[] { const out: T[] = []; for (let at = this.head; at; at = at.next) out.push(at.value); return out }
+}
+export class Pair { left = new Chain<number>(); right: Chain<number>; constructor() { this.right = this.left } // both are the same one
+  add(n: number): number { this.left.push(n); return this.right.items().length }
+}
+interface Node { key: number; left: Node | null; right: Node | null }
+export function insert(root: Node | null, key: number): Node {
+  if (!root) return { key, left: null, right: null }
+  if (key < root.key) root.left = insert(root.left, key)
+  else root.right = insert(root.right, key)
+  return root
+}
+export function height(root: Node | null): number { return root ? 1 + Math.max(height(root.left), height(root.right)) : 0 }
+export function inOrder(root: Node | null): number[] { const out: number[] = []; const visit = (n: Node | null, to: number[] = out): void => { if (!n) return; visit(n.left, to); to.push(n.key); visit(n.right, to) }; visit(root); return out }
+export function mirrored(root: Node | null): Node | null { if (!root) return null; return { key: root.key, left: mirrored(root.right), right: mirrored(root.left) } }
+export function knot(root: Node): Node { root.left = root; return root } // leads back to itself
+class Letter { next: Record<string, Letter> = {}; ends = false }
+export class Words {
+  private root = new Letter()
+  add(word: string): this { let at = this.root; for (const c of word) { if (!at.next[c]) at.next[c] = new Letter(); at = at.next[c] } at.ends = true; return this }
+  has(word: string): boolean { let at = this.root; for (const c of word) { if (!at.next[c]) return false; at = at.next[c] } return at.ends }
+}
+'''
+
+OBJECTS = r'''
+export interface Item { name: string; price: number; tags?: string[] }
+export type Tree = { value: number; children: Tree[] }
+type Cell<T> = { value: T; next: Cell<T> | null }
+export class Edge { a: number = 0; b = 0; readonly kind = "edge"; constructor(a: number, b: number) { this.a = a; this.b = b } length(): number { return Math.abs(this.a - this.b) } get low(): number { return Math.min(this.a, this.b) } flip(): this { [this.a, this.b] = [this.b, this.a]; return this } }
+export function total(xs: Item[]): number { return xs.reduce((s, x) => s + x.price, 0) }
+export function names(xs: Item[]): string[] { return xs.filter(x => x.price > 1).map(x => x.name) }
+export function dearest(xs: Item[]): Item | undefined { let best: Item | undefined; for (const x of xs) if (!best || x.price > best.price) best = x; return best }
+export function raised(xs: Item[], by: number): Item[] { return xs.map(x => ({ ...x, price: x.price + by })) }
+export function raise(xs: Item[], by: number): void { for (const x of xs) x.price += by }
+export function twice(x: Item): Item[] { const y = x; y.price++; return [x, y] } // both are the same one
+export function first(xs: Item[]): string { const x = xs[0]; if (!x) return "none"; xs.push(x); xs[xs.length - 1].name += "!"; return xs[0].name }
+export function tagged(xs: Item[], tag: string): number { let n = 0; for (const x of xs) { x.tags?.push(tag); n += x.tags?.length ?? 0 } return n }
+export function depth(t: Tree): number { let most = 0; for (const c of t.children) most = Math.max(most, depth(c)); return most + 1 }
+export function sum(t: Tree): number { return t.value + t.children.reduce((s, c) => s + sum(c), 0) }
+export function grow(t: Tree, v: number): Tree { t.children.push({ value: v, children: [] }); return t }
+export function flat(t: Tree): number[] { const out: number[] = []; const walk = (n: Tree) => { out.push(n.value); n.children.forEach(walk) }; walk(t); return out }
+export function reversed(c: Cell<number> | null): Cell<number> | null { let done: Cell<number> | null = null; while (c) { const next: Cell<number> | null = c.next; c.next = done; done = c; c = next } return done }
+export function third(c: Cell<number> | null): number { return c?.next?.next?.value ?? -1 }
+export function sortEdges(es: Edge[]): number { es.sort((x, y) => x.length() - y.length()); return es.length ? es[0].low : 0 }
+export function flips(es: Edge[]): number { let s = 0; for (const e of es) s += e.flip().a; return s }
+export function same(xs: Item[], i: number): boolean { const x = xs[Math.floor(Math.abs(i)) % xs.length]; return xs.indexOf(x) >= 0 && x === xs[0] }
+export function byName(xs: Item[]): Record<string, Item> { const out: Record<string, Item> = {}; for (const x of xs) out[x.name] = x; return out }
+export function made(n: number): Edge[] { const out: Edge[] = []; for (let i = 0; i < Math.abs(n) % 5; i++) out.push(new Edge(i, n)); return out }
+export function swapTags(a: Item, b: Item): void { const t = a.tags; a.tags = b.tags; b.tags = t }
+export function shared(a: Item, b: Item): number { a.tags = b.tags; a.tags?.push("x"); return b.tags?.length ?? 0 } // one array in two objects
+export function order(x: Item): number { return x.price + bump(x) + x.price } // read before and after it changes
+function bump(x: Item): number { x.price += 1; return x.price }
+export function pairs(xs: Item[]): [Item, number][] { return xs.map((x, i) => [x, i]) }
+'''
+
+# What is inherited works on an object of the class itself, with that class's methods.
+EXTENDS = r'''
+export class Shape { protected name = "shape"; constructor(protected size: number) {} area(): number { return this.size } label(): string { return this.name + ":" + this.area() } grow(by: number): void { this.size += by } get big(): boolean { return this.area() > 10 } }
+export class Square extends Shape { private turns: number; constructor(size: number, turns = 1) { super(size); this.name = "square"; this.turns = turns }
+  area(): number { return this.size * this.size } turn(): number { this.turns++; this.grow(this.turns); return this.area() } both(): string { return this.label() + "/" + super.area() } large(): boolean { return this.big } }
+export class Cube extends Square { side = 2; volume(): number { return this.area() * this.side } grow(by: number): void { super.grow(by * 2); this.side = by } }
+export function useCube(c: Cube, n: number): number { c.grow(n); return c.volume() + c.turn() }
+export function make(n: number): string { const s = new Square(n); s.grow(1); return s.label() }
+'''
+
 # These give another result the second time that the function given back is called.
 KEPT = '''
 export function counted(n: number): () => number { let i = n; return () => i++ }
@@ -484,7 +568,7 @@ export function local(s: string, t: string): number { return s.localeCompare(t) 
 export function normal(s: string): string { return s.normalize("NFD") } // the string method normalize
 export function empties(s: string): string { return s.replace(/(a*)*/g, "") } // a regular expression with a repeated part that can be empty
 export function sticky(s: string): boolean { return /a/y.test(s) } // a regular expression with the flag y
-export function nested(n: number): number { const f = (x = 1) => x + 1; return f(n) } // an argument of a function inside
+export function nested(n: number): number { const f = (...xs: number[]) => xs.length; return f(n) } // an argument of a function inside
 export function tangled(n: number): number { let k = 1; const f = () => { k += n; return k }; return k + f() } // k used in a statement that calls f, which changes it
 export function fed(n: number): number { // a loop over xs, which its body changes
   const xs = [1, 2], more = (x: number) => { if (xs.length < 9) xs.push(x) }
@@ -607,10 +691,36 @@ class DraftTypeScript(unittest.TestCase):
             self.assertIn(line, text)
         self.assertRegex(run("bench", port).stdout, r"classes\.Stack_push +[\d.]+ .s +[\d.]+ .s")
         out = run("scan", port.parent / "classes.ts").stdout
-        self.assertIn("· classes.More_up: is a method of a class that extends another", out)
+        self.assertIn("░ classes.More_up(classes.More) -> (f64, classes.More)", out)
         self.assertIn("· classes.Hidden_next: is a method of a class with # names", out)
         self.assertIn("· classes.Closed_later: return type is missing or unsupported", out)
         self.assertIn("· classes.Closed_whole: changes outer variables", out)
+
+    def test_lists_and_trees(self):
+        port, out = self.draft("links", LINKS, "--seed", 5)
+        self.assertIn("15 of 16 unwritten functions drafted and matching the original, 1 drafted but not checked", out)
+        self.assertRegex(out, r"▒ links\.knot +drafted, not checked: only 0 usable inputs")
+        self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+        self.assertIn("pub fn chain_drop(this: Chain, value: f64) -> (bool, Chain)", (port / "src/links.blood").read_text())
+        self.assertIn("struct LinksLink", (port / "src/linked.blood").read_text())
+        self.assertRegex(run("bench", port).stdout, r"links\.Chain_reverse +[\d.]+ .s +[\d.]+ .s")
+
+    def test_objects_in_arrays(self):
+        port, out = self.draft("objs", OBJECTS, "--seed", 5)
+        self.assertIn("24 of 28 unwritten functions drafted and matching the original, 0 drafted but not checked", out)
+        for name, why in [("tagged", "an expression whose value isn't used"), ("sortEdges", "such a sort"), ("order", "L:objs.Item.price used and changed in one statement")]:
+            with self.subTest(name):
+                self.assertRegex(out, rf"░ objs\.{name} +can't translate {why}")
+        self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+
+    def test_classes_that_extend_another(self):
+        port, out = self.draft("ext", EXTENDS, "--seed", 5)
+        self.assertIn("23 of 23 unwritten functions drafted and matching the original", out)
+        done = run("check", port, "--all", "--seed", 6)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        text = (port / "src/ext.blood").read_text()
+        for line in ["// ext.Cube_volume, line 5 of the original", "// ext.Square_label, line 2 of the original", "pub fn cube_shape_grow(this: Cube, by: f64) -> Cube"]:
+            self.assertIn(line, text)
 
     def test_shorter_ways_to_write_it(self):
         source = r'''

@@ -8,13 +8,17 @@ class Cannot extends Error {}
 const cannot = why => { throw new Cannot(why) }
 
 // The types that bodies are translated with. `Dict<str, V>` is a plain object with any keys: the port's type is that of a Map, but
-// it goes over its keys in another order. `R:` stands before the name of an object type, which is only read or given back.
+// it goes over its keys in another order. `R:` stands before the name of an object type, which is only read or given back; when that
+// isn't enough, the function is read again with `L:`, see `isObject`.
 const SIMPLE = ["f64", "str", "bool"]
 /** What a map or an object used as one can hold, and a tuple. */
-const held = t => SIMPLE.includes(t) || (t.startsWith("Vec<") && SIMPLE.includes(t.slice(4, -1)))
+const held = t => SIMPLE.includes(t) || isObject(t) || (t.startsWith("Vec<") && (SIMPLE.includes(t.slice(4, -1)) || isObject(t.slice(4, -1))))
+/** An object with a place in the list of its type: a value of this type is that place, so two names for one object stay that. */
+const isObject = t => t.startsWith("L:")
 
 /** The Blood type for a TypeScript type, or "". */
-function kind({ ts, checker }, type) {
+function kind(c, type) {
+  const { ts, checker, kindOfObject } = c
   const F = ts.TypeFlags
   if (type.flags & F.Number) return "f64"
   if (type.flags & F.String) return "str"
@@ -23,33 +27,33 @@ function kind({ ts, checker }, type) {
   if (type.isUnion()) {
     const rest = type.types.filter(t => !(t.flags & (F.Null | F.Undefined)))
     if (rest.length < type.types.length) {
-      const inner = kindOfParts({ ts, checker }, rest)
+      const inner = kindOfParts(c, rest)
       return inner && !inner.startsWith("Option<") ? `Option<${inner}>` : ""
     }
-    return kindOfParts({ ts, checker }, rest)
+    return kindOfParts(c, rest)
   }
   if (checker.isArrayType(type)) {
-    const inner = kind({ ts, checker }, checker.getTypeArguments(type)[0])
+    const inner = kind(c, checker.getTypeArguments(type)[0])
     return inner && `Vec<${inner}>`
   }
   if (checker.isTupleType(type)) {
-    const parts = checker.getTypeArguments(type).map(t => kind({ ts, checker }, t))
+    const parts = checker.getTypeArguments(type).map(t => kind(c, t))
     return parts.length > 1 && parts.every(held) && type.target.elementFlags.every(f => f === ts.ElementFlags.Required) ? `(${parts.join(", ")})` : ""
   }
   if (!(type.flags & F.Object)) return ""
   const library = type.symbol?.declarations?.every(d => d.getSourceFile().hasNoDefaultLib || /[\\/]lib\.[^\\/]*\.d\.ts$/.test(d.getSourceFile().fileName))
   if (library && type.symbol.name === "ArrayLike") {
-    const inner = kind({ ts, checker }, checker.getTypeArguments(type)[0])
+    const inner = kind(c, checker.getTypeArguments(type)[0])
     return inner && `Vec<${inner}>`
   }
-  const [key, value] = library && /^(Readonly)?(Set|Map)$/.test(type.symbol.name) ? checker.getTypeArguments(type).map(t => kind({ ts, checker }, t)) : []
+  const [key, value] = library && /^(Readonly)?(Set|Map)$/.test(type.symbol.name) ? checker.getTypeArguments(type).map(t => kind(c, t)) : []
   if (key) return !["f64", "str"].includes(key) ? "" : type.symbol.name.endsWith("Set") ? `Set<${key}>` : held(value) ? `Map<${key}, ${value}>` : ""
   const indexes = checker.getIndexInfosOfType(type)
   if (indexes.length === 1 && indexes[0].keyType.flags & F.String && !checker.getPropertiesOfType(type).length) {
-    const of = kind({ ts, checker }, indexes[0].type)
+    const of = kind(c, indexes[0].type)
     return held(of) ? `Dict<str, ${of}>` : ""
   }
-  return ""
+  return kindOfObject?.(type) ?? ""
 }
 
 function kindOfParts(c, parts) {
@@ -182,8 +186,23 @@ function readRegex(source, flags) {
   return { groups, repeats, whole, families: [...families] }
 }
 
-function lower(p, f, tools) {
+function lower(p, f, tools, linked = false) {
   const { ts, checker } = p, K = ts.SyntaxKind, F = ts.TypeFlags
+  // The object types with a place: their fields and the types of those.
+  const lists = new Map()
+  const listed = type => {
+    const known = p.objects.get(type)
+    if (!known) return ""
+    const t = `L:${known.name}`
+    if (!lists.has(t)) {
+      const all = new Map()
+      lists.set(t, all)
+      for (const x of known.fields) all.set(x, () => kind(p, p.fieldType(p, checker.getPropertyOfType(type, x), f.node)) || p.describeFunction({ p, node: f.node }, p.fieldType(p, checker.getPropertyOfType(type, x), f.node))?.shape.of || "")
+    }
+    return t
+  }
+  if (linked) p = { ...p, kindOfObject: listed }
+  const fieldOf = (t, name) => { const all = lists.get(t); return all?.has(name) ? all.get(name)() : "" }
   const variables = new Map() // symbol -> { name, type }
   const stands = new Map() // a parameter of a called function -> its argument
   const taken = new Set(RESERVED)
@@ -314,6 +333,8 @@ function lower(p, f, tools) {
     if (!isVec(on.t)) cannot(`an element of ${on.t || "an object"}`)
     let of = inner(on.t)
     if (mode === "num" && of !== "f64" && of !== "bool") mode = ""
+    // One past the end is seen where it is used.
+    if (isObject(of) && mode !== "row") mode = "maybe"
     if (mode === "maybe") return isOption(of) ? cannot("an element that may be missing twice") : node("at", "maybe", `Option<${of}>`, [on, at])
     const n = node("at", mode, of, [on, at])
     // The position of a counting loop is hardly ever outside.
@@ -330,6 +351,8 @@ function lower(p, f, tools) {
     const [key, value] = pair(n.t)
     return node("call", `${isDict(n.t) ? "dict" : "map"}.${what}`, `Vec<${what === "values" ? value : key}>`, [n])
   }
+  /** A value for an array: an object that is surely there by its type isn't optional in it. */
+  const present = e => { const n = ex(e); return isOption(n.t) && isObject(inner(n.t)) && !nullable(e) ? must(n) : n }
   /** What a method or an element is taken from. */
   /** A value in a template. A missing string is written as what it is. */
   const spelled = (n, e) => {
@@ -423,10 +446,13 @@ function lower(p, f, tools) {
   const callGiven = (v, args) => {
     const [takes, gives] = v.type.slice(3).split(") -> "), types = takes.split(", ")
     if (args.length < types.length || !args.slice(types.length).every(plain)) cannot("a call to a function with other arguments than it takes")
-    return node("call", "given", gives, [node("name", v.name, v.type), ...types.map((t, i) => fit(args[i], t))])
+    return node("call", "given", gives, [v.k ? v : node("name", v.name, v.type), ...types.map((t, i) => fit(args[i], t))])
   }
   /** `e`: whether it is called for what it does. */
   const own = (target, args, e = false) => {
+    // It works on the lists of objects too, or it takes and gives objects by their fields.
+    const shares = tools.heap.get(`${target.module}.${target.name}`)
+    if (shares && !linked) cannot(`a call to ${target.name}, which works on objects`)
     if (target.split) cannot(`a call to ${target.name}, which gives back a function`)
     const params = target.node.parameters
     if (args.slice(0, params.at(-1)?.dotDotDotToken ? params.length - 1 : args.length).some(x => x?.k === "spread")) cannot("a call with ...")
@@ -443,7 +469,8 @@ function lower(p, f, tools) {
       let given = args[i]
       if (given && x.initializer && (given.k === "none" || isOption(given.t))) cannot("undefined given for a default")
       if (!given && x.initializer) given = apart(() => ex(x.initializer))
-      const n = fit(given ? sure(given) : node("none", "", "none"), t)
+      let n = fit(given ? sure(given) : node("none", "", "none"), t)
+      if (isObject(n.t) && !shares) n = spread(n)
       // Defaults further on can use this one.
       if (i + 1 < params.length && ts.isIdentifier(x.name)) stands.set(checker.getSymbolAtLocation(x.name), n)
       return n
@@ -452,17 +479,88 @@ function lower(p, f, tools) {
     if (c.trouble) cannot(`a call to ${target.name}, which changes its argument`)
     for (const name of c.names) {
       const i = params.findIndex(x => ts.isIdentifier(x.name) && x.name.text === name)
+      if (isObject(bare(all[i].t)) && !c.moved.has(name)) continue
       if (!args[i] || all[i].k !== "name") cannot(`a call to ${target.name}, which changes what has no name here`)
       all[i] = node("lend", "", all[i].t, [all[i]])
     }
     for (const x of params) stands.delete(checker.getSymbolAtLocation(x.name))
+    if (shares) all.push(node("heap", [...shares.writes].join(" "), "", [node("reads", [...shares.arrays].join(" "))]))
+    const itself = c.gives && !e && pre ? all[params.findIndex(x => ts.isIdentifier(x.name) && x.name.text === c.gives)] : undefined
+    if (itself && isObject(itself.t) && itself.k === "name") {
+      pre.push(node("run", "", "", [node("own", `${target.module}.${target.name}`, "none", all)]))
+      return itself
+    }
     const t = c.silent || c.gives ? "none" : resultKind(p, checker.getSignatureFromDeclaration(target.node).getReturnType())
     if (t === "none" && !e) cannot(`a call to ${target.name} for its value`)
     const done = node("own", `${target.module}.${target.name}`, t || cannot(`a call to ${target.name}`), all)
-    if (e || !pre || !all.some(x => x.k === "lend")) return done
+    if (isObject(done.t) && !shares) return gathered(done)
+    if (e || !pre || !shares && !all.some(x => x.k === "lend")) return done
     // Before the statement, so that what it changes is seen by what comes after it.
     done.rebinds = target.method ? p.rebinds(p, target) : []
     return temporary("given", done)
+  }
+
+  /** An object as a record of its own, for a function that only reads it, and the other way around. */
+  const spread = n => {
+    const names = [...lists.get(n.t).keys()], on = ready(n)
+    return node("record", names.join(" "), `R:${n.t.slice(2)}`, names.map(x => property(on, x)))
+  }
+  const gathered = n => {
+    const names = [...lists.get(n.t).keys()], t = n.t, from = pre ? temporary("given", { ...n, t: `R:${t.slice(2)}` }) : cannot("an object made here")
+    return node("make", names.join(" "), t, names.map(x => node("field", x, fieldOf(t, x), [from])))
+  }
+  /** A new object, from what is written in place. */
+  const make = (e, t) => {
+    const values = new Map(), all = lists.get(t)
+    for (const x of e.properties) {
+      if (ts.isSpreadAssignment(x)) {
+        const on = ready(ex(x.expression))
+        if (on.t !== t) cannot("an object like this")
+        for (const name of all.keys()) values.set(name, property(on, name))
+      } else if (ts.isShorthandPropertyAssignment(x)) values.set(x.name.text, shorthand(x.name))
+      else if (ts.isPropertyAssignment(x) && !ts.isComputedPropertyName(x.name)) values.set(x.name.text, nullable(x.initializer) ? maybe(x.initializer) : ex(x.initializer))
+      else cannot("an object like this")
+    }
+    return filledObject(t, values)
+  }
+  /** The one object type that has just these fields. */
+  const alike = type => {
+    const names = checker.getPropertiesOfType(type).map(x => x.name).sort().join(" ")
+    const all = [...p.objects].filter(([, known]) => [...known.fields].sort().join(" ") === names).map(([t]) => listed(t))
+    const kinds = t => [...lists.get(t).keys()].every(x => { const own = kind(p, checker.getTypeOfSymbolAtLocation(checker.getPropertyOfType(type, x), f.node)), of = fieldOf(t, x); return own && (own === of || `Option<${own}>` === of) })
+    const found = [...new Set(all)].filter(kinds)
+    return found.length === 1 ? found[0] : ""
+  }
+  const filledObject = (t, values) => {
+    const names = [...lists.get(t).keys()]
+    if ([...values.keys()].some(k => !names.includes(k))) cannot("an object like this")
+    return node("make", names.join(" "), t, names.map(x => {
+      const of = fieldOf(t, x) || cannot(`the property ${x}`)
+      return values.has(x) ? fit(sure(values.get(x)), of) : isOption(of) ? node("none", "", of) : cannot("an object like this")
+    }))
+  }
+  /** `new Node()` of a class without a constructor. */
+  const initial = (e, t) => {
+    const c = checker.getTypeAtLocation(e).symbol?.valueDeclaration
+    if (!c || e.arguments?.length || c.members.some(ts.isConstructorDeclaration) || c.heritageClauses?.some(h => h.token === K.ExtendsKeyword)) cannot(`new ${e.expression.getText()}`)
+    return filledObject(t, new Map(c.members.filter(m => ts.isPropertyDeclaration(m) && m.initializer).map(m => [m.name.text, apart(() => ex(m.initializer))])))
+  }
+  const passed = args => args.map(x => {
+    if (!ts.isSpreadElement(x)) return nullable(x) ? maybe(x) : ex(x)
+    const xs = ex(x.expression)
+    return isVec(xs.t) ? node("spread", "", xs.t, [xs]) : cannot("a call with ...")
+  })
+  /** A call of a method on an object, or of a static one. */
+  const methodCall = (e, forEffect = false) => {
+    const f = strip(e.expression), g = ts.isPropertyAccessExpression(f) && p.methodOf(p, f)
+    if (!g && linked && ts.isPropertyAccessExpression(f) && isObject(bare(kindAt(f.expression))) && isFunction(fieldOf(bare(kindAt(f.expression)), f.name.text))) {
+      const held = property(led(f.expression), f.name.text)
+      return callGiven({ ...held, type: held.t }, e.arguments.map(x => sure(ex(x))))
+    }
+    if (!g || g.method.how === "get") return
+    if (e.questionDotToken || f.questionDotToken) cannot("?. on a method")
+    if (g.method.how !== "static" && !linked) cannot("a method of an object")
+    return own(g, [...(g.method.how === "static" ? [] : [led(f.expression)]), ...passed([...e.arguments])], forEffect)
   }
 
   const shown = n => (isString(n.t) ? n : ["f64", "bool"].includes(n.t) ? node("concat", "", "str", [n]) : cannot(`${n.t || n.k} as a string`))
@@ -477,6 +575,8 @@ function lower(p, f, tools) {
 
   const truth = n => {
     if (n.t === "bool") return n
+    if (isObject(n.t)) return node("bool", "true", "bool")
+    if (isOption(n.t) && isObject(inner(n.t))) return node("not", "", "bool", [node("isnone", "", "bool", [n])])
     if (n.t === "none") return node("bool", "false", "bool")
     if (isVec(n.t)) return node("bool", "true", "bool")
     if (["f64", "str", "text"].includes(n.t)) return node("truth", "", "bool", [n])
@@ -567,6 +667,8 @@ function lower(p, f, tools) {
     let a = side(l, "num"), b = side(r, a.k === "at" && a.v === "num" ? "" : "num")
     if (isOption(a.t) && isOption(b.t) && !nullable(r)) b = must(b)
     if (maybeHole(a) && maybeHole(b)) a = sure(a)
+    // Which place it is, or none for both: null and undefined must not be mixed.
+    if (isOption(a.t) && a.t === b.t && isObject(inner(a.t)) && (!strict || !has(l, F.Null) && !has(r, F.Null))) return node("cmp", "==", "bool", [a, b])
     if (isOption(a.t) && isOption(b.t)) cannot("two values compared that may both be missing")
     if (isOption(b.t)) [a, b] = [b, a]
     if (isOption(a.t)) return node("call", "holds", "bool", [a, fit(b, inner(a.t))])
@@ -574,7 +676,7 @@ function lower(p, f, tools) {
     // The type of a variable that says none is known once a value was given to it, in the next round.
     if (a.t === "?" || b.t === "?") return node("cmp", "==", "bool", [a, b])
     const t = a.t === b.t ? a.t : isString(a.t) && isString(b.t) ? "text" : cannot(`${a.t || a.k} compared with ${b.t || b.k}`)
-    if (!["f64", "str", "text", "bool"].includes(t)) cannot(`a comparison of ${t || a.k}`)
+    if (!["f64", "str", "text", "bool"].includes(t) && !isObject(t)) cannot(`a comparison of ${t || a.k}`)
     return node("cmp", "==", "bool", [fit(a, t), fit(b, t)])
   }
 
@@ -613,9 +715,19 @@ function lower(p, f, tools) {
       rooted(on)
       return node("at", "place", inner(on.t), [on, num(e.argumentExpression)])
     }
+    if (ts.isPropertyAccessExpression(e)) {
+      const on = led(e.expression)
+      if (isObject(on.t)) return property(on.k === "name" ? on : temporary("on", on), e.name.text)
+    }
     cannot("an assignment to a property")
   }
-  const rooted = n => { while (n.k === "at" && n.v === "row") n = n.a[0]; if (n.k !== "name") cannot("a change to something without a name") }
+  /** The object that a property is taken from. A missing one throws. */
+  const led = e => { if (aheads.has(e)) return aheads.get(e); const n = ex(e, "row"); return isOption(n.t) ? node("must", "row", inner(n.t), [n]) : n }
+  const property = (on, name) => node("get", name, fieldOf(on.t, name) || cannot(`the property ${name}`), [on])
+  /** A value that is there before something in an object changes. */
+  const ready = n => (["name", "num", "bool", "str", "none"].includes(n.k) ? n : pre ? temporary("next", n) : cannot("a change to an object here"))
+  const inObject = n => { while (n.k === "at") n = n.a[0]; return n.k === "get" }
+  const rooted = n => { while (n.k === "at" && n.v === "row") n = n.a[0]; if (n.k !== "name" && n.k !== "get") cannot("a change to something without a name") }
   /** Make the variable behind a place wide enough for a value of type `t`. */
   const store = (e, t) => {
     e = strip(e)
@@ -628,6 +740,7 @@ function lower(p, f, tools) {
     if (ts.isElementAccessExpression(l)) {
       const on = receiver(l.expression)
       if (isDict(on.t)) {
+        if (on.k === "get") return [node("do", "dict.set", "", [on, ready(propertyName(l.argumentExpression)), ready(fit(sure(value), pair(on.t)[1]))])]
         if (on.k !== "name") cannot("a change to something without a name")
         return [node("do", "dict.set", "", [on, propertyName(l.argumentExpression), fit(sure(value), pair(on.t)[1])])]
       }
@@ -636,10 +749,21 @@ function lower(p, f, tools) {
     store(target, value.t)
     const to = place(target)
     value = to.k === "name" ? kept(variables.get(symbolOf(strip(target))), value) : sure(value)
+    if (inObject(to)) value = ready(fit(value, to.t))
     return [node("set", "", to.t, [to, fit(value, to.t)])]
   }
+  /** The object that is changed is looked up before the new value is worked out. */
+  const aheads = new Map()
+  const lookAhead = e => {
+    for (e = strip(e); ts.isElementAccessExpression(e); e = strip(e.expression));
+    if (!linked || !ts.isPropertyAccessExpression(e) || !isObject(bare(kindAt(e.expression)))) return
+    const on = led(e.expression)
+    if (on.k !== "name") aheads.set(e.expression, temporary("on", on))
+  }
+  const bare = t => (isOption(t) ? inner(t) : t)
   const assignment = e => {
     const op = e.operatorToken.kind
+    if (!ts.isArrayLiteralExpression(strip(e.left))) lookAhead(e.left)
     if (op === K.EqualsToken) {
       const l = strip(e.left)
       if (ts.isArrayLiteralExpression(l)) {
@@ -662,20 +786,18 @@ function lower(p, f, tools) {
     return assign(e.left, binaryOp === K.PlusToken ? addition(e.left, e.right) : binary(BINARY[binaryOp], num(e.left), num(e.right)))
   }
   const isStep = e => (ts.isPrefixUnaryExpression(e) || ts.isPostfixUnaryExpression(e)) && [K.PlusPlusToken, K.MinusMinusToken].includes(e.operator)
-  const step = e => assign(e.operand, binary(e.operator === K.PlusPlusToken ? "+" : "-", num(e.operand), number(1)))
+  const step = e => { lookAhead(e.operand); return stepped(e) }
+  const stepped = e => assign(e.operand, binary(e.operator === K.PlusPlusToken ? "+" : "-", num(e.operand), number(1)))
 
   const MATH = { floor: 1, ceil: 1, round: 1, trunc: 1, sqrt: 1, abs: 1, sign: 1, fround: 1, clz32: 1, pow: 2, imul: 2, log: 1, log2: 1, log10: 1, exp: 1, sin: 1, cos: 1, tan: 1,
     asin: 1, acos: 1, atan: 1, atan2: 2, cbrt: 1, log1p: 1, expm1: 1, sinh: 1, cosh: 1, tanh: 1 }
   const call = (e, mode) => {
     const f = strip(e.expression), args = [...e.arguments]
-    const target = ts.isIdentifier(f) && ownFunction(f)
+    const target = ts.isIdentifier(f) && ownFunction(f), done = methodCall(e)
+    if (done) return done
     if (args.some(ts.isSpreadElement) && !target && !(ts.isPropertyAccessExpression(f) && ["max", "min", "push"].includes(f.name.text))) cannot("a call with ...")
     if (ts.isIdentifier(f)) {
-      if (target) return own(target, args.map(x => {
-        if (!ts.isSpreadElement(x)) return nullable(x) ? maybe(x) : ex(x)
-        const xs = ex(x.expression)
-        return isVec(xs.t) ? node("spread", "", xs.t, [xs]) : cannot("a call with ...")
-      }))
+      if (target) return own(target, passed(args))
       if (inner_functions.has(symbolOf(f))) return callInner(inner_functions.get(symbolOf(f)), args, e)
       if (variables.has(symbolOf(f))) {
         const v = variables.get(symbolOf(f))
@@ -824,7 +946,7 @@ function lower(p, f, tools) {
     let t = "?"
     const all = elements.map(x => {
       if (ts.isOmittedExpression(x)) cannot("an array with holes")
-      if (!ts.isSpreadElement(x)) { const n = sure(nullable(x) ? maybe(x) : ex(x)); t = join(t, n.t); return n }
+      if (!ts.isSpreadElement(x)) { const n = sure(nullable(x) ? maybe(x) : present(x)); t = join(t, n.t); return n }
       let n = ex(x.expression)
       if (isString(n.t)) n = node("call", "chars", "Vec<str>", [fit(n, "str")])
       if (isSet(n.t)) n = itemsOf(n)
@@ -1014,7 +1136,7 @@ function lower(p, f, tools) {
   const arrayMethod = (it, name, args, e) => {
     const of = inner(it.t), fail = () => cannot(`the array method ${name}`)
     const method = (t, ...a) => node("call", `array.${name}`, t, a), n = (i, other) => (i < args.length ? num(args[i]) : number(other))
-    const basic = ["f64", "str", "text", "bool"].includes(of)
+    const basic = ["f64", "str", "text", "bool"].includes(of), same = basic || isObject(of)
     switch (name) {
       case "map": case "filter": case "some": case "every": case "find": case "findIndex": case "flatMap": case "findLast": case "findLastIndex": {
         if (args.length !== 1) fail()
@@ -1057,8 +1179,12 @@ function lower(p, f, tools) {
         return method(wide ? "text" : "str", fit(strings, wide ? "Vec<text>" : "Vec<str>"), fit(gap, wide ? "text" : "str"))
       }
       case "includes": case "indexOf": case "lastIndexOf": {
-        if (!basic || args.length !== 1) fail()
+        if (!same || args.length !== 1) fail()
         let x = sure(nullable(args[0]) ? maybe(args[0]) : ex(args[0]))
+        if (isObject(of) && x.t === `Option<${of}>`) {
+          x = ready(x)
+          return node("cond", "", name === "includes" ? "bool" : "f64", [node("isnone", "", "bool", [x]), name === "includes" ? node("bool", "false", "bool") : number(-1), method(name === "includes" ? "bool" : "f64", it, must(x))])
+        }
         if (isOption(x.t)) x = node("must", "", inner(x.t), [x])
         if (isString(of) && isString(x.t) && (of === "text" || x.t === "text")) return method(name === "includes" ? "bool" : "f64", fit(it, "Vec<text>"), units(x))
         return method(name === "includes" ? "bool" : "f64", it, fit(x, of))
@@ -1120,9 +1246,10 @@ function lower(p, f, tools) {
       return [node("do", "dict.push", "", [...place, fit(sure(ex(args[0])), of)])]
     }
     if (name === "push" || name === "unshift") {
-      const all = args.map(x => (ts.isSpreadElement(x) ? node("spread", "", "", [ex(x.expression)]) : sure(ex(x))))
+      const all = args.map(x => (ts.isSpreadElement(x) ? node("spread", "", "", [ex(x.expression)]) : sure(present(x))))
       for (const x of all) store(e.expression.expression, `Vec<${x.k === "spread" ? inner(x.a[0].t) : x.t}>`)
       const now = receiver(e.expression.expression), t = inner(now.t)
+      if (inObject(now)) return all.some(x => x.k === "spread") || all.length !== 1 && name === "unshift" ? cannot(`${name}() on an array of an object`) : all.map(x => node("do", name, "", [now, ready(fit(x, t))]))
       return [node("do", name, "", [now, ...all.map(x => (x.k === "spread" ? node("spread", "", now.t, [fit(x.a[0], now.t)]) : fit(x, t)))])]
     }
     if (name === "sort") return [node("set", "", it.t, [it, sorted(it, args)])]
@@ -1158,6 +1285,8 @@ function lower(p, f, tools) {
         const n = node("name", v.name, v.type)
         n.hole = v.hole
         const t = checker.getTypeAtLocation(e)
+        // One that is missing although its type says otherwise throws only where a property is taken from it.
+        if (isOption(v.type) && isObject(inner(v.type))) return n
         return isOption(v.type) && mode !== "maybe" && !nullable(e) && !(t.flags & (F.Any | F.Never)) ? node("must", "", inner(v.type), [n]) : n
       }
       const d = s?.valueDeclaration
@@ -1218,10 +1347,15 @@ function lower(p, f, tools) {
         return node("cond", "", t, or ? [truth(a), fit(kept, t), fit(b, t)] : [truth(a), fit(b, t), fit(a, t)])
       }
       if (op === K.QuestionQuestionToken) {
-        const a = maybe(e.left), b = apart(() => (nullable(e.right) ? maybe(e.right) : ex(e.right)))
+        let a = maybe(e.left)
+        if (a.k === "cond" && pre) a = temporary("kept", a)
+        const b = apart(() => (nullable(e.right) ? maybe(e.right) : ex(e.right)))
         if (!isOption(a.t)) return a.t === "none" ? b : a
         const t = join(inner(a.t), b.t)
-        if (isOption(b.t) || b.t === "none") cannot("?? with something that may be missing on the right")
+        if (isOption(b.t) || b.t === "none") {
+          if (!plain(a)) cannot("?? with something that may be missing on the right")
+          return node("cond", "", `Option<${bare(t)}>`, [node("isnone", "", "bool", [a]), fit(b, `Option<${bare(t)}>`), fit(a, `Option<${bare(t)}>`)])
+        }
         return node("orelse", "", t, [fit(a, `Option<${t}>`), fit(b, t)])
       }
       if (op === K.InKeyword) {
@@ -1248,6 +1382,20 @@ function lower(p, f, tools) {
     if (ts.isPropertyAccessExpression(e)) {
       const on = strip(e.expression)
       if (ts.isIdentifier(on) && CONSTANTS[on.text] && !variables.has(symbolOf(on)) && typeof CONSTANTS[on.text][e.name.text] === "number") return number(CONSTANTS[on.text][e.name.text])
+      if (linked && isObject(bare(kindAt(on)))) {
+        const g = p.methodOf(p, e)
+        if (g) return g.method.how === "get" && !e.questionDotToken ? own(g, [led(on)]) : cannot("a method as a value")
+        if (e.questionDotToken) {
+          const n = maybe(on)
+          if (isOption(n.t)) {
+            const x = n.k === "name" ? n : pre ? temporary("on", n) : cannot("?. here")
+            const got = property(must(x), e.name.text), t = isOption(got.t) ? got.t : `Option<${got.t}>`
+            return node("cond", "", t, [node("isnone", "", "bool", [x]), node("none", "", t), fit(got, t)])
+          }
+        }
+        const got = property(led(on), e.name.text)
+        return isOption(got.t) && !isObject(inner(got.t)) && mode !== "maybe" && !nullable(e) ? must(got) : got
+      }
       if (e.name.text === "length") {
         const n = e.questionDotToken ? maybe(on) : receiver(on)
         if (isOption(n.t)) cannot("?. on something that may be missing")
@@ -1266,6 +1414,9 @@ function lower(p, f, tools) {
     }
     if (ts.isObjectLiteralExpression(e)) {
       const t = checker.getContextualType(e), of = t ? kindOf(t) : ""
+      if (isObject(bare(of))) return make(e, bare(of))
+      const like = linked && alike(checker.getTypeAtLocation(e))
+      if (like) return make(e, like)
       if (isDict(of) && !e.properties.length) return node("call", "map.new", of)
       cannot("an object")
     }
@@ -1279,6 +1430,7 @@ function lower(p, f, tools) {
     if (ts.isNewExpression(e)) {
       if (e.expression.getText() === "Array") return created(e, [...(e.arguments ?? [])])
       const t = kindAt(e), given = [...(e.arguments ?? [])]
+      if (isObject(t)) { const g = p.methodOf(p, e); return g ? own(g, passed(given)) : initial(e, t) }
       if ((isSet(t) || isMap(t)) && !given.length) return node("call", "map.new", t)
       const unsaid = checker.getTypeAtLocation(e).symbol?.name === "Set" && checker.getTypeArguments(checker.getTypeAtLocation(e))[0]?.flags & F.Unknown
       if ((isSet(t) || unsaid) && given.length === 1) {
@@ -1321,11 +1473,14 @@ function lower(p, f, tools) {
     const out = make(), before = pre
     pre = outer
     const roots = new Set()
-    const root = n => { while (n.k === "at") n = n.a[0]; return n.v }
+    const root = n => { while (n.k === "at") n = n.a[0]; return n.k === "get" ? fieldName(n) : n.v }
     for (const s of before) {
       if (s.k === "set" || s.k === "do") roots.add(root(s.a[0]))
       if (s.k === "let" && s.a[0].k === "take") roots.add(root(s.a[0].a[0]))
-      if (s.k === "let" && s.a[0].k === "own") for (const x of s.a[0].a) if (x.k === "lend") roots.add(root(x.a[0]))
+      if (s.k === "let" && s.a[0].k === "own") for (const x of s.a[0].a) {
+        if (x.k === "lend") roots.add(root(x.a[0]))
+        if (x.k === "heap") for (const name of x.v.split(" ")) if (name) roots.add(name)
+      }
     }
     const list = Array.isArray(out) ? out : [out]
     // Where an element is set, its array was looked up before the call.
@@ -1334,12 +1489,15 @@ function lower(p, f, tools) {
     const itself = before.length === 1 && before[0].k !== "let" && isVec(before[0].a[0].t) ? 1 : 0
     // What a statement sets is only named by it, not read.
     const target = name => list.filter(n => (n.k === "set" || n.k === "do") && root(n.a[0]) === name).length
-    for (const name of roots) if (times(node("", "", "", list), name) > itself + target(name)) cannot(`${name} used and changed in one statement`)
+    for (const name of roots) if (seenIn(node("", "", "", list), name) > itself + target(name)) cannot(`${name} used and changed in one statement`)
     // A call that is all of the statement stays in it.
     const call = before.at(-1), one = list.length === 1 && ["let", "return"].includes(list[0].k) && list[0].a[0]
     if (one && one.k === "name" && call?.k === "let" && call.v === one.v && call.a[0].k === "own") { before.pop(); list[0].a[0] = call.a[0] }
     return [before, out]
   }
+  const fieldName = n => `${n.a[0].t}.${n.v}`
+  /** How often a variable is looked at, or a field of any object: `L:m.Node.next`. */
+  const seenIn = (n, name) => (name.startsWith("L:") ? n.a.reduce((sum, x) => sum + seenIn(x, name), n.k === "get" && fieldName(n) === name ? 1 : 0) : times(n, name))
   const simple = make => { const [before, out] = whole(make); return [...before, ...out] }
   const block = s => (ts.isBlock(s) ? s.statements.flatMap(x => statement(x)) : statement(s))
   const body = s => node("block", "", "", block(s))
@@ -1449,16 +1607,20 @@ function lower(p, f, tools) {
   }
   const describeInner = g => {
     if (g.params) return g
+    g.changes = new Set()
     if (!g.fixed || g.node.typeParameters || g.node.asteriskToken || g.node.modifiers?.length) cannot("such a function inside")
     const type = checker.getSignatureFromDeclaration(g.node).getReturnType()
     g.t = type.flags & (F.Void | F.Undefined | F.Never) ? "none" : kindOf(type) || cannot("the type of a function inside")
     g.params = g.node.parameters.map(x => {
       const t = kind(p, checker.getTypeAtLocation(x))
-      if (!t || !ts.isIdentifier(x.name) || x.initializer || x.dotDotDotToken || x.questionToken) cannot("an argument of a function inside")
-      return { id: x.name, t }
+      if (!t || !ts.isIdentifier(x.name) || x.dotDotDotToken || x.initializer && isOption(t)) cannot("an argument of a function inside")
+      return { id: x.name, t, other: x.initializer }
     })
     return g
   }
+  /** Whether something changes in an array, or in one inside it. */
+  const changesIn = (n, name) => (["do", "take", "lend"].includes(n.k) || n.k === "set" && n.a[0].k === "at" ? n.a.slice(0, 1) : n.k === "sets" ? n.a.slice(0, n.a.length / 2).filter(x => x.k === "at") : [])
+    .some(x => { while (x.k === "at") x = x.a[0]; return x.k === "name" && x.v === name }) || n.a.some(x => changesIn(x, name))
   /** A function inside: its body, what it gives back, and its parameters. */
   const innerFunction = symbol => {
     const g = describeInner(inner_functions.get(symbol) ?? cannot("a function inside"))
@@ -1470,7 +1632,9 @@ function lower(p, f, tools) {
     const names = g.params.map(x => { const v = declare(x.id, x.t); return v.type === x.t ? node("name", v.name, x.t) : cannot("an argument of a function inside that changes its type") })
     const does = ts.isBlock(g.node.body) ? body(g.node.body) : node("block", "", "", simple(() => (g.t === "none" ? effects(g.node.body) : given(g.node.body))))
     ;[pre, loops, gives, within] = outer
-    return [node("def", g.name, g.t, [does, ...names])]
+    // An array that it changes is handed to it to be changed.
+    names.forEach((x, i) => { if (isVec(x.t) && changesIn(does, x.v) && !g.changes.has(i)) { g.changes.add(i); changed = true } })
+    return [node("def", g.name, g.t, [does, ...names.map((x, i) => ({ ...x, a: g.changes.has(i) ? [node("skip")] : [] }))])]
   }
   const callInner = (g, args, e) => {
     describeInner(g)
@@ -1478,8 +1642,12 @@ function lower(p, f, tools) {
     let up = e.parent
     while (ts.isParenthesizedExpression(up)) up = up.parent
     if (/(Vec|Set|Map|Dict)</.test(g.t) && !ts.isReturnStatement(up) && !ts.isExpressionStatement(up)) cannot("an array from a function inside")
-    if (args.length !== g.params.length || args.some(ts.isSpreadElement)) cannot("a call to a function inside with other arguments")
-    return node("inner", g.name, g.t, args.map((x, i) => fit(sure(nullable(x) ? maybe(x) : ex(x)), g.params[i].t)))
+    if (args.length > g.params.length || args.some(ts.isSpreadElement) || args.some((x, i) => g.params[i].other && nullable(x))) cannot("a call to a function inside with other arguments")
+    return node("inner", g.name, g.t, g.params.map(({ t, other }, i) => {
+      const x = args[i]
+      if (!x) return other ? fit(apart(() => ex(other)), t) : isOption(t) ? node("none", "", t) : cannot("a call to a function inside with other arguments")
+      return fit(sure(nullable(x) ? maybe(x) : ex(x)), t)
+    }).map((n, i) => (g.changes.has(i) ? node("lend", "", n.t, [n.k === "name" ? n : pre ? temporary("list", n) : cannot("a call to a function inside that changes its argument")]) : n)))
   }
   const entryLoop = (over, pattern, inside) => simple(() => {
     const m = receiver(over), [key, value] = pair(m.t)
@@ -1577,6 +1745,7 @@ function lower(p, f, tools) {
     if (ts.isBinaryExpression(e) && e.operatorToken.kind === K.CommaToken) return [...effects(e.left), ...effects(e.right)]
     if (ts.isBinaryExpression(e) && e.operatorToken.kind >= K.FirstAssignment && e.operatorToken.kind <= K.LastAssignment) return simple(() => assignment(e))
     if (isStep(e)) return simple(() => step(e))
+    if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(strip(e.expression)) && p.methodOf(p, strip(e.expression))) return simple(() => [node("run", "", "", [methodCall(e, true)])])
     if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression)) {
       const name = e.expression.name.text
       const on = kindAt(e.expression.expression) || (ts.isIdentifier(strip(e.expression.expression)) && variables.get(symbolOf(strip(e.expression.expression)))?.type) || ""
@@ -1584,7 +1753,12 @@ function lower(p, f, tools) {
       if (isVec(on) || !on) {
         if (name === "forEach" && e.arguments.length === 1) return simple(() => {
           const it = receiver(e.expression.expression)
-          const fn = strip(e.arguments[0])
+          const fn = strip(e.arguments[0]), inside = ts.isIdentifier(fn) && inner_functions.get(symbolOf(fn))
+          if (inside && describeInner(inside).params.length === 1) {
+            const x = node("name", `item_${++temporaries}_`, inner(it.t))
+            if (inside.changes.size) cannot("such a forEach()")
+            return [node("for", "", "", [it, x, node("skip"), node("block", "", "", [node("run", "", "", [node("inner", inside.name, inside.t, [fit(x, inside.params[0].t)])])])])]
+          }
           if (!ts.isArrowFunction(fn) || returns(fn.body)) cannot("such a forEach()")
           const names = fn.parameters.map((x, i) => (ts.isIdentifier(x.name) && i < 2 ? declare(x.name, i ? "f64" : inner(it.t)) : cannot("a callback with such parameters")))
           const outer = [pre, loops]
@@ -1603,7 +1777,7 @@ function lower(p, f, tools) {
     }
     if (ts.isCallExpression(e) && ts.isIdentifier(strip(e.expression)) && !variables.has(symbolOf(strip(e.expression)))) {
       const target = ownFunction(strip(e.expression)), args = [...e.arguments]
-      if (target && p.changesOf(p).get(target).names.length && !args.some(ts.isSpreadElement)) return simple(() => [node("run", "", "", [own(target, args.map(x => (nullable(x) ? maybe(x) : ex(x))), true)])])
+      if (target && (linked || p.changesOf(p).get(target).names.length) && !args.some(ts.isSpreadElement)) return simple(() => [node("run", "", "", [own(target, args.map(x => (nullable(x) ? maybe(x) : ex(x))), true)])])
     }
     if (ts.isCallExpression(e) && ts.isIdentifier(strip(e.expression)) && inner_functions.has(symbolOf(strip(e.expression)))) return simple(() => [node("run", "", "", [ex(e)])])
     if (ts.isDeleteExpression(e) && ts.isElementAccessExpression(strip(e.expression))) {
@@ -1646,6 +1820,31 @@ function lower(p, f, tools) {
     return [...before, node("let", tag.v, on.t, [on]), ...(out.a.length ? out.a : [])]
   }
 
+  /** There is no function to start a variable with, so one that holds a function begins where it is set. */
+  const functionsWhenSet = n => {
+    if (n.k === "block") for (const x of [...n.a]) if (x.k === "let" && !x.a.length && isFunction(x.t)) {
+      const at = n.a.findIndex(y => y !== x && times(y, x.v) > 0)
+      if (at < 0 || n.a[at].k !== "set" || n.a[at].a[0].k !== "name" || n.a[at].a[0].v !== x.v || times(n.a[at], x.v) !== 1) cannot("a variable for a function without one")
+      n.a[at] = node("let", x.v, x.t, [n.a[at].a[1]])
+      n.a.splice(n.a.indexOf(x), 1)
+    }
+    n.a.forEach(functionsWhenSet)
+  }
+  /** What a function inside changes in objects may not be read in the statement that calls it, except for its arguments. */
+  const insideOrder = tree => {
+    const defs = new Map(), collect = n => { if (n.k === "def") defs.set(n.v, n); n.a.forEach(collect) }
+    collect(tree)
+    if (!defs.size) return
+    const written = new Set([...defs.values()].flatMap(n => [...touched(n).writes]))
+    const calls = n => n.k === "inner" || n.k !== "block" && n.k !== "def" && n.a.some(calls)
+    const reads = n => (n.k === "get" && written.has(fieldName(n)) ? 1 : 0) + (n.k === "block" || n.k === "def" || n.k === "inner" && n.a.every(x => !calls(x)) ? 0 : n.a.reduce((sum, x) => sum + reads(x), 0))
+    const look = n => {
+      if (n.k !== "block" && n.k !== "def" && calls(n) && reads(n)) cannot("an object used in a statement that calls a function inside, which changes it")
+      n.a.forEach(x => { if (x.k === "block" || x.k === "def") x.a.forEach(look); else look(x) })
+    }
+    tree.a.forEach(look)
+  }
+
   // What the function being read gives back, and whether that is one inside.
   let gives = "", within = false
   const signature = p.signatureOf(p, f)
@@ -1653,7 +1852,8 @@ function lower(p, f, tools) {
   const objectType = (type, described, allowed) => {
     const end = described?.indexOf("{") ?? -1
     if (end < 0 || /[<(]/.test(described.slice(0, end))) return ""
-    const all = checker.getPropertiesOfType(type).map(s => [s.name, kind(p, checker.getTypeOfSymbolAtLocation(s, f.node))])
+    const names = p.objects.get(type)?.fields ?? checker.getPropertiesOfType(type).map(s => s.name)
+    const all = names.map(x => [x, kind(p, p.fieldType(p, checker.getPropertyOfType(type, x), f.node))])
     if (!all.every(([, t]) => allowed(t))) return ""
     const t = `R:${described.slice(0, end)}`
     fields.set(t, new Map(all))
@@ -1671,8 +1871,13 @@ function lower(p, f, tools) {
   const params = f.node.parameters.map((x, i) => {
     const type = checker.getTypeAtLocation(x), t = kind(p, type) || handed(signature.params[i].kind) || objectType(type, signature.params[i].kind, plainField)
     if (!t) cannot("a parameter of another type")
+    if (x.name.text === "this_self") {
+      const v = { name: "this", type: t }
+      variables.set(checker.getSymbolAtLocation(x.name), v)
+      return { v, t }
+    }
     if (ts.isIdentifier(x.name)) return { v: declare(x.name, t), t }
-    if (!ts.isObjectBindingPattern(x.name) || !fields.has(t)) cannot("a destructured parameter")
+    if (!ts.isObjectBindingPattern(x.name) || !fields.has(t) && !isObject(t)) cannot("a destructured parameter")
     const v = { name: claim(`arg${i}`), type: t }
     if (v.name !== `arg${i}`) cannot("a destructured parameter")
     opened.push([v, x.name])
@@ -1680,8 +1885,8 @@ function lower(p, f, tools) {
   })
   const open = ([v, pattern]) => pattern.elements.flatMap(x => {
     if (!ts.isIdentifier(x.name) || x.dotDotDotToken || (x.propertyName && !ts.isIdentifier(x.propertyName))) cannot("a destructured parameter")
-    const name = (x.propertyName ?? x.name).text, t = fields.get(v.type).get(name) ?? cannot("a destructured parameter")
-    let value = node("field", name, t, [node("name", v.name, v.type)])
+    const name = (x.propertyName ?? x.name).text, t = (isObject(v.type) ? fieldOf(v.type, name) : fields.get(v.type).get(name)) || cannot("a destructured parameter")
+    let value = node(isObject(v.type) ? "get" : "field", name, t, [node("name", v.name, v.type)])
     const type = checker.getTypeAtLocation(x.name.parent.parent.parent), s = checker.getPropertyOfType(type, name)
     if (x.initializer && [checker.getTypeOfSymbolAtLocation(s, f.node)].flatMap(t => t.types ?? [t]).some(t => t.flags & F.Null)) cannot("a default beside null")
     if (x.initializer) value = isOption(t) ? node("orelse", "", inner(t), [value, fit(apart(() => ex(x.initializer)), inner(t))]) : value
@@ -1698,6 +1903,7 @@ function lower(p, f, tools) {
   for (let round = 0; round < 12; round++) {
     changed = false
     temporaries = 0
+    aheads.clear()
     loops = []
     pre = undefined
     const start = opened.flatMap(open)
@@ -1706,33 +1912,66 @@ function lower(p, f, tools) {
       const writes = (n, name) => (n.k === "set" || n.k === "do" ? n.a.slice(0, 1) : n.k === "sets" ? n.a.slice(0, n.a.length / 2) : n.k === "take" ? n.a : [])
         .some(x => { while (x.k === "at") x = x.a[0]; return x.v === name }) || n.a.some(x => writes(x, name))
       const tree = node("block", "", "", out)
-      const starts = params.filter(x => x.v.type !== x.t || (writes(tree, x.v.name) && !mine.names.includes(x.v.name))).map(x => node("let", x.v.name, x.v.type, [fit(node("name", x.v.name, x.t), x.v.type)]))
+      const starts = params.filter((x, i) => x.v.type !== x.t || (writes(tree, x.v.name) && (!mine.names.includes(x.v.name) || isObject(bare(x.t)) && i >= p.fieldsOf(f).length))).map(x => node("let", x.v.name, x.v.type, [fit(node("name", x.v.name, x.t), x.v.type)]))
       const unclear = n => n.t.includes("?") || n.a.some(unclear)
       if (unclear(tree)) cannot("a value whose type isn't clear")
       // A method's fields, and whether it changes them.
-      const own = p.fieldsOf(f).map((_, i) => node("name", params[i].v.name, params[i].t, mine.names.includes(params[i].v.name) ? [node("skip")] : []))
-      return node("block", "", result, [...(own.length ? [node("fields", f.method.apart, "", own)] : []), ...starts, ...start, ...out])
+      const own = p.fieldsOf(f).map((_, i) => node("name", params[i].v.name, params[i].t, mine.names.includes(params[i].v.name) && (!isObject(bare(params[i].t)) || mine.moved.has(params[i].v.name)) ? [node("skip")] : []))
+      functionsWhenSet(tree)
+      const head = own.length ? [node("fields", f.method.apart, "", own)] : []
+      if (linked) insideOrder(tree)
+      return node("block", "", result, [...(linked ? [node("heap", "", "", head)] : head), ...starts, ...start, ...tree.a])
     }
   }
   cannot("a type that keeps growing")
+}
+
+/** The fields of objects that a tree changes, and those with arrays that it reads, also through what it calls. */
+function touched(tree) {
+  const writes = new Set(), arrays = new Set(), name = n => `${n.a[0].t}.${n.v}`
+  const visit = n => {
+    const to = n.k === "set" || n.k === "do" || n.k === "take" || n.k === "lend" ? [n.a[0]] : n.k === "sets" ? n.a.slice(0, n.a.length / 2) : []
+    for (let x of to) { while (x.k === "at") x = x.a[0]; if (x.k === "get") writes.add(name(x)) }
+    if (n.k === "get" && /(Vec|Map|Dict|Set)</.test(n.t)) arrays.add(name(n))
+    if (n.k === "heap") { n.v.split(" ").filter(Boolean).forEach(x => writes.add(x)); n.a.filter(x => x.k === "reads").forEach(x => x.v.split(" ").filter(Boolean).forEach(y => arrays.add(y))) }
+    n.a.forEach(visit)
+  }
+  visit(tree)
+  return { writes, arrays }
 }
 
 exports.trees = p => {
   const tools = {}
   // The functions that may give back undefined where a number is expected.
   tools.holey = new Set()
+  // Those that work on lists of objects: which fields they change, and whose arrays they read.
+  tools.heap = new Map()
+  for (const f of p.functions) {
+    // One that changes an object can't do that to a copy of it.
+    const c = p.changesOf(p).get(f), kinds = p.signatureOf(p, f).params.filter(x => c.names.includes(x.name)).map(x => x.kind ?? "")
+    if (kinds.some(x => /[^<("]\{[\w$]+: |Box</.test(x))) tools.heap.set(`${f.module}.${f.name}`, { writes: new Set(), arrays: new Set() })
+  }
+  const attempt = (f, linked) => {
+    try { return { body: lower(p, f, tools, linked), problem: "" } } catch (error) {
+      if (error instanceof Cannot) return { problem: error.message }
+      return { problem: process.env.PAINT2BLOOD_DEBUG ? String(error.stack) : "something its adapter doesn't expect" }
+    }
+  }
+  const state = () => tools.holey.size + JSON.stringify([...tools.heap].map(([key, x]) => [key, [...x.writes].sort(), [...x.arrays].sort()]))
   let lines, known
   do {
-    known = tools.holey.size
+    known = state()
     lines = p.functions.map(f => {
-      let problem = "", body = node("block")
-      try { body = lower(p, f, tools) } catch (error) {
-        if (error instanceof Cannot) problem = error.message
-        else problem = process.env.PAINT2BLOOD_DEBUG ? String(error.stack) : "something its adapter doesn't expect"
+      const key = `${f.module}.${f.name}`
+      let made = tools.heap.has(key) ? { problem: "objects" } : attempt(f, false)
+      if (made.problem && p.objects.size) {
+        const again = attempt(f, true)
+        if (again.body) { tools.heap.set(key, touched(again.body)); made = again }
+        else if (/object|propert|new |missing|parameter|type it returns/.test(made.problem) || made.problem === "objects") made = again
       }
       const clean = n => ({ k: n.k, v: n.v, t: n.t, a: n.a.map(clean) })
-      return JSON.stringify({ key: `${f.module}.${f.name}`, problem, body: problem ? node("block") : clean(body) }) + "\n"
+      return JSON.stringify({ key, problem: made.problem, body: made.problem ? node("block") : clean(made.body) }) + "\n"
     })
-  } while (tools.holey.size > known)
+  } while (state() !== known)
   process.stdout.write(lines.join(""))
 }

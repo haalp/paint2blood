@@ -632,7 +632,7 @@ fn familiar(k: kinds.Kind, language: str) -> bool {
         .Choice => language == "rust" || (language == "python" || language == "typescript") && k.name.starts_with("fn(") == (language == "typescript"),
         .Set => true,
         .Union => language == "rust",
-        .Box | .Again => language != "typescript",
+        .Box | .Again => true,
     }
     if !known { return false }
     for p in k.parts { if !familiar(p, language) { return false } }
@@ -755,7 +755,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     if with_libm { names.push("libm") }
     if !lists.is_empty() { names.push("pylists") }
     if helper == "rust" { names.push("wide") }
-    if go || helper == "py" { names.push("linked") }
+    if helper != "rust" { names.push("linked") }
     if go || helper == "ecma" { names.push("runes") }
     for name in names {
         if std.sys.Fs.exists("$port/src/$name.blood")? && !std.sys.Fs.read_text("$port/src/$name.blood")?.starts_with(helpers.lines()[0]) {
@@ -827,7 +827,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     }
     let records = record_fields(paintable(p.items))
     let runes = if go || helper == "ecma" { std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/helpers/src/runes.blood")? } else { "" }
-    let linked = if go || helper == "py" { links.file(paintable(p.items)) } else { "" }
+    let linked = if helper != "rust" { links.file(paintable(p.items), typescript) } else { "" }
     if !linked.is_empty() && go {
         let inner = links.fields(paintable(p.items))
         for name in inner.keys() { records.insert(name.clone(), inner.lookup(name) ?? []) }
@@ -861,7 +861,10 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     if with_libm { std.sys.write_text("$trial/src/libm.blood", libm)? }
     if !lists.is_empty() { std.sys.write_text("$trial/src/pylists.blood", lists)? }
     if !wide.is_empty() { std.sys.write_text("$trial/src/wide.blood", wide)? }
-    if !linked.is_empty() { std.sys.write_text("$trial/src/linked.blood", linked)? }
+    // Most functions in TypeScript take objects apart without it.
+    let linking = !typescript
+    for i in p.items { if (d.bodies.lookup(i.key) ?? "").contains("linked.") { linking = true } }
+    if !linked.is_empty() && linking { std.sys.write_text("$trial/src/linked.blood", linked)? }
     // The tables of characters are large, so they are only there when something needs them.
     let characters = false
     for i in p.items { if (d.bodies.lookup(i.key) ?? "").contains("runes.") { characters = true } }
@@ -925,7 +928,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
         for key in d.bodies.keys_view() { if (d.bodies.lookup(key) ?? "").contains("pylists.") { listed = true } }
         if listed { std.sys.write_text("$port/src/pylists.blood", lists)? }
         if !wide.is_empty() { std.sys.write_text("$port/src/wide.blood", wide)? }
-        if !linked.is_empty() { std.sys.write_text("$port/src/linked.blood", linked)? }
+        if !linked.is_empty() && linking { std.sys.write_text("$port/src/linked.blood", linked)? }
         if characters { std.sys.write_text("$port/src/runes.blood", runes)? }
         write_drafts(port, p.items, d, false)?
         for key in [x.clone() for x in narrowed.keys_view()] { if !d.bodies.contains(key) { narrowed.remove(key) } }

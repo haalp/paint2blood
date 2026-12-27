@@ -1493,3 +1493,6 @@ pub fn tests(pattern: str, flags: str, u: Vec<u16>) -> bool { program(pattern, f
 pub fn search(pattern: str, flags: str, u: Vec<u16>) -> f64 { program(pattern, flags).search(u) }
 pub fn all_found(pattern: str, flags: str, u: Vec<u16>) -> Option<Vec<Vec<u16>>> { program(pattern, flags).all_found(u) }
 pub fn split_by(u: Vec<u16>, pattern: str, flags: str) -> Vec<Vec<u16>> { program(pattern, flags).split(u) }
+
+/// Something that a property is taken from. One that is missing throws.
+pub fn led<T>(move x: Option<T>) -> T fails { paint.Raise } { x ?? fail paint.Raise { kind: "TypeError" } }

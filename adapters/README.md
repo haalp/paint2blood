@@ -55,7 +55,8 @@ Its name has only letters, digits, `_`, `$`, `.`, `/` and `-`. What each adapter
   declares stands for what is under it, so `type ID string` is a `str`. A pointer is what it points to, and an `Option` as a result. One to a type that
   contains itself is an `Option<Box<T>>` in fields and lists, and as an argument that the function compares with nil. Methods
   are named, and what a function changes is given back, as in Rust.
-- TypeScript: interfaces and object types. The fields of a class are a record named after it, but only as `this` of its methods, `Type_method`, and what `Type_new` gives. One without a name is named after the function and argument. An enum of strings
+- TypeScript: interfaces and object types. A class is a record of its fields, and its methods
+  are `Type_method`. What `new` makes, `Type_new` gives. A type that contains itself is an `Option<Box<T>>` in its own fields. One without a name is named after the function and argument. An enum of strings
   counts by its values. A function as an argument is one that takes and gives numbers, strings and booleans; the last arguments may
   be left out when they are something else, such as the whole array. The key of an object is taken for a string.
   `typescript_classes.cjs` shows the compiler each method as a function that takes the fields first, `Stack_push(this_items, x)`.
@@ -165,7 +166,9 @@ result may share with the arguments: ` 0 ` is the first one. Its nodes have `t`,
 for null or undefined; they go through `src/draft_ts.blood`, with the helpers in `helpers/src/ecma.blood`. `Set<f64>`, `Map<f64, V>`
 and `Dict<str, V>`, an object with any keys, are types of its own too, and `R:` stands before the name of an object type. `lend` is around an argument that the `own`
 it is in changes, and `run` is a call for its effect. The first statement of a method is `fields`, with a `name` for each field, around `skip` when the method
-changes it, and `v` says whether two fields (`fields`), or a field and an argument too (`all`), are surely never the same array. The kinds below are Python's.
+changes it, and `v` says whether two fields (`fields`), or a field and an argument too (`all`), are surely never the same array. A function that works on objects with a place in a list starts with `heap`, which has that
+`fields` in it. There a value of type `L:m.T` is such a place, `get` takes a field from it, `make` is a new object, and a call that needs the lists ends with a
+`heap` of its own: in `v` the fields that it changes, and in `reads` those whose arrays it could give back. The kinds below are Python's.
 
 A node is `{"k": kind, "v": text, "a": [nodes]}`. Values:
 
