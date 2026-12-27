@@ -934,6 +934,13 @@ pub fn both(mut xs: Vec<usize>, i: usize, j: usize) -> (bool, Vec<usize>) { let 
 pub fn fails(xs: &[i32], i: usize, j: usize) -> bool { matches!((xs.get(i), xs[j]), (Some(3), 4)) }
 """
 
+FLAT = """pub fn bytes(h: &[u64], n: usize) -> Vec<u8> { h.iter().flat_map(|n| n.to_le_bytes()).take(n).collect() }
+pub fn some(h: &[Vec<i32>], n: usize) -> i32 { h.iter().flatten().take(n).map(|x| x / 3).sum() }
+pub fn long(h: &[Vec<i32>]) -> usize { h.iter().flatten().take(3).skip(1).count() }
+const WIDE: usize = 4;
+pub fn word(b: &[u8]) -> u32 { if let Ok(a) = <[u8; WIDE]>::try_from(b) { u32::from_le_bytes(a) } else { 7 } }
+"""
+
 EMPTIES = """#[derive(Clone, Debug, PartialEq)]
 pub struct Out;
 #[derive(Clone, Debug, PartialEq)]
@@ -1206,6 +1213,9 @@ pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_al
 
     def test_changes_in_inner_loops_and_calls_in_a_pattern(self):
         self.all_of("order", ORDER)
+
+    def test_some_of_lists_in_lists_and_lists_of_a_size(self):
+        self.all_of("flat", FLAT)
 
     def test_results_without_fields(self):
         # Two of these always give the same but for how many there are.

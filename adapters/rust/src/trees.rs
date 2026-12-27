@@ -1501,6 +1501,12 @@ impl Walk<'_> {
         let name = m.method.to_string();
         let args: Vec<&Expr> = m.args.iter().collect();
         let turbofish = m.turbofish.as_ref().and_then(|t| t.args.first()).and_then(|a| if let GenericArgument::Type(t) = a { Some(t.clone()) } else { None });
+        // Lists in lists are put together before some are taken, as only one loop is left at once.
+        if let ("take", [n], true) = (name.as_str(), &args[..], on.a.iter().any(|s| s.k == "flat_map" || s.k == "flatten")) {
+            let n = self.typed(n, &size())?;
+            let list = node("end", "collect", List(boxed(&x)), vec![on]);
+            return Ok(node("chain", "", Iter(boxed(&x)), vec![node("items", "", Unit, vec![list]), node("take", "", Unit, vec![n])]));
+        }
         let mut add = |k: &'static str, t: Ty, a: Vec<Node>| { on.a.push(node(k, "", Unit, a)); on.t = Iter(Box::new(t)); Ok(on.clone()) };
         let ends = |k: &str, t: Ty, mut a: Vec<Node>, on: Node| { a.insert(0, on); Ok(node("end", k, t, a)) };
         match (name.as_str(), &args[..]) {
@@ -1709,6 +1715,13 @@ impl Walk<'_> {
         let parts: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
         let name = parts.last().unwrap().clone();
         let args: Vec<&Expr> = c.args.iter().collect();
+        // `<[u8; 8]>::try_from(bytes)` looks at how many there are.
+        if let (Some(Type::Array(t)), "try_from", [x]) = (p.qself.as_ref().map(|q| &*q.ty), name.as_str(), &args[..]) {
+            let x = match x { Expr::Reference(r) => &*r.expr, x => *x };
+            if !Self::quiet(x) { return no("a call to try_from") }
+            let n = &t.len;
+            return self.expr(&parse_quote!((if #x.len() == #n { Ok(#x.to_vec()) } else { Err(()) })));
+        }
         if let Some((of @ Union(_), v)) = self.variant(&p.path) {
             if v.fields.len() != args.len() { return no("a variant of this form") }
             let mut a = vec![];
