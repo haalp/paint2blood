@@ -840,7 +840,7 @@ class DraftTypeScript(unittest.TestCase):
             pathlib.Path(d, "closed.ts").write_text(CLOSED)
             out = run("scan", d).stdout
             self.assertIn("closed.first: is generic", out)
-            self.assertIn("closed.read: return type is missing or unsupported", out)
+            self.assertIn("closed.read: is generic", out)
 
     def test_functions_that_give_back_a_function(self):
         port, out = self.draft("both", BOTH, "--seed", 5)

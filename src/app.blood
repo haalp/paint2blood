@@ -774,7 +774,7 @@ fn doubtful(tried: Project, o: Options, seed: u64, rows: Vec<verdict.Row>) -> Ma
 }
 
 /// Compare the drafts that outgrow 64 bits again on smaller numbers, and TypeScript's on whole ones, up to small ones that are places in
-/// lists and in objects made with them. Those that then match, also on two more rounds of inputs,
+/// lists and in objects made with them. Those that then match, also on a few more rounds of inputs,
 /// keep that as their domain.
 fn narrow_down(tried: Project, o: Options, seed: u64, mut rows: Vec<verdict.Row>) -> Map<str, str> needs { std.sys.Host }
     fails { std.sys.IoError, std.json.Bad, Stop } {
@@ -805,7 +805,10 @@ fn narrow_down(tried: Project, o: Options, seed: u64, mut rows: Vec<verdict.Row>
         let found = compare(smaller, o, seed, mut timings, mut speeds)?
         let sure: Set<str> = Set.new()
         for r in found { if r.status == .Painted { let _new = sure.insert(r.key.clone()) } }
-        for more in [seed + 1, seed + 2] {
+        // What goes wrong with an object may take a few unlikely steps before it.
+        let rounds: Vec<u64> = if python { [1, 2] } else { [1, 2, 3, 4, 5, 6] }
+        for round in rounds {
+            let more = seed + round
             let left = Project { items: [i.clone() for i in smaller.items if sure.contains(i.key)], ..smaller.clone() }
             for r in compare(left, Options { cases: std.num.max(o.cases, 300), ..o.clone() }, more, mut timings, mut speeds)? { if r.status == .Wrong { sure.remove(r.key) } }
         }

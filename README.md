@@ -354,7 +354,7 @@ Blood from another language costs extra and isn't included. For larger pieces of
   says "on objects as the class makes them".
 - A JavaScript `number` is often meant to be whole, or a place in a list or an object, as in `swap(xs, 0, 3)` or `find(3)` of a set made for 8. A TypeScript draft that differs on others, or says
   nothing about them, is tried with whole numbers from -1000 to 1000, then from 0 to 30, and then with small ones and lists that they are places in; one that takes `unknown` with plain data, without functions, `Map`s and such; a method with objects made with small whole numbers. When it
-  matches on those, with three seeds, it gets a ▓ and that as its domain, as below.
+  matches on those, with seven seeds, it gets a ▓ and that as its domain, as below.
 - An input that hangs or stops the original is left out, twice at most. After that the function is tried again with small numbers and short lists
   only, and its line says so. `--seed` repeats a run.
 - A Python draft that outgrows 64 bits, where Python's own numbers can't, is tried with smaller numbers. When it matches on those, with

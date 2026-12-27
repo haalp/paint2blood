@@ -68,7 +68,7 @@ function withTypes(ts, sf, version) {
   const choose = (node, chosen) => {
     // Any object: one with any keys, and numbers in it.
     if (node && (node.kind === K.ObjectKeyword || named(node, "Record") && node.typeArguments?.length === 2 && choose(node.typeArguments[0], chosen) && choose(node.typeArguments[1], chosen) === "number")) return OBJECT
-    if (node && isKey(node)) return "string"
+    if (node && isKey(node)) return chosen.get((node.type ?? node.typeArguments?.[0])?.typeName?.text) === OBJECT ? "string" : undefined
     if (!node || [K.UnknownKeyword, K.AnyKeyword, K.NumberKeyword].includes(node.kind)) return "number"
     if (node.kind === K.StringKeyword) return "string"
     if (node.kind === K.BooleanKeyword) return "boolean"
