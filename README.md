@@ -184,7 +184,7 @@ In Rust, with `draft PORT --seed 5`; the last three with `--cases 100 --timeout 
 - A generic function is taken for `i64` when that type has all it asks for.
 - `use`, `crate::` and `super::` are followed through the crate, and `#[cfg]` is what `cargo build` gives by default.
 
-Two more seeds with 300 inputs found no difference in any of them. Methods of generic types and traits aren't in the first column. Most of a real crate still has no stub: generic types, trait objects, enums with values, references kept in structs and `unsafe` are left out.
+Two more seeds with 300 inputs found no difference in any of them. Methods of generic types and traits aren't in the first column. Most of a real crate still has no stub: generic types, trait objects, enums that contain themselves, references kept in structs and `unsafe` are left out.
 Types are worked out from the source, so a function that leaves one unclear is left out too, and so are 128-bit integers.
 
 In Python, `draft` also reads dataclasses, `NamedTuple` and `TypedDict`, and a function may use the functions, records and simple
@@ -235,7 +235,7 @@ on 3, with a median of 1.3x. Run it yourself with `ports/es-toolkit/run.sh`.
 | Python 3.10+ | `int`, `float`, `str`, `bool`, `list`, `dict`, `tuple`, optional, string `Literal`, dataclasses, `NamedTuple`, `TypedDict` | the exception's class | `python3` |
 | Go | all integers, floats, `string`, `bool`, slices, maps, several results, structs with exported fields | `error`, or a panic | `go` |
 | TypeScript | `number`, `string`, `boolean`, arrays, tuples, `Record`, `Map`, object types, string unions, `null` and `undefined` | the error's class | `node` 20+ |
-| Rust | all integers but 128-bit, floats, `&str`, `String`, `char`, `bool`, `Vec`, slices, tuples, `HashMap`, `BTreeMap`, structs, enums without values, `Option`, `Result` | `Err`, or a panic | `cargo` |
+| Rust | all integers but 128-bit, floats, `&str`, `String`, `char`, `bool`, `Vec`, slices, tuples, `HashMap`, `BTreeMap`, structs, enums, `Option`, `Result` | `Err`, or a panic | `cargo` |
 
 How much of a real project that covers, from `scan`:
 
@@ -284,8 +284,9 @@ Narrow an argument in the port's `paint.json`, for example where results would o
 ```
 
 Use `values` for exact choices, `length` for list sizes, `"whole": true` for a TypeScript `number` that must be an
-integer, and `tolerance` for floats. `keys`, `parts` and `fields` narrow what is inside a map, tuple or record. For a record,
-`values` can also list whole ones.
+integer, and `tolerance` for floats. `keys`, `parts` and `fields` narrow what is inside a map, tuple or record. For a record
+or an enum with values, `values` can also list whole ones, and the `fields` of an enum are its variants:
+`{"fields": {"Rect": {"fields": {"w": {"range": [0, 9]}}}}}`.
 
 ## How it's built
 

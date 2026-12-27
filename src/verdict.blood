@@ -41,6 +41,13 @@ fn digits(kind: str, v: std.json.Value) -> Option<str> {
 /// Whether the original's own result can be written in the port's type.
 pub fn fits(kind: str, v: std.json.Value) -> bool { fits_kind(kinds.read(kind), v) }
 
+/// Which variant of a union a value is, an object with that one key.
+pub fn variant(k: kinds.Kind, v: std.json.Value) -> Option<u64> {
+    if !v.is_object() || v.len() != 1 { return .None }
+    for i in 0..k.names.len() { if field(v, k.names[i]).is_some() { return .Some(i) } }
+    .None
+}
+
 pub fn fits_kind(k: kinds.Kind, v: std.json.Value) -> bool {
     match k.shape {
         .Maybe => return v.is_null() || fits_kind(k.parts[0], v),
@@ -72,6 +79,10 @@ pub fn fits_kind(k: kinds.Kind, v: std.json.Value) -> bool {
                 if !fits_kind(k.parts[i], value) { return false }
             }
             return true
+        },
+        .Union => {
+            let .Some(i) = variant(k, v) else { return false }
+            return fits_kind(k.parts[i], v.get(k.names[i]) ?? .Null)
         },
         .Choice => return k.names.contains(v.as_str() ?? "") && v.is_str(),
         .Scalar => {},
@@ -131,6 +142,10 @@ fn same_kind(k: kinds.Kind, a: std.json.Value, b: std.json.Value, tolerance: f64
             }
             return true
         },
+        .Union => {
+            let .Some(i) = variant(k, a) else { return false }
+            return variant(k, b) == .Some(i) && same_kind(k.parts[i], a.get(k.names[i]) ?? .Null, b.get(k.names[i]) ?? .Null, tolerance)
+        },
         _ => {},
     }
     let kind = k.name.clone()
@@ -157,6 +172,10 @@ fn canonical(k: kinds.Kind, v: std.json.Value) -> str {
         .List => "[${std.text.join([canonical(k.parts[0], v.at(i) ?? .Null) for i in 0..v.len()], ",")}]",
         .Tuple => "[${std.text.join([canonical(k.parts[i], v.at(i) ?? .Null) for i in 0..v.len()], ",")}]",
         .Record => "{${std.text.join(["${std.json.encode(k.names[i])}:${canonical(k.parts[i], v.get(k.names[i]) ?? .Null)}" for i in 0..k.names.len()], ",")}}",
+        .Union => {
+            let i = variant(k, v) ?? 0
+            "{${std.json.encode(k.names[i])}:${canonical(k.parts[i], v.get(k.names[i]) ?? .Null)}}"
+        },
         .Table => {
             let pairs: Vec<str> = []
             for i in 0..v.len() {
@@ -173,7 +192,7 @@ fn canonical(k: kinds.Kind, v: std.json.Value) -> str {
 /// Whether a type has only a few values, such as yes or no.
 fn few(k: kinds.Kind) -> bool {
     if k.shape == .Choice || k.name == "bool" { return true }
-    if k.shape != .Maybe && k.shape != .Tuple && k.shape != .Record { return false }
+    if k.shape != .Maybe && k.shape != .Tuple && k.shape != .Record && k.shape != .Union { return false }
     for p in k.parts { if !few(p) { return false } }
     true
 }

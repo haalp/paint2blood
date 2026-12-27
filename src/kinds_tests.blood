@@ -22,3 +22,14 @@ test "only scalars, lists and options are plain" {
     assert plain(read("Vec<Option<i64>>"))
     for k in ["(i64, i64)", "Vec<Map<str, i64>>", "Option<m.P{x: i64}>", "str{\"a\"}"] { assert !plain(read(k)) }
 }
+
+test "a union keeps its variants and their fields" {
+    let k = read("g.Shape{Circle{f0: f64}, Line{from: g.Point{x: f64}, tags: Vec<str>}, Empty{}}")
+    assert k.shape == .Union && k.names == ["Circle", "Line", "Empty"]
+    assert k.parts[1].names == ["from", "tags"] && k.parts[2].parts.is_empty()
+    assert blood(k) == "g.Shape" && !plain(k)
+    assert read("g.P{x: g.Shape{Circle{f0: f64}}}").shape == .Record
+    let found: Vec<Kind> = []
+    records(k, mut found)
+    assert [r.name.clone() for r in found] == ["g.Point", "g.Shape"]
+}

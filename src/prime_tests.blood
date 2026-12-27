@@ -44,3 +44,17 @@ test "the version is read from what blood says" {
     assert version_in("blood 0.0.23 (#304e45c1, store vintage #ce5d0f30)\n") == "0.0.23"
     assert version_in("blood dev") == "" && version_in("") == "" && version_in("zig 0.13.0") == ""
 }
+
+test "unions are written as enums, with their glue" {
+    let kind: str = "geo.Shape{Circle{f0: f64}, Rect{newW: i64, h: i64}, Empty{}}"
+    let f = rules.Function {
+        module: "geo", name: "turn", line: 1, trouble: "", lines: 1, uses: [],
+        params: [rules.Param { name: "s", kind: kind.clone() }], returns: kind.clone(),
+    }
+    let item = rules.Item { f, key: "geo.turn", reason: "", calls: [] }
+    assert stub(item).contains("pub fn turn(s: Shape) -> Shape fails")
+    assert shared([item.clone()]).contains("pub enum geo.Shape {\n    Circle { f0: f64 },\n    Rect { new_w: i64, h: i64 },\n    Empty,\n}")
+    let text = glue([item])
+    assert text.contains("return geo.Shape.Empty }")
+    assert text.contains(".Rect { new_w: p2b_y0, h: p2b_y1 } => {")
+}

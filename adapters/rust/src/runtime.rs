@@ -68,6 +68,8 @@ mod p2b {
         pub fn get(&self, key: &str) -> &Json {
             match self { Json::Map(m) => &m.iter().find(|(k, _)| k == key).unwrap().1, _ => panic!() }
         }
+        /// The key and value of an object with one.
+        pub fn only(&self) -> (&str, &Json) { match self { Json::Map(m) if m.len() == 1 => (&m[0].0, &m[0].1), _ => panic!() } }
         pub fn text(&self) -> &str { match self { Json::Str(s) => s, _ => panic!() } }
         pub fn at(&self, i: usize) -> &Json { match self { Json::List(l) => &l[i], _ => panic!() } }
     }

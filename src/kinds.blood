@@ -1,11 +1,13 @@
 /// The types an adapter reports, taken apart. A kind is written as a Blood type, except that a record
-/// carries its fields, `geo.Point{x: f64, y: f64}`, and a choice its strings, `str{"left", "right"}`.
+/// carries its fields, `geo.Point{x: f64, y: f64}`, a choice its strings, `str{"left", "right"}`, and a union its
+/// variants with their fields, `geo.Shape{Circle{f0: f64}, Empty{}}`.
 namespace kinds
 
 @derive(Copy, std.Eq)
-pub enum Shape { Scalar, List, Maybe, Table, Tuple, Record, Choice }
+pub enum Shape { Scalar, List, Maybe, Table, Tuple, Record, Choice, Union }
 
-/// `name` is a scalar's type or a record's name in the original, `names` a record's fields or a choice's strings.
+/// `name` is a scalar's type or a record's name in the original, `names` a record's fields, a choice's strings or
+/// a union's variants. Each part of a union is a record with the variant's own name.
 pub struct Kind { pub shape: Shape, pub name: str, pub parts: Vec<Kind>, pub names: Vec<str> }
 
 fn skip(text: str, mut at: u64, wanted: str) -> bool {
@@ -51,13 +53,21 @@ fn next(text: str, mut at: u64) -> Kind {
         return Kind { shape, name, parts: parts(text, mut at, ">"), names: [] }
     }
     if !skip(text, mut at, "{") { return Kind { shape: .Scalar, name, parts: [], names: [] } }
-    let out = Kind { shape: if name == "str" { .Choice } else { .Record }, name, parts: [], names: [] }
+    // The first thing in a union is a variant with its own braces.
+    let ahead = at
+    let nested = !word(text, mut ahead).is_empty() && skip(text, mut ahead, "{")
+    let shape: Shape = if name == "str" { .Choice } else if nested { .Union } else { .Record }
+    let out = Kind { shape, name, parts: [], names: [] }
     while at < text.len() && !skip(text, mut at, "}") {
         if out.shape == .Choice {
             skip(text, mut at, "")
             let end = string_end(text, at)
             out.names.push(std.json.decode<str>(text[at..end]) ?? "")
             at = end
+        } else if out.shape == .Union {
+            let variant = next(text, mut at)
+            out.names.push(variant.name.clone())
+            out.parts.push(variant)
         } else {
             out.names.push(word(text, mut at))
             skip(text, mut at, ":")
@@ -104,14 +114,16 @@ pub fn blood(k: Kind) -> str {
         // A character is its number: Blood has no type for one.
         .Scalar => if k.name == "char" { "u32" } else { k.name.clone() },
         .Choice => "str",
-        .Record => record_name(k.name),
+        .Record | .Union => record_name(k.name),
         .Tuple => "($inner)",
         _ => "${k.name}<$inner>",
     }
 }
 
-/// Every record in a kind, innermost first.
+/// Every record and union in a kind, innermost first. A variant isn't one by itself.
 pub fn records(k: Kind, mut out: Vec<Kind>) {
-    for p in k.parts { records(p, mut out) }
-    if k.shape == .Record { out.push(k.clone()) }
+    for p in k.parts {
+        if k.shape == .Union { for q in p.parts { records(q, mut out) } } else { records(p, mut out) }
+    }
+    if k.shape == .Record || k.shape == .Union { out.push(k.clone()) }
 }

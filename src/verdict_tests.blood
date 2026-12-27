@@ -69,3 +69,14 @@ test "what doesn't fit a type isn't compared" {
     assert !fits("m.P{x: i64}", json("{\"x\":1,\"y\":2}"))
     assert !fits("str{\"a\", \"b\"}", json("\"c\""))
 }
+
+test "unions are equal in the same variant with the same values" {
+    let kind = "m.S{A{f0: f64}, B{f0: f64}, C{}}"
+    assert equal(kind, "{\"A\":{\"f0\":1}}", "{\"A\":{\"f0\":1.0}}")
+    assert !equal(kind, "{\"A\":{\"f0\":1}}", "{\"B\":{\"f0\":1}}")
+    assert !equal(kind, "{\"A\":{\"f0\":1}}", "{\"A\":{\"f0\":2}}")
+    assert equal(kind, "{\"C\":{}}", "{\"C\":{}}")
+    assert !fits(kind, json("{}")) && !fits(kind, json("\"C\"")) && !fits(kind, json("{\"D\":{}}"))
+    assert !fits(kind, json("{\"A\":{}}")) && !fits(kind, json("{\"A\":{\"f0\":1},\"C\":{}}"))
+    assert canonical(kinds.read(kind), json("{\"A\":{\"f0\":1}}")) == "{\"A\":{\"f0\":1}}"
+}

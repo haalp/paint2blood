@@ -78,6 +78,23 @@ fn signature_problem(f: Function) -> str {
     ""
 }
 
+/// What a record is made of, or each variant of a union.
+fn outline(r: kinds.Kind) -> str {
+    let parts = [if r.shape == .Union { outline(p) } else { kinds.blood(p) } for p in r.parts]
+    "${r.name} ${std.text.join(r.names, " ")} ${std.text.join(parts, " ")}"
+}
+
+/// The Blood name that two fields of a record or a variant would share, or "".
+fn shared_field(r: kinds.Kind) -> str {
+    if r.shape == .Union {
+        for p in r.parts { if !shared_field(p).is_empty() { return shared_field(p) } }
+        return ""
+    }
+    let fields: Set<str> = Set.new()
+    for n in r.names { if !fields.insert(prime.function_name(n)) { return prime.function_name(n) } }
+    ""
+}
+
 /// Records get their Blood names from the original's, and two of them must not get the same one.
 /// `seen` holds the records of the functions before this one.
 fn record_problem(f: Function, mut seen: Map<str, str>) -> str {
@@ -85,12 +102,10 @@ fn record_problem(f: Function, mut seen: Map<str, str>) -> str {
     for p in f.params { kinds.records(kinds.read(p.kind), mut found) }
     kinds.records(kinds.read(f.returns), mut found)
     for r in found {
-        let fields: Set<str> = Set.new()
-        for n in r.names {
-            if !fields.insert(prime.function_name(n)) { return "the type ${r.name} has two fields that would both be ${prime.function_name(n)}" }
-        }
+        let twice = shared_field(r)
+        if !twice.is_empty() { return "the type ${r.name} has two fields that would both be $twice" }
         let name = kinds.record_name(r.name)
-        let shape = "${r.name} ${std.text.join(r.names, " ")} ${std.text.join([kinds.blood(p) for p in r.parts], " ")}"
+        let shape = outline(r)
         if seen.lookup(name) is .Some(other) {
             if other != shape { return "the type ${r.name} would share the Blood name $name with another" }
         } else { seen.insert(name, shape) }

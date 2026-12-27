@@ -33,7 +33,7 @@ test "domains are kept" (seed: u64) {
 }
 
 test "tuples, maps, records and choices are valid and keep their domains" (seed: u64) {
-    let types: Vec<str> = ["(i64, str)", "Map<str, u8>", "Map<i64, m.P{x: f64, on: Option<bool>}>", "Vec<m.P{x: f64, on: Option<bool>}>", "str{\"a\", \"b\"}"]
+    let types: Vec<str> = ["(i64, str)", "Option<m.S{A{f0: (i64, u8)}, B{}}>", "Map<str, u8>", "Map<i64, m.P{x: f64, on: Option<bool>}>", "Vec<m.P{x: f64, on: Option<bool>}>", "str{\"a\", \"b\"}"]
     for args in cases(item(types), .Null, 100, seed) {
         for i in 0..types.len() { assert verdict.fits(types[i], std.json.Value.parse(args[i])?) }
     }
@@ -75,4 +75,22 @@ test "a domain that names nothing is refused" {
     assert problem("m.P{x: i64, b: (bool, bool)}", "{\"values\":[{\"x\":1,\"b\":[true,false]}]}") == ""
     assert problem("m.P{x: i64, b: (bool, bool)}", "{\"values\":[{\"x\":1,\"b\":[true]}]}").contains("fits no part")
     assert problem("(i64, i64)", "{\"values\":[\"a\"]}") == "the value \"a\" fits no part of (i64, i64)"
+}
+
+test "every variant of a union comes up, and keeps its domain" (seed: u64) {
+    let kind: str = "m.S{A{f0: i64}, B{x: f64, on: bool}, C{}}"
+    let seen: Set<str> = Set.new()
+    for args in cases(item([kind.clone()]), .Null, 60, seed) {
+        let v = std.json.Value.parse(args[0])?
+        assert verdict.fits(kind, v)
+        for name in ["A", "B", "C"] { if (v.get(name) ?? .Null).is_object() { seen.insert(name.clone()) } }
+    }
+    assert seen.len() == 3
+    let domains = std.json.object()
+    domains.push(kind.clone(), std.json.Value.parse("{\"fields\":{\"A\":{\"range\":[4,4]}}}")?)
+    for args in cases(item([kind.clone()]), domains.finish(), 20, seed) { assert !args[0].contains("\"A\"") || args[0] == "{\"A\": {\"f0\": 4}}" }
+    assert problem(kind, "{\"fields\":{\"B\":{\"fields\":{\"x\":{\"range\":[0,1]}}}}}") == ""
+    assert problem(kind, "{\"fields\":{\"x\":{}}}") == "m.S has no field x"
+    assert problem(kind, "{\"values\":[{\"A\":{\"f0\":1}},{\"C\":{}}]}") == ""
+    assert problem(kind, "{\"values\":[{\"A\":{\"f0\":\"a\"}}]}").contains("fits no part")
 }

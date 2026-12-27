@@ -99,7 +99,7 @@ fn stub(item: rules.Item) -> str {
 
 /// Whether `std.Json` can read a type.
 fn simple(k: kinds.Kind) -> bool {
-    if k.shape == .Tuple || k.shape == .Table || k.shape == .Record { return false }
+    if k.shape == .Tuple || k.shape == .Table || k.shape == .Record || k.shape == .Union { return false }
     for p in k.parts { if !simple(p) { return false } }
     true
 }
@@ -161,6 +161,27 @@ fn codec(mut c: Codec, k: kinds.Kind) -> u64 {
                 write.push("    p2b_out.push(\"${if i == 0 { "{" } else { "," }}\\\"${k.names[i]}\\\":\")\n    ${writing(mut c, k.parts[i], "p2b_x.${function_name(k.names[i])}")}\n")
             }
             write.push("    p2b_out.push(\"}\")\n")
+        },
+        .Union => {
+            write = "    match p2b_x {\n"
+            for i in 0..k.names.len() {
+                let (variant, v) = (k.names[i].clone(), k.parts[i].clone())
+                let given: Vec<str> = []
+                let taken: Vec<str> = []
+                let puts = ""
+                for j in 0..v.names.len() {
+                    let own = function_name(v.names[j])
+                    given.push("$own: ${reading(mut c, v.parts[j], "(p2b_f.get(\"${v.names[j]}\") ?? .Null)")}")
+                    taken.push("$own: p2b_y$j")
+                    puts.push("            p2b_out.push(\"${if j == 0 { "" } else { "," }}\\\"${v.names[j]}\\\":\")\n            ${writing(mut c, v.parts[j], "p2b_y$j")}\n")
+                }
+                let empty = v.names.is_empty()
+                read.push("    ${if i == 0 { "let " } else { "" }}p2b_f = p2b_v.get(\"$variant\") ?? .Null\n")
+                read.push("    if p2b_f.is_object() { return $name.$variant${if empty { "" } else { " { ${std.text.join(given, ", ")} }" }} }\n")
+                write.push("        .$variant${if empty { "" } else { " { ${std.text.join(taken, ", ")} }" }} => {\n            p2b_out.push(\"{\\\"$variant\\\":{\")\n$puts            p2b_out.push(\"}}\")\n        },\n")
+            }
+            read.push("    fail std.json.Bad { at: 0, expected: \"a variant\", found: .Other }\n")
+            write.push("    }\n")
         },
         _ => {},
     }
@@ -268,6 +289,15 @@ fn shared(items: Vec<rules.Item>) -> str {
     for r in found {
         let name = kinds.record_name(r.name)
         if !seen.insert(name.clone()) { continue }
+        if r.shape == .Union {
+            out.push("\n// ${r.name} of the original\n@derive(Eq)\npub enum $name {\n")
+            for v in r.parts {
+                let fields = std.text.join(["${function_name(v.names[i])}: ${kinds.blood(v.parts[i])}" for i in 0..v.names.len()], ", ")
+                out.push("    ${v.name}${if v.names.is_empty() { "" } else { " { $fields }" }},\n")
+            }
+            out.push("}\n")
+            continue
+        }
         out.push("\n// ${r.name} of the original\n@derive(Eq)\npub struct $name {\n")
         for i in 0..r.names.len() { out.push("    pub ${function_name(r.names[i])}: ${kinds.blood(r.parts[i])},\n") }
         out.push("}\n")

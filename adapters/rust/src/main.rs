@@ -86,6 +86,17 @@ impl Place<'_> {
         let open: Vec<&str> = open.iter().copied().chain([name]).collect();
         match item {
             Item::Type(t) => self.kind(&t.ty, &open),
+            Item::Enum(e) if carries(e) => {
+                let mut all = vec![];
+                for v in &e.variants {
+                    let fields: Vec<(String, String)> = v.fields.iter().enumerate().map(|(i, f)| (field_name(i, f), self.kind(&f.ty, &open))).collect();
+                    if fields.iter().any(|(_, k)| k.is_empty()) {
+                        return String::new();
+                    }
+                    all.push(format!("{}{{{}}}", v.ident, fields.iter().map(|(n, k)| format!("{n}: {k}")).collect::<Vec<_>>().join(", ")));
+                }
+                format!("{}.{name}{{{}}}", self.scope.homes.get(name).map_or(self.module, |h| h.as_str()), all.join(", "))
+            }
             Item::Enum(e) => format!("str{{{}}}", e.variants.iter().map(|v| format!("{:?}", v.ident.to_string())).collect::<Vec<_>>().join(", ")),
             Item::Struct(s) => {
                 let fields: Vec<(String, String)> = s.fields.iter().enumerate().map(|(i, f)| (field_name(i, f), self.kind(&f.ty, &open))).collect();
@@ -103,8 +114,11 @@ fn is_key(kind: &str) -> bool {
     matches!(kind, "str" | "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "char")
 }
 
+/// Whether any variant of an enum has values.
+pub fn carries(e: &ItemEnum) -> bool { e.variants.iter().any(|v| !v.fields.is_empty()) }
+
 /// Whether a type is only data that can be copied out: a struct with named fields (the copy's can all be set),
-/// an enum without values, or another name for a type.
+/// an enum, or another name for a type.
 fn is_data(item: &Item, module: &str) -> bool {
     let plain = |name: &Ident| !name.to_string().starts_with("r#");
     let given = |attrs: &[Attribute]| !attrs.iter().any(|a| a.path().is_ident("cfg") || a.path().is_ident("cfg_attr"));
@@ -114,7 +128,9 @@ fn is_data(item: &Item, module: &str) -> bool {
     match item {
         Item::Type(t) => t.generics.params.is_empty() && given(&t.attrs) && !has_reference(&t.ty),
         Item::Enum(e) => e.generics.params.is_empty() && given(&e.attrs) && !e.variants.is_empty()
-            && e.variants.iter().all(|v| v.fields.is_empty() && plain(&v.ident) && given(&v.attrs)),
+            && e.variants.iter().all(|v| plain(&v.ident) && given(&v.attrs) && v.fields.iter().all(|f| given(&f.attrs) && f.ident.as_ref().is_none_or(plain) && !has_reference(&f.ty)))
+            // Blood's variants start with a capital letter too.
+            && (!carries(e) || e.variants.iter().all(|v| { let n = v.ident.to_string(); n.is_ascii() && n.starts_with(|c: char| c.is_ascii_uppercase()) })),
         Item::Struct(s) => s.generics.params.is_empty() && given(&s.attrs) && !s.fields.is_empty()
             && s.fields.iter().all(|f| given(&f.attrs) && f.ident.as_ref().is_none_or(plain)),
         _ => false,
@@ -289,6 +305,12 @@ fn imports(tree: &UseTree, prefix: &str, out: &mut Vec<(String, String)>) {
         UseTree::Glob(_) => out.push(("*".into(), prefix.into())),
         UseTree::Group(g) => g.items.iter().for_each(|t| imports(t, prefix, out)),
     }
+}
+
+/// The enum whose variants `use Shape::*` brings, for one entry of `imports`.
+fn opened(name: &str, path: &str, s: &Scope) -> Option<String> {
+    let of = path.rsplit("::").next().unwrap();
+    (name == "*" && !is_std(path) && matches!(s.data.get(of), Some(Item::Enum(_)))).then(|| of.to_string())
 }
 
 struct Scope {
@@ -615,7 +637,10 @@ fn copied(item: &Item) -> String {
             keep(&e.attrs);
             e.attrs.clear();
             e.vis = public;
-            e.variants.iter_mut().for_each(|v| v.attrs.retain(|a| a.path().is_ident("default")));
+            e.variants.iter_mut().for_each(|v| {
+                v.attrs.retain(|a| a.path().is_ident("default"));
+                v.fields.iter_mut().for_each(|f| f.attrs.clear());
+            });
         }
         Item::Type(t) => {
             t.attrs.clear();
@@ -627,7 +652,8 @@ fn copied(item: &Item) -> String {
     format!("#[derive({})] {}\n", derived.join(", "), item.to_token_stream())
 }
 
-/// How a copied type is read and written: a struct as an object, an enum as its variant's name.
+/// How a copied type is read and written: a struct as an object, an enum as its variant's name, or as an object with
+/// that one key when any variant has values.
 fn encoding(item: &Item, ns: &str) -> String {
     match item {
         Item::Struct(s) => {
@@ -635,6 +661,20 @@ fn encoding(item: &Item, ns: &str) -> String {
             let read: String = names.iter().map(|(n, own)| format!("{own}: p2b::Arg::arg(v.get({n:?})), ")).collect();
             let write: String = names.iter().enumerate().map(|(i, (n, own))| format!("out.push_str({:?}); ok &= self.{own}.put(out); ", format!("{}\"{n}\":", if i > 0 { "," } else { "" }))).collect();
             format!("impl p2b::Arg for {ns}::{0} {{ fn arg(v: &p2b::Json) -> Self {{ {ns}::{0} {{ {read}}} }} }}\nimpl p2b::Reply for {ns}::{0} {{ fn put(&self, out: &mut String) -> bool {{ let mut ok = true; out.push('{{'); {write}out.push('}}'); ok }} }}\n", s.ident)
+        }
+        Item::Enum(e) if carries(e) => {
+            let (mut read, mut write) = (String::new(), String::new());
+            for v in &e.variants {
+                let name = v.ident.to_string();
+                // `Circle { 0: x }` is another way to write `Circle(x)`.
+                let fields: Vec<(String, String)> = v.fields.iter().enumerate().map(|(i, f)| (field_name(i, f), f.ident.as_ref().map_or_else(|| i.to_string(), |n| n.to_string()))).collect();
+                let given: String = fields.iter().map(|(n, own)| format!("{own}: p2b::Arg::arg(v.get({n:?})), ")).collect();
+                let taken: String = fields.iter().enumerate().map(|(i, (_, own))| format!("{own}: x{i}, ")).collect();
+                let put: String = fields.iter().enumerate().map(|(i, (n, _))| format!("out.push_str({:?}); ok &= x{i}.put(out); ", format!("{}\"{n}\":", if i > 0 { "," } else { "" }))).collect();
+                read += &format!("{name:?} => {ns}::{}::{name} {{ {given}}}, ", e.ident);
+                write += &format!("{ns}::{}::{name} {{ {taken}}} => {{ out.push_str({:?}); {put}}} ", e.ident, format!("{{\"{name}\":{{"));
+            }
+            format!("impl p2b::Arg for {ns}::{0} {{ fn arg(v: &p2b::Json) -> Self {{ let (name, v) = v.only(); match name {{ {read}_ => panic!() }} }} }}\nimpl p2b::Reply for {ns}::{0} {{ fn put(&self, out: &mut String) -> bool {{ let mut ok = true; match self {{ {write}}} out.push_str(\"}}}}\"); ok }} }}\n", e.ident)
         }
         Item::Enum(e) => {
             let read: String = e.variants.iter().map(|v| format!("{:?} => {ns}::{}::{}, ", v.ident.to_string(), e.ident, v.ident)).collect();
@@ -669,6 +709,14 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
                 Item::Use(u) => {
                     let mut found = vec![];
                     imports(&u.tree, "", &mut found);
+                    // Without it, a pattern with only a variant's name would be a new variable.
+                    for of in found.iter().filter_map(|(n, p)| opened(n, p, &s)) {
+                        let key = format!("#{}.use {of}", m.name);
+                        if dropped.contains(&key) { continue }
+                        let line = out.lines().count() + 1;
+                        places.push((key, line, line));
+                        out += &format!("use {of}::*;\n");
+                    }
                     for (name, path) in found.into_iter().filter(|(_, p)| is_std(p)) {
                         let path = path.replacen("alloc::", "std::", 1);
                         let key = format!("#{}.use {name} {path}", m.name);

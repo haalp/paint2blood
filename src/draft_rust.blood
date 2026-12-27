@@ -339,6 +339,11 @@ fn expr(n: Node, depth: u64, mut m: Maker) -> Code fails { draft.Cannot } {
             for x in n.a { parts.push("${member(x.v)}: ${kept(x.a[0], depth, mut m)?}") }
             code("${shown(n.t)} { ${std.text.join(parts, ", ")} }")
         },
+        "variant" => {
+            let parts: Vec<str> = []
+            for x in n.a { parts.push("${member(x.v)}: ${kept(x.a[0], depth, mut m)?}") }
+            code("${shown(n.t)}.${n.v}${if parts.is_empty() { "" } else { " { ${std.text.join(parts, ", ")} }" }}")
+        },
         "tuple" => {
             let parts: Vec<str> = []
             for x in n.a { parts.push(kept(x, depth, mut m)?) }
@@ -1132,7 +1137,7 @@ fn given(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
 /// Whether working a value out can't fail or change anything.
 fn quiet(n: Node) -> bool {
     let fine = match n.k {
-        "int" | "float" | "char" | "str" | "bool" | "name" | "limit" | "order" | "unit" | "nothing" | "fault" | "empty" | "some" | "tuple" | "list" | "not" | "flip" | "and" | "or" | "cmp" | "cast" | "field" => true,
+        "int" | "float" | "char" | "str" | "bool" | "name" | "limit" | "order" | "unit" | "nothing" | "fault" | "empty" | "some" | "tuple" | "list" | "not" | "flip" | "and" | "or" | "cmp" | "cast" | "field" | "variant" | "with" => true,
         "method" => n.v == "len" || n.v == "is_empty" || n.v == "to_string" || n.v == "first" || n.v == "last",
         "neg" => n.a[0].k == "int" || floating(n.t),
         "bin" => floating(n.t) || n.v == "&" || n.v == "|" || n.v == "^",
@@ -1236,6 +1241,22 @@ fn test_for(p: Node, it: Item, mut lets: str, depth: u64, mut m: Maker) -> Vec<s
             let v = if own { named(q.v) } else { fresh("found", mut m) }
             let out = ["${tight(it.c)} is .Some($v)"]
             if !own { for x in test_for(q, item_of(v, first_of(it.t)), mut lets, depth, mut m)? { out.push(x.clone()) } }
+            out
+        },
+        "pvariant" => {
+            let names: Vec<str> = []
+            let inner_: Vec<str> = []
+            for f in p.a {
+                let q = f.a[0].clone()
+                if q.k == "pany" { continue }
+                let own = q.k == "pbind" && q.a.is_empty() && !m.changed.contains(q.v)
+                let v = if own { named(q.v) } else { fresh("found", mut m) }
+                names.push("${member(f.v)}: $v")
+                if !own { for x in test_for(q, item_of(v, f.t), mut lets, depth, mut m)? { inner_.push(x.clone()) } }
+            }
+            names.push("..")
+            let out = ["${tight(it.c)} is .${p.v} { ${std.text.join(names, ", ")} }"]
+            for x in inner_ { out.push(x.clone()) }
             out
         },
         "pnone" => ["${tight(it.c)}.is_none()"],
@@ -1400,7 +1421,7 @@ fn matched(n: Node, depth: u64, how: str, mut m: Maker) -> str fails { draft.Can
         }
         // The compiler has seen that the arms cover everything, so the last one fits what is left.
         let binds = false
-        for x in tests { if x.contains(" is .Some(") { binds = true } }
+        for x in tests { if x.contains(" is .Some(") || (x.contains(" is .") && x.contains(", .. }")) { binds = true } }
         let last = i + 1 == n.a.len() && !guarded && !binds
         let body = finish(arm.a[2], depth + 1, how, mut m)?
         if last || tests.is_empty() {
@@ -1417,6 +1438,23 @@ fn matched(n: Node, depth: u64, how: str, mut m: Maker) -> str fails { draft.Can
 fn declare(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
     let gap = pad(depth)
     let (p, v) = (n.a[0].clone(), n.a[1].clone())
+    if p.k == "pvariant" && v.k != "none" {
+        let (out, lets) = ("", "")
+        let it = kept_item(v, p, mut out, depth, true, mut m)?
+        let names: Vec<str> = []
+        for f in p.a {
+            let q = f.a[0].clone()
+            if q.k == "pany" { continue }
+            let own = q.k == "pbind" && q.a.is_empty() && !m.changed.contains(q.v)
+            let name = if own { named(q.v) } else { fresh("found", mut m) }
+            names.push("${member(f.v)}: $name")
+            if !own { bind(q, item_of(name, f.t), mut lets, depth, mut m)? }
+        }
+        names.push("..")
+        // Without an else it is the only variant.
+        let other = if n.a.len() > 2 { finish(n.a[2], depth + 1, "", mut m)? } else { "${pad(depth + 1)}fail paint.Raise { kind: \"panic\" }\n" }
+        return "$out${gap}let .${p.v} { ${std.text.join(names, ", ")} } = ${tight(it.c)} else {\n$other$gap}\n$lets"
+    }
     if n.a.len() > 2 {
         if p.k != "psome" { fail cannot("let with else and this pattern") }
         let q = p.a[0].clone()

@@ -78,7 +78,7 @@ pub fn domain_problem(k: kinds.Kind, domain: std.json.Value) -> str {
 
 fn fits_some(k: kinds.Kind, v: std.json.Value) -> bool {
     if k.shape == .Scalar || k.shape == .Choice { return verdict.fits_kind(k, v) }
-    if k.shape == .Record && exact(k, v) { return true }
+    if (k.shape == .Record || k.shape == .Union) && exact(k, v) { return true }
     for p in k.parts { if fits_some(p, v) { return true } }
     false
 }
@@ -98,7 +98,11 @@ fn exact(k: kinds.Kind, v: std.json.Value) -> bool {
         },
         .Record => {
             for i in 0..k.parts.len() { if !exact(k.parts[i], v.get(k.names[i]) ?? .Null) { return false } }
-            v.is_object()
+            v.is_object() && v.len() == k.parts.len()
+        },
+        .Union => {
+            let .Some(i) = verdict.variant(k, v) else { return false }
+            exact(k.parts[i], v.get(k.names[i]) ?? .Null)
         },
         _ => false,
     }
@@ -117,7 +121,7 @@ fn inner_problem(k: kinds.Kind, domain: std.json.Value) -> str {
     for i in 0..k.parts.len() {
         let below: std.json.Value = match k.shape {
             .Tuple => parts.at(i) ?? .Null,
-            .Record => fields.get(k.names[i]) ?? .Null,
+            .Record | .Union => fields.get(k.names[i]) ?? .Null,
             .Table => if i == 0 { keys.clone() } else { .Null },
             _ => domain.clone(),
         }
@@ -136,6 +140,8 @@ fn fitting(k: kinds.Kind, shape: kinds.Shape, size: u64) -> bool {
 }
 
 fn has_field(k: kinds.Kind, name: str) -> bool {
+    // The `fields` of a union are its variants.
+    if k.shape == .Union { return k.names.contains(name) }
     if k.names.contains(name) && k.shape == .Record { return true }
     for p in k.parts { if has_field(p, name) { return true } }
     false
@@ -192,6 +198,15 @@ fn sample(k: kinds.Kind, mut rng: std.rand.Rng, domain: std.json.Value, n: u64) 
                 items.push("${std.json.encode(k.names[i])}: ${sample(k.parts[i], mut rng, inner(domain, "fields", 0, k.names[i]), at)}")
             }
             return "{${std.text.join(items, ", ")}}"
+        },
+        .Union => {
+            let known = [v.clone() for v in choices(domain) if exact(k, v)]
+            if !known.is_empty() { return known[rng.below(known.len())].encode() }
+            // Every variant once, and then any of them, each with the edge cases of what is inside.
+            let count = k.names.len()
+            let i = if n < count { n } else { rng.below(count) }
+            let at = if n < PAST { n / count } else { n }
+            return "{${std.json.encode(k.names[i])}: ${sample(k.parts[i], mut rng, inner(domain, "fields", 0, k.names[i]), at)}}"
         },
         _ => {},
     }

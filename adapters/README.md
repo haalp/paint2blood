@@ -29,7 +29,8 @@ A kind is a Blood type, or `""` when nothing fits. The third column is how its v
 | `(T, U)`, two or more | a tuple, or several results of a Go function | a list |
 | `Map<K, V>`, where `K` is `str` or an integer | a dict, a map, a JavaScript object with any keys | a list of `[key, value]` pairs |
 | `geo/shapes.Point{x: f64, y: f64}` | a record: its module, its name and all its fields | an object with those fields |
-| `str{"left", "right"}` | a string that is one of these, or an enum's variants by name | a string |
+| `geo/shapes.Shape{Circle{f0: f64}, Rect{w: f64, h: f64}, Empty{}}` | a union: a value that is one of several variants, each with fields of its own | an object with the variant's name as its only key and its fields inside: `{"Circle": {"f0": 1.5}}`, `{"Empty": {}}` |
+| `str{"left", "right"}` | a string that is one of these, or the variants of an enum without values by name | a string |
 
 A record is a type that is nothing but its fields: making one runs no code of the project, and every field can be set and has a kind.
 Its name has only letters, digits, `_`, `$`, `.`, `/` and `-`. A type that contains itself has no kind. What each adapter takes:
@@ -38,10 +39,12 @@ Its name has only letters, digits, `_`, `$`, `.`, `/` and `-`. A type that conta
 - Go: structs with only exported fields. Any other type the project declares stands for what is under it, so `type ID string` is a `str`.
 - TypeScript: interfaces and object types, not classes. One without a name is named after the function and argument. An enum of strings
   counts by its values.
-- Rust: structs, enums without values, and `type` names, without generics. A field without a name is `f0`. Their methods are functions of
+- Rust: structs, enums, and `type` names, without generics. An enum is a union when any of its variants has values, and those can't
+  be references. A field without a name is `f0`. Their methods are functions of
   their module, named `Type_method`, with `this` for `self`.
 
-`src/prime.blood` writes each record as a Blood struct into the port's generated `paint.blood`, under the namespace of its module. A choice is a plain `str` in Blood.
+`src/prime.blood` writes each record as a Blood struct into the port's generated `paint.blood`, under the namespace of its module, and
+each union as a Blood enum. A choice is a plain `str` in Blood.
 
 A use has `what`, `name` and `origin`. `what` is `outer` (writes an outer variable), `generator`, `concurrent`,
 `unsafe`, `import`, `mutates` (changes an argument), `function` (`origin` is its module, or `""` for the same one), `module` (`origin` is its name),

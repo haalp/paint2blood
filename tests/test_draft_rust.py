@@ -71,10 +71,102 @@ pub fn shadowed(a: i32) -> i32 { let a = a / 3; let b = { let a = a / 5; a - 1 }
 pub fn given(a: &[i32]) -> i32 { assert!(!a.is_empty(), "empty"); a[0] / 2 }
 '''
 
+# Enums whose variants carry values. `use Turn::*` makes a bare name in a pattern a variant, not a new variable.
+UNIONS = r'''
+use Turn::*;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shape { Circle(f64), Rect { w: f64, h: f64 }, Named(String, Option<i64>), Empty }
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum Turn { Left(u8), Right(u8), #[default] Stay }
+#[derive(Clone, Debug, PartialEq)]
+pub enum Token { Number(i64), Word(String), Sign(char), Pair(Turn, (i32, i32)), Many(Vec<Turn>), End }
+#[derive(Clone, Debug)]
+pub struct Card { pub title: String, pub shape: Shape }
+#[derive(Debug)]
+pub enum Fault { Low(i64), High }
+pub enum Only { One(i64) }
+
+pub fn area(s: &Shape) -> f64 { match s { Shape::Circle(r) => 3.0 * r * r, Shape::Rect { w, h } => w * h, Shape::Named(..) => 1.0, Shape::Empty => 0.0 } }
+pub fn grown(s: Shape, by: f64) -> Shape { match s { Shape::Circle(r) => Shape::Circle(r + by), Shape::Rect { w, h } => Shape::Rect { h: h + by, w }, other => other } }
+pub fn label(s: &Shape) -> String { match s { Shape::Named(name, Some(n)) if *n > 3 => format!("{name}:{n}"), Shape::Named(name, None) => name.clone(), Shape::Named(_, Some(0)) => "zero".to_string(), Shape::Named(name, _) => name.to_uppercase(), _ => String::new() } }
+pub fn radius(s: &Shape) -> Option<f64> { if let Shape::Circle(r) = s { Some(*r) } else { None } }
+pub fn wide(s: &Shape) -> bool { matches!(s, Shape::Rect { w, h } if w > h) }
+pub fn round(s: &Shape) -> bool { matches!(s, Shape::Circle(_) | Shape::Empty) }
+pub fn height(s: &Shape) -> f64 { let Shape::Rect { h, .. } = s else { return -1.0 }; h * 2.0 }
+pub fn made(n: i64) -> Shape { if n % 3 == 0 { Shape::Empty } else if n % 3 == 1 { Shape::Circle(n as f64) } else { Shape::Named(n.to_string(), Some(n)) } }
+pub fn same(a: &Shape, b: &Shape) -> bool { a == b || *a == Shape::Empty }
+pub fn total(all: &[Shape]) -> f64 { all.iter().map(|s| area(s)).sum() }
+pub fn circles(rs: &[f64]) -> Vec<Shape> { rs.iter().copied().map(Shape::Circle).collect() }
+pub fn found(all: &[Shape]) -> Option<Shape> { all.iter().find(|s| matches!(s, Shape::Named(..))).cloned() }
+
+pub fn turned(at: i32, t: Turn) -> i32 { match t { Left(n) => at - n as i32, Right(n) => at + n as i32, Stay => at } }
+pub fn stays(t: Turn) -> bool { match t { Stay => true, _ => false } }
+pub fn back(t: Turn) -> Turn { match t { Left(n) => Right(n), Right(n) => Left(n), Stay => Turn::default() } }
+pub fn crossed(a: Turn, b: Turn) -> u32 { match (a, b) { (Left(x), Right(y)) => x as u32 * 2 + y as u32, (Stay, _) | (_, Stay) => 1, _ => 2 } }
+
+pub fn tokens(s: &str) -> Vec<Token> {
+    let mut out = Vec::new();
+    for w in s.split_whitespace() {
+        if let Ok(n) = w.parse::<i64>() { out.push(Token::Number(n)) }
+        else if w.len() == 1 { out.push(Token::Sign(w.chars().next().unwrap())) }
+        else { out.push(Token::Word(w.to_string())) }
+    }
+    out.push(Token::End);
+    out
+}
+pub fn weight(t: &Token) -> i64 {
+    match t {
+        Token::Number(n @ 0..=9) => *n,
+        Token::Number(n) => n / 2,
+        Token::Word(w) => w.len() as i64,
+        Token::Sign('-') => -1,
+        Token::Sign(c) => *c as i64,
+        Token::Pair(Turn::Left(k), (a, _)) => *k as i64 + *a as i64,
+        Token::Pair(_, (_, b)) => *b as i64,
+        Token::Many(all) => all.iter().filter(|t| **t != Turn::Stay).count() as i64,
+        Token::End => 1000,
+    }
+}
+pub fn retitled(c: Card) -> Card { let shape = match c.shape { Shape::Circle(mut r) => { r += 1.0; Shape::Circle(r) } s => s }; Card { shape, ..c } }
+pub fn cards(c: &Card) -> usize { match &c.shape { Shape::Named(n, _) => n.len() + c.title.len(), _ => c.title.len() } }
+pub fn lookup(all: std::collections::BTreeMap<String, Turn>, key: &str) -> Turn { all.get(key).copied().unwrap_or(Turn::Stay) }
+pub fn last(all: Option<Turn>, k: (Turn, bool)) -> Turn { match all { Some(Turn::Left(n)) if k.1 => Turn::Right(n), Some(t) => t, None => k.0 } }
+pub fn guarded(n: i64) -> Result<i64, Fault> { if n < 0 { Err(Fault::Low(n)) } else if n > 90 { Err(Fault::High) } else { Ok(n / 2) } }
+pub fn only(o: &Only) -> i64 { match o { Only::One(n) => n / 3 } }
+pub fn only_let(o: Only) -> i64 { let Only::One(n) = o; n / 3 }
+pub fn swapped(mut s: Shape) -> String { let Shape::Named(mut n, k) = s else { return "none".into() }; n.push('!'); s = Shape::Named(n.clone(), k); if let Shape::Named(m, Some(_)) = &s { format!("{m}{n}") } else { n } }
+pub fn renamed(mut s: Shape) -> String { let mut out = String::new(); if let Shape::Named(n, _) = &s { out = n.clone(); s = Shape::Empty; } out.push_str(if s == Shape::Empty { "e" } else { "f" }); out }
+
+impl Shape {
+    pub fn reset(&mut self) { if self.is_round() { *self = Shape::Empty } }
+    pub fn is_round(&self) -> bool { matches!(self, Self::Circle(_)) }
+    pub fn unit() -> Self { Self::Circle(1.0) }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Reading { Value(f32), Bits(u64), Flag(bool), Letter(char), Gone }
+pub fn doubled(r: Reading) -> Reading { match r { Reading::Value(x) => Reading::Value(x / 0.3), Reading::Bits(b) => Reading::Bits(b.wrapping_mul(3)), Reading::Flag(f) => Reading::Flag(!f), Reading::Letter(c) => Reading::Letter(c.to_ascii_uppercase()), Reading::Gone => r } }
+pub fn exact(r: Reading) -> u8 { match r { Reading::Value(1.0) => 1, Reading::Value(_) => 2, Reading::Flag(true) => 3, Reading::Letter('a'..='c') => 4, Reading::Bits(b) if b > 5 => 5, _ => 6 } }
+#[derive(Clone, Copy)]
+pub enum Bit { On(bool), Off }
+pub fn few(b: Bit) -> bool { match b { Bit::On(x) => x, Bit::Off => false } }
+pub fn stacked(all: Vec<Token>) -> Vec<i64> { let mut stack: Vec<Token> = Vec::new(); let mut out = vec![]; for t in all { match t { Token::End => while let Some(Token::Number(n)) = stack.pop() { out.push(n) }, t => stack.push(t) } } out }
+
+// An error may hold what an argument can't.
+#[derive(Debug)]
+pub enum Trouble { #[doc = "less"] Low(#[allow(dead_code)] i64), Said(&'static str) }
+pub fn tried(n: i64) -> Result<i64, Trouble> { if n < 0 { Err(Trouble::Low(n)) } else if n > 50 { Err(Trouble::Said("much")) } else { Ok(n / 2) } }
+'''
+
 REFUSED = r'''
+#[derive(Clone, Copy)]
+pub enum Side { Left(i64), Right(i64), Both }
 pub fn mixed(xs: &[i32]) -> i32 { let s: std::collections::HashSet<i32> = xs.iter().copied().collect(); let mut n = 0; for x in &s { n = n / 2 + x / 9 } n / 9 * 0 } // going over a hash table, whose order varies
 pub fn waves(x: f64) -> f64 { x.sin() } // sin(), whose last digit may differ, without a tolerance
 pub fn wide(a: u64, b: u64) -> u64 { (a as u128 * b as u128 % 97) as u64 } // the type u128
+pub fn either(s: Side) -> i64 { match s { Side::Left(n) | Side::Right(n) => n / 2, Side::Both => 0 } } // a pattern with | that names a value
+pub fn pushed(s: &mut Side, by: i64) { if let Side::Left(n) = s { *n ^= by } } // a change through a pattern
 '''
 
 
@@ -408,6 +500,45 @@ class DraftRust(unittest.TestCase):
         done = run("check", port, "--all", "--seed", 6)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
+    def test_enums_with_values(self):
+        port, out = self.draft("unions", UNIONS, "--seed", 5)
+        names = re.findall(r"^ *pub fn (\w+)", UNIONS, re.M)
+        self.assertIn(f"{len(names)} of {len(names)} unwritten functions drafted and matching", out)
+        self.assertIn("pub enum unions.Shape {\n    Circle { f0: f64 },\n    Rect { w: f64, h: f64 },", (port / "src/paint.blood").read_text())
+        # A domain can list whole values, or narrow the fields of one variant.
+        config = json.loads((port / "paint.json").read_text())
+        whole = [{"Circle": {"f0": n / 2}} for n in range(20)]
+        domains = {"unions.area": {"s": {"values": whole}}, "unions.wide": {"s": {"fields": {"Rect": {"fields": {"w": {"range": [0, 1]}}}}}}}
+        (port / "paint.json").write_text(json.dumps({**config, "domains": domains}))
+        done = run("check", port, "--all", "--seed", 6)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertRegex(done.stdout, r"unions\.area +painted +20 inputs, 20 distinct")
+        # A port that gives another variant, or another value in the same one, is found out.
+        path = port / "src/unions.blood"
+        text = path.read_text()
+        for right, wrong in [("unions.Turn.Right { f0: n }", "unions.Turn.Left { f0: n }"), ("unions.Turn.Right { f0: n }", "unions.Turn.Right { f0: 7 }")]:
+            self.assertIn(right, text)
+            path.write_text(text.replace(right, wrong, 1))
+            self.assertRegex(run("check", port, "--seed", 6).stdout, r"unions\.\w+ +differs")
+
+    def test_enums_without_a_kind(self):
+        source = """
+pub enum Tree { Leaf(i64), Node(Vec<Tree>) }
+pub enum Many<T> { One(T), Nothing }
+pub enum Lent { Text(&'static str) }
+pub enum Hand { A(i64), B }
+impl Clone for Hand { fn clone(&self) -> Self { Hand::B } }
+pub fn tree(t: Tree) -> i64 { match t { Tree::Leaf(n) => n, _ => 0 } }
+pub fn many(t: Many<i64>) -> i64 { match t { Many::One(n) => n, _ => 0 } }
+pub fn lent(t: Lent) -> usize { match t { Lent::Text(s) => s.len() } }
+pub fn hand(t: Hand) -> i64 { match t { Hand::A(n) => n, _ => 0 } }
+"""
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d, "odd.rs")
+            path.write_text(source)
+            out = run("scan", path).stdout
+        for name in ["tree", "many", "lent", "hand"]: self.assertIn(f"odd.{name}: argument t has a missing or unsupported type", out)
+
     def test_files_that_use_each_other(self):
         with tempfile.TemporaryDirectory() as d:
             for name, text in CRATE.items():
@@ -428,7 +559,7 @@ class DraftRust(unittest.TestCase):
         for name, why in re.findall(r"^pub fn (\w+)\(.*// (.+)$", REFUSED, re.M):
             with self.subTest(name):
                 self.assertRegex(out, rf"░ refused\.{name} +can't translate {re.escape(why)}")
-        self.assertEqual((port / "src/refused.blood").read_text().count('kind: "Unpainted"'), 3)
+        self.assertEqual((port / "src/refused.blood").read_text().count('kind: "Unpainted"'), 5)
 
     def test_sines_need_a_tolerance(self):
         _, out = self.draft("wave", "pub fn wave(x: f64) -> f64 { x.sin() + (x * x + 1.0).ln() + x.abs().powf(0.3) }\n", tolerance=1e-9)

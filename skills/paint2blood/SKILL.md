@@ -34,7 +34,8 @@ description: Port the pure functions of a Python, Go, TypeScript or Rust project
    - A dataclass, struct or object type becomes a struct in the generated `src/paint.blood`, named after its module:
      `Point` in `src/geo.blood`, `geo.Point` elsewhere. Several results of a Go function are a tuple.
    - Dicts, maps and JavaScript objects are a `Map`. The order of its keys isn't compared.
-   - A `Literal`, string union or plain Rust enum is a `str`, for Rust with the variant's name.
+   - A `Literal`, string union or plain Rust enum is a `str`, for Rust with the variant's name. A Rust enum with values is a Blood enum
+     in `paint.blood`; a field without a name is `f0`.
 5. Run `paint2blood check PORT`. For each function that differs, the output
    gives a failing call and both answers. Fix the Blood body, then rerun with the
    printed `--seed`, then once without it.
