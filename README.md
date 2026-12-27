@@ -278,7 +278,7 @@ on 3, with a median of 1.3x. Run it yourself with `ports/es-toolkit/run.sh`.
 | TypeScript | `number`, `string`, `boolean`, arrays, tuples, `Record`, `Map`, object types, string unions, `null` and `undefined` | the error's class | `node` 20+ |
 | Rust | all integers, floats, `&str`, `String`, `char`, `bool`, `Vec`, `VecDeque`, slices, arrays, tuples, ranges, maps, sets, structs, enums, `Box`, `Option`, `Result`, `Ordering` | `Err`, or a panic | `cargo` |
 
-[The coverage workflow](.github/workflows/coverage.yml) measures twelve projects again from scratch, and anyone can run it in a fork: its [runs](https://github.com/haalp/paint2blood/actions/workflows/coverage.yml) have the table and every log.
+[The coverage workflow](.github/workflows/coverage.yml) measures the [projects of this list](bench/coverage/projects.json) again from scratch, and anyone can run it in a fork: its [runs](https://github.com/haalp/paint2blood/actions/workflows/coverage.yml) have the table and every log.
 
 How much of a real project that covers, from `scan`:
 

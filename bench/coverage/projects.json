@@ -1,0 +1,23 @@
+[
+  {"name": "python-algorithms", "repository": "TheAlgorithms/Python", "commit": "9059f70e80e3be3c987b9e7c20d63f5053b0d440", "folder": ".", "options": "--seed 5 --cases 100 --timeout 2", "split": "1", "doctests": "1"},
+  {"name": "python-keon", "repository": "keon/algorithms", "commit": "bd1d152f9ec7331c69be662831610b003b10fc7a", "folder": "algorithms", "options": "--seed 5 --cases 100 --timeout 2", "split": "1", "doctests": "1"},
+  {"name": "go-algorithms", "repository": "TheAlgorithms/Go", "commit": "5ba447ec5ff3d1213de65b92e726ee74c5d5cc19", "folder": ".", "options": "--seed 11 --timeout 5", "split": "", "doctests": ""},
+  {"name": "go-semver", "repository": "Masterminds/semver", "commit": "dd2b995c61c39ddd668b23ac919b04d607be35ab", "folder": ".", "options": "--seed 11 --timeout 5", "split": "", "doctests": ""},
+  {"name": "go-humanize", "repository": "dustin/go-humanize", "commit": "40bf541cde2525d6f62c860877790fbe918b67e1", "folder": ".", "options": "--seed 11 --timeout 5", "split": "", "doctests": ""},
+  {"name": "go-gods", "repository": "emirpasic/gods", "commit": "1d83d5ae39fbb0de45a60365791ff1c8b9bae953", "folder": ".", "options": "--seed 11 --timeout 5", "split": "", "doctests": ""},
+  {"name": "typescript-es-toolkit", "repository": "toss/es-toolkit", "commit": "e37c4e76296699ac43204c732acedf4cd23ad1ba", "folder": "src", "options": "--seed 11 --timeout 5", "split": "", "doctests": ""},
+  {"name": "typescript-algorithms", "repository": "TheAlgorithms/TypeScript", "commit": "19b4ced86c99815f142d4a46a028f55487b8038a", "folder": ".", "options": "--seed 11 --timeout 5", "split": "", "doctests": ""},
+  {"name": "rust-algorithms", "repository": "TheAlgorithms/Rust", "commit": "976f1cdcdab3fab85301c38b28c28e6c5c503e9a", "folder": ".", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": ""},
+  {"name": "rust-chrono", "repository": "chronotope/chrono", "commit": "e7742ad343abc486d11655b2b8e1a6520e6e82ec", "folder": "src", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": ""},
+  {"name": "rust-memchr", "repository": "BurntSushi/memchr", "commit": "9a179612d1a534ccd33546b9b21b44cc4ab3dfa6", "folder": "src", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": ""},
+  {"name": "rust-base64", "repository": "marshallpierce/rust-base64", "commit": "fe14bcf8e9c5ff6921926297a0783e8a24914632", "folder": "src", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": ""},
+  {"name": "rust-imageproc", "repository": "image-rs/imageproc", "commit": "f28465ed1dcf35c55f9a7ebf2b22033bed168354", "folder": "src", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": ""},
+  {"name": "rust-itertools", "repository": "rust-itertools/itertools", "commit": "1cfc0a7e9a18dc223a61af9edcb010337df59165", "folder": "src", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": ""},
+  {"name": "rust-itoa", "repository": "dtolnay/itoa", "commit": "9339ca99a43c550b5ee36e2afe524d1c90413461", "folder": "src", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": ""},
+  {"name": "rust-ryu", "repository": "dtolnay/ryu", "commit": "75f9e707e77c89717ffb9c2a01fe2c28a016cc82", "folder": "src", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": ""},
+  {"name": "rust-regex", "repository": "rust-lang/regex", "commit": "fde4946d4a3cb367338a21493ec91ec7106a12b4", "folder": "src", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": ""},
+  {"name": "rust-log", "repository": "rust-lang/log", "commit": "38d4dd42bac93ebca745e1d5e935205275ae8861", "folder": "src", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": ""},
+  {"name": "rust-json", "repository": "serde-rs/json", "commit": "fb0e0849a5f39efdf2847519d762fd130ec9f290", "folder": "src", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": ""},
+  {"name": "rust-image", "repository": "image-rs/image", "commit": "e70e9fe5073f4b298a33b72993847241a8eaaca6", "folder": "src", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": ""},
+  {"name": "rust-libm", "repository": "rust-lang/libm", "commit": "8f7436d260f000f054042545bb6e4c0d99fe35b2", "folder": "src", "options": "--seed 5 --cases 100 --timeout 2", "split": "", "doctests": ""}
+]
