@@ -95,6 +95,58 @@ fn forms(pattern: &Type, of: &str, args: &[Type], any: &HashSet<String>, names: 
 struct Halves(usize);
 
 impl VisitMut for Halves {
+    /// `Two(ref mut x) => x.reverse()` changes a copy, and puts it back.
+    fn visit_expr_match_mut(&mut self, m: &mut ExprMatch) {
+        let mut place = &*m.expr;
+        while let Expr::Unary(ExprUnary { op: UnOp::Deref(_), expr: e, .. }) | Expr::Field(ExprField { base: e, .. }) | Expr::Paren(ExprParen { expr: e, .. }) = place { place = e }
+        if let Some(root) = if let Expr::Path(p) = place { p.path.get_ident().cloned() } else { None } {
+            let place = &m.expr;
+            for a in &mut m.arms {
+                let Pat::TupleStruct(p) = &mut a.pat else { continue };
+                if !p.elems.iter().any(|p| matches!(p, Pat::Ident(p) if p.by_ref.is_some() && p.mutability.is_some())) || !p.elems.iter().all(|p| matches!(p, Pat::Wild(_)) || matches!(p, Pat::Ident(p) if p.subpat.is_none())) || a.guard.is_some() { continue }
+                struct Leaves(bool);
+                impl<'a> Visit<'a> for Leaves {
+                    fn visit_expr_return(&mut self, _: &'a ExprReturn) { self.0 = true }
+                    fn visit_expr_break(&mut self, _: &'a ExprBreak) { self.0 = true }
+                    fn visit_expr_continue(&mut self, _: &'a ExprContinue) { self.0 = true }
+                    fn visit_expr_try(&mut self, _: &'a ExprTry) { self.0 = true }
+                }
+                // What it gives may not lead back to what is changed. Options have another way.
+                fn leads(e: &Expr) -> bool {
+                    match e {
+                        Expr::Path(_) | Expr::Reference(_) | Expr::Field(_) | Expr::Index(_) => true,
+                        Expr::MethodCall(m) => m.method.to_string().ends_with("_mut") || leads(&m.receiver) && ["unwrap", "expect", "next"].iter().any(|n| m.method == n),
+                        Expr::Block(b) => matches!(b.block.stmts.last(), Some(Stmt::Expr(e, None)) if leads(e) && !given_by_let(&b.block, e)),
+                        Expr::Lit(_) | Expr::Binary(_) | Expr::Unary(_) | Expr::Assign(_) | Expr::Macro(_) => false,
+                        Expr::Call(c) => matches!(&*c.func, Expr::Path(p) if p.path.segments.last().unwrap().ident.to_string().starts_with(char::is_uppercase)) && c.args.iter().any(leads),
+                        _ => true,
+                    }
+                }
+                fn given_by_let(b: &Block, e: &Expr) -> bool {
+                    b.stmts.iter().any(|s| matches!(s, Stmt::Local(syn::Local { pat: Pat::Ident(p), init: Some(LocalInit { expr, .. }), .. }) if matches!(e, Expr::Path(e) if e.path.is_ident(&p.ident)) && !leads(expr)))
+                }
+                if ["Some", "Ok", "Err"].iter().any(|n| p.path.is_ident(n)) || leads(&a.body) { continue }
+                let (mut leaves, mut inside) = (Leaves(false), HashSet::new());
+                leaves.visit_expr(&a.body);
+                crate::link::words(a.body.to_token_stream(), &mut inside);
+                if leaves.0 || inside.contains(&root.to_string()) { continue }
+                let (mut names, mut lets) = (vec![], Vec::<Stmt>::new());
+                for (i, p) in p.elems.iter_mut().enumerate() {
+                    if let Pat::Wild(_) = p { let rest = Ident::new(&format!("rest{i}"), Span::call_site()); *p = parse_quote!(#rest) }
+                    let Pat::Ident(p) = p else { unreachable!() };
+                    let name = p.ident.clone();
+                    p.ident = Ident::new(&format!("{name}_there"), name.span());
+                    let there = &p.ident;
+                    (p.by_ref, p.mutability) = (None, None);
+                    lets.push(parse_quote!(let mut #name = #there.clone();));
+                    names.push(name);
+                }
+                let (path, body) = (&p.path, &a.body);
+                a.body = parse_quote!({ #(#lets)* let given_back = #body; #place = #path(#(#names),*); given_back });
+            }
+        }
+        visit_mut::visit_expr_match_mut(self, m);
+    }
     fn visit_block_mut(&mut self, b: &mut Block) {
         for at in 0..b.stmts.len() {
             // What follows is short enough to stand in both.
@@ -216,6 +268,15 @@ impl<'b> Walk<'b> {
 
     /// `x.cmp(y)`.
     pub fn compared(&mut self, x: Node, y: Node) -> Out<Node> {
+        // One after the other, also those that are records themselves.
+        let own = |w: &Self, t: &Ty| matches!(w.see(t), Record(of) if !w.scope.functions.contains(&format!("{of}_cmp")));
+        let (mut x, mut y) = (x, y);
+        if x.k == "tuple" && y.k == "tuple" && x.a.iter().any(|x| own(self, &x.t)) {
+            for n in [&mut x, &mut y] {
+                for i in 0..n.a.len() { if own(self, &n.a[i].t) { n.a[i] = self.ordered(n.a[i].clone())? } }
+                n.t = Tuple(n.a.iter().map(|x| x.t.clone()).collect());
+            }
+        }
         let (x, y) = if matches!(self.see(&x.t), Record(of) if !self.scope.functions.contains(&format!("{of}_cmp"))) { (self.ordered(x)?, self.ordered(y)?) } else { (x, y) };
         Ok(node("method", "cmp", Order, vec![x, y]))
     }

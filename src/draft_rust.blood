@@ -834,6 +834,7 @@ fn call(n: Node, depth: u64, mut m: Maker) -> Code fails { draft.Cannot } {
             let c = "rust.from_bytes(${typed(n.a[0], depth, mut m)?}, ${bits(n.t) / 8}, ${n.v == "from_be_bytes"})"
             code(turned(c, "u64", n.t))
         },
+        "escape_default" => code("rust.escaped(${typed(n.a[0], depth, mut m)?})"),
         "below" => code("rust.below(${typed(n.a[0], depth, mut m)?}, ${typed(n.a[1], depth, mut m)?})"),
         "found" | "maybe_found" => code("rust.${n.v}(${typed(n.a[0], depth, mut m)?})"),
         "heap_of" => {
@@ -847,7 +848,7 @@ fn call(n: Node, depth: u64, mut m: Maker) -> Code fails { draft.Cannot } {
         "from_bits" => code("std.${n.t}.from_bits(${typed(n.a[0], depth, mut m)?})"),
         "from_str_radix" => parsed(first_of(n.t), n.a[0], typed(n.a[1], depth, mut m)?, depth, mut m)?,
         "try_from" => {
-            let from = n.a[0].t.clone()
+            let from = if n.a[0].t == "char" { "u32" } else { n.a[0].t.clone() }
             let to = first_of(n.t)
             if to == "char" && from == "u32" { return code("rust.as_char(${typed(n.a[0], depth, mut m)?})") }
             if broad(from) || broad(to) {

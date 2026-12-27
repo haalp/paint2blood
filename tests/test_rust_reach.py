@@ -409,6 +409,55 @@ pub fn in_turn(n: u8, m: u8) -> Vec<u8> {
 }
 '''}
 
+# Parts of enums that are changed where they are, orders of pairs of records, and smaller things of the standard library.
+SMALL = {"Cargo.toml": MANIFEST, "src/lib.rs": r'''use std::cmp::Ordering;
+use std::slice;
+
+/// One to three pairs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Row { One((u8, u8)), Two([(u8, u8); 2]), Named(u8, u32) }
+
+impl Row {
+    pub fn reverse(&mut self) { match *self { Row::One(_) => {} Row::Two(ref mut x) => x.reverse(), Row::Named(ref mut a, ref mut n) => { *a = a.wrapping_add(1); *n = n.wrapping_mul(3); } } }
+    pub fn as_slice(&self) -> &[(u8, u8)] { match *self { Row::One(ref r) => slice::from_ref(r), Row::Two(ref r) => &r[..], Row::Named(..) => &[] } }
+    /// Gives what it had.
+    pub fn next(&mut self) -> u32 { match *self { Row::Named(_, ref mut n) => { let had = *n; *n /= 2; had } _ => 0 } }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Place { at: usize, line: usize }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Part { start: Place, end: Place }
+
+impl Ord for Part { fn cmp(&self, other: &Part) -> Ordering { (&self.start, &self.end).cmp(&(&other.start, &other.end)) } }
+impl PartialOrd for Part { fn partial_cmp(&self, other: &Part) -> Option<Ordering> { Some(self.cmp(other)) } }
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Limits { most: u32, nested: bool }
+impl Default for Limits { fn default() -> Limits { Limits { most: 250, nested: true } } }
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Builder { limits: Limits, names: Vec<String> }
+impl Builder { pub fn new() -> Builder { Builder::default() } }
+
+pub fn bytes_of(c: char) -> Vec<u8> { c.encode_utf8(&mut [0; 4]).to_string().into_bytes() }
+pub fn line_of(c: char, count: usize) -> String { core::iter::repeat(c).take(count % 50).collect() }
+pub fn small(c: char) -> Option<u8> { u8::try_from(c).ok() }
+
+/// A byte in a text, with capitals.
+pub fn shown(b: u8) -> String {
+    let mut bytes = [0u8; 10];
+    let mut len = 0;
+    for (i, mut b) in core::ascii::escape_default(b).enumerate() {
+        if i >= 2 && b'a' <= b && b <= b'f' { b -= 32; }
+        bytes[len] = b;
+        len += 1;
+    }
+    core::str::from_utf8(&bytes[..len]).unwrap().to_string()
+}
+'''}
+
 # Ids that lists are indexed with, sizes, texts for debugging, derived orders and values that take the place of others.
 IDS = {"Cargo.toml": MANIFEST, "src/ids.rs": r'''#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, PartialOrd, Ord)]
 pub struct Id(u32);
@@ -549,6 +598,8 @@ class RustReach(unittest.TestCase):
     def test_a_generic_type_that_others_use(self): self.all_drafted(APART)
 
     def test_sets_of_two_types(self): self.all_drafted(SETS)
+
+    def test_changes_inside_enums(self): self.all_drafted(SMALL)
 
     def test_ids_sizes_and_orders(self): self.all_drafted(IDS)
 

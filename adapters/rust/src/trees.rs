@@ -1187,7 +1187,9 @@ impl Walk<'_> {
     fn default(&mut self, t: &Ty) -> Out<Node> {
         Ok(match self.see(t) {
             Record(of) => {
-                if !derives(&self.scope.data[&of], "Default") { return no("default() of this type") }
+                let own = self.own_name(&of, "default");
+                if self.scope.functions.contains(&own) { return self.own(&own, &[]) }
+                if !self.item(&of).is_some_and(|i| derives(&i, "Default")) { return no("default() of this type") }
                 let mut a = vec![];
                 for (name, t) in self.fields(&of) { a.push(node("with", name, Unit, vec![self.default_of(&t)?])) }
                 node("record", "", Record(of), a)
@@ -1815,6 +1817,7 @@ impl Walk<'_> {
                 return Ok(node("record", "", Record(name), a));
             }
             match (name.as_str(), &args[..]) {
+                ("from_ref", [x]) if !self.scope.functions.contains("from_ref") => { let x = self.expr(x)?; let x = self.unboxed(x); return Ok(node("list", "", List(boxed(&x.t)), vec![x])) }
                 ("p2b_below", [x, n]) => { let (x, n) = (self.typed(x, &size())?, self.typed(n, &size())?); return Ok(node("call", "below", size(), vec![x, n])) }
                 ("Some", [x]) => { let x = self.expr(x)?; return Ok(node("some", "", Maybe(boxed(&x.t)), vec![x])) }
                 ("Ok", [x]) => { let x = self.expr(x)?; return Ok(node("some", "", Outcome(boxed(&x.t)), vec![x])) }
@@ -1950,6 +1953,10 @@ impl Walk<'_> {
                 _ => unknown(),
             };
         }
+        if let ("ascii", "escape_default", [x]) = (of.as_str(), name.as_str(), &args[..]) {
+            let x = self.typed(x, &Num("u8"))?;
+            return self.chain(node("call", "escape_default", List(Box::new(Num("u8"))), vec![x]));
+        }
         if of == "cmp" && name == "Reverse" && args.len() == 1 { let x = self.expr(args[0])?; return Ok(node("flipped", "", Flip(boxed(&x.t)), vec![x])) }
         if of == "cmp" && (name == "min" || name == "max") && args.len() == 2 {
             let x = self.expr(args[0])?;
@@ -1972,6 +1979,7 @@ impl Walk<'_> {
             *m.receiver = args[0].clone();
             return self.method(&m);
         }
+        if let ("slice", "from_ref", [x]) = (of.as_str(), name.as_str(), &args[..]) { let x = self.expr(x)?; let x = self.unboxed(x); return Ok(node("list", "", List(boxed(&x.t)), vec![x])) }
         // `Option::is_some` and the like: the first argument is what it is called on.
         if ["Option", "Result", "slice"].contains(&of.as_str()) && !args.is_empty() {
             let first = self.expr(args[0])?;
@@ -2112,6 +2120,17 @@ impl Walk<'_> {
                 let on = self.expr(r)?;
                 if !matches!(self.see(&on.t), List(_)) { return no("by_ref()") }
                 return self.expr(&parse_quote!(#r.drain(..(#n).min(#r.len()))));
+            }
+        }
+        // `c.encode_utf8(&mut [0; 4])`, whose room nothing else can look at.
+        if let ("encode_utf8", [Expr::Reference(r)]) = (name.as_str(), &args[..]) {
+            if matches!(&*r.expr, Expr::Repeat(_)) { let c = &m.receiver; return self.expr(&parse_quote!(#c.to_string())) }
+        }
+        // `repeat(x).take(n)`.
+        if let (Expr::Call(c), "take", [n]) = (&*m.receiver, name.as_str(), &args[..]) {
+            if let (Expr::Path(p), [x]) = (&*c.func, &c.args.iter().collect::<Vec<_>>()[..]) {
+                let parts: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+                if self.full(&parts).ends_with(&["iter".into(), "repeat".into()]) { let l = self.repeat(x, n)?; return self.chain(l) }
             }
         }
         if name == "finish" && args.is_empty() { if let Some(e) = built(&m.receiver) { return self.expr(&e) } }
@@ -2280,7 +2299,7 @@ impl Walk<'_> {
                 let to = self.var(Hint::Any);
                 return Ok(node("call", "try_from", Outcome(Box::new(to)), vec![on]));
             }
-            ("cmp", [y]) if matches!(t, Record(_)) => { let y = self.typed(y, &t)?; return self.compared(on, y) }
+            ("cmp", [y]) if matches!(t, Record(_) | Tuple(_)) => { let y = self.typed(y, &t)?; return self.compared(on, y) }
             ("cmp" | "partial_cmp" | "eq" | "ne" | "total_cmp" | "lt" | "le" | "gt" | "ge", [_]) if !matches!(t, Var(_) | Set(..) | Map(..) | Fault | Record(_) | Choice(_) | Union(_)) => {
                 let gives = match name { "cmp" | "total_cmp" => Order, "partial_cmp" => Maybe(Box::new(Order)), _ => Bool };
                 if gives == Bool {

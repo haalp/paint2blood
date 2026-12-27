@@ -882,6 +882,16 @@ pub fn digits(n: u64, base: u64, upper_: bool) -> str {
     back.reverse()
     back.into_str() ?? ""
 }
+/// A byte as Rust writes it in a text of bytes.
+pub fn escaped(b: u8) -> Vec<u8> {
+    if b == 9 { return [92, 116] }
+    if b == 10 { return [92, 110] }
+    if b == 13 { return [92, 114] }
+    if b == 34 || b == 39 || b == 92 { return [92, b] }
+    if b >= 32 && b < 127 { return [b] }
+    let hex = "0123456789abcdef"
+    [92, 120, hex.byte((b / 16).to_u64()), hex.byte((b % 16).to_u64())]
+}
 /// `i`, which has to be less than `n`: anything else traps.
 pub fn below(i: u64, n: u64) -> u64 { n - 1 - (n - 1 - i) }
 pub fn plus(s: str) -> str { if s.starts_with("-") || s == "NaN" { s.clone() } else { joined(["+", s.clone()]) } }
