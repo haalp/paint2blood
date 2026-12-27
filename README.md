@@ -188,6 +188,12 @@ On folders of [TheAlgorithms/Go](https://github.com/TheAlgorithms/Go) at commit
 
 `math.Log`, `Exp` and `Pow` take the same steps as Go on x86-64. Sines and the like, regular expressions, function values, loops over maps and slices shared under two names are left out.
 
+- A method is a function with its type in front: `func (v *Version) Compare(o *Version) int` is `version_compare(this: Version, o: Version) -> i64`.
+- What a function changes behind a pointer, or inside a slice or map it is given, it gives back: `func (s *Stack) Pop() (int, error)` is
+  `stack_pop(this: Vec<i64>) -> (i64, Vec<i64>)`, around a function that works in place, which other drafts call without a copy.
+  What it changed before an error isn't compared.
+- A pointer that comes back is an `Option`. Those that go in are never nil.
+
 In TypeScript, with `draft PORT --seed 11`:
 
 | Project | Stubs | Drafted and matching | Drafted, not checked |
@@ -220,7 +226,7 @@ Most of a real crate still has no stub: traits, trait objects, const generics, r
 Types are worked out from the source, so a function that leaves one unclear is left out too.
 
 In Python, `draft` also reads dataclasses, `NamedTuple` and `TypedDict`, and a function may use the functions, records and simple
-constants of another module of the project. Records from Go and TypeScript aren't read yet, nor tuples and maps from TypeScript.
+constants of another module of the project. Records from TypeScript aren't read yet, nor tuples and maps from TypeScript.
 Those functions get stubs, and `check` compares them like the rest.
 
 ## Use it from a coding agent
@@ -265,7 +271,7 @@ on 3, with a median of 1.3x. Run it yourself with `ports/es-toolkit/run.sh`.
 | From | Types | A failure is | Needs |
 |---|---|---|---|
 | Python 3.10+ | `int`, `float`, `str`, `bool`, `list`, `dict`, `tuple`, `set`, `Sequence`, `Iterable`, optional, string `Literal`, type variables, dataclasses, `NamedTuple`, `TypedDict` | the exception's class | `python3` |
-| Go | all integers, floats, `string`, `bool`, slices, maps, `...T`, several results, structs with exported fields, generic functions | `error`, or a panic | `go` |
+| Go | all integers, floats, `string`, `bool`, slices, maps, `...T`, several results, structs and pointers to them, methods, generic functions | `error`, or a panic | `go` |
 | TypeScript | `number`, `string`, `boolean`, arrays, tuples, `Record`, `Map`, object types, string unions, `null` and `undefined` | the error's class | `node` 20+ |
 | Rust | all integers, floats, `&str`, `String`, `char`, `bool`, `Vec`, `VecDeque`, slices, arrays, tuples, ranges, maps, sets, structs, enums, `Box`, `Option`, `Result`, `Ordering` | `Err`, or a panic | `cargo` |
 
@@ -309,7 +315,8 @@ Blood from another language costs extra and isn't included. For larger pieces of
 - A crash or a hang is reported with the input that caused it.
 - Fewer than 16 usable inputs, or the same answer for all of them, isn't called painted. A function without input needs only its one
   result to match; 34 of those counted above are like that.
-- The order of a map's keys isn't compared. A function that changes its argument is set aside, also when that only shows while it runs.
+- The order of a map's keys isn't compared. A Python or TypeScript function that changes its argument is set aside, and so is one
+  where that only shows while it runs.
 - `check --all` also fails on functions that aren't written yet, for CI.
 
 Narrow an argument in the port's `paint.json`, for example where results would outgrow 64 bits:

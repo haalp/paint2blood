@@ -593,7 +593,7 @@ type Text interface{ ~string | ~[]byte }
 
 type bad struct{ at int }
 
-func (b *bad) Error() string { return "bad" }
+func (b *bad) Error() string { if b.at > 3 { return "bad" }; return "worse" }
 
 var ErrEmpty = errors.New("empty")
 var ErrMoved = errors.New("moved")
@@ -685,6 +685,285 @@ func Name[T Named](x T) string     { return x.Name() } // is generic
 func Print[T fmt.Stringer](x T) string { return x.String() } // is generic
 '''
 
+# Methods, structs and what is changed behind pointers. All of it must be drafted and match.
+METHODS = r'''package kit
+
+import (
+	"errors"
+	"fmt"
+)
+
+var ErrEmpty = errors.New("empty")
+
+type base struct{ id int }
+
+func (b base) ID() int { return b.id }
+func (b *base) Next()  { b.id++ }
+
+type point struct{ x, y int }
+
+func (p point) Sum() int      { return p.x + p.y }
+func (p *point) Shift(by int) { p.x += by; p.y += by }
+
+type Box struct {
+	base
+	w, h float64
+	at   point
+	tags []string
+	seen map[string]int
+}
+
+func (b Box) Area() float64 { return b.w * b.h }
+func (b *Box) Grow(by float64) float64 {
+	b.w += by
+	b.tags = append(b.tags, "g")
+	return b.w
+}
+func (b *Box) Twice() error {
+	b.h++
+	if b.w < 0 {
+		return errors.New("no")
+	}
+	b.Grow(b.w)
+	return nil
+}
+func (b *Box) Survives() float64 {
+	if err := b.Twice(); err != nil {
+		return b.h // what it changed before the error stays
+	}
+	return b.w
+}
+func (b *Box) Number() int { return b.ID() + b.at.Sum() }
+func (b *Box) Same() *Box {
+	if b == nil || b.w < 0 {
+		return nil
+	}
+	return b
+}
+func (b *Box) Mark(k string)  { b.seen[k]++ }
+func (b *Box) Promoted() int  { b.Next(); b.base.Next(); return b.id }
+func (b Box) Wider() Box      { b.w++; b.at.x = 7; return b }
+func (b *Box) MoveAll(by int) { b.at.Shift(by); b.at.Shift(b.at.x) }
+func (b *Box) Clear()         { *b = Box{w: b.h, tags: b.tags, seen: map[string]int{}} }
+func (b *Box) Count() (n int) {
+	for i, t := range b.tags {
+		n += len(t)
+		b.at.x += i
+	}
+	return
+}
+func (b *Box) Doubled() {
+	for _, t := range b.tags {
+		b.tags = append(b.tags, t+"!") // goes on over the old ones
+	}
+}
+
+type Stack []int
+type Set map[string]bool
+type Celsius float64
+
+func (s *Stack) Push(x int) { *s = append(*s, x) }
+func (s *Stack) Pop() (int, error) {
+	if len(*s) == 0 {
+		return 0, ErrEmpty
+	}
+	x := (*s)[len(*s)-1]
+	*s = (*s)[:len(*s)-1]
+	return x, nil
+}
+func (s Stack) Peek() int { return s[len(s)-1] }
+func (s *Stack) Turn() error {
+	a, err := s.Pop()
+	if err != nil {
+		return err
+	}
+	b, err := s.Pop()
+	if err != nil {
+		return err
+	}
+	s.Push(a)
+	s.Push(b)
+	return nil
+}
+func (s *Stack) Again() error            { return s.Turn() }
+func (s Stack) Swap(i, j int)            { s[i], s[j] = s[j], s[i] }
+func (s Set) Add(k string)               { s[k] = true }
+func (c Celsius) Add(d Celsius) Celsius  { return c + d }
+
+func Drain(n int) int {
+	s := Stack{}
+	for i := 0; i < n%20; i++ {
+		s.Push(i)
+	}
+	sum := 0
+	for len(s) > 2 {
+		x, err := s.Pop()
+		if err != nil {
+			break
+		}
+		sum += x
+	}
+	return sum*10 + s.Peek()
+}
+
+type Counter struct {
+	total, calls int
+	last         string
+}
+
+func NewCounter(n int) *Counter { return &Counter{total: n} }
+func (c *Counter) Add(n int)    { c.total += n; c.calls++; c.last = fmt.Sprintf("%d", n) }
+func (c *Counter) Next() int    { c.calls++; return c.calls }
+func (c *Counter) Until() (n int) {
+	for i := 0; i < c.Next()/2 && n < 50; i++ {
+		n++
+	}
+	return n
+}
+func (c Counter) Mean() int { return c.total / c.calls }
+func Totals(xs []int) (int, string) {
+	c := &Counter{}
+	for _, x := range xs {
+		c.Add(x)
+	}
+	return c.total, c.last
+}
+func Copied(xs []int) Counter {
+	var c Counter
+	for _, x := range xs {
+		c.Add(x)
+	}
+	d := c
+	d.total = 0
+	return Counter{c.total + d.total, d.calls, c.last}
+}
+func Maybe(n int) (*Counter, error) {
+	if n < 0 {
+		return nil, ErrEmpty
+	}
+	if n == 0 {
+		return nil, nil
+	}
+	return &Counter{calls: n}, nil
+}
+func Uses(n int) (int, error) {
+	c, err := Maybe(n)
+	if err != nil {
+		return 0, err
+	}
+	return c.calls, nil // panics for 0
+}
+
+func set(p *int, v int)    { *p = v }
+func swap(a, b *int)       { *a, *b = *b, *a }
+func Swapped(a, b int) int { swap(&a, &b); set(&a, a+b); return a*10 + b }
+
+func Best(ps []point) point {
+	var best point
+	for i, p := range ps {
+		if i == 0 || p.Sum() > best.Sum() {
+			best = p
+		}
+	}
+	return best
+}
+func Moved(ps []point) []point {
+	out := make([]point, len(ps))
+	for i := range ps {
+		out[i] = ps[i]
+		out[i].x++
+		out[i].Shift(2)
+	}
+	for _, p := range ps {
+		p.Shift(1) // a copy
+	}
+	return append(out, point{y: 3}, point{})
+}
+func Equal(a, b point) bool { return a == b || a == point{1, 2} }
+func Lookup(m map[string]point, k string) (int, bool) {
+	p, ok := m[k]
+	return p.x + m["a"].y, ok
+}
+func Quick(xs []int, low, high int) {
+	if low >= high {
+		return
+	}
+	p, at := xs[high], low
+	for i := low; i < high; i++ {
+		if xs[i] < p {
+			xs[i], xs[at] = xs[at], xs[i]
+			at++
+		}
+	}
+	xs[at], xs[high] = xs[high], xs[at]
+	Quick(xs, low, at-1)
+	Quick(xs, at+1, high)
+}
+func Sorted(xs []int) []int { Quick(xs, 0, len(xs)-1); return xs }
+'''
+
+# What may show under another name is refused, and so is what a copy would hide.
+SHAKY = r'''package shaky
+
+import "fmt"
+
+type bag struct {
+	n      int
+	xs, ys []int
+	seen   map[string]int
+}
+type cell struct{ v int }
+type level int
+type hidden struct{ a int }
+
+func (l level) String() string { return "level" }
+func (b *bag) next() int       { b.n++; return b.n }
+func (b *bag) take(xs []int)   { b.ys = xs }
+func (b *bag) fill()           { for i := range b.xs { b.xs[i] = b.n } }
+func (b *bag) checked() error  { if b.n > 3 { return fmt.Errorf("no") }; return nil }
+func (c *cell) set(n int)      { c.v = n }
+func same(c *cell) *cell       { return c }
+func both(a, b *cell)          { a.v = b.v }
+func perhaps(n int) *cell      { if n < 0 { return nil }; return &cell{n} }
+
+func ReadAndNext(b *bag) int      { return b.n + b.next() } // b, which one statement reads and changes
+func Formats(l level) string      { return fmt.Sprintf("%v", l) } // a value that formats itself
+func Shared(b bag) int            { c := b; c.xs[0] = 5; return b.xs[0] } // slices that share memory and change
+func Kept(b *bag, xs []int) int   { b.take(xs); b.ys[0] = 5; return xs[0] } // slices that share memory and change
+func Before(b *bag) int           { ys := b.xs; b.fill(); return ys[0] } // slices that share memory and change
+func Parts(b *bag)                { b.ys = b.xs[:1]; b.ys = append(b.ys, 9) } // parts of b that share memory
+func Address(n int) int           { x := n; p := &x; *p = 5; return x } // the address of a variable
+func Alias(b *bag) int            { c := b; c.n = 5; return b.n } // pointers to the same memory
+func Behind(n int) int            { a := cell{1}; p := same(&a); a.v = n; return p.v } // pointers to the same memory
+func Behind2(n int) int           { a := cell{1}; p := same(&a); a.set(n); return p.v } // pointers to the same memory
+func Twice(n int) int             { a := cell{n}; both(&a, &a); return a.v } // a, which one statement reads and changes
+func Positions(b *bag, n int) int { b.n, b.xs[b.n] = n, 1; return b.n } // b, set and used on the left at once
+func Given(n int) int             { perhaps(n).set(1); return n } // a pointer that may be nil
+func NilMap(n int) bag            { return bag{n: n} } // a map that is nil
+func Lost(b *bag) int             { b.checked(); return b.n } // an error that is ignored
+func Which(b, c *bag) bool        { return b == c } // a comparison of pointers
+func Other(b *bag) int            { b = &bag{}; b.n++; return b.n } // a pointer that is set again
+func Method(b *bag) int           { f := b.next; return f() } // a method used as a value
+func Local(n int) int             { h := hidden{n}; return h.a } // a value of shaky.Hidden, which is in no signature
+func Mixed(b bag, i int)          { b.xs[i] = 4; b.n = 1 } // an argument that is set, and changed inside
+func Longer(xs []int)             { xs[0] = 1; xs = append(xs, 1); xs[0] = 2 } // an argument that is set
+func clear(xs []int)              { for i := range xs { xs[i] = 0 } }
+func Part(xs []int) int           { clear(xs[1:]); return xs[0] } // a function that changes a value nobody keeps
+'''
+
+LEFT = r'''package left
+
+import "example.com/left/sub"
+
+type tree struct{ left *tree }
+type list[T any] struct{ xs []T }
+
+func (t *tree) Depth() int { return 1 } // uses tree, whose field left has an unsupported type
+func (l list[T]) Len() int { return len(l.xs) } // is a method of the generic type list
+func Foreign(s sub.Secret) int { return s.A() } // uses Secret, whose field a is only for its own package
+func Many(xs ...int) int { xs[0] = 1; return 1 } // changes its argument xs
+'''
+
 
 def run(*args):
     return subprocess.run([str(ROOT / "paint2blood"), *map(str, args)], capture_output=True, text=True)
@@ -726,7 +1005,7 @@ class DraftGo(unittest.TestCase):
 
     def test_generics_and_any_number_of_arguments(self):
         port, out = self.draft("open", OPEN, "--seed", 5)
-        names = re.findall(r"^func ([A-Z]\w*)", OPEN, re.M)
+        names = re.findall(r"^func (?:\(.*?\) )?([A-Z]\w*)", OPEN, re.M)
         self.assertIn(f"{len(names)} of {len(names)} unwritten functions drafted", out)
         self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
         text = (port / "src/open.blood").read_text()
@@ -750,6 +1029,38 @@ class DraftGo(unittest.TestCase):
                 self.assertRegex(out, rf"░ refused\.{name} +can't translate {re.escape(why)}")
         text = (port / "src/refused.blood").read_text()
         self.assertEqual(text.count('kind: "Unpainted"'), len(re.findall(r"^func [A-Z]", REFUSED, re.M)))
+
+    def test_methods_and_structs(self):
+        port, out = self.draft("kit", METHODS, "--seed", 5)
+        for of, name in re.findall(r"^func (?:\(\w+ \*?(\w+)\) )?(\w+)", METHODS, re.M):
+            with self.subTest(name):
+                self.assertRegex(out, rf"█ kit\.{of + '_' if of else ''}{name} +drafted, \d+ inputs")
+        done = run("check", port, "--all", "--seed", 6)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        text = (port / "src/kit.blood").read_text()
+        for line in ["pub fn stack_push(this: Vec<i64>, x: i64) -> Vec<i64>", "pub fn stack_pop(this: Vec<i64>) -> (i64, Vec<i64>)",
+                     "pub fn box_twice(this: Box) -> Box", "pub fn box_same(this: Box) -> Option<Box>", "kit.stack_push_in_place(mut this, a)?"]:
+            self.assertIn(line, text)
+        done = run("bench", port)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_what_shares_memory_is_refused(self):
+        _, out = self.draft("shaky", SHAKY)
+        for name, why in re.findall(r"^func ([A-Z]\w*)\(.*// (.+)$", SHAKY, re.M):
+            with self.subTest(name):
+                self.assertRegex(out, rf"░ shaky\.{name} +can't translate {re.escape(why)}")
+
+    def test_structs_without_a_kind_are_left_out(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            (root / "go.mod").write_text("module example.com/left\n\ngo 1.22\n")
+            (root / "left.go").write_text(LEFT)
+            (root / "sub").mkdir()
+            (root / "sub/sub.go").write_text("package sub\n\ntype Secret struct{ a int }\n\nfunc (s Secret) A() int { return s.a }\n")
+            out = run("scan", root).stdout
+            for of, name, why in re.findall(r"^func (?:\(\w+ \*?(\w+)(?:\[T\])?\) )?(\w+)\(.*// (.+)$", LEFT, re.M):
+                self.assertIn(f"left.{of + '_' if of else ''}{name}: {why}", out)
+            self.assertIn("░ sub.Secret_A(sub.Secret) -> i64", out)
 
     def test_a_difference_is_put_back(self):
         """A string that isn't UTF-8 can't be a Blood str, and such a slice stops the port."""

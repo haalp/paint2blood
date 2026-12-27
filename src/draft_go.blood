@@ -3,12 +3,17 @@
 namespace draft_go
 
 /// `t` is the Blood type of the value; an array is `Array<length,type>`, because Go copies those.
-/// `builder` is a strings.Builder, kept as its bytes.
+/// `builder` is a strings.Builder, kept as its bytes. `struct m.T` is a record, `struct* m.T` one that holds slices or maps;
+/// `pointer T` is never nil, and `maybe T` may be.
 @derive(std.Json)
 pub struct Node { pub k: str, pub v: str, pub t: str, pub a: Vec<Node> }
 
 @derive(std.Json)
-pub struct Body { pub key: str, pub problem: str, pub body: Node }
+pub struct Body { pub key: str, pub problem: str, pub body: Node,
+    /// What it gives besides an error and what it changed.
+    pub gives: str = "",
+    /// The parameters that it changes through a pointer.
+    pub changes: Vec<str> = [] }
 
 /// A piece of Blood. `place`: it names something that must be cloned to be kept.
 /// `loose`: it needs parentheses inside a larger expression.
@@ -16,6 +21,8 @@ struct Code { t: str, place: bool, loose: bool }
 
 struct Maker {
     known: Map<str, rules.Function>,
+    /// The fields of every struct in a signature, with their Blood types, by its Blood name.
+    records: Map<str, Vec<(str, str)>>,
     /// What to do before each `continue`: the last clause of the loops around, innermost last.
     ends: Vec<Node>,
     temporaries: u64,
@@ -50,24 +57,33 @@ pub fn element(t: str) -> str {
 
 /// How Blood spells the type.
 pub fn shown(t: str) -> str {
+    if t.starts_with("pointer ") { return shown(t[8..t.len()].clone()) }
+    if t.starts_with("maybe ") { return "Option<${shown(t[6..t.len()].clone())}>" }
+    if t.starts_with("struct ") || t.starts_with("struct* ") { return kinds.record_name(t[(t.find(" ") ?? 0) + 1..t.len()].clone()) }
     if t == "builder" { return "Vec<u8>" }
     if t.starts_with("Vec<") || t.starts_with("Array<") { return "Vec<${shown(element(t))}>" }
     if t.starts_with("Map<") { return "Map<${t[4..t.find(",") ?? 4]}, ${shown(element(t))}>" }
     t.clone()
 }
 
-fn zero(t: str) -> str fails { draft.Cannot } {
+fn zero(t: str, m: Maker) -> str fails { draft.Cannot } {
     if whole(t) { return "0" }
     if floating(t) { return "0.0" }
     if t == "bool" { return "false" }
     if t == "str" { return "\"\"" }
+    if t.starts_with("pointer ") { return zero(t[8..t.len()], m)? }
+    if t.starts_with("maybe ") { return ".None" }
     if t == "builder" || t.starts_with("Vec<") { return "[]" }
-    if t.starts_with("Array<") { return "Vec.filled(${t[6..t.find(",") ?? 6]}, ${typed_zero(element(t))?})" }
-    fail cannot("a map that is nil")
+    if t.starts_with("Array<") { return "Vec.filled(${t[6..t.find(",") ?? 6]}, ${typed_zero(element(t), m)?})" }
+    if t.starts_with("Map<") { fail cannot("a map that is nil") }
+    // A field's type is written as Blood writes it.
+    let name = if t.starts_with("struct") { shown(t) } else { t.clone() }
+    let .Some(fields) = m.records.lookup(name) else { fail cannot("a value of $name, which is in no signature") }
+    "$name { ${std.text.join(["${prime.function_name(f.0)}: ${zero(f.1, m)?}" for f in fields], ", ")} }"
 }
 
-fn typed_zero(t: str) -> str fails { draft.Cannot } {
-    if whole(t) { "0$t" } else if floating(t) { "0.0$t" } else { zero(t)? }
+fn typed_zero(t: str, m: Maker) -> str fails { draft.Cannot } {
+    if whole(t) { "0$t" } else if floating(t) { "0.0$t" } else { zero(t, m)? }
 }
 
 pub fn inner_text(text: str) -> str fails { draft.Cannot } {
@@ -182,7 +198,7 @@ fn make(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     if size.k == "const" && size.v == "0" { return code("[]") }
     // Rows need their type said.
     let item = element(n.t)
-    let blank = if item.starts_with("Vec<") { "Vec.new<${shown(element(item))}>()" } else { typed_zero(item)? }
+    let blank = if item.starts_with("Vec<") { "Vec.new<${shown(element(item))}>()" } else { typed_zero(item, m)? }
     code("golang.filled(${as_i64(size, mut m)?}, $blank)")
 }
 
@@ -352,6 +368,7 @@ fn call(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
 
 /// Something that can be changed: a variable, or an element of one.
 fn place(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
+    if n.k == "field" { return "${place(n.a[0], mut m)?}.${prime.function_name(n.v)}" }
     if n.k == "name" { return prime.function_name(n.v) }
     if n.k == "index" && (n.a[0].t.starts_with("Vec<") || n.a[0].t.starts_with("Array<")) {
         return "${place(n.a[0], mut m)?}[${as_u64(n.a[1], mut m)?}]"
@@ -374,7 +391,18 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
             if n.v == "-9223372036854775808" { return code("std.i64.MIN") }
             Code { t: n.v.clone(), place: false, loose: n.v.starts_with("-") }
         },
-        "zero" => code(zero(n.t)?),
+        "field" => Code { t: "${tight(expr(n.a[0], mut m)?)}.${prime.function_name(n.v)}", place: true, loose: false },
+        "there" => code("golang.there(${expr(n.a[0], mut m)?.t})"),
+        "addr" => expr(n.a[0], mut m)?,
+        "some" => code(".Some(${owned(expr(n.a[0], mut m)?, n.a[0].t)})"),
+        "isnil" => code("${tight(expr(n.a[0], mut m)?)}.${if n.v == "==" { "is_none" } else { "is_some" }}()"),
+        "record" => {
+            if !m.records.contains(shown(n.t)) { fail cannot("a value of ${shown(n.t)}, which is in no signature") }
+            let parts: Vec<str> = []
+            for x in n.a { parts.push("${prime.function_name(x.v)}: ${owned(expr(x.a[0], mut m)?, x.t)}") }
+            loose("${shown(n.t)} { ${std.text.join(parts, ", ")} }")
+        },
+        "zero" => code(zero(n.t, m)?),
         "name" => Code { t: prime.function_name(n.v), place: true, loose: false },
         "bin" => arithmetic(n, mut m)?,
         "cmp" => {
@@ -402,7 +430,7 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
             let on = n.a[0].t.clone()
             let c = expr(n.a[0], mut m)?
             if on == "str" { return code("${tight(c)}.byte(${as_u64(n.a[1], mut m)?})") }
-            if on.starts_with("Map<") { return loose("${tight(c)}.lookup(${expr(n.a[1], mut m)?.t}) ?? ${zero(n.t)?}") }
+            if on.starts_with("Map<") { return loose("${tight(c)}.lookup(${expr(n.a[1], mut m)?.t}) ?? ${zero(n.t, m)?}") }
             Code { t: "${tight(c)}[${as_u64(n.a[1], mut m)?}]", place: true, loose: false }
         },
         "slice" => {
@@ -429,7 +457,13 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         "call" => call(n, mut m)?,
         "own" | "own!" => {
             let .Some(f) = m.known.lookup(n.v) else { fail cannot("a call to ${n.v}") }
-            code("${prime.module_namespace(f.module)}.${prime.function_name(f.name)}(${std.text.join(args(n.a, mut m)?, ", ")})?")
+            let given: Vec<str> = []
+            let changes = false
+            for x in n.a {
+                if x.k == "lend" { changes = true }
+                given.push("${if x.k == "lend" { "mut ${place(x.a[0], mut m)?}" } else { expr(x, mut m)?.t }}")
+            }
+            code("${prime.module_namespace(f.module)}.${prime.function_name(f.name)}${if changes { "_in_place" } else { "" }}(${std.text.join(given, ", ")})?")
         },
         "method" => {
             let on = expr(n.a[0], mut m)?
@@ -461,15 +495,16 @@ pub fn times(n: Node, name: str) -> u64 {
 pub fn once(n: Node, name: str) -> bool { times(n, name) == 1 }
 
 /// The variable an element or a part belongs to.
-fn root(n: Node) -> str {
+pub fn root(n: Node) -> str {
     if n.k == "name" || n.k == "new" { return n.v.clone() }
-    if n.k == "index" || n.k == "slice" { return root(n.a[0]) }
+    if n.k == "index" || n.k == "slice" || n.k == "field" || n.k == "there" || n.k == "lend" || n.k == "addr" { return root(n.a[0]) }
     ""
 }
 
 /// The targets of a statement, without those inside it.
 pub fn targets(n: Node) -> Vec<Node> {
     match n.k {
+        "lend" => [n.a[0].clone()],
         "set" | "change" | "try" | "do" => if n.a.is_empty() { [] } else { [n.a[0].clone()] },
         "lookup" => [n.a[0].clone(), n.a[1].clone()],
         "split" => [n.a[i].clone() for i in 1..n.a.len()],
@@ -489,11 +524,45 @@ fn changed(n: Node, name: str, deep: bool) -> bool {
 
 /// Whether an expression gives the same value all through a loop's body.
 fn steady(n: Node, body: Node) -> bool {
+    if n.k == "lend" { return false }
     if n.k == "name" { return !changed(body, n.v, true) }
     if n.k == "call" && n.v == "len" && n.a[0].k == "name" { return !changed(body, n.a[0].v, false) }
     for x in n.a { if !steady(x, body) { return false } }
     true
 }
+
+/// A call that changes something, without its arguments that are worked out before.
+pub fn settled(n: Node) -> Node { Node { a: [x.clone() for x in n.a if !early(x, n)], ..n.clone() } }
+
+fn early(x: Node, call: Node) -> bool {
+    if x.k == "lend" || (!copies(x.t) && x.t != "str") { return false }
+    for y in call.a { if y.k == "lend" && mentions(x, root(y)) { return true } }
+    false
+}
+
+/// Whether one of these is a part of the other, or both are the same.
+fn overlaps(a: Node, b: Node) -> bool { within(a, b) || within(b, a) }
+fn within(a: Node, b: Node) -> bool {
+    same(a, b) || ((a.k == "field" || a.k == "index" || a.k == "slice") && within(a.a[0], b))
+}
+
+/// Whether all of it gets another value, and not only something in it.
+fn replaced(n: Node, on: Node) -> bool {
+    for t in targets(n) { if within(on, t) || n.k == "lend" && overlaps(t, on) { return true } }
+    for x in n.a { if replaced(x, on) { return true } }
+    false
+}
+
+/// Whether something in it changes, but for all of it.
+fn stirred(n: Node, on: Node) -> bool {
+    for t in targets(n) { if (within(t, on) && !same(t, on)) || n.k == "lend" && overlaps(t, on) { return true } }
+    if n.k == "do" && within(n.a[0], on) { return true }
+    for x in n.a { if stirred(x, on) { return true } }
+    false
+}
+
+/// A field of a variable, or a field of that.
+fn own_field(n: Node) -> bool { n.k == "field" && (n.a[0].k == "name" || own_field(n.a[0])) }
 
 /// Whether nothing after the statement can run. A loop without a condition ends only through its body.
 fn stops(n: Node) -> bool {
@@ -581,6 +650,18 @@ fn set(to: Node, value: Node, depth: u64, mut m: Maker) -> str fails { draft.Can
     put(to, owned(expr(value, mut m)?, value.t), value.t, unclear(value), depth, mut m)?
 }
 
+fn contains(n: Node, part: Node) -> bool {
+    if same(n, part) { return true }
+    for x in n.a { if contains(x, part) { return true } }
+    false
+}
+
+fn lends(n: Node) -> bool {
+    if n.k == "lend" { return true }
+    for x in n.a { if lends(x) { return true } }
+    false
+}
+
 /// Several assignments at once: every right side is worked out before any name changes.
 fn sets(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
     let half = n.a.len() / 2
@@ -588,7 +669,10 @@ fn sets(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
     let names: Vec<str> = []
     for i in 0..half { if n.a[i].k == "name" { names.push(n.a[i].v.clone()) } }
     for i in 0..half {
-        if n.a[i].k != "index" { continue }
+        for j in 0..half {
+            if j != i && n.a[j].k == "field" && contains(n.a[i], n.a[j]) { fail cannot("${root(n.a[j])}, set and used on the left at once") }
+        }
+        if n.a[i].k == "name" || n.a[i].k == "new" { continue }
         for name in names { if mentions(n.a[i], name) { fail cannot("$name, set and used on the left at once") } }
     }
     if half == 2 && n.a[0].k == "name" && n.a[1].k == "name" && same(n.a[0], n.a[3]) && same(n.a[1], n.a[2]) {
@@ -628,6 +712,7 @@ fn change(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
         if whole(to.t) { m.wraps = true }
         return "$gap${place(to, mut m)?} $op= ${expr(n.a[1], mut m)?.t}\n"
     }
+    if lends(to) { fail cannot("a change at a place that a call works out") }
     let all = Node { k: "bin", v: op, t: to.t.clone(), a: [to.clone(), n.a[1].clone()] }
     put(to, expr(all, mut m)?.t, to.t, false, depth, mut m)?
 }
@@ -683,18 +768,20 @@ fn range_loop(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
     } else {
         let name = root(over)
         let from = expr(over, mut m)?
+        let live = own_field(over) && !replaced(body, over)
         if over.k == "name" && changed(body, name, false) {
             // Go goes on over the old value; elements that change under it are another matter.
             if over.t != "str" && deeply(body, name) { fail cannot("a loop over $name, which its body replaces and changes") }
             let held = fresh("over", mut m)
             out.push("${gap}let $held = ${from.t}.clone()\n")
             from = code(held)
-        } else if over.k != "name" && over.k != "const" {
+        } else if over.k != "name" && over.k != "const" && !live {
             let held = fresh("over", mut m)
             out.push("${gap}let $held${if unclear(over) { ": ${shown(over.t)}" } else { "" }} = ${owned(from, over.t)}\n")
             from = code(held)
+            if own_field(over) && stirred(body, over) && over.t != "str" { fail cannot("a loop over a part of $name, which its body replaces and changes") }
             // The copy hides later changes, which Go would see in a slice.
-            if !name.is_empty() && over.t != "str" && changed(body, name, true) { fail cannot("a loop over part of $name, which its body changes") }
+            if !name.is_empty() && over.t != "str" && changed(body, name, true) && !own_field(over) { fail cannot("a loop over part of $name, which its body changes") }
         }
         if over.t == "str" {
             let c = fresh("c", mut m)
@@ -708,7 +795,7 @@ fn range_loop(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
             } else { head = "for $c in ${tight(from)}.chars()" }
         } else {
             let of = element(over.t)
-            let moving = !name.is_empty() && changed(body, name, true) && over.k == "name"
+            let moving = !name.is_empty() && changed(body, name, true) && (over.k == "name" || live)
             if moving && over.t.starts_with("Array<") && item.k == "new" { fail cannot("a loop over a copy of the array $name") }
             let keep = if copies(of) { "" } else { ".clone()" }
             if key.k == "skip" && !(moving && item.k == "new") {
@@ -730,7 +817,7 @@ fn range_loop(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
 /// Whether elements of a variable are set.
 fn deeply(n: Node, name: str) -> bool {
     for t in targets(n) { if t.k != "name" && root(t) == name { return true } }
-    if n.k == "do" && root(n.a[0]) == name { return true }
+    if (n.k == "do" || n.k == "lend") && root(n.a[0]) == name { return true }
     for x in n.a { if deeply(x, name) { return true } }
     false
 }
@@ -789,6 +876,19 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
             }
             out
         },
+        "return" if n.a.is_empty() => "${gap}return\n",
+        "run" => {
+            let out = ""
+            let call = n.a[0].clone()
+            for i in 0..call.a.len() {
+                if !early(call.a[i], n.a[0]) { continue }
+                let held = fresh("next", mut m)
+                out.push("${gap}let $held: ${shown(call.a[i].t)} = ${owned(expr(call.a[i], mut m)?, call.a[i].t)}\n")
+                call.a[i] = Node { k: "name", v: held, t: call.a[i].t.clone(), a: [] }
+            }
+            out.push("$gap${if call.t == "()" { "" } else { "let ${fresh("unused", mut m)} = " }}${expr(call, mut m)?.t}\n")
+            out
+        },
         "return" => {
             let c = expr(n.a[0], mut m)?
             "${gap}return ${if n.a[0].k == "name" && m.locals.contains(n.a[0].v) { c.t.clone() } else { owned(c, n.a[0].t) }}\n"
@@ -816,10 +916,13 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
         "try" => {
             let value = expr(n.a[1], mut m)?.t
             let handler = n.a[2].clone()
-            if handler.a.len() == 1 && handler.a[0].k == "fail" && handler.a[0].v == "error" { return put(n.a[0], value, n.t, false, depth, mut m)? }
+            let simple = handler.a.len() == 1 && handler.a[0].k == "fail" && handler.a[0].v == "error"
+            if simple && n.t == "()" { return "$gap$value\n" }
+            if simple { return put(n.a[0], value, n.t, false, depth, mut m)? }
             let inner = block(handler, depth + 2, mut m)?
             let kind = fresh("kind", mut m)
             let caught = "try { $value } catch {\n$gap    paint.Raise { kind: $kind } => {\n$gap        if $kind != \"error\" { fail paint.Raise { kind: $kind } }\n$inner$gap    },\n$gap}"
+            if n.t == "()" { return "$gap$caught\n" }
             put(n.a[0], caught, n.t, false, depth, mut m)?
         },
         "lookup" => {
@@ -827,7 +930,7 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
             let out = "${gap}let $found = ${tight(expr(n.a[2], mut m)?)}.lookup(${expr(n.a[3], mut m)?.t})\n"
             let of = element(n.a[2].t)
             if n.a[1].k != "skip" { out.push(put(n.a[1], "$found.is_some()", "bool", false, depth, mut m)?) }
-            if n.a[0].k != "skip" { out.push(put(n.a[0], "$found ?? ${zero(of)?}", of, false, depth, mut m)?) }
+            if n.a[0].k != "skip" { out.push(put(n.a[0], "$found ?? ${zero(of, m)?}", of, false, depth, mut m)?) }
             out
         },
         "do" => {
@@ -852,18 +955,58 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
 
 /// The body of a Blood function, indented, without its braces. When integers may wrap around it
 /// starts with the attribute that allows that, which `put_body` moves in front of the function.
-pub fn body(item: rules.Item, tree: Node, known: Map<str, rules.Function>) -> str fails { draft.Cannot } {
-    sharing.check(tree, [p.name.clone() for p in item.f.params])?
-    let m = Maker { known: known.clone(), ends: [], temporaries: 0, wraps: false, locals: Set.new() }
+///
+/// What it is handed to change it works on in place, in a function that other drafts call without a copy, and the function
+/// itself gives those back.
+pub fn body(item: rules.Item, tree: Body, known: Map<str, rules.Function>, records: Map<str, Vec<(str, str)>>) -> str fails { draft.Cannot } {
+    let n = tree.body.clone()
+    sharing.check(n, [p.name.clone() for p in item.f.params], tree.changes)?
+    let m = Maker { known: known.clone(), records: records.clone(), ends: [], temporaries: 0, wraps: false, locals: Set.new() }
+    let head = ""
     let out = ""
     for p in item.f.params {
         let name = prime.function_name(p.name)
-        if changed(tree, p.name, true) { out.push("    let $name = $name${if copies(p.kind) { "" } else { ".clone()" }}\n") }
+        if !tree.changes.contains(p.name) && changed(n, p.name, true) { out.push("    let $name = $name${if copies(p.kind) { "" } else { ".clone()" }}\n") }
     }
-    out.push(block(tree, 1, mut m)?)
+    out.push(block(n, 1, mut m)?)
     // Go ends here only through a loop without a condition, or a switch that Blood can't see is complete.
-    if !stops(tree) { out.push("    fail paint.Raise { kind: \"panic\" }\n") }
-    if m.wraps { "$WRAP$out" } else { out }
+    if !stops(n) && tree.gives != "()" { out.push("    fail paint.Raise { kind: \"panic\" }\n") }
+    if tree.changes.is_empty() { return if m.wraps { "$WRAP$out" } else { out } }
+    let takes: Vec<str> = []
+    let passes: Vec<str> = []
+    let nothing = tree.gives == "()"
+    let back: Vec<str> = if nothing { [] } else { ["given"] }
+    for p in item.f.params {
+        let name = prime.function_name(p.name)
+        let changes = tree.changes.contains(p.name)
+        takes.push("${if changes { "mut " } else { "" }}$name: ${p.kind}")
+        passes.push("${if changes { "mut " } else { "" }}$name")
+        if !changes { continue }
+        head.push("    let $name = $name${if copies(p.kind) { "" } else { ".clone()" }}\n")
+        back.push(name)
+    }
+    let own = prime.function_name(item.f.name)
+    head.push("    ${if nothing { "" } else { "let given = " }}${own}_in_place(${std.text.join(passes, ", ")})?\n")
+    head.push("    ${if back.len() == 1 { back[0].clone() } else { "(${std.text.join(back, ", ")})" }}\n}\n\n/// Part of $own.\n${if m.wraps { WRAP.clone() } else { "" }}")
+    "${head}pub fn ${own}_in_place(${std.text.join(takes, ", ")})${if nothing { "" } else { " -> ${plural(tree.gives)}" }} fails { paint.Raise } {\n$out"
+}
+
+/// `shown` for what a function gives, which may be a tuple.
+fn plural(t: str) -> str {
+    if !t.starts_with("(") { return shown(t) }
+    let out: Vec<str> = []
+    let deep: u64 = 0
+    let from: u64 = 1
+    for i in 1..t.len() {
+        let c = t.byte(i)
+        if c == '<' { deep += 1 }
+        if c == '>' { deep -= 1 }
+        if (c == ',' && deep == 0) || i == t.len() - 1 {
+            out.push(shown(t[from..i].trim()))
+            from = i + 1
+        }
+    }
+    "(${std.text.join(out, ", ")})"
 }
 
 const WRAP: str = "@overflow(wrap)\n"

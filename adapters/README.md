@@ -47,12 +47,14 @@ Its name has only letters, digits, `_`, `$`, `.`, `/` and `-`. What each adapter
 
 - Python: `Sequence`, `MutableSequence`, `Iterable` and `Collection` are lists. `set` crosses as a sorted list. A type variable is an `int` when its
   bound or limits allow one. `@dataclass` without a base class or `__post_init__`, `NamedTuple`, and `TypedDict` with all keys required.
-- Go: structs with only exported fields. Any other type the project declares stands for what is under it, so `type ID string` is a `str`.
+- Go: structs, unless a field has no kind, or isn't exported and the function is in another package. Any other type the project
+  declares stands for what is under it, so `type ID string` is a `str`. A pointer is what it points to, and an `Option` as a result. Methods
+  are named, and what a function changes is given back, as in Rust.
 - TypeScript: interfaces and object types, not classes. One without a name is named after the function and argument. An enum of strings
   counts by its values.
 - Rust: structs, enums, and `type` names. A generic one is taken for one type, mostly `i64`. An enum is a union when any of its variants has values, and those can't
   be references. A field without a name is `f0`. Their methods are functions of
-  their module, named `Type_method`, with `this` for `self`.
+  their module, named `Type_method`, with `this` for `self`. A function that changes what it is handed gives that back, after its own result.
 
 `src/prime.blood` writes each record as a Blood struct into the port's generated `paint.blood`, under the namespace of its module, and
 each union as a Blood enum. A choice is a plain `str` in Blood.
@@ -145,7 +147,7 @@ Print one line per function: `{"key": "module.name", "problem": "", "body": NODE
 node, `problem` names it (`"a lambda"`) and `body` is an empty block. `src/draft.blood` turns the nodes into Blood and refuses
 what it can't translate surely. It calls the helpers in `helpers/src/py.blood`, which `draft` copies into the port.
 
-The Go adapter's nodes also have `t`, the Blood type of the expression, and go through `src/draft_go.blood` with the helpers in
+The Go adapter's trees also have `gives`, the type of the result alone, and `changes`, the arguments it gives back. Its nodes have `t`, the Blood type of the expression, and go through `src/draft_go.blood` with the helpers in
 `helpers/src/golang.blood`. TypeScript's have it too, with `text` for a string that may hold half of a surrogate pair and `none`
 for null or undefined; they go through `src/draft_ts.blood`, with the helpers in `helpers/src/ecma.blood`. The kinds below are Python's.
 

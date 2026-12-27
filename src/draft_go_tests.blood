@@ -14,7 +14,7 @@ fn written(params: Vec<rules.Param>, statements: Vec<Node>) -> str {
     let known: Map<str, rules.Function> = Map.new()
     known.insert("m.f", f.clone())
     let item = rules.Item { f, key: "m.f", reason: "", calls: [] }
-    try { body(item, part("block", statements), known)? } catch { draft.Cannot { why } => "cannot: $why" }
+    try { body(item, Body { key: "m.f", problem: "", body: part("block", statements) }, known, Map.new())? } catch { draft.Cannot { why } => "cannot: $why" }
 }
 
 fn param(name: str, kind: str) -> rules.Param { rules.Param { name: name.clone(), kind: kind.clone() } }
@@ -112,9 +112,9 @@ test "a loop's variable shares memory only inside the loop" {
     let fresh = part("set", [new("a", rows), node("make", "", rows, [int("3")])])
     let write = part("set", [node("index", "", LIST, [name("a", rows), int("0")]), node("make", "", LIST, [int("3")])])
     let read = part("set", [new("t", "i64"), node("index", "", "i64", [name("row", LIST), int("0")])])
-    let over = part("range", [name("a", rows), part("skip", []), new("row", LIST), part("block", [read])])
+    let over = part("range", [name("a", rows), part("skip", []), new("row", LIST), part("block", [read.clone()])])
     assert written(args, [fresh.clone(), write.clone(), over, gives(int("1"))]).contains("for row in a {")
-    let inside = part("range", [name("a", rows), part("skip", []), new("row", LIST), part("block", [write.clone()])])
+    let inside = part("range", [name("a", rows), part("skip", []), new("row", LIST), part("block", [write.clone(), read.clone()])])
     assert written(args, [fresh.clone(), inside, gives(int("1"))]).starts_with("cannot: slices that share memory and change")
     let kept = part("range", [name("a", rows), part("skip", []), new("row", LIST), part("block", [part("set", [new("c", LIST), name("row", LIST)]), put_first("c")])])
     assert written(args, [fresh, kept, gives(int("1"))]).starts_with("cannot: slices that share memory and change")
@@ -129,6 +129,25 @@ test "an append that could write into another slice is refused" {
     assert written(args, [fresh.clone(), grown, out.clone()]) == "cannot: an append that may write into a"
     let own = part("set", [name("a", LIST), node("call", "append", LIST, [name("a", LIST), int("5")])])
     assert written(args, [fresh, own, out]).contains("a.push(5)")
+}
+
+test "a function that changes what it is handed works in place, and gives it back" {
+    let on = name("p", "struct geo.Point")
+    let step = node("change", "+", "", [node("field", "xPos", "i64", [on.clone()]), int("1")])
+    let f = rules.Function { module: "geo", name: "Point_Next", line: 1, trouble: "", lines: 2, params: [param("p", "geo.Point")], returns: "i64", uses: [] }
+    let known: Map<str, rules.Function> = Map.new()
+    known.insert("geo.Point_Next", f.clone())
+    let item = rules.Item { f, key: "geo.Point_Next", reason: "", calls: [] }
+    let tree = Body { key: item.key.clone(), problem: "", body: part("block", [step, gives(node("field", "xPos", "i64", [on.clone()]))]), gives: "i64", changes: ["p"] }
+    let text = try { body(item, tree, known, Map.new())? } catch { draft.Cannot { why } => why.clone() }
+    assert text.starts_with("    let p = p.clone()\n    let given = point_next_in_place(mut p)?\n    (given, p)\n}\n\n/// Part of point_next.\n@overflow(wrap)\n")
+    assert text.contains("pub fn point_next_in_place(mut p: geo.Point) -> i64 fails { paint.Raise } {\n    p.x_pos += 1\n    return p.x_pos\n")
+    // A call that changes something doesn't share a statement with what reads it.
+    let next = node("own", "geo.Point_Next", "i64", [node("lend", "", "pointer struct geo.Point", [on.clone()])])
+    tree.body = part("block", [gives(binary("+", "i64", next.clone(), next.clone()))])
+    assert (try { body(item, tree, known, Map.new())? } catch { draft.Cannot { why } => why.clone() }).contains("return geo.point_next_in_place(mut p)? + geo.point_next_in_place(mut p)?")
+    tree.body = part("block", [gives(binary("+", "i64", next, node("field", "xPos", "i64", [on])))])
+    assert (try { body(item, tree, known, Map.new())? } catch { draft.Cannot { why } => why.clone() }) == "p, which one statement reads and changes"
 }
 
 test "the attribute goes in front of the function and away again" {

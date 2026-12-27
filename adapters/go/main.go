@@ -638,10 +638,10 @@ func (p *project) look(c *checker, k *pkg, f *ast.File, d *ast.FuncDecl) *effect
 				continue
 			case *ast.Ident:
 				if i, ok := params[t.Name]; ok {
-					if e != whole && isPointer(given[i].kind) {
-						found.through[i] = true
-					} else if deep {
+					if _, many := given[i].kind.(*ast.Ellipsis); many && deep {
 						note("mutates", given[i].name, "")
+					} else if deep || e != whole && isPointer(given[i].kind) {
+						found.through[i] = true
 					}
 				} else if !local[t.Name] && k.vars[t.Name] {
 					note("outer", "", "")
@@ -650,8 +650,8 @@ func (p *project) look(c *checker, k *pkg, f *ast.File, d *ast.FuncDecl) *effect
 			return
 		}
 	}
-	// mine is the input that is a pointer and that e points into, or -1.
-	mine := func(e ast.Expr) int {
+	// mine is the input that e is a part of, or -1. With `behind` only one that is a pointer counts.
+	mine := func(e ast.Expr, behind bool) int {
 		for {
 			switch t := e.(type) {
 			case *ast.UnaryExpr:
@@ -669,8 +669,11 @@ func (p *project) look(c *checker, k *pkg, f *ast.File, d *ast.FuncDecl) *effect
 			case *ast.IndexExpr:
 				e = t.X
 				continue
+			case *ast.SliceExpr:
+				e = t.X
+				continue
 			case *ast.Ident:
-				if i, ok := params[t.Name]; ok && isPointer(given[i].kind) {
+				if i, ok := params[t.Name]; ok && (!behind || isPointer(given[i].kind)) {
 					return i
 				}
 			}

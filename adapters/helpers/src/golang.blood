@@ -43,6 +43,13 @@ pub fn smaller(a: f64, b: f64) -> f64 {
     if a == std.f64.NEG_INFINITY || b == std.f64.NEG_INFINITY { std.f64.NEG_INFINITY } else { std.f64.minimum(a, b) }
 }
 
+/// What a pointer points to: a nil one panics.
+pub fn there<T: Clone>(x: Option<T>) -> T {
+    let found: Vec<T> = []
+    if x is .Some(v) { found.push(v.clone()) }
+    found[0].clone()
+}
+
 pub fn filled<T: Clone>(n: i64, x: T) -> Vec<T> {
     assert n >= 0
     let out: Vec<T> = []

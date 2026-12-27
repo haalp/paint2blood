@@ -90,7 +90,7 @@ fn adapter(language: str) -> Vec<str> needs { std.sys.Env } fails { Stop } {
     let dir = "${env_or("PAINT2BLOOD_HOME", ".")}/adapters"
     match language {
         "python" => [env_or("PYTHON", "python3"), "$dir/python.py"],
-        "go" => ["go", "run", "$dir/go/main.go", "$dir/go/methods.go", "$dir/go/trees.go"],
+        "go" => ["go", "run", "$dir/go/main.go", "$dir/go/methods.go", "$dir/go/pointers.go", "$dir/go/trees.go"],
         "typescript" => ["node", "$dir/typescript.cjs"],
         "rust" => ["cargo", "run", "-q", "--release", "--manifest-path", "$dir/rust/Cargo.toml", "--target-dir",
             "${env_or("PAINT2BLOOD_CACHE", "/tmp/paint2blood")}/rust", "--"],
@@ -608,14 +608,15 @@ fn copy_sources(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError
 }
 
 /// Whether `draft` knows a kind: scalars, lists and options everywhere, tuples but not from TypeScript, dicts from Python and Go,
-/// records, choices and sets from Python and Rust, unions and boxes from Rust.
+/// records from Python, Go and Rust, choices and sets from Python and Rust, unions and boxes from Rust.
 fn familiar(k: kinds.Kind, language: str) -> bool {
     let known = match k.shape {
         .Scalar | .List | .Maybe => true,
         .Tuple => language != "typescript",
         .Table => language != "typescript",
+        .Record => language != "typescript",
         .Choice => language == "rust" || (language == "python" && !k.name.starts_with("fn(")),
-        .Record | .Set => language == "python" || language == "rust",
+        .Set => language == "python" || language == "rust",
         .Union | .Box | .Again => language == "rust",
     }
     if !known { return false }
@@ -727,7 +728,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
         digits = std.json.decode<draft.Digits>(told.out)?
         digits.tolerant = p.tolerance > 0.0
     }
-    let records = record_fields(p.items)
+    let records = record_fields(paintable(p.items))
     let plain: Map<str, rules.Function> = Map.new()
     for i in p.items { if known.contains(i.key) { plain.insert(i.key.clone(), plainer(i).f.clone()) } }
     for i in p.items {
@@ -737,7 +738,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
         if why.is_empty() { why = b.problem.clone() }
         if why.is_empty() {
             try {
-                d.bodies.insert(i.key.clone(), if go_trees.get_view(i.key) is .Some(g) { draft_go.body(i, g.body, known)? }
+                d.bodies.insert(i.key.clone(), if go_trees.get_view(i.key) is .Some(g) { draft_go.body(plainer(i), g, known, records)? }
                     else if ts_trees.get_view(i.key) is .Some(x) { draft_ts.body(i, x.body, known, p.tolerance > 0.0)? }
                     else if rust_trees.get_view(i.key) is .Some(r) { draft_rust.body(plainer(i), r.body, r.changes, known, digits)? }
                     else { draft.body(plainer(i), b.body, plain, records, digits)? })

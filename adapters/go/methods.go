@@ -81,9 +81,10 @@ func inputs(d *ast.FuncDecl) []input {
 // effects is what a function does besides working out its result.
 type effects struct {
 	uses []Use
-	// The inputs whose value it changes through their pointer. It gives those back.
+	// The inputs that it changes for its caller too: what a pointer points to, or the inside of a slice or map. It gives
+	// those back.
 	through map[int]bool
-	// Its inputs that it hands on as a pointer: to which function, and as which input there.
+	// Its inputs that it hands on: to which function, and as which input there.
 	handed []handed
 }
 type handed struct {
@@ -98,7 +99,6 @@ func (p *project) effectsOf(d *ast.FuncDecl) *effects {
 		p.done = map[*ast.FuncDecl]*effects{}
 		c := p.check()
 		p.each(func(k *pkg, f *ast.File, d *ast.FuncDecl) { p.done[d] = p.look(c, k, f, d) })
-		p.each(func(k *pkg, f *ast.File, d *ast.FuncDecl) { p.splice(k, d, map[*ast.FuncDecl]bool{}) })
 		for more := true; more; {
 			more = false
 			for _, e := range p.done {
@@ -109,6 +109,7 @@ func (p *project) effectsOf(d *ast.FuncDecl) *effects {
 				}
 			}
 		}
+		p.each(func(k *pkg, f *ast.File, d *ast.FuncDecl) { p.splice(k, d, map[*ast.FuncDecl]bool{}) })
 	}
 	return p.done[d]
 }
@@ -177,7 +178,7 @@ type method struct {
 
 // fits: every type in the signature has a kind.
 func (k *pkg) fits(p *project, f *ast.File, d *ast.FuncDecl) bool {
-	params, returns, trouble := p.signature(k, f, d, []int{0})
+	params, returns, trouble := p.signature(k, f, d, p.changed(d))
 	return trouble == "" && returns != "" && !slices.ContainsFunc(params, func(x Param) bool { return x.Kind == "" })
 }
 
@@ -293,8 +294,8 @@ func (p *project) noteMethod(c *checker, n *ast.SelectorExpr, note func(what, na
 	}
 }
 
-// handsOn notes the inputs that a call hands on as pointers.
-func handsOn(c *checker, e *ast.CallExpr, mine func(ast.Expr) int, note func(handed)) {
+// handsOn notes the inputs that a call hands on.
+func handsOn(c *checker, e *ast.CallExpr, mine func(e ast.Expr, behind bool) int, note func(handed)) {
 	fun := ast.Unparen(e.Fun)
 	args := e.Args
 	id, ok := fun.(*ast.Ident)
@@ -314,8 +315,8 @@ func handsOn(c *checker, e *ast.CallExpr, mine func(ast.Expr) int, note func(han
 		args = append([]ast.Expr{s.X}, args...)
 	}
 	for i, x := range inputs(d) {
-		if i < len(args) && isPointer(x.kind) {
-			if from := mine(args[i]); from >= 0 {
+		if i < len(args) {
+			if from := mine(args[i], isPointer(x.kind)); from >= 0 {
 				note(handed{from, d, i})
 			}
 		}
