@@ -12,6 +12,8 @@ pub struct Special { name: String, of: String, args: Vec<Type>, item: Item }
 /// A trait's member as it is for one type, and what the names of types in it stand for.
 struct Given { member: TraitItem, names: HashMap<String, Type>, asks: Option<Type> }
 
+thread_local! { static ROUNDS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+
 /// Puts plain names where a type or a path goes through others: `<f32 as Float>::Int` is `u32`.
 struct Direct<'a, 'b>(&'a Walk<'b>);
 
@@ -34,7 +36,12 @@ impl VisitMut for Direct<'_, '_> {
             Type::Path(TypePath { qself: None, path }) if path.segments.len() == 1 => self.0.alias(&path.segments[0]),
             _ => None,
         };
-        if let Some(mut new) = new { self.visit_type_mut(&mut new); *t = new }
+        // One that stands for itself, such as `type Subpixel = P::Subpixel`, stays as it is.
+        let Some(mut new) = new.filter(|_| ROUNDS.get() < 20) else { return };
+        ROUNDS.set(ROUNDS.get() + 1);
+        self.visit_type_mut(&mut new);
+        ROUNDS.set(ROUNDS.get() - 1);
+        *t = new;
     }
     fn visit_macro_mut(&mut self, m: &mut Macro) {
         let Ok(mut all) = m.parse_body_with(punctuated::Punctuated::<Expr, Token![,]>::parse_terminated) else { return };
