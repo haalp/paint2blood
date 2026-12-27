@@ -238,7 +238,8 @@ impl Walk<'_> {
                 }
                 let inner = arguments(t).into_iter().map(|x| self.ty(x)).collect::<Vec<_>>();
                 let given = |i: usize| inner.get(i).cloned().unwrap_or_else(|| no(format!("the type {name}")));
-                let foreign = self.scope.imports.get(&name).is_some_and(|p| !is_std(p));
+                // `io::Result` says itself where it is from.
+                let foreign = p.path.segments.len() == 1 && self.scope.imports.get(&name).is_some_and(|p| !is_std(p));
                 if foreign { return no(format!("the type {name}")) }
                 match name.as_str() {
                     "bool" => Ok(Bool),
@@ -1885,6 +1886,7 @@ impl Walk<'_> {
             _ => unknown() };
         }
         // Also `Iterator::collect(xs)`.
+        if let ("FromIterator", "from_iter", [x]) = (of.as_str(), name.as_str(), &args[..]) { return self.expr(&parse_quote!(#x.into_iter().collect())) }
         if ["Iterator", "IntoIterator", "ToString", "Clone", "Into", "TryInto", "Ord", "PartialOrd"].contains(&of.as_str()) && !args.is_empty() {
             let mut m = m_of(&name, &args[1..]);
             *m.receiver = args[0].clone();
@@ -2027,6 +2029,10 @@ impl Walk<'_> {
                 if !matches!(self.see(&on.t), List(_)) { return no("by_ref()") }
                 return self.expr(&parse_quote!(#r.drain(..(#n).min(#r.len()))));
             }
+        }
+        if let ("eq" | "ne", [x]) = (name.as_str(), &args[..]) {
+            let (on, x) = (&m.receiver, match x { Expr::Reference(r) => &*r.expr, x => *x });
+            return self.expr(&if name == "eq" { parse_quote!((#on == #x)) } else { parse_quote!((#on != #x)) });
         }
         let on = self.expr(&m.receiver)?;
         if matches!(self.see(&on.t), List(_) | Iter(_)) && matches!(on.k, "name" | "field") && !self.once.contains(&on.v) {
@@ -2296,7 +2302,21 @@ impl Walk<'_> {
                         Ok(node("chain", "", Iter(Box::new(x)), vec![node("items", if *sorted { "" } else { UNORDERED }, Unit, vec![list])]))
                     }
                     "pop_first" | "pop_last" if *sorted => { self.changeable(&on)?; simple(self, on, &[], Maybe(Box::new(Tuple(vec![k, v])))) }
-                    _ => no(format!("{name}() on a map")),
+                    "clear" => { self.outside(&on)?; simple(self, on, &[], Unit) }
+                    // The others are written with those.
+                    _ => {
+                        let (Some(m), [x]) = (m, args) else { return no(format!("{name}() on a map")) };
+                        let on = &m.receiver;
+                        let new: Expr = match (name, x) {
+                            ("get_key_value", x) if Self::quiet(x) => parse_quote!(#on.get(#x).map(|found| (#x.clone(), found.clone()))),
+                            ("remove_entry", x) if Self::quiet(x) => parse_quote!(#on.remove(#x).map(|found| (#x.clone(), found))),
+                            ("extend", x) => parse_quote!({ for (key, value) in #x { #on.insert(key, value); } }),
+                            ("append", Expr::Reference(r)) => { let x = &r.expr; parse_quote!({ for (key, value) in #x.iter() { #on.insert(key.clone(), value.clone()); } #x.clear(); }) }
+                            ("append", x) if Self::quiet(x) => parse_quote!({ for (key, value) in #x.iter() { #on.insert(key.clone(), value.clone()); } #x.clear(); }),
+                            _ => return no(format!("{name}() on a map")),
+                        };
+                        self.expr(&new)
+                    }
                 }
             }
             Search => {

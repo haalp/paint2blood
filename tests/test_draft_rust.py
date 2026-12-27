@@ -905,6 +905,27 @@ pub fn mark<W: io::Write>(out: &mut W, first: bool) -> io::Result<()> { if first
 pub fn digits(n: u64) -> usize { let mut b = itoa::Buffer::new(); b.format(n).len() }
 """
 
+MAPS = """use std::collections::{BTreeMap, HashMap};
+use std::io;
+use std::iter::FromIterator;
+pub type Result<T> = std::result::Result<T, i64>;
+#[derive(Clone, Debug, PartialEq)]
+pub struct Table { map: BTreeMap<String, i64> }
+impl Table {
+    pub fn empty(&mut self) { self.map.clear() }
+    pub fn pair(&self, k: &str) -> Option<(&String, &i64)> { self.map.get_key_value(k) }
+    pub fn taken(&mut self, k: &str) -> Option<(String, i64)> { self.map.remove_entry(k) }
+    pub fn joined(&mut self, other: &mut Table) { self.map.append(&mut other.map); }
+    pub fn more(&mut self, all: Vec<(String, i64)>) { self.map.extend(all); }
+    pub fn same(&self, other: &Table) -> bool { self.map.eq(&other.map) }
+    pub fn made(all: Vec<(String, i64)>) -> Table { Table { map: FromIterator::from_iter(all) } }
+}
+pub fn counted(a: HashMap<i64, i64>, b: HashMap<i64, i64>) -> usize { let mut a = a; a.extend(b); a.len() }
+pub fn own(n: i64) -> Result<i64> { if n > 5 { Err(n) } else { Ok(n / 3) } }
+pub fn put(out: &mut Vec<u8>, s: &[u8]) -> io::Result<()> { io::Write::write_all(out, s)?; Ok(()) }
+fn begin<W: ?Sized + io::Write>(out: &mut W, n: u8) -> io::Result<()> { out.write_all(&[n]) }
+"""
+
 EMPTIES = """#[derive(Clone, Debug, PartialEq)]
 pub struct Out;
 #[derive(Clone, Debug, PartialEq)]
@@ -1169,6 +1190,11 @@ pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_al
 """)
             port = pathlib.Path(d, "port")
             self.assertIn("Wrote 2 stubs", run("prime", crate, port).stdout)
+
+    def test_more_methods_of_maps_and_the_result_of_io(self):
+        # Table_empty always gives the same.
+        _, out = self.draft("maps", MAPS, "--seed", 5)
+        self.assertIn("9 of 10 unwritten functions drafted and matching the original, 1 drafted but not checked", out)
 
     def test_results_without_fields(self):
         # Two of these always give the same but for how many there are.
