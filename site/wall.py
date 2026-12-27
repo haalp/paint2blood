@@ -42,8 +42,11 @@ def original(lang,src,mod,name):
         for p in (f"{src}/{mod.replace('.','/')}.py",f"{src}/{mod.replace('.','/')}/__init__.py"):
             if os.path.exists(p):
                 t=text(p)
-                for n in ast.parse(t).body:
-                    if isinstance(n,ast.FunctionDef) and n.name==name:
+                tree=ast.parse(t).body
+                # A method is known by its class's name in front.
+                all_=[(n.name,n) for n in tree if isinstance(n,ast.FunctionDef)]+[(f'{c.name}_{n.name}',n) for c in tree if isinstance(c,ast.ClassDef) for n in c.body if isinstance(n,ast.FunctionDef)]
+                for full,n in all_:
+                    if full==name:
                         doc=ast.get_docstring(n,clean=False) is not None
                         L=t.split('\n'); a=min([n.lineno,*(d.lineno for d in n.decorator_list)])-1
                         body=L[a:n.end_lineno]
@@ -53,6 +56,14 @@ def original(lang,src,mod,name):
         return None
     c=[]
     m=mod.replace('::','/').replace('.','/')
+    way=re.match(r'^([A-Z]\w*?)_(\w+)$',name) if lang=='typescript' else None
+    if way and os.path.exists(f'{src}/{m}.ts'):
+        p=f'{src}/{m}.ts'; t=text(p); head=re.search(rf'^(?:export )?(?:default )?(?:abstract )?class {way[1]}\b',t,re.M)
+        if head:
+            start=t.find('{',head.start()); own='constructor' if way[2]=='new' else re.escape(way[2]); inside=t[start:braces(t,start)]
+            x=re.search(rf'^[ \t]+(?:(?:public|private|protected|static|override|get|set) )*{own}(?:<[^\n(]*>)?\([^;]*?\{{',inside,re.M|re.S)
+            if x:
+                i=start+x.start(); return t[i:braces(t,start+x.end()-1)].rstrip(),os.path.relpath(p,src),t[:i].count('\n')+1
     for p in glob.glob(f'{src}/**/*{ext}',recursive=True):
         if '_test' in p or '.test.' in p or 'node_modules' in p: continue
         r=os.path.relpath(p,src)[:-len(ext)]
@@ -97,9 +108,9 @@ for k,(root,src,lang,proj,url,_) in enumerate(P):
     later=set(re.findall(r'^✗ (\S+)',open(root+'.check.txt').read(),re.M)) if os.path.exists(root+'.check.txt') else set()
     miss=[0,0];n=0
     for l in open(root+'.draft.txt'):
-        m=re.match(r'^(█|░|▒) (\S+) +(.*)$',l)
+        m=re.match(r'^(█|░|▒|▓) (\S+) +(.*)$',l)
         if not m: continue
-        st={'█':1,'▒':2,'░':0}[m[1]]; key=m[2]; mod,_,name=key.rpartition('.')
+        st={'█':1,'▒':2,'▓':2,'░':0}[m[1]]; key=m[2]; mod,_,name=key.rpartition('.')
         if '::' in key and lang=='rust': mod,_,name=key.replace('::','.').rpartition('.')
         if key in later: st=0; m=(l,'',key,'differs from the original on a second look')
         o=original(lang,src,mod,name); b=port(root,mod,name) if st==1 else None

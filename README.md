@@ -2,17 +2,17 @@
 
 **Port your Python, Go, TypeScript and Rust to [Blood](https://github.com/anomalyco/blood). It writes the functions, runs them against the originals, and keeps only what matches.**
 
-[![4,749 functions from open source projects; the 3,772 that paint2blood ported by itself turn red](assets/wall.gif)](https://paint2blood.dev)
+[![5,399 functions from open source projects; the 4,395 that paint2blood ported by itself turn red](assets/wall.gif)](https://paint2blood.dev)
 
 Each block is a real function from an open source project. Red ones were ported with no hand edits and gave the same answers as the
 original. **[See all of them, with both versions side by side](https://paint2blood.dev).**
 
 | | Ported by itself | Of |
 |---|---:|---:|
-| Rust: TheAlgorithms, chrono, image and 10 more | 1,787 | 2,034 |
-| Python: TheAlgorithms, keon/algorithms | 1,264 | 1,770 |
-| Go: TheAlgorithms, gods, semver, go-humanize | 498 | 678 |
-| TypeScript: es-toolkit, TheAlgorithms | 223 | 267 |
+| Rust: TheAlgorithms, chrono, image and 10 more | 2,063 | 2,429 |
+| Python: TheAlgorithms, keon/algorithms | 1,396 | 1,825 |
+| Go: TheAlgorithms, gods, semver, go-humanize | 551 | 679 |
+| TypeScript: es-toolkit, TheAlgorithms | 385 | 466 |
 
 The second number is the functions it can take: ones that only work on their input. It lists the rest with the reason. What `draft` can't
 translate stays a typed stub for you or your coding agent, and gets the same check. Then it times both versions. The tool itself is
@@ -159,11 +159,11 @@ Anyone can run it in a fork; [its runs](https://github.com/haalp/paint2blood/act
 
 | Project | Functions | Stubs | Drafted and matching | Drafted, not checked |
 |---|---:|---:|---:|---:|
-| [TheAlgorithms/Python](https://github.com/TheAlgorithms/Python) at `9059f70` | 2,687 | 1,377 | 988 | 42 |
-| [keon/algorithms](https://github.com/keon/algorithms) at `bd1d152` | 585 | 393 | 276 | 14 |
+| [TheAlgorithms/Python](https://github.com/TheAlgorithms/Python) at `9059f70` | 2,715 | 1,414 | 1,070 | 48 |
+| [keon/algorithms](https://github.com/keon/algorithms) at `bd1d152` | 595 | 411 | 326 | 18 |
 
 "Matching" leaves out what matches only for smaller numbers, which `draft` counts apart. "Not checked" means too few usable inputs to tell; give those a domain in `paint.json` and run `check`. That second look
-found six: five in Python whose numbers outgrow 64 bits, where Blood stops instead of answering wrong, and a brute-force sudoku in Rust that takes too long there.
+found six: four in Python whose numbers outgrow 64 bits, where Blood stops instead of answering wrong, and two searches in Rust that take too long there.
 
 Floats have to match to the last digit. For `**`, `math.exp` and `math.log`, `draft` uses the same steps as the C library Python
 gets them from on Linux ([`libm.blood`](adapters/helpers/src/libm.blood): no difference in 18 million inputs), after testing that your machine's
@@ -176,10 +176,10 @@ In Go:
 
 | Project | Functions | Stubs | Drafted and matching | Drafted, not checked |
 |---|---:|---:|---:|---:|
-| [TheAlgorithms/Go](https://github.com/TheAlgorithms/Go) at `5ba447e` | 723 | 460 | 349 | 29 |
-| [emirpasic/gods](https://github.com/emirpasic/gods) at `1d83d5a` | 688 | 151 | 97 | 5 |
-| [Masterminds/semver](https://github.com/Masterminds/semver) at `dd2b995` | 62 | 48 | 40 | 3 |
-| [dustin/go-humanize](https://github.com/dustin/go-humanize) at `40bf541` | 40 | 19 | 12 | 0 |
+| [TheAlgorithms/Go](https://github.com/TheAlgorithms/Go) at `5ba447e` | 723 | 461 | 375 | 33 |
+| [emirpasic/gods](https://github.com/emirpasic/gods) at `1d83d5a` | 688 | 151 | 115 | 5 |
+| [Masterminds/semver](https://github.com/Masterminds/semver) at `dd2b995` | 62 | 48 | 42 | 3 |
+| [dustin/go-humanize](https://github.com/dustin/go-humanize) at `40bf541` | 40 | 19 | 19 | 0 |
 
 `math.Log`, `Exp` and `Pow` take the same steps as Go on x86-64. Sines and the like, regular expressions for more than one kind of character, `any`, functions that arrive as arguments or in fields, and slices shared under two names are left out.
 
@@ -200,8 +200,8 @@ In TypeScript:
 
 | Project | Functions | Stubs | Drafted and matching | Drafted, not checked |
 |---|---:|---:|---:|---:|
-| [toss/es-toolkit](https://github.com/toss/es-toolkit) at `e37c4e7` | 834 | 181 | 160 | 5 |
-| [TheAlgorithms/TypeScript](https://github.com/TheAlgorithms/TypeScript) at `19b4ced` | 109 | 86 | 63 | 3 |
+| [toss/es-toolkit](https://github.com/toss/es-toolkit) at `e37c4e7` | 849 | 251 | 226 | 5 |
+| [TheAlgorithms/TypeScript](https://github.com/TheAlgorithms/TypeScript) at `19b4ced` | 245 | 215 | 159 | 7 |
 
 A `Set`, a `Map` and an object used as one keep JavaScript's order and its rules for `NaN` and -0. Other objects are read when they are
 arguments and written when they are the result. Where a function changes one, keeps one in an array or follows links from one to the next, as in lists and trees,
@@ -219,19 +219,19 @@ In Rust, functions and methods:
 
 | Project | Functions | Stubs | Drafted and matching | Drafted, not checked |
 |---|---:|---:|---:|---:|
-| [TheAlgorithms/Rust](https://github.com/TheAlgorithms/Rust) at `976f1cd` | 1,229 | 1,026 | 952 | 22 |
-| [chronotope/chrono](https://github.com/chronotope/chrono) at `e7742ad` | 543 | 361 | 304 | 8 |
-| [image-rs/image](https://github.com/image-rs/image) at `e70e9fe` | 832 | 165 | 130 | 4 |
-| [rust-lang/libm](https://github.com/rust-lang/libm) at `8f7436d` | 290 | 142 | 112 | 2 |
-| [image-rs/imageproc](https://github.com/image-rs/imageproc) at `f28465e` | 390 | 93 | 72 | 5 |
-| [marshallpierce/rust-base64](https://github.com/marshallpierce/rust-base64) at `fe14bcf` | 93 | 65 | 52 | 4 |
-| [BurntSushi/memchr](https://github.com/BurntSushi/memchr) at `9a17961` | 348 | 55 | 50 | 4 |
-| [rust-itertools/itertools](https://github.com/rust-itertools/itertools) at `1cfc0a7` | 167 | 45 | 39 | 0 |
-| [serde-rs/json](https://github.com/serde-rs/json) at `fb0e084` | 354 | 30 | 28 | 1 |
+| [TheAlgorithms/Rust](https://github.com/TheAlgorithms/Rust) at `976f1cd` | 1,232 | 1,047 | 960 | 21 |
+| [chronotope/chrono](https://github.com/chronotope/chrono) at `e7742ad` | 703 | 400 | 326 | 15 |
+| [rust-lang/libm](https://github.com/rust-lang/libm) at `8f7436d` | 357 | 206 | 195 | 5 |
+| [image-rs/image](https://github.com/image-rs/image) at `e70e9fe` | 986 | 207 | 160 | 8 |
+| [serde-rs/json](https://github.com/serde-rs/json) at `fb0e084` | 523 | 114 | 93 | 5 |
+| [image-rs/imageproc](https://github.com/image-rs/imageproc) at `f28465e` | 415 | 107 | 83 | 5 |
+| [BurntSushi/memchr](https://github.com/BurntSushi/memchr) at `9a17961` | 444 | 69 | 64 | 4 |
+| [rust-itertools/itertools](https://github.com/rust-itertools/itertools) at `1cfc0a7` | 429 | 125 | 54 | 0 |
+| [marshallpierce/rust-base64](https://github.com/marshallpierce/rust-base64) at `fe14bcf` | 98 | 66 | 53 | 4 |
+| [rust-lang/log](https://github.com/rust-lang/log) at `38d4dd4` | 115 | 40 | 33 | 1 |
 | [dtolnay/ryu](https://github.com/dtolnay/ryu) at `75f9e70` | 40 | 28 | 27 | 1 |
-| [rust-lang/log](https://github.com/rust-lang/log) at `38d4dd4` | 51 | 20 | 18 | 0 |
+| [rust-lang/regex](https://github.com/rust-lang/regex) at `fde4946` | 202 | 17 | 13 | 0 |
 | [dtolnay/itoa](https://github.com/dtolnay/itoa) at `9339ca9` | 8 | 3 | 2 | 0 |
-| [rust-lang/regex](https://github.com/rust-lang/regex) at `fde4946` | 132 | 1 | 1 | 0 |
 
 - A method is a function with its type in front: `fn area(&self)` of `Rect` is `rect_area(this: Rect)`.
 - One with `&mut` arguments gives what it changed back: `fn sort<T: Ord>(xs: &mut [T])` is `sort(xs: Vec<i64>) -> Vec<i64>`, around a

@@ -1,1 +1,1 @@
-{"1443":["",""]}
+{"1480":["def nodes(self) -> set[str]:\n    all_nodes: set[str] = set(self.adj.keys())\n    for neighbors in self.adj.values():\n        all_nodes.update(neighbors.keys())\n    return all_nodes",""]}

@@ -98,11 +98,11 @@ fetch('/data/wall.json').then(r => r.json()).then(({ projects, functions }) => {
     try { both = (await load(k))[i] } catch { both = ["The source didn't load. Try again in a moment.", ''] }
     if (picked !== i) return
     $('#f-name').textContent = name
-    $('#f-why').textContent = state === 1 ? why.replace(/, (\d+) distinct.*/, ', $1 different answers, no difference') : state === 2 ? `Not checked: ${why}` : `Left for you: ${why}`
+    $('#f-why').textContent = state === 1 ? why.replace(/, (\d+) distinct.*/, ', $1 different answers, no difference') : state === 2 ? (why.startsWith('only for') ? `Same answers, ${why}` : `Not checked: ${why}`) : `Left for you: ${why}`
     $('#f-src').innerHTML = `<a href="${esc(p.url.replace(/\/$/, '') + '/' + at)}">${esc(p.project)}</a>`
     $('#f-lang').textContent = NAMES[p.lang]
     $('#f-old').innerHTML = paint(both[0])
-    $('#f-new').innerHTML = both[1] ? paint(both[1]) : `<span class="c">// ${esc(state === 2 ? 'Drafted, but there were too few usable inputs to compare it.' : 'No body yet. The stub waits for you or your agent.')}</span>`
+    $('#f-new').innerHTML = both[1] ? paint(both[1]) : `<span class="c">// ${esc(state === 2 ? 'Written, but not compared on enough inputs.' : 'No body yet. The stub waits for you or your agent.')}</span>`
     for (const pre of document.querySelectorAll('.pair pre')) pre.scrollTo(0, 0)
     $('#sheet').hidden = false
   }
