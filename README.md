@@ -168,8 +168,9 @@ found six: five in Python whose numbers outgrow 64 bits, where Blood stops inste
 Floats have to match to the last digit. For `**`, `math.exp` and `math.log`, `draft` uses the same steps as the C library Python
 gets them from on Linux ([`libm.blood`](adapters/helpers/src/libm.blood): no difference in 18 million inputs), after testing that your machine's
 library gives those digits. If it doesn't, as with other C libraries, and for sines and the like, a function is left out unless `paint.json` sets a
-`tolerance`. Sums follow your Python, as 3.12 and later round them better. A function inside another is written next to it, with its cache if it has one; when its types aren't written, its calls tell. A `deque` is a list, so taking from its front costs more. Classes and regular
-expressions aren't translated.
+`tolerance`. Sums follow your Python, as 3.12 and later round them better. A function inside another is written next to it, with its cache if it has one; when its types aren't written, its calls tell. A `deque` is a list, so taking from its front costs more. The nodes of
+trees and linked lists, classes with `left: Node | None` or the like, are kept in one list, and a reference is a place in it. Functions that read such a structure or build one are
+translated, not those that change the one they are given. Other classes and regular expressions aren't translated.
 
 In Go:
 
@@ -287,7 +288,7 @@ on 3, with a median of 1.3x. Run it yourself with `ports/es-toolkit/run.sh`.
 
 | From | Types | A failure is | Needs |
 |---|---|---|---|
-| Python 3.10+ | `int`, `float`, `str`, `bool`, `list`, `dict`, `tuple`, `set`, `Sequence`, `Iterable`, optional, string `Literal`, type variables as `int` where they allow one, names for types, `NewType`, `int \| float`, dataclasses, `NamedTuple`, `TypedDict` | the exception's class | `python3` |
+| Python 3.10+ | `int`, `float`, `str`, `bool`, `list`, `dict`, `tuple`, `set`, `Sequence`, `Iterable`, optional, string `Literal`, type variables as `int` where they allow one, names for types, `NewType`, `int \| float`, dataclasses, `NamedTuple`, `TypedDict`, trees and linked lists of them | the exception's class | `python3` |
 | Go | all integers, floats, `string`, `bool`, slices, maps, `...T`, several results, structs and pointers to them, lists and trees, `map[K]struct{}` as a set, methods, generic functions | `error`, or a panic | `go` |
 | TypeScript | `number`, `string`, `boolean`, arrays, tuples, `Record`, `Map`, object types, string unions, `null` and `undefined` | the error's class | `node` 20+ |
 | Rust | all integers, floats, `&str`, `String`, `char`, `bool`, `Vec`, `VecDeque`, slices, arrays, tuples, ranges, maps, sets, structs, enums, `Box`, `Option`, `Result`, `Ordering` | `Err`, or a panic | `cargo` |

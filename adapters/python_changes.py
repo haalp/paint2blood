@@ -141,10 +141,12 @@ class Changes:
         """Whether nothing inside a list, dict or set can be changed itself."""
         return not any(isinstance(part, list) and self.containers(part) for part in self.shape(kind)[1:]) if kind else False
 
-    def containers(self, k):
+    def containers(self, k, above=()):
         """Every list, dict, set and record in a kind taken apart, as text."""
         parts = [p for _, p in k[2]] if k[0] == "{}" else k[1:]
-        inside = {x for p in parts for x in self.containers(p)}
+        if any(k is x for x in above):
+            return set()
+        inside = {x for p in parts for x in self.containers(p, (*above, k))}
         return inside | {repr(k)} if k[0] in ("Vec", "Map", "Set", "{}") else inside
 
     def copied(self, key, x):

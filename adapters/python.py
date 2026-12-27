@@ -267,11 +267,15 @@ class Types:
         return self.filled(module, node, text and ast.Constant(text))
 
     def maybe(self, inner):
+        if linked(inner) or ".".join(self.open[-1] if self.open else "") == inner:
+            inner = f"Box<{inner}>"  # as Blood holds it
         return f"Option<{inner}>" if inner and not inner.startswith("Option<") else ""
 
     def record(self, module, name):
         """The kind of a dataclass, NamedTuple or TypedDict that is nothing but its fields, or ""."""
         node, key = self.classes[module][name], (module, name)
+        if self.open and key == self.open[-1]:
+            return f"{module}.{name}"  # inside itself
         if key in self.open or not re.fullmatch(r"[\w.-]+", module + name, re.ASCII):
             return ""
         makers = [d.func if isinstance(d, ast.Call) else d for d in node.decorator_list]
@@ -297,7 +301,7 @@ class Types:
             if isinstance(n.annotation, ast.Subscript) and self.comes_from(module, n.annotation.value, ("typing",), "ClassVar"):
                 continue
             inner = self.kind(module, n.annotation)
-            if not inner or n.target.id.startswith("__") or not n.target.id.isascii() \
+            if not inner or apart(inner, f"{module}.{name}") or n.target.id.startswith("__") or not n.target.id.isascii() \
                     or isinstance(n.value, ast.Call) and any(k.arg == "init" for k in n.value.keywords):
                 fields = []
                 break
@@ -307,22 +311,52 @@ class Types:
         return f"{module}.{name}{{{', '.join(fields)}}}" if fields else ""
 
 
+def linked(kind):
+    """Whether a kind is a record that leads to more of its own, such as a tree's node."""
+    return "Box<" in kind and re.match(r"[\w.-]+\{", kind) is not None
+
+
+def apart(kind, name):
+    """Whether a field of the record `name` holds that, or another such record, in any other way than `X | None`. Those have no kind."""
+    tokens = re.findall(r'"(?:[^"\\]|\\.)*"|[<>(){},:]|[^<>(){},:"\s]+', kind)
+    braces = i = 0
+    while i < len(tokens):
+        if tokens[i] == "Box":
+            if braces:
+                return True
+            i, deep = i + 2, 1
+            while deep:
+                deep += {"<": 1, ">": -1}.get(tokens[i], 0)
+                i += 1
+            continue
+        if tokens[i] == name and tokens[i + 1:i + 2] != ["{"]:
+            return True
+        braces += {"{": 1, "}": -1}.get(tokens[i], 0)
+        i += 1
+    return False
+
+
 def plain_fields(node):
-    """The arguments of a class's __init__ as fields, when all it does is keep each under its own name; or []."""
+    """The arguments of a class's __init__ as fields, when all it does is keep each under its own name and set others to a
+    constant; or []. Those others are marked as `fixed`."""
     made = [n for n in node.body if isinstance(n, ast.FunctionDef) and n.name == "__init__"]
     if len(made) != 1 or made[0].decorator_list or any(isinstance(n, (ast.Assign, ast.AnnAssign)) for n in node.body):
         return []
     a, body = made[0].args, [n for n in made[0].body if not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant))]
-    kept = set()
+    kept, fixed = set(), []
     for n in body:
         to = n.target if isinstance(n, ast.AnnAssign) else n.targets[0] if isinstance(n, ast.Assign) and len(n.targets) == 1 else None
+        if isinstance(n, ast.AnnAssign) and isinstance(n.value, ast.Constant) and isinstance(to, ast.Attribute) and ast.unparse(to.value) == a.args[0].arg:
+            fixed.append(ast.AnnAssign(ast.Name(to.attr, ast.Store()), n.annotation, n.value, 1))
+            fixed[-1].fixed = True
+            continue
         if not isinstance(to, ast.Attribute) or ast.unparse(to.value) != a.args[0].arg or not isinstance(n.value, ast.Name) or n.value.id != to.attr:
             return []
         kept.add(to.attr)
-    if a.posonlyargs or a.kwonlyargs or a.vararg or a.kwarg or kept != {x.arg for x in a.args[1:]} or not all(x.annotation for x in a.args[1:]):
+    if len({x.target.id for x in fixed} | kept) != len(fixed) + len(kept) or a.posonlyargs or a.kwonlyargs or a.vararg or a.kwarg or kept != {x.arg for x in a.args[1:]} or not all(x.annotation for x in a.args[1:]):
         return []
     values = [None] * (len(a.args) - len(a.defaults)) + a.defaults
-    return [ast.AnnAssign(ast.Name(x.arg, ast.Store()), x.annotation, value, 1) for x, value in list(zip(a.args, values))[1:]]
+    return [ast.AnnAssign(ast.Name(x.arg, ast.Store()), x.annotation, value, 1) for x, value in list(zip(a.args, values))[1:]] + fixed
 
 
 class Known:
@@ -430,7 +464,7 @@ def written(node):
 
 def shape(text):
     """A kind taken apart: its name, then what is inside it. A record's fields are pairs, a choice is a str."""
-    tokens = re.findall(r'"(?:[^"\\]|\\.)*"|[<>(){},:]|[^<>(){},:"\s]+', text)
+    tokens, open_now = re.findall(r'"(?:[^"\\]|\\.)*"|[<>(){},:]|[^<>(){},:"\s]+', text), []
     def group(end):
         out = []
         while tokens[0] != end:
@@ -445,7 +479,8 @@ def shape(text):
             return ["()", *group(")")]
         if tokens and tokens[0] == "<":
             tokens.pop(0)
-            return [name, *group(">")]
+            inner = group(">")
+            return inner[0] if name == "Box" else [name, *inner]
         if tokens and tokens[0] == "{":
             tokens.pop(0)
             if name == "str":
@@ -453,6 +488,8 @@ def shape(text):
                     pass
                 return [name]
             fields = []
+            whole = ["{}", name, fields]
+            open_now.append(whole)
             while tokens[0] != "}":
                 field = tokens.pop(0)
                 tokens.pop(0)
@@ -460,9 +497,25 @@ def shape(text):
                 if tokens[0] == ",":
                     tokens.pop(0)
             tokens.pop(0)
-            return ["{}", name, fields]
-        return [name]
+            open_now.pop()
+            # A record that leads to itself is the same one everywhere, so that two of them can be compared.
+            return CIRCLES.setdefault((name, repr(fields)), whole) if any(x is whole for x in fields_of(fields)) else whole
+        return next((x for x in open_now if x[1] == name), [name])
     return one()
+
+
+CIRCLES = {}
+
+
+def fields_of(fields):
+    """Everything in the fields of a record taken apart, without going into another one."""
+    todo, out = [k for _, k in fields], []
+    while todo:
+        k = todo.pop()
+        out.append(k)
+        if k[0] != "{}":
+            todo.extend(x for x in k[1:] if isinstance(x, list))
+    return out
 
 
 PACKAGE = ""
@@ -491,7 +544,15 @@ def build(k, v):
         return tuple(build(p, x) for p, x in zip(k[1:], v))
     if k[0] == "{}":
         made, fields = class_of(k[1]), {name: build(p, v[name]) for name, p in k[2]}
-        return fields if is_typed_dict(made) else made(**fields)
+        if is_typed_dict(made):
+            return fields
+        try:
+            return made(**fields)
+        except TypeError:  # some are set to a constant when it is made
+            new = object.__new__(made)
+            for name, x in fields.items():
+                setattr(new, name, x)
+            return new
     return v
 
 
@@ -783,7 +844,7 @@ class Trees:
             return None
         node = self.types.classes[found[0]][found[1]]
         fields = [x for x in plain_fields(node) or node.body if isinstance(x, ast.AnnAssign) and not (isinstance(x.annotation, ast.Subscript) and "ClassVar" in ast.unparse(x.annotation.value))]
-        names = [x.target.id for x in fields]
+        names = [x.target.id for x in fields if not hasattr(x, "fixed")]
         given = dict(zip(names, n.args))
         if len(n.args) > len(names) or any(isinstance(x, ast.Starred) for x in n.args) or any(k not in names or k in given for k in named):
             self.no(n, "the arguments of a call to " + ast.unparse(n.func))
@@ -1681,6 +1742,8 @@ def run(root, work, wired=None):
                 reply = json.dumps({"ok": out if len(out) > 1 else out[0]}, allow_nan=False)
             except (TypeError, ValueError):
                 reply = json.dumps({"skip": repr(value)[:80]})
+            except RecursionError:
+                reply = json.dumps({"skip": "a value that leads to itself"})
         except MemoryError:
             reply = json.dumps({"skip": "no memory"})  # that says more about this machine than about the function
         except Exception as error:

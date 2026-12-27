@@ -608,7 +608,7 @@ fn copy_sources(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError
 }
 
 /// Whether `draft` knows a kind: scalars, lists and options everywhere, tuples but not from TypeScript, dicts from Python and Go,
-/// records from Python, Go and Rust, choices and sets from Python and Rust, unions and boxes from Rust.
+/// records from Python, Go and Rust, choices and sets from Python and Rust, unions from Rust, boxes from all but TypeScript.
 fn familiar(k: kinds.Kind, language: str) -> bool {
     let known = match k.shape {
         .Scalar | .List | .Maybe => true,
@@ -616,7 +616,7 @@ fn familiar(k: kinds.Kind, language: str) -> bool {
         .Choice => language == "rust" || (language == "python" || language == "typescript") && k.name.starts_with("fn(") == (language == "typescript"),
         .Set => true,
         .Union => language == "rust",
-        .Box | .Again => language == "rust" || language == "go",
+        .Box | .Again => language != "typescript",
     }
     if !known { return false }
     for p in k.parts { if !familiar(p, language) { return false } }
@@ -731,10 +731,8 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     if with_libm { names.push("libm") }
     if !lists.is_empty() { names.push("pylists") }
     if helper == "rust" { names.push("wide") }
-    if go {
-        names.push("linked")
-        names.push("runes")
-    }
+    if go || helper == "py" { names.push("linked") }
+    if go { names.push("runes") }
     for name in names {
         if std.sys.Fs.exists("$port/src/$name.blood")? && !std.sys.Fs.read_text("$port/src/$name.blood")?.starts_with(helpers.lines()[0]) {
             fail Stop { message: "draft needs the name $port/src/$name.blood for its helpers; rename yours" }
@@ -798,13 +796,14 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     }
     let records = record_fields(paintable(p.items))
     let runes = if go { std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/helpers/src/runes.blood")? } else { "" }
-    let linked = if go { links.file(paintable(p.items)) } else { "" }
-    if !linked.is_empty() {
+    let linked = if go || helper == "py" { links.file(paintable(p.items)) } else { "" }
+    if !linked.is_empty() && go {
         let inner = links.fields(paintable(p.items))
         for name in inner.keys() { records.insert(name.clone(), inner.lookup(name) ?? []) }
     }
     let plain: Map<str, rules.Function> = Map.new()
     for i in p.items { if known.contains(i.key) { plain.insert(i.key.clone(), plainer(i).f.clone()) } }
+    let boxed: Vec<str> = if helper == "py" { draft.put_links(mut plain, mut records) } else { [] }
     for i in p.items {
         if !d.waiting.contains(i.key) { continue }
         let .Some(b) = trees.lookup(i.key) else { continue }
@@ -815,7 +814,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
                 d.bodies.insert(i.key.clone(), if go_trees.get_view(i.key) is .Some(g) { draft_go.body(plainer(i), i.f, g, known, records)? }
                     else if ts_trees.get_view(i.key) is .Some(x) { draft_ts.body(i, x.body, known, p.tolerance > 0.0)? }
                     else if rust_trees.get_view(i.key) is .Some(r) { draft_rust.drafted(plainer(i), r, known, digits)? }
-                    else { draft.body(plainer(i), b.body, plain, records, digits)? })
+                    else { draft.body(plainer(i), b.body, plain, records, digits, boxed)? })
             } catch { draft.Cannot { why: reason } => { why = reason } }
         }
         if !why.is_empty() { d.notes.insert(i.key.clone(), "can't translate $why") }

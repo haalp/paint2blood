@@ -108,3 +108,70 @@ pub fn triples<A: Clone, B: Clone, C: Clone>(a: Vec<A>, b: Vec<B>, c: Vec<C>) ->
 pub fn counted<T: Clone>(xs: Vec<T>, from: i64) -> Vec<(i64, T)> {
     [(i.to_i64() + from, xs[i].clone()) for i in 0..xs.len()]
 }
+
+/// The place of a record in its list. There is nothing in None.
+pub fn there(link: u64) -> u64 fails { paint.Raise } {
+    if link == 0 { fail paint.Raise { kind: "AttributeError" } }
+    link - 1
+}
+
+fn times(a: i64, b: i64, m: i64) -> i64 {
+    if a < 3_000_000_000 && b < 3_000_000_000 { return a * b % m }
+    let out: i64 = 0
+    let (more, left) = (a, b)
+    while left > 0 {
+        if left % 2 == 1 { out = if out >= m - more { out - (m - more) } else { out + more } }
+        more = if more >= m - more { more - (m - more) } else { more + more }
+        left /= 2
+    }
+    out
+}
+
+/// What is left of a power, for `m` above 0 and `b` not below it.
+fn rest_of(a: i64, b: i64, m: i64) -> i64 {
+    let base = a % m
+    if base < 0 { base += m }
+    let out: i64 = 1 % m
+    let left = b
+    while left > 0 {
+        if left % 2 == 1 { out = times(out, base, m) }
+        left /= 2
+        if left > 0 { base = times(base, base, m) }
+    }
+    out
+}
+
+/// pow(a, b, m), also with a negative `b`, which takes the number that `a` times it is 1.
+pub fn power_mod(a: i64, b: i64, m: i64) -> i64 fails { paint.Raise } {
+    if m == 0 { fail paint.Raise { kind: "ValueError" } }
+    let size = if m < 0 { -m } else { m }
+    let base = a
+    if b < 0 {
+        let (r, next, x, y) = (size, rest_of(a, 1, size), 0i64, 1i64)
+        while next != 0 {
+            let q = r / next
+            let (r2, y2) = (r - q * next, x - q * y)
+            r = next
+            next = r2
+            x = y
+            y = y2
+        }
+        if r != 1 { fail paint.Raise { kind: "ValueError" } }
+        base = x
+    }
+    let out = rest_of(base, if b < 0 { -b } else { b }, size)
+    if m < 0 && out != 0 { out + m } else { out }
+}
+
+/// a ** b % m, without the power itself. A negative power is a float in Python: this stops there.
+pub fn power_rest(a: i64, b: i64, m: i64) -> i64 fails { paint.Raise } {
+    if m == 0 { fail paint.Raise { kind: "ZeroDivisionError" } }
+    assert b >= 0
+    power_mod(a, b, m)?
+}
+
+/// Python gives a complex number for a broken power of a negative one, which nothing here can go on with.
+pub fn real(a: f64, b: f64) -> f64 fails { paint.Raise } {
+    if a < 0.0 && b != std.f64.floor(b) { fail paint.Raise { kind: if b * std.f64.log2(-a) >= 1024.0 { "OverflowError" } else { "TypeError" } } }
+    a
+}
