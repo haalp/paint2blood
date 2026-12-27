@@ -1085,7 +1085,9 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
                     let users = passed.get(&(n, name.clone())).filter(|_| s.data.contains_key(&name));
                     let start = out.lines().count() + 1;
                     let Some(users) = users else { extras.push((format!("type {name}"), copied(m.linked.types.get(&name).unwrap_or(item), false))); continue };
-                    out += &copied(m.linked.types.get(&name).unwrap_or(item), true);
+                    // One that is written by hand is among the implementations.
+                    let clones = m.file.items.iter().any(|i| matches!(i, Item::Impl(ItemImpl { trait_: Some((_, t, _)), self_ty, .. }) if t.segments.last().unwrap().ident == "Clone" && type_name(self_ty) == name));
+                    out += &copied(m.linked.types.get(&name).unwrap_or(item), !clones);
                     let from = glue.lines().count() + 1;
                     glue += &encoding(&s.data[&name], &ns, s);
                     for k in users {

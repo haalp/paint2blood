@@ -121,6 +121,29 @@ impl Iterator for Steps { type Item = u32; fn next(&mut self) -> Option<u32> { i
 pub fn steps(n: u8) -> Vec<u32> { let mut out = vec![]; for x in (Steps { at: 3, end: n as u32 }) { out.push(x) } out }
 '''
 
+# A crate that uses the types of the one next to it.
+NEXT = {
+    "shape/Cargo.toml": '[package]\nname = "tiny-shape"\nversion = "0.1.0"\nedition = "2021"\n\n[features]\nnamed = []\n',
+    "shape/src/lib.rs": "pub mod span;\npub use crate::span::Span;\npub fn double(n: usize) -> usize { n.wrapping_mul(2) }\n",
+    "shape/src/span.rs": """#[derive(Clone, Debug, PartialEq)]
+pub struct Span { pub start: usize, pub end: usize, #[cfg(feature = "named")] pub name: String, #[cfg(not(feature = "named"))] pub number: u8 }
+""",
+    "user/Cargo.toml": """[package]
+name = "user"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tiny-shape = { path = "../shape", version = "0.1", features = ["named"] }
+""",
+    "user/src/lib.rs": """use tiny_shape::Span;
+
+pub fn width(s: &Span) -> usize { s.end.saturating_sub(s.start) + s.name.len() }
+pub fn called(s: &tiny_shape::span::Span) -> String { format!("{}!", s.name) }
+pub fn mapped(n: usize) -> usize { tiny_shape::double(n) + 1 }
+""",
+}
+
 GOING_PORT = {
     "turns": "Turns { i: i.clone(), j: j.clone(), second: false }",
     "largest": "if it.is_empty() { return .None }\n    let most = it[0]\n    for x in it { if x > most { most = x } }\n    .Some(most)",
@@ -172,6 +195,22 @@ class RustReach(unittest.TestCase):
         self.assertIn("6 of 8 functions can be painted", said)
         done = run("draft", port, "--seed", 5)
         self.assertIn("5 of 6 unwritten functions drafted and matching the original", done.stdout, done.stdout + done.stderr)
+
+    def test_types_of_a_crate_next_to_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            for path, text in NEXT.items():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(text)
+            said = run("scan", root / "user/src").stdout
+            # What is called over there would have to be ported too.
+            self.assertIn("lib.mapped: depends on tiny_shape/lib.double", said)
+            self.assertIn("lib.width(tiny_shape_span.Span) -> u64", said)
+            self.assertIn("2 of 3 functions can be painted", said)
+            done = run("prime", root / "user/src", root / "port")
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            done = run("draft", root / "port", "--seed", 5)
+            self.assertIn("2 of 2 unwritten functions drafted and matching the original", done.stdout, done.stdout + done.stderr)
 
     def written(self, bodies):
         port = self.primed(GOING)
