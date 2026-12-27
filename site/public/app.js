@@ -44,23 +44,69 @@ const code = {}
 const load = k => code[k] ??= fetch(`/data/code-${k}.json`).then(r => r.ok ? r.json() : Promise.reject(r.status))
 
 fetch('/data/wall.json').then(r => r.json()).then(({ projects, functions }) => {
-  const box = $('#blocks'), all = document.createDocumentFragment()
-  const blocks = functions.map(([name, state, lines, k], i) => {
-    const b = document.createElement('button')
-    b.type = 'button'
-    b.className = `b s${state}`
-    b.style.width = Math.round(Math.min(64, 5 + lines * .95) * (innerWidth < 600 ? .8 : 1)) + 'px'
-    b.title = name
-    b.setAttribute('aria-label', `${name}, ${NAMES[projects[k].lang]}, ${['left for you', 'painted', 'not checked'][state]}`)
-    b.tabIndex = -1
-    b.dataset.i = i
-    all.append(b)
-    return b
-  })
-  box.append(all)
-  blocks[0].tabIndex = 0
+  // One canvas: thousands of elements would make the page stutter.
+  const box = $('#blocks'), wall = document.createElement('canvas'), ink = wall.getContext('2d'), mark = document.createElement('i'), tip = document.createElement('span')
+  mark.className = 'mark'; tip.className = 'tip'; mark.hidden = tip.hidden = true
+  box.append(wall, mark, tip)
+  const RED = '#d93645', LINE = '#3a2b2b', CLOT = '#7d2b33', H = 11, GAP = 3
+  const on = new Uint8Array(functions.length)
+  let place = [], rows = [], width = 0
+  const small = () => innerWidth < 600
+  const rough = i => { const x = Math.sin(i * 127.1) * 43758.5; return x - Math.floor(x) }
+  const lay = () => {
+    width = box.clientWidth || 1
+    const k = small() ? .8 : 1, h = small() ? 13 : H
+    let x = 0, y = 2
+    place = []; rows = [[]]
+    functions.forEach(([, , lines], i) => {
+      const w = Math.round(Math.min(64, 5 + lines * .95) * k)
+      if (x + w > width) { x = 0; y += h + GAP; rows.push([]) }
+      place.push([x, y, w, h]); rows.at(-1).push(i); x += w + 2
+    })
+    const tall = y + h + 2, dots = Math.min(2, devicePixelRatio || 1)
+    wall.width = width * dots; wall.height = tall * dots
+    wall.style.height = tall + 'px'
+    ink.setTransform(dots, 0, 0, dots, 0, 0)
+  }
+  const draw = i => {
+    const [x, y, w, h] = place[i], state = functions[i][1]
+    ink.globalAlpha = wanted(i) ? 1 : .13
+    if (on[i] && state === 1) {
+      const a = rough(i) * 1.6, b = rough(i + .5) * 1.6
+      ink.fillStyle = RED
+      ink.beginPath()
+      ink.moveTo(x - .5, y + a * .5); ink.lineTo(x + w * .5, y - .8 + b * .6); ink.lineTo(x + w + .5, y + b * .5)
+      ink.lineTo(x + w + .3, y + h - a * .4); ink.lineTo(x + w * .45, y + h + .8 - a * .6); ink.lineTo(x, y + h - b * .4)
+      ink.fill()
+      return
+    }
+    ink.strokeStyle = on[i] && state === 2 ? CLOT : LINE
+    ink.lineWidth = 1
+    ink.strokeRect(x + .5, y + .5, w - 1, h - 1)
+    if (on[i] && state === 2) {
+      ink.beginPath()
+      for (let at = 3; at < w + h * .5; at += 5) {
+        // Lines that lean, cut off at both sides.
+        const from = Math.min(1, Math.max(0, (at - w + 1) / (h * .5))), to = Math.min(1, at / (h * .5))
+        ink.moveTo(x + at - from * h * .5, y + 1 + from * (h - 2)); ink.lineTo(x + at - to * h * .5, y + 1 + to * (h - 2))
+      }
+      ink.lineWidth = 1.6; ink.stroke()
+    }
+  }
+  const redraw = () => { ink.clearRect(0, 0, width, wall.height); for (let i = 0; i < functions.length; i++) draw(i) }
+  const at = e => {
+    const r = wall.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top
+    const row = rows[Math.floor((y - 2) / (place[0][3] + GAP))]
+    return row?.find(i => x >= place[i][0] - 1 && x <= place[i][0] + place[i][2] + 1)
+  }
+  const frameIt = i => {
+    const [x, y, w, h] = place[i]
+    mark.hidden = false
+    mark.style.cssText = `transform:translate(${x - 3}px,${y - 3}px);width:${w + 6}px;height:${h + 6}px`
+    box.setAttribute('aria-label', `${functions[i][0]}, ${NAMES[projects[functions[i][3]].lang]}, ${['left for you', 'painted', 'checked in part'][functions[i][1]]}. Use the arrow keys to move.`)
+  }
 
-  let lang = 'all', picked = -1
+  let lang = 'all', picked = -1, cursor = 0
   const wanted = i => lang === 'all' || projects[functions[i][3]].lang === lang
   const tell = n => { $('#count').textContent = n.toLocaleString('en') }
   const totals = () => {
@@ -80,7 +126,7 @@ fetch('/data/wall.json').then(r => r.json()).then(({ projects, functions }) => {
       lang = l
       stop?.()
       for (const x of $('#filters').children) x.setAttribute('aria-pressed', x === f)
-      blocks.forEach((b, i) => b.classList.toggle('off', !wanted(i)))
+      redraw()
       tell(totals())
     }
     $('#filters').append(f)
@@ -88,12 +134,8 @@ fetch('/data/wall.json').then(r => r.json()).then(({ projects, functions }) => {
 
   const show = async i => {
     const [name, state, , k, why, at] = functions[i], p = projects[k]
-    blocks[picked]?.classList.remove('pick')
-    if (picked >= 0) blocks[picked].tabIndex = -1
-    else blocks[0].tabIndex = -1
-    picked = i
-    blocks[i].classList.add('pick')
-    blocks[i].tabIndex = 0
+    picked = cursor = i
+    frameIt(i)
     let both
     try { both = (await load(k))[i] } catch { both = ["The source didn't load. Try again in a moment.", ''] }
     if (picked !== i) return
@@ -106,41 +148,58 @@ fetch('/data/wall.json').then(r => r.json()).then(({ projects, functions }) => {
     for (const pre of document.querySelectorAll('.pair pre')) pre.scrollTo(0, 0)
     $('#sheet').hidden = false
   }
-  box.onclick = e => { const i = e.target.dataset?.i; if (i !== undefined) show(+i).then(() => { if ($('#sheet').getBoundingClientRect().top > innerHeight - 160) $('#sheet').scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'center' }) }) }
+  const open = i => show(i).then(() => { if ($('#sheet').getBoundingClientRect().top > innerHeight - 160) $('#sheet').scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'center' }) })
+  wall.onclick = e => { const i = at(e); if (i !== undefined) open(i) }
+  let over
+  wall.onpointermove = e => {
+    if (e.pointerType === 'touch') return
+    const i = at(e)
+    if (i === over) return
+    over = i
+    wall.style.cursor = i === undefined ? '' : 'pointer'
+    tip.hidden = i === undefined
+    if (i === undefined) return
+    const [x, y] = place[i]
+    tip.textContent = functions[i][0]
+    tip.style.transform = `translate(${Math.min(x, Math.max(0, width - tip.offsetWidth))}px,${y - 30}px)`
+  }
+  wall.onpointerleave = () => { over = undefined; tip.hidden = true }
+  box.tabIndex = 0
   box.onkeydown = e => {
     const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: 1, ArrowUp: -1 }[e.key]
-    if (!step || e.target.dataset.i === undefined) return
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); return open(cursor) }
+    if (!step) return
     e.preventDefault()
-    let i = +e.target.dataset.i
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-      const from = blocks[i].getBoundingClientRect(), x = from.left + from.width / 2
-      while (blocks[i] && Math.abs(blocks[i].getBoundingClientRect().top - from.top) < 4) i += step
-      const row = blocks[i]?.getBoundingClientRect().top
-      while (blocks[i + step] && blocks[i + step].getBoundingClientRect().top === row && !(blocks[i].getBoundingClientRect().left <= x && blocks[i].getBoundingClientRect().right >= x)) i += step
-    } else i += step
-    if (blocks[i]) { blocks[+e.target.dataset.i].tabIndex = -1; blocks[i].tabIndex = 0; blocks[i].focus() }
+      const [x, y, w, h] = place[cursor], row = rows[Math.floor((y - 2) / (h + GAP)) + step], middle = x + w / 2
+      if (row) cursor = row.find(i => place[i][0] + place[i][2] >= middle) ?? row.at(-1)
+    } else cursor = Math.min(functions.length - 1, Math.max(0, cursor + step))
+    frameIt(cursor)
   }
 
   // Paint it once it is in view: a front that runs across the wall, a little ragged.
   let stop
   const run = () => {
-    const w = box.clientWidth || 1
-    const order = blocks.map((b, i) => [b.offsetLeft / w + b.offsetTop / 2200 + Math.random() * .22, i]).sort((a, b) => a[0] - b[0]).map(x => x[1])
-    let at = 0, n = 0, frame, start
-    const finish = () => { cancelAnimationFrame(frame); for (; at < order.length; at++) blocks[order[at]].classList.add('on'); stop = undefined }
+    const order = place.map(([x, y], i) => [x / width + y / 2200 + Math.random() * .22, i]).sort((a, b) => a[0] - b[0]).map(x => x[1])
+    const put = i => { on[i] = 1; const [x, y, w, h] = place[i]; ink.clearRect(x - .5, y - .5, w + 1, h + 1); draw(i) }
+    let next = 0, n = 0, frame, start
+    const finish = () => { cancelAnimationFrame(frame); on.fill(1); redraw(); stop = undefined }
     stop = finish
     if (calm) { finish(); return tell(done) }
     tell(0)
     const tick = now => {
       start ??= now
       const t = Math.min(1, (now - start) / 3200), to = Math.round(order.length * (t < .5 ? 2 * t * t : 1 - (2 - 2 * t) ** 2 / 2))
-      for (; at < to; at++) { blocks[order[at]].classList.add('on'); if (functions[order[at]][1] === 1) n++ }
+      for (; next < to; next++) { put(order[next]); if (functions[order[next]][1] === 1) n++ }
       tell(n)
       if (t < 1) frame = requestAnimationFrame(tick); else stop = undefined
     }
     frame = requestAnimationFrame(tick)
   }
-  new IntersectionObserver((seen, eye) => { if (seen[0].isIntersecting) { eye.disconnect(); run() } }, { threshold: .15 }).observe(box)
+  lay(); redraw()
+  let was = innerWidth
+  addEventListener('resize', () => { if (innerWidth === was) return; was = innerWidth; lay(); redraw(); if (picked >= 0) frameIt(picked) })
+  new IntersectionObserver((seen, eye) => { if (seen[0].isIntersecting) { eye.disconnect(); run() } }, { threshold: .1 }).observe(box)
   const first = functions.findIndex(f => f[0] === 'prime_factors' && f[1] === 1)
   show(first < 0 ? functions.findIndex(f => f[1] === 1 && f[2] > 12) : first)
 }).catch(() => { $('#blocks').textContent = "The functions didn't load. Reload the page to try again." })

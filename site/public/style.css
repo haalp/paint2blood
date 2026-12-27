@@ -39,7 +39,8 @@ code,pre{font-family:inherit}
 .filters button{font-size:.875rem;padding:.4rem .75rem;color:var(--ash)}
 .filters button:hover{color:var(--bone)}
 .filters [aria-pressed=true]{background:var(--red);color:var(--night);font-weight:700;-webkit-mask:var(--edge) center/100% 100%;mask:var(--edge) center/100% 100%}
-.blocks{display:flex;flex-wrap:wrap;gap:3px 2px;margin-top:1.75rem}
+.blocks{position:relative;margin-top:1.75rem}.blocks:focus-visible{outline:2px solid var(--bone);outline-offset:6px}.blocks canvas{display:block;width:100%}
+.mark{position:absolute;left:0;top:0;border:2px solid var(--bone);pointer-events:none}.tip{position:absolute;left:0;top:0;padding:.15rem .5rem;background:var(--bone);color:var(--night);font-size:.75rem;white-space:nowrap;pointer-events:none;z-index:2}
 .b{display:block;height:11px;position:relative;flex:none}
 .b::before{content:"";position:absolute;inset:0;border:1px solid var(--line)}
 .b::after{content:"";position:absolute;inset:-1px;background:var(--red);-webkit-mask:var(--edge) center/100% 100%;mask:var(--edge) center/100% 100%;opacity:0;transform:scaleX(.2);transform-origin:0 50%;transition:transform .28s cubic-bezier(.2,.9,.3,1),opacity .08s}
