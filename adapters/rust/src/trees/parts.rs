@@ -81,14 +81,17 @@ impl<'b> Walk<'b> {
     }
 
     /// The generic type that `name` comes from.
-    pub fn base(&self, name: &str) -> String { self.special.borrow().iter().find(|s| s.name == name).map_or(name.to_string(), |s| s.of.clone()) }
+    pub fn base(&self, name: &str) -> String {
+        if let Some(m) = self.made.get(name) { return m.of.clone() }
+        self.special.borrow().iter().find(|s| s.name == name).map_or(name.to_string(), |s| s.of.clone())
+    }
 
     /// The name of `FpResult<f32>`.
     fn special(&self, s: &PathSegment) -> Option<String> {
         let (of, PathArguments::AngleBracketed(a)) = (s.ident.to_string(), &s.arguments) else { return None };
-        let made = self.made.get(&of)?;
         let args: Vec<Type> = a.args.iter().filter_map(|a| if let GenericArgument::Type(t) = a { Some(t.clone()) } else { None }).collect();
-        if args == made.args { return Some(of) }
+        if let Some((name, _)) = self.made.iter().find(|(_, m)| m.of == of && m.args == args) { return Some(name.clone()) }
+        let made = self.made.get(&of)?;
         let plain = |t: &Type| matches!(t, Type::Path(p) if p.path.get_ident().is_some_and(|i| number(&i.to_string()).is_some()));
         let Item::Struct(mut item) = made.item.clone() else { return None };
         if args.len() != made.args.len() || !args.iter().all(plain) { return None }
@@ -257,7 +260,7 @@ impl<'b> Walk<'b> {
             let Type::Path(t) = t else { continue };
             // `FpResult<T>`, which something made for `FpResult<f32>` is handed to.
             if let (Record(have), PathArguments::AngleBracketed(a)) = (self.see(&x.t), &t.path.segments.last().unwrap().arguments) {
-                let given = self.special.borrow().iter().find(|s| s.name == have).map(|s| s.args.clone());
+                let given = self.special.borrow().iter().find(|s| s.name == have).map(|s| s.args.clone()).or_else(|| self.made.get(&have).map(|m| m.args.clone()));
                 for (n, t) in a.args.iter().zip(given.into_iter().flatten()) { names.entry(n.to_token_stream().to_string()).or_insert(t); }
             }
             let Some(i) = t.path.get_ident().map(|i| i.to_string()) else { continue };

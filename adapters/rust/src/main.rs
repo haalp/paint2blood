@@ -339,6 +339,11 @@ struct Module {
 }
 
 impl Module {
+    /// Whether the file has its own way to clone a type.
+    fn clones(&self, name: &str) -> bool {
+        self.file.items.iter().any(|i| matches!(i, Item::Impl(ItemImpl { trait_: Some((_, t, _)), self_ty, .. }) if type_name(self_ty) == name && t.segments.last().is_some_and(|s| s.ident == "Clone")))
+    }
+
     /// The file's own functions, without those that came from other files.
     fn functions(&self) -> impl Iterator<Item = &ItemFn> { functions(&self.file).filter(|f| !self.linked.homes.contains_key(&f.sig.ident.to_string())) }
 }
@@ -570,7 +575,7 @@ fn scope(m: &Module) -> Scope {
     let (module, file) = (m.name.as_str(), &m.file);
     let mut s = Scope { imports: HashMap::new(), functions: HashSet::new(), constants: HashSet::new(), statics: HashSet::new(), types: HashSet::new(),
         data: HashMap::new(), idle: HashSet::new(), traits: HashSet::new(), methods: HashSet::new(), homes: m.linked.homes.clone(), sizes: HashMap::new(), rounds: HashSet::new(), unseen: HashSet::new(),
-        made: m.made.iter().map(|(n, x)| { let args = &x.args; (n.clone(), format!("{n}::<{}>", quote::quote!(#(#args),*))) }).chain(lasting(m)).collect() };
+        made: m.made.iter().map(|(n, x)| { let args = &x.args; (n.clone(), format!("{}::<{}>", x.of, quote::quote!(#(#args),*))) }).chain(lasting(m)).collect() };
     // One can be made from others that come later.
     loop {
         let before = s.sizes.len();
@@ -607,13 +612,6 @@ fn scope(m: &Module) -> Scope {
                 Item::Struct(ItemStruct { ident, .. }) | Item::Enum(ItemEnum { ident, .. }) | Item::Type(ItemType { ident, .. }) => drop(s.data.insert(ident.to_string(), item.clone())),
                 _ => {}
             }
-        }
-    }
-    // A copied type gets a derived Clone, which must not stand in for one written by hand.
-    for item in &file.items {
-        let Item::Impl(i) = item else { continue };
-        if i.trait_.as_ref().is_some_and(|(_, t, _)| t.segments.last().unwrap().ident == "Clone") && !clones_all(i) {
-            s.data.remove(&type_name(&i.self_ty));
         }
     }
     for name in s.data.keys() {
@@ -1039,12 +1037,13 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
     let scopes: HashMap<usize, Scope> = there.iter().map(|n| {
         let mut s = scope(&modules[*n]);
         // The types in `Heap::<Job>` are looked for from outside of the module.
-        let made = modules[*n].made.iter().map(|(name, x)| (name.clone(), format!("{name}::<{}>", x.args.iter().map(|t| owned(t, &s, &format!("m{n}"))).collect::<Vec<_>>().join(", ")))).chain(lasting(&modules[*n])).collect();
+        let made = modules[*n].made.iter().map(|(name, x)| (name.clone(), format!("{}::<{}>", x.of, x.args.iter().map(|t| owned(t, &s, &format!("m{n}"))).collect::<Vec<_>>().join(", ")))).chain(lasting(&modules[*n])).collect();
         s.made = made;
         (*n, s)
     }).collect();
     // The types that functions are handed or give, whose compile errors belong to all of those functions.
     let mut passed: HashMap<(usize, String), Vec<String>> = HashMap::new();
+    let (mut others, mut cloned): (std::collections::BTreeMap<String, (usize, String, Vec<String>)>, HashSet<(usize, String)>) = Default::default();
     for (n, s) in &scopes {
         let m = &modules[*n];
         for f in m.functions() {
@@ -1053,10 +1052,22 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
             let mut of = mentions(f, s);
             if let Some(x) = m.methods.get(&f.sig.ident.to_string()) { of.extend(mentions(&Ident::new(&x.of, proc_macro2::Span::call_site()), s)) }
             for name in of {
+                if let Some(x) = m.made.get(&name).filter(|x| x.of != name) {
+                    // One of a generic type's other forms: it is read and written once, whoever has it.
+                    let base = m.linked.brought.iter().find(|b| b.0 == x.of).map_or((*n, x.of.clone()), |b| (b.1, b.2.clone()));
+                    cloned.insert(base);
+                    others.entry(s.place(&m.name, &name)).or_insert((*n, name.clone(), vec![])).2.push(key.clone());
+                    continue;
+                }
                 let home = m.linked.brought.iter().find(|b| b.0 == name).map_or((*n, name), |b| (b.1, b.2.clone()));
                 passed.entry(home).or_default().push(key.clone());
             }
         }
+    }
+    for (n, name, users) in others.values() {
+        let from = glue.lines().count() + 1;
+        glue += &encoding(&scopes[n].data[name], &format!("m{n}"), &scopes[n]);
+        for k in users { glue_places.push((k.clone(), from, glue.lines().count())) }
     }
     for n in there {
         let (m, s) = (&modules[n], &scopes[&n]);
@@ -1084,10 +1095,8 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
                     let name = ident.to_string();
                     let users = passed.get(&(n, name.clone())).filter(|_| s.data.contains_key(&name));
                     let start = out.lines().count() + 1;
-                    let Some(users) = users else { extras.push((format!("type {name}"), copied(m.linked.types.get(&name).unwrap_or(item), false))); continue };
-                    // One that is written by hand is among the implementations.
-                    let clones = m.file.items.iter().any(|i| matches!(i, Item::Impl(ItemImpl { trait_: Some((_, t, _)), self_ty, .. }) if t.segments.last().unwrap().ident == "Clone" && type_name(self_ty) == name));
-                    out += &copied(m.linked.types.get(&name).unwrap_or(item), !clones);
+                    let Some(users) = users else { extras.push((format!("type {name}"), copied(m.linked.types.get(&name).unwrap_or(item), cloned.contains(&(n, name.clone())) && !m.clones(&name)))); continue };
+                    out += &copied(m.linked.types.get(&name).unwrap_or(item), !m.clones(&name));
                     let from = glue.lines().count() + 1;
                     glue += &encoding(&s.data[&name], &ns, s);
                     for k in users {

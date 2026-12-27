@@ -848,6 +848,34 @@ pub fn converted<F, T>(x: f64, from: F, to: T) -> Result<f64, String> where F: I
 }
 """
 
+PICTURES = """use std::marker::PhantomData;
+use std::ops::Deref;
+/// A generic type that the project has with many arguments.
+pub trait Dot { type Part: Copy; const PARTS: usize; }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grey<T>(pub [T; 1]);
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rgb<T>(pub [T; 3]);
+impl<T: Copy> Dot for Grey<T> { type Part = T; const PARTS: usize = 1; }
+impl<T: Copy> Dot for Rgb<T> { type Part = T; const PARTS: usize = 3; }
+#[derive(Debug, PartialEq)]
+pub struct Buffer<P: Dot, C> { width: u32, height: u32, _dot: PhantomData<P>, data: C }
+impl<P: Dot, C> Clone for Buffer<P, C> where C: Deref<Target = [P::Part]> + Clone { fn clone(&self) -> Self { Buffer { width: self.width, height: self.height, _dot: PhantomData, data: self.data.clone() } } }
+impl<P: Dot, C> Buffer<P, C> where C: Deref<Target = [P::Part]> {
+    pub fn width(&self) -> u32 { self.width }
+    pub fn size(&self) -> (u32, u32) { (self.width, self.height) }
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum Picture { Grey8(Buffer<Grey<u8>, Vec<u8>>), Rgb8(Buffer<Rgb<u8>, Vec<u8>>), Rgb16(Buffer<Rgb<u16>, Vec<u16>>) }
+macro_rules! each { ($p:expr, $b:pat => $go:expr) => { match $p { Picture::Grey8($b) => $go, Picture::Rgb8($b) => $go, Picture::Rgb16($b) => $go } } }
+impl Picture {
+    pub fn width(&self) -> u32 { each!(*self, ref p => { p.width() }) }
+    pub fn both(&self) -> u32 { each!(self, p => p.size().0.wrapping_add(p.size().1)) }
+    pub fn as_rgb(&self) -> Option<&Buffer<Rgb<u8>, Vec<u8>>> { match *self { Picture::Rgb8(ref p) => Some(p), _ => None } }
+    pub fn into_grey(self) -> Option<Buffer<Grey<u8>, Vec<u8>>> { match self { Picture::Grey8(p) => Some(p), _ => None } }
+}
+"""
+
 EMPTIES = """#[derive(Clone, Debug, PartialEq)]
 pub struct Out;
 #[derive(Clone, Debug, PartialEq)]
@@ -1085,6 +1113,10 @@ pub fn hand(t: Hand) -> i64 { match t { Hand::A(n) => n, _ => 0 } }
     def test_other_names_of_types_and_traits_of_types(self):
         _, out = self.draft("names", ALIASES, "--seed", 5)
         self.assertIn("5 of 5 unwritten functions drafted and matching", out)
+
+    def test_a_generic_type_with_many_arguments(self):
+        _, out = self.draft("pictures", PICTURES, "--seed", 5)
+        self.assertIn("6 of 6 unwritten functions drafted and matching", out)
 
     def test_results_without_fields(self):
         # Two of these always give the same but for how many there are.
