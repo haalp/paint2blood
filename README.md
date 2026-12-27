@@ -165,6 +165,8 @@ On folders of [TheAlgorithms/Python](https://github.com/TheAlgorithms/Python) at
 | `boolean_algebra` | 15 | 15 | 0 |
 | `searches` | 14 | 12 | 0 |
 
+Over the whole project, with `types --doctests` first: 2,673 functions, 1,109 stubs, 763 drafted and matching.
+
 "Not checked" means too few usable inputs to tell; give those a domain in `paint.json` and run `check`. Checking all of it again
 with 300 inputs and two other seeds found three functions, all in `maths`, that differ on an input the first run missed: two overflow 64 bits, one rounds to 94 digits.
 
