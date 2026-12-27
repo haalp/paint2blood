@@ -452,7 +452,10 @@ function lower(p, f, tools, linked = false) {
   /** `e`: whether it is called for what it does. */
   const own = (target, args, e = false) => {
     // It works on the lists of objects too, or it takes and gives objects by their fields.
-    const key = `${target.module}.${target.name}`, shares = linked ? tools.heap.get(key) : undefined
+    const key = `${target.module}.${target.name}`, changing = linked && tools.changing.has(target)
+    // One that changes an object in a copy of its own is written both ways from now on: here the object itself has to change.
+    if (changing && !tools.heap.has(key) && !tools.single.has(key)) { tools.both.add(key); tools.heap.set(key, { writes: new Set(), arrays: new Set() }) }
+    const shares = linked ? tools.heap.get(key) : undefined
     if (!linked && tools.heap.has(key) && !tools.both.has(key)) cannot(`a call to ${target.name}, which works on objects`)
     if (target.split) cannot(`a call to ${target.name}, which gives back a function`)
     const params = target.node.parameters
@@ -725,16 +728,19 @@ function lower(p, f, tools, linked = false) {
     if (ts.isPropertyAccessExpression(e)) {
       const on = led(e.expression)
       if (isObject(on.t)) return property(on.k === "name" ? on : temporary("on", on), e.name.text)
+      if (held(on)) return node("field", e.name.text, fields.get(on.t).get(e.name.text) || cannot(`the property ${e.name.text}`), [on])
     }
     cannot("an assignment to a property")
   }
+  /** An argument that is an object, which a function without the lists changes in its own copy. */
+  const held = n => n.k === "name" && n.t.startsWith("R:") && mine.names.some(x => (x === "this_self" ? "this" : x) === n.v)
   /** The object that a property is taken from. A missing one throws. */
   const led = e => { if (aheads.has(e)) return aheads.get(e); const n = ex(e, "row"); return isOption(n.t) ? node("must", "row", inner(n.t), [n]) : n }
   const property = (on, name) => node("get", name, fieldOf(on.t, name) || cannot(`the property ${name}`), [on])
   /** A value that is there before something in an object changes. */
   const ready = n => (["name", "num", "bool", "str", "none"].includes(n.k) ? n : pre ? temporary("next", n) : cannot("a change to an object here"))
   const inObject = n => { while (n.k === "at") n = n.a[0]; return n.k === "get" }
-  const rooted = n => { while (n.k === "at" && n.v === "row") n = n.a[0]; if (n.k !== "name" && n.k !== "get") cannot("a change to something without a name") }
+  const rooted = n => { while (n.k === "at" && n.v === "row") n = n.a[0]; if (n.k !== "name" && n.k !== "get" && !(n.k === "field" && held(n.a[0]))) cannot("a change to something without a name") }
   /** Make the variable behind a place wide enough for a value of type `t`. */
   const store = (e, t) => {
     e = strip(e)
@@ -864,7 +870,7 @@ function lower(p, f, tools, linked = false) {
   }
   /** Statements that change a set, a map or an object. */
   const keyedChange = (it, name, args) => {
-    if (it.k !== "name") cannot("a change to something without a name")
+    if (it.k !== "name" && !(it.k === "field" && held(it.a[0]))) cannot("a change to something without a name")
     const what = isSet(it.t) ? "set" : isMap(it.t) ? "map" : "dict", kinds = isSet(it.t) ? [inner(it.t)] : pair(it.t)
     const all = args.map((x, i) => (what === "dict" && i === 0 ? propertyName(x) : fit(sure(ex(x)), kinds[i] ?? cannot(`the method ${name}`))))
     if (all.length !== { add: 1, set: 2, delete: 1, clear: 0 }[name] || (name === "add") !== (what === "set" && name === "add") || (name === "set" && what === "set")) cannot(`the method ${name} for its effect`)
@@ -1482,7 +1488,7 @@ function lower(p, f, tools, linked = false) {
     const out = make(), before = pre
     pre = outer
     const roots = new Set()
-    const root = n => { while (n.k === "at") n = n.a[0]; return n.k === "get" ? fieldName(n) : n.v }
+    const root = n => { while (n.k === "at") n = n.a[0]; return n.k === "get" ? fieldName(n) : n.k === "field" && n.a[0].k === "name" ? `${n.a[0].v}.${n.v}` : n.v }
     for (const s of before) {
       if (s.k === "set" || s.k === "do") roots.add(root(s.a[0]))
       if (s.k === "let" && s.a[0].k === "take") roots.add(root(s.a[0].a[0]))
@@ -1506,7 +1512,7 @@ function lower(p, f, tools, linked = false) {
   }
   const fieldName = n => `${n.a[0].t}.${n.v}`
   /** How often a variable is looked at, or a field of any object: `L:m.Node.next`. */
-  const seenIn = (n, name) => (name.startsWith("L:") ? n.a.reduce((sum, x) => sum + seenIn(x, name), n.k === "get" && fieldName(n) === name ? 1 : 0) : times(n, name))
+  const seenIn = (n, name) => (!name.startsWith("L:") && name.includes(".") ? n.a.reduce((sum, x) => sum + seenIn(x, name), n.k === "field" && n.a[0].k === "name" && `${n.a[0].v}.${n.v}` === name || n.k === "name" && n.v === name.split(".")[0] && n.whole ? 1 : 0) : name.startsWith("L:") ? n.a.reduce((sum, x) => sum + seenIn(x, name), n.k === "get" && fieldName(n) === name ? 1 : 0) : times(n, name))
   const simple = make => { const [before, out] = whole(make); return [...before, ...out] }
   const block = s => (ts.isBlock(s) ? s.statements.flatMap(x => statement(x)) : statement(s))
   const body = s => node("block", "", "", block(s))
@@ -1857,6 +1863,20 @@ function lower(p, f, tools, linked = false) {
   // What the function being read gives back, and whether that is one inside.
   let gives = "", within = false
   const signature = p.signatureOf(p, f)
+  /** An object that this function changes may only be looked into or handed on: another name for it would be another copy. */
+  const oneName = n => {
+    const lent = n.k === "own" ? n.a.filter(x => x.k === "lend" && held(x.a[0])).map(x => x.a[0].v) : []
+    if (new Set(lent).size < lent.length) cannot(`${lent[0]} handed over twice`)
+    if (n.k === "def" && changesHeld(n)) cannot("an object that a function inside changes")
+    for (const x of n.a) {
+      if (held(x) && !(n.k === "field" || n.k === "lend" || n.k === "own")) cannot(`another name for ${x.v}, which changes`)
+      oneName(x)
+    }
+  }
+  const changesHeld = n => {
+    const to = n.k === "set" || n.k === "do" || n.k === "take" || n.k === "lend" ? [n.a[0]] : n.k === "sets" ? n.a.slice(0, n.a.length / 2) : []
+    return to.some(x => { while (x.k === "at" || x.k === "field") x = x.a[0]; return held(x) }) || n.a.some(changesHeld)
+  }
   /** An object type by its name, once all its fields are plain. */
   const objectType = (type, described, allowed) => {
     const end = described?.indexOf("{") ?? -1
@@ -1878,7 +1898,7 @@ function lower(p, f, tools, linked = false) {
   gives = result
   const opened = [] // what { a, b = 1 } takes out of an argument
   const params = f.node.parameters.map((x, i) => {
-    const type = checker.getTypeAtLocation(x), t = kind(p, type) || handed(signature.params[i].kind) || i >= p.fieldsOf(f).length && objectType(type, signature.params[i].kind, t => plainField(t) || !mine.names.includes(signature.params[i].name) && /^(Option<)?(Vec|Set|Map|Dict)</.test(t))
+    const type = checker.getTypeAtLocation(x), t = kind(p, type) || handed(signature.params[i].kind) || i >= p.fieldsOf(f).length && objectType(type, signature.params[i].kind, t => plainField(t) || /^(Option<)?(Vec|Set|Map|Dict)</.test(t))
     if (!t) cannot("a parameter of another type")
     if (x.name.text === "this_self") {
       const v = { name: "this", type: t }
@@ -1929,6 +1949,7 @@ function lower(p, f, tools, linked = false) {
       functionsWhenSet(tree)
       const head = own.length ? [node("fields", f.method.apart, "", own)] : []
       if (linked) insideOrder(tree)
+      else oneName(tree)
       return node("block", "", result, [...(linked ? [node("heap", "", "", head)] : head), ...counters(node("block", "", "", [...starts, ...start, ...tree.a])).a])
     }
   }
@@ -1958,10 +1979,15 @@ exports.trees = p => {
   // Those that only read objects, and are written both ways: on an object as it is, and on the lists for others that work there.
   tools.both = new Set()
   tools.single = new Set()
+  // Those that change an object they are given.
+  tools.changing = new Set()
   for (const f of p.functions) {
     // One that changes an object can't do that to a copy of it.
     const c = p.changesOf(p).get(f), kinds = p.signatureOf(p, f).params.filter(x => c.names.includes(x.name)).map(x => x.kind ?? "")
-    if (kinds.some(x => /[^<("]\{[\w$]+: |Box</.test(x))) tools.heap.set(`${f.module}.${f.name}`, { writes: new Set(), arrays: new Set() })
+    // It can when it is the only object there.
+    const leads = x => /Box</.test(x) || /[^<("]\{[\w$]+: /.test(x) && !/^[^<("{]+\{[^{]*\}$/.test(x.replace(/(fn\([^)]*\) -> \w+|str)\{[^}]*\}/g, "$1"))
+    if (kinds.some(x => /[^<("]\{[\w$]+: /.test(x))) tools.changing.add(f)
+    if (kinds.some(leads)) tools.heap.set(`${f.module}.${f.name}`, { writes: new Set(), arrays: new Set() })
   }
   const attempt = (f, linked) => {
     try { return { body: lower(p, f, tools, linked), problem: "" } } catch (error) {
@@ -1981,7 +2007,7 @@ exports.trees = p => {
         const again = attempt(f, true)
         if (again.body) { tools.heap.set(key, touched(again.body)); made = again }
         else if (direct?.body) { made = direct; tools.both.delete(key); tools.single.add(key); tools.heap.delete(key) }
-        else if (/object|propert|new |missing|parameter|type it returns/.test(made.problem) || made.problem === "objects") made = again
+        else if (tools.changing.has(f) || /object|propert|new |missing|parameter|type it returns/.test(made.problem) || made.problem === "objects") made = again
       }
       if (direct?.body && made.body && made !== direct) made.body.a[0].a.push(node("direct", "", direct.body.t, direct.body.a))
       const clean = n => ({ k: n.k, v: n.v, t: n.t, a: n.a.map(clean) })

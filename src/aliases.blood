@@ -122,7 +122,7 @@ fn store(to: draft_ts.Node, value: draft_ts.Node, whole: draft_ts.Node, mut s: S
 /// Whether anything inside changes one of these variables' arrays.
 fn changes(n: draft_ts.Node, name: str) -> bool {
     let to: Vec<draft_ts.Node> = if n.k == "set" || n.k == "do" || n.k == "take" || n.k == "lend" { [n.a[0].clone()] } else if n.k == "sets" { [n.a[i].clone() for i in 0..n.a.len() / 2] } else { [] }
-    for t in to { if draft_ts.root(t) == name { return true } }
+    for t in to { if draft_ts.root(t) == name || name.starts_with("${draft_ts.root(t)}.") { return true } }
     if n.k == "heap" && n.v.split(" ").contains(name) { return true }
     for x in n.a { if changes(x, name) { return true } }
     false
@@ -157,6 +157,8 @@ fn inside(n: draft_ts.Node, mut s: Seen) fails { draft.Cannot } {
         for x in n.a { for r in sources(x) { if x.k != "heap" && written.contains(r.name) { fail cannot("${r.name} handed to a function that changes it") } } }
         for w in written { if !w.is_empty() { s.changed.push("$w:0") } }
     }
+    // An object that is handed over to be changed: each array in it.
+    if n.k == "lend" && n.t.starts_with("R:") { s.changed.push("${draft_ts.root(n)}.*:0") }
     if n.k == "lend" { for k in 0..depth(n.t) { s.changed.push("${draft_ts.root(n)}:$k") } }
     if n.k == "inner" { if s.inner.lookup(n.v) is .Some(f) { for i in 0..n.a.len() { if n.a[i].k != "lend" { keep(f.a[i + 1].v, 0, n.a[i], n, mut s) } } } }
     if n.k == "call" && n.v == "filled" && depth(n.a[1].t) > 0 { fail cannot("fill() with an array") }
@@ -255,7 +257,7 @@ pub fn check(tree: draft_ts.Node, params: Vec<rules.Param>) fails { draft.Cannot
         let i: u64 = 0
         while i < reached.len() {
             for x in s.shares {
-                if x.a == reached[i] || x.b == reached[i] { fail cannot("arrays that may be the same one and change: ${name_of(x.a)}, ${name_of(x.b)}") }
+                if x.a == reached[i] || x.b == reached[i] || (reached[i].ends_with(".*:0") && (x.a.starts_with(reached[i][0..reached[i].len() - 3]) || x.b.starts_with(reached[i][0..reached[i].len() - 3]))) { fail cannot("arrays that may be the same one and change: ${name_of(x.a)}, ${name_of(x.b)}") }
             }
             for x in s.moves { if x.a == reached[i] && !reached.contains(x.b) { reached.push(x.b.clone()) } }
             i += 1

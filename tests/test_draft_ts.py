@@ -459,6 +459,36 @@ export function through(x: { xs: number[] }): number { const c = x.xs; c.push(1)
 '''
 
 # What is inherited works on an object of the class itself, with that class's methods.
+# Objects that change in a copy of the function's own, and those that have another name somewhere.
+PLACES = r'''
+export class Stack { private xs: number[] = []; private n = 0; constructor(private limit = 5) {}
+  push(x: number): void { if (this.size() >= this.limit) throw new Error("full"); this.xs.push(x); this.n++ } pop(): number | undefined { const x = this.xs.pop(); if (x !== undefined) this.n--; return x }
+  size(): number { return this.xs.length } swap(i: number): void { [this.xs[0], this.xs[i]] = [this.xs[i], this.xs[0]] } twice(x: number): this { this.push(x); this.push(this.xs[0] + x); return this } }
+export function use(n: number): number { const s = new Stack(n); s.push(n); s.push(2); s.twice(3); return s.size() + s.pop()! }
+export interface Box { xs: number[]; ys: number[]; g: number[][]; m: Map<string, number>; n: number }
+export function given(b: Box, c: number[]): number { b.xs = c; b.xs.push(1); return c.length } // c changes too
+export function between(a: Box, b: Box): number { a.xs = b.xs; a.xs.push(1); return b.xs.length } // so does b
+export function taken(b: Box): number { const { xs } = b; xs.push(1); return b.xs.length } // another name
+export function kept(b: Box): number[] { b.xs.push(1); return b.xs }
+export function kept2(b: Box): number { const r = b.xs; b.n = r.length; return r[0] ?? 0 }
+export function rows(b: Box): number { b.g.push([1]); b.g[0].push(2); b.g[0][0] = b.g.length; b.g.push(b.xs); return b.g.length }
+export function rows2(b: Box): number { b.g.push(b.xs); b.xs.push(1); return b.g.length } // xs is in g now
+export function map(b: Box, k: string): number { b.m.set(k, b.m.size); b.m.delete("a"); b.m.set("z", (b.m.get("z") ?? 0) + 1); return b.m.size }
+export function inner(b: Box): number { const f = (x: number) => { b.n += x; b.xs.push(x) }; f(1); f(b.n); return b.n }
+export function each(b: Box): number { b.xs.forEach(x => { b.n += x }); b.ys = b.xs.map(x => x + b.n); return b.n }
+export function other(b: Box, c: Box): number { b = c; b.n++; return b.n } // another object
+export function chain(b: Box): number { b.n = b.ys[0] = 3; [b.n, b.ys[1]] = [b.ys[1], b.n]; return b.n-- + --b.n }
+export function calls(b: Box): number { let t = 0; for (let i = 0; i < b.xs.length; i++) { t += chain(b) + b.n; b.xs.pop() } return t }
+export function twice(b: Box): number { return pair(b, b) } // the same object twice
+export function pair(a: Box, b: Box): number { a.n = 1; b.n = 2; return a.n }
+export function cond(b: Box, k: number): void { if (k > 0) { b.xs.length = 0 } else b.ys.shift(); b.xs.unshift(b.n, 2); b.ys.splice(0, 1, b.xs.length); b.g = [b.xs.slice(), b.ys.slice()] }
+export class Q { items: string[] = []; at = 0; constructor(readonly cap: number) {}
+ put(x: string): boolean { if (this.items.length === this.cap) return false; this.items.push(x); return true }
+ take(): string { if (this.at >= this.items.length) throw new Error("empty"); return this.items[this.at++] }
+ all(xs: string[]): number { let n = 0; for (const x of xs) if (this.put(x)) n++; return n }
+ clear(): void { this.items = []; this.at = 0 } copy(): Q { const q = new Q(this.cap); q.items = [...this.items]; return q } self(): Q { return this } }
+'''
+
 EXTENDS = r'''
 export class Shape { protected name = "shape"; constructor(protected size: number) {} area(): number { return this.size } label(): string { return this.name + ":" + this.area() } grow(by: number): void { this.size += by } get big(): boolean { return this.area() > 10 } }
 export class Square extends Shape { private turns: number; constructor(size: number, turns = 1) { super(size); this.name = "square"; this.turns = turns }
@@ -749,6 +779,19 @@ class DraftTypeScript(unittest.TestCase):
         text = (port / "src/objs.blood").read_text()
         self.assertRegex(text, r"pub fn tag_count\(x: Item\) -> f64 fails \{ paint\.Raise \} \{\n    return if x\.tags")
         self.assertIn("pub fn tag_count_linked(x: u64, mut lists__: linked.Heap) -> f64", text)
+
+    def test_objects_that_change_where_they_are(self):
+        port, out = self.draft("places", PLACES, "--seed", 5)
+        self.assertIn("22 of 30 unwritten functions drafted and matching the original, 1 drafted but not checked", out)
+        for name, why in [("given", "arrays that may be the same one and change: b.xs, c"), ("rows2", "arrays that may be the same one and change: b.g, b.xs"), ("calls", "L:places.Box.n used and changed in one statement")]:
+            with self.subTest(name):
+                self.assertRegex(out, rf"░ places\.{name} +can't translate {why}")
+        self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+        text = (port / "src/places.blood").read_text()
+        self.assertIn("    let this = this.clone()\n    stack_push_in_place(mut this, x)?\n    this\n", text)
+        self.assertIn("    let given_1__: f64 = ecma.num(this.xs, 0.0) + x\n        places.stack_push_in_place(mut this, given_1__)?", text)
+        # Both names could be of one object here.
+        self.assertIn("pub fn other_linked(b: u64, c: u64, mut lists__: linked.Heap)", text)
 
     def test_classes_that_extend_another(self):
         port, out = self.draft("ext", EXTENDS, "--seed", 5)

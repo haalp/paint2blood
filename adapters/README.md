@@ -169,7 +169,7 @@ result may share with the arguments: ` 0 ` is the first one. Its nodes have `t`,
 for null or undefined; they go through `src/draft_ts.blood`, with the helpers in `helpers/src/ecma.blood`. `Set<f64>`, `Map<f64, V>`
 and `Dict<str, V>`, an object with any keys, are types of its own too, and `R:` stands before the name of an object type. `lend` is around an argument that the `own`
 it is in changes, and `run` is a call for its effect. The first statement of a method is `fields`, with a `name` for each field, around `skip` when the method
-changes it, and `v` says whether two fields (`fields`), or a field and an argument too (`all`), are surely never the same array. A function that works on objects with a place in a list starts with `heap`, which has that
+changes it, and `v` says whether two fields (`fields`), or a field and an argument too (`all`), are surely never the same array. A function that changes an object under its only name sets its `field`. One that works on objects with a place in a list starts with `heap`, which has that
 `fields` in it. There a value of type `L:m.T` is such a place, `get` takes a field from it, `make` is a new object, and a call that needs the lists ends with a
 `heap` of its own: in `v` the fields that it changes, and in `reads` those whose arrays it could give back. `typescript_whole.cjs` finds the numbers that only point into
 arrays: those are `i64`, `int` works with them, and `real` makes an ordinary number of one. The kinds below are Python's.

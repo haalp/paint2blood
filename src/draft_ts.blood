@@ -66,7 +66,7 @@ fn names_in(n: Node, mut out: Vec<Node>) {
 /// Whether anything in `n` gives `name`, or something in it, another value.
 fn changes(n: Node, name: str) -> bool {
     let to: Vec<Node> = if n.k == "set" || n.k == "do" || n.k == "take" || n.k == "lend" { [n.a[0].clone()] } else if n.k == "sets" { [n.a[i].clone() for i in 0..n.a.len() / 2] } else { [] }
-    for t in to { if root(t) == name { return true } }
+    for t in to { if root(t) == name || root(t).starts_with("$name.") || name.starts_with("${root(t)}.") { return true } }
     if n.k == "heap" && n.v.split(" ").contains(name) { return true }
     for x in n.a { if changes(x, name) { return true } }
     false
@@ -442,6 +442,7 @@ fn fit(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
 /// The element something is taken from or put into, named in place.
 fn place(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
     if n.k == "name" { return prime.function_name(n.v) }
+    if n.k == "field" && n.a[0].k == "name" { return "${prime.function_name(n.a[0].v)}.${prime.function_name(n.v)}" }
     if n.k == "get" { return "lists__.${links.place(n.a[0].t[2..n.a[0].t.len()].clone())}[${tight(expr(n.a[0], mut m)?)} - 1].${prime.function_name(n.v)}" }
     if n.k == "at" && n.v == "row" && n.a[0].t.starts_with("Vec<") {
         let on = place(n.a[0], mut m)?
@@ -453,7 +454,7 @@ fn place(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
 /// How the helpers for a counter are called, which is a whole number already.
 fn by(i: Node) -> str { if i.t == "i64" { "nth_" } else { "" } }
 
-fn named(n: Node) -> bool { n.k == "name" || n.k == "get" || (n.k == "at" && n.v == "row" && named(n.a[0])) }
+fn named(n: Node) -> bool { n.k == "name" || n.k == "get" || (n.k == "field" && n.a[0].k == "name") || (n.k == "at" && n.v == "row" && named(n.a[0])) }
 
 fn element(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     let on = n.a[0].t.clone()
@@ -609,7 +610,7 @@ fn keyed_change(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
     for i in 1..n.a.len() {
         let t = if i == 1 { key(of, n.a[1], mut m)? } else { typed(n.a[i], mut m)? }
         // What is worked out from the map itself is worked out before it changes.
-        if mentions(n.a[i], n.a[0].v) {
+        if mentions(n.a[i], base(n.a[0])) {
             let held = fresh("next", mut m)
             out.push("let $held = $t\n")
             given.push(held)
@@ -1013,7 +1014,13 @@ pub fn root(n: Node) -> str {
     if n.k == "name" { return n.v.clone() }
     // The arrays in a field are one variable, whichever object has them.
     if n.k == "get" { return "${n.a[0].t}.${n.v}" }
+    if n.k == "field" && n.a[0].k == "name" { return "${n.a[0].v}.${n.v}" }
     if n.k == "at" || n.k == "lend" { root(n.a[0]) } else { "" }
+}
+/// The same without the field of an object that has a name: while a part of it changes, nothing else of it can be read.
+fn base(n: Node) -> str {
+    let name = root(n)
+    if name.starts_with("L:") { name } else { name.split(".")[0].clone() }
 }
 
 /// Whether a call hands on the lists of objects. The last argument is then `heap`, with the fields that the function changes,
@@ -1089,7 +1096,7 @@ fn default(t: str) -> str {
 
 /// `to = value` for a value that is already Blood.
 fn store(to: Node, value: str, mut m: Maker) -> str fails { draft.Cannot } {
-    if to.k == "name" || to.k == "get" { return "${place(to, mut m)?} = $value\n" }
+    if to.k == "name" || to.k == "get" || to.k == "field" { return "${place(to, mut m)?} = $value\n" }
     let on = place(to.a[0], mut m)?
     "ecma.${by(to.a[1])}${if to.a[0].t == "Vec<f64>" { "put_number" } else { "put" }}(mut $on, ${expr(to.a[1], mut m)?.t}, $value)\n"
 }
@@ -1110,7 +1117,8 @@ fn set(to: Node, value: Node, mut m: Maker) -> str fails { draft.Cannot } {
         return "$name = ${owned(value, mut m)?}\n"
     }
     // The value is worked out before the array is borrowed to change it.
-    if !mentions(value, root(to)) { return store(to, owned(value, mut m)?, mut m)? }
+    let apart = !mentions(value, base(to)) || (to.k == "field" && copies(to.t) && !changes(value, base(to)))
+    if apart { return store(to, owned(value, mut m)?, mut m)? }
     let held = fresh("next", mut m)
     "let $held: ${shown(to.t)} = ${owned(value, mut m)?}\n${store(to, held, mut m)?}"
 }
@@ -1124,13 +1132,25 @@ fn action(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
         "push" => {
             let out = ""
             // With several values, all of them are worked out first.
-            if more.len() > 1 { for x in more { if x.k == "spread" || mentions(x, root(n.a[0])) { fail cannot("such a push()") } } }
+            let before = false
+            if more.len() > 1 { for x in more { if mentions(x, base(n.a[0])) { before = true } } }
+            if before {
+                let held: Vec<str> = []
+                for x in more {
+                    if x.k == "spread" { fail cannot("such a push()") }
+                    held.push(fresh("next", mut m))
+                    out.push("let ${held[held.len() - 1]}: ${shown(of)} = ${owned(x, mut m)?}\n")
+                }
+                for x in held { out.push("$on.push($x)\n") }
+                return out
+            }
+            if more.len() > 1 { for x in more { if x.k == "spread" { fail cannot("such a push()") } } }
             for x in more {
                 if x.k == "spread" {
                     let one = fresh("one", mut m)
                     let from = fresh("from", mut m)
                     out.push("let $from: ${shown(n.a[0].t)} = ${owned(x.a[0], mut m)?}\nfor $one in $from { $on.push($one${if copies(of) { "" } else { ".clone()" }}) }\n")
-                } else if mentions(x, root(n.a[0])) {
+                } else if mentions(x, base(n.a[0])) {
                     let held = fresh("next", mut m)
                     out.push("let $held: ${shown(of)} = ${owned(x, mut m)?}\n$on.push($held)\n")
                 } else { out.push("$on.push(${typed(x, mut m)?})\n") }
@@ -1138,7 +1158,7 @@ fn action(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
             out
         },
         "unshift" => {
-            for x in more { if x.k == "spread" || mentions(x, root(n.a[0])) { fail cannot("such an unshift()") } }
+            for x in more { if x.k == "spread" || mentions(x, base(n.a[0])) { fail cannot("such an unshift()") } }
             "ecma.front(mut $on, ${list(Node { k: "list", v: "", t: n.a[0].t.clone(), a: more }, mut m)?.t})\n"
         },
         "pop" | "shift" => "let ${fresh("gone", mut m)} = ecma.${if n.v == "pop" { "last" } else { "first" }}(mut $on)\n",
@@ -1150,7 +1170,7 @@ fn action(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
             "let $held: ${shown(of)} = ${owned(more[0], mut m)?}\nfor $at in 0..$on.len() { $on[$at] = $held${if copies(of) { "" } else { ".clone()" }} }\n"
         },
         "splice" => {
-            for x in more { if mentions(x, root(n.a[0])) { fail cannot("such a splice()") } }
+            for x in more { if mentions(x, base(n.a[0])) { fail cannot("such a splice()") } }
             let items = Node { k: "list", v: "", t: n.a[0].t.clone(), a: [more[i].clone() for i in 2..more.len()] }
             "ecma.splice(mut $on, ${expr(more[0], mut m)?.t}, ${expr(more[1], mut m)?.t}, ${list(items, mut m)?.t})\n"
         },
@@ -1293,6 +1313,11 @@ pub fn body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, toler
     if !tree.a.is_empty() && tree.a[0].k == "heap" { return with_objects(item, tree, known, tolerant)? }
     if !tree.a.is_empty() && tree.a[0].k == "fields" { return method(item, tree, known, tolerant)? }
     if item.f.changes.is_empty() { return whole_body(item, tree, known, tolerant, false)? }
+    in_place(item, tree, known, tolerant, item.f.name)?
+}
+
+/// `inner` is what the functions inside are named after.
+fn in_place(item: rules.Item, tree: Node, known: Map<str, rules.Function>, tolerant: bool, inner: str) -> str fails { draft.Cannot } {
     let (takes, gives, out) = (Vec.new<str>(), Vec.new<str>(), "")
     let nothing = tree.t == "none"
     let back: Vec<str> = if nothing { [] } else { ["given"] }
@@ -1311,7 +1336,7 @@ pub fn body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, toler
     out.push("    ${if nothing { "" } else { "let given = " }}${name}_in_place(${std.text.join(gives, ", ")})?\n")
     out.push("    ${if back.len() == 1 { back[0].clone() } else { "(${std.text.join(back, ", ")})" }}\n}\n\n/// Part of $name.\n")
     out.push("pub fn ${name}_in_place(${std.text.join(takes, ", ")})${if nothing { "" } else { " -> ${shown(tree.t)}" }} fails { paint.Raise } {\n")
-    out.push(whole_body(item, tree, known, tolerant, false)?)
+    out.push(whole_body(rules.Item { f: rules.Function { name: inner.clone(), ..item.f.clone() }, ..item.clone() }, tree, known, tolerant, false)?)
     out
 }
 
@@ -1435,7 +1460,9 @@ fn with_objects(item: rules.Item, tree: Node, known: Map<str, rules.Function>, t
         for i in 0..given.len() { if given[i].0 == x { back.push(if unseen_ones.contains(x) { "${given[i].1}.clone()" } else if links.holds(given[i].2) { links.leave_all(given[i].2, prime.function_name(x), "0", "linked.") } else { prime.function_name(x) }) } }
     }
     if direct is .Some(body) {
-        out = "${whole_body(rules.Item { f: rules.Function { name: "${item.f.name}_direct", ..item.f.clone() }, ..item.clone() }, body, known, tolerant, false)?}}\n\n/// Part of $name.\n"
+        let inner = "${item.f.name}_direct"
+        let text = if item.f.changes.is_empty() { whole_body(rules.Item { f: rules.Function { name: inner, ..item.f.clone() }, ..item.clone() }, body, known, tolerant, false)? } else { in_place(item, body, known, tolerant, inner)? }
+        out = "$text}\n\n/// Part of $name.\n"
     } else {
         out.push("    ${if nothing { "" } else { "let given = " }}${name}_linked(${std.text.join(gives, ", ")})?\n")
         out.push("    ${if back.len() == 1 { back[0].clone() } else { "(${std.text.join(back, ", ")})" }}\n}\n\n/// Part of $name.\n")
