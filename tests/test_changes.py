@@ -173,7 +173,8 @@ def middle(xs: list[int]) -> int:
         for name in self.facts(FINE):
             self.assertRegex(out, rf"█ m\.{name} ")
         self.assertRegex(out, r"░ m\.shared +translated, but it changes its argument xs and has a part of it in its result")
-        for name in ("other_name", "new_value", "middle"):
+        self.assertRegex(out, r"█ m\.middle ")  # the length comes first, as it does here
+        for name in ("other_name", "new_value"):
             self.assertRegex(out, rf"░ m\.{name} +can't translate")
 
     def test_check_bench_and_wire(self):

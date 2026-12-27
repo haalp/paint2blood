@@ -134,7 +134,7 @@ paint2blood prime src/mylib blood/ --types types.json        # scan takes --type
 
 Your files stay as they are, and an annotation in the source always wins. A type counts only when every value that was seen fits it. When whole
 numbers and floats both came in, the function is called again with floats only, and has to give equal results. An empty list says
-nothing about its items. It looks at the first 200 calls of a function and at 100 items of a long list, so a rarer type can be missed; `types.json` is
+nothing about its items. The fields of a class are learned the same way, and in a class, what was seen with an `int` as well as with a `str` or an object is taken as a place for an `int`. It looks at the first 200 calls of a function and at 100 items of a long list, so a rarer type can be missed; `types.json` is
 plain text, and you can correct it. A bare `list`, `dict[str, Any]` and the like count as missing too, and what is learned has to go with them.
 In 10 folders of TheAlgorithms/Python, 224 functions lack some of their types. The doctests made 75 more functions paintable, and `draft`
 matched 45 of the functions it learned types for. Code that passes objects, functions or iterators around gains little.
@@ -170,7 +170,7 @@ gets them from on Linux ([`libm.blood`](adapters/helpers/src/libm.blood): no dif
 library gives those digits. If it doesn't, as with other C libraries, and for sines and the like, a function is left out unless `paint.json` sets a
 `tolerance`. Sums follow your Python, as 3.12 and later round them better. A function inside another is written next to it, with its cache if it has one; when its types aren't written, its calls tell. A `deque` is a list, so taking from its front costs more. The nodes of
 trees and linked lists, classes with `left: Node | None` or the like, are kept in one list, and a reference is a place in it. Functions that read such a structure or build one are
-translated, not those that change the one they are given. Other classes and regular expressions aren't translated.
+translated, not those that change the one they are given. Regular expressions aren't translated.
 
 In Go:
 
@@ -249,8 +249,14 @@ Types are worked out from the source, so a function that leaves one unclear is l
 In Python, `draft` also reads dataclasses, `NamedTuple` and `TypedDict`, and a function may use the functions, records and simple
 constants of another module of the project. A function that changes a list, dict or set it was given gives that back, after its result if it
 has one: `def drop(xs: list[int]) -> int` is `drop(xs: Vec<i64>) -> (i64, Vec<i64>)`, and `bubble_sort(xs)` that ends with `return xs` gives the list once. It is
-left out when two arguments could be the same list, or when the result only sometimes is the argument. When it raises, only the exception is compared. Methods and properties of a record that don't change it are functions with its type in
-front, as in Rust: `Point.norm` is `point_norm(this: Point)`. A class counts as a record when its `__init__` only keeps its arguments under their own names. Draft also knows
+left out when two arguments could be the same list, or when the result only sometimes is the argument. When it raises, only the exception is compared. 
+
+A class without a parent is a record of the fields that its `__init__` sets, and its methods are functions with it in front, as in Rust. One that
+changes the object gives it back: `Stack.pop` is `stack_pop(this: Stack) -> (i64, Stack)`, and `Stack(5)` is `stack_new(5)`. What a field holds comes from
+its annotation, from what `__init__` and the methods put into it, or from `types`. `check` tries methods on objects with any values in their fields, also
+ones that the class itself wouldn't get to. A class is left out when a field has no clear type, when another method adds fields, or when it says itself how attributes are read or set.
+
+Draft also knows
 `combinations`, `permutations`, `product`, `chain`, `accumulate` and `pairwise`, as whole lists.
 What `draft` leaves out gets a stub, and `check` compares it like the rest.
 

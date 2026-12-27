@@ -368,5 +368,11 @@ pub fn same_table<K: Clone + std.Eq + std.Hash, V: Clone + std.Eq>(a: Map<K, V>,
     true
 }
 
+/// What len() gives for a number from a __len__.
+pub fn sized(n: i64) -> i64 fails { paint.Raise } {
+    if n < 0 { fail paint.Raise { kind: "ValueError" } }
+    n
+}
+
 /// x.is_integer().
 pub fn is_whole(x: f64) -> bool { std.f64.is_finite(x) && std.f64.floor(x) == x }

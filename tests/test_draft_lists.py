@@ -156,8 +156,8 @@ def f(a: Kept, b: Works, c: Untyped, d: Counts) -> int: ...
 """)
             out = subprocess.run([sys.executable, str(ROOT / "adapters/python.py"), "facts", str(path)], capture_output=True, text=True, check=True).stdout
             found = {f["name"]: f for f in json.loads(out)["functions"]}
-            self.assertEqual([p["kind"] for p in found["f"]["params"]], ["m.Kept{a: i64}", "", "", ""])
-            self.assertEqual(sorted(found), ["Kept_get", "f"])
+            self.assertEqual([p["kind"] for p in found["f"]["params"]], ["m.Kept{a: i64}", "m.Works{a: i64}", "", "m.Counts{a: i64}"])
+            self.assertEqual(sorted(found), ["Counts___len__", "Counts_new", "Kept_get", "Works_new", "f"])
 
 
 if __name__ == "__main__":

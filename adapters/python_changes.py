@@ -1,5 +1,5 @@
 """Which arguments the functions of a Python project change, for python.py. A port gives those back, next to its result."""
-import ast, builtins
+import ast, builtins, re
 
 MUTATORS = {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse", "update", "setdefault", "popitem", "add", "discard", "popleft", "appendleft", "extendleft", "rotate"}
 # Functions of the standard library that change their first argument.
@@ -21,6 +21,13 @@ def reached(n):
             return None
         n = n.value
     return n.id if isinstance(n, ast.Name) else None
+
+
+def is_path(n):
+    """Whether this is a name, or a field of one."""
+    while isinstance(n, ast.Attribute):
+        n = n.value
+    return isinstance(n, ast.Name)
 
 
 def params(node):
@@ -90,7 +97,7 @@ class Changes:
                 before = (self.found[key], {x: self.inner.get((key, x)) for x in self.defined[key]})
                 self.found[key] = {x for x in self.touched(key, node.body) & set(params(node)) if not self.copied(key, x)}
                 moved = moved or before != (self.found[key], {x: self.inner.get((key, x)) for x in self.defined[key]})
-        self.names = {key: [x for x in params(node) if x in self.found[key] and self.kinds[key][x].startswith(("Vec<", "Map<", "Set<"))]
+        self.names = {key: [x for x in params(node) if x in self.found[key] and (self.kinds[key][x].startswith(("Vec<", "Map<", "Set<")) or re.match(r"[\w.-]+\{", self.kinds[key][x]))]
                       for key, (_, node) in self.nodes.items()}
         self.returned = {key: [n.value for n in direct(node.body) if isinstance(n, ast.Return) and not (n.value is None or isinstance(n.value, ast.Constant) and n.value.value is None)]
                          for key, (_, node) in self.nodes.items()}
@@ -205,13 +212,13 @@ class Changes:
         return ""
 
     def handed(self, key, call):
-        """For a call that changes some of its arguments: the function's key, and the names here of the values it changes, or None
-        for one that isn't a name. None for any other call."""
+        """For a call that changes some of its arguments: the function's key, and the names here of the values it changes, such as
+        `x` or `this.x`, or None for one without a name. None for any other call."""
         to = self.callee(key, call) if isinstance(call, ast.Call) else None
         if not isinstance(to, str) or not self.names[to]:
             return None
         args = given_to(call, self.nodes[to][1])
-        return to, {x: args[x].id if isinstance(args.get(x), ast.Name) else None for x in self.names[to]}
+        return to, {x: ast.unparse(args[x]) if x in args and is_path(args[x]) else None for x in self.names[to]}
 
     def shared(self, key, x, value):
         """Whether a result is, or holds, the argument `x`."""

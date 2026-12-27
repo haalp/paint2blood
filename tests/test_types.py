@@ -318,15 +318,16 @@ class Types(unittest.TestCase):
             "conf": 'Conf { name: "${c.name}${c.name}", size: c.size }', "count": chars + "out", "invert": invert,
             "turn": "(b.w * b.h, shapes.Size { w: b.h, h: b.w })", "step": 'if way == "up" { n + 1 } else { n - 1 }', "pick": pick,
             "hidden_change": "d.len().to_i64()", "not_a_tuple": "(n, n)", **dict.fromkeys(("sets_key", "updates", "merges"), changed),
+            "sets_field": "let out = p.clone()\n    out.x = 1.0\n    (1.0, out)",
         }}, {"geo": {
-            **dict.fromkeys(("sets_key", "updates", "merges"), ["(1, d.clone())"]),
+            **dict.fromkeys(("sets_key", "updates", "merges"), ["(1, d.clone())"]), "sets_field": ["(1.0, p.clone())"],
             "flip": ["Point { x: 0.0 - p.x, y: p.y, label: .None }", "Point { x: p.x, y: p.y, label: p.label.clone() }"],
             "swap": ["t"], "pair": ["Pair { a: p.a, b: p.b.clone() }"], "conf": ["Conf { name: c.name.clone(), size: c.size }"],
             "count": [chars + self.LOSE + "\n    out", chars.replace("+ 1)", "+ 2)") + "out", chars + 'out.insert("zz", 1)\n    out'],
             "invert": [invert.replace("all.push(k)", "all = [k]")], "turn": ["(b.w * b.h, shapes.Size { w: b.w, h: b.h })"],
             "step": ["n + 1"], "pick": [pick.replace("v.0 % 2 != 0", "v.0 % 2 == 0")],
         }}, {
-            "hidden_change": "can't be painted +changes its argument d", "not_a_tuple": "too few inputs", "sets_field": "changes its argument p",
+            "hidden_change": "can't be painted +changes its argument d", "not_a_tuple": "too few inputs",
             "checked": "missing or unsupported type", "by_float": "missing or unsupported type",
         })
         out = run("scan", self.src).stdout

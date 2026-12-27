@@ -245,6 +245,16 @@ fn too_deep(level: str) -> str { "    if $level >= $DEEPEST { fail paint.Raise {
 fn call_own(n: Node, mut m: Maker) -> Code fails { Cannot } {
     let .Some(f) = m.known.lookup(n.v) else { fail Cannot { why: "a call to ${n.v}" } }
     if f.params.len() != n.a.len() { fail Cannot { why: "default arguments of ${f.name}" } }
+    let made = call_known(n, f, mut m)?
+    for x in n.a {
+        if x.k != "handed" { continue }
+        m.temporaries += 1
+        return Code { t: "$ONCE${m.temporaries}@${made.t}", ..made.clone() }
+    }
+    made
+}
+
+fn call_known(n: Node, f: rules.Function, mut m: Maker) -> Code fails { Cannot } {
     let args: Vec<str> = []
     let handed = false
     for i in 0..n.a.len() {
@@ -257,18 +267,29 @@ fn call_own(n: Node, mut m: Maker) -> Code fails { Cannot } {
         }
         handed = true
         let name = n.a[i].a[0].v.clone()
+        if n.a[i].a[0].k == "field" {
+            let before = ""
+            let on = place(n.a[i].a[0], 1, mut before, mut m)?
+            if !before.is_empty() || on.kind != kind { fail Cannot { why: "a ${on.kind} that ${f.name} changes" } }
+            args.push(if is_link(kind) { on.t.clone() } else { "mut ${on.t}" })
+            continue
+        }
         if expr(n.a[i].a[0], "", mut m)?.kind.contains("?") { learn(mut m, n.a[i].a[0], kind) }
         if (m.kinds.lookup(name) ?? "") != kind { fail Cannot { why: "$name, which ${f.name} changes as another type" } }
+        // A link is a place: what is there is changed for everyone who has it.
+        if is_link(kind) {
+            args.push(m.names.lookup(name) ?? "")
+            continue
+        }
         if holds(kind[4..kind.len()]) { deep(m, name, m.tree)? }
         args.push("mut ${m.names.lookup(name) ?? ""}")
     }
     let core = own_result(f)
     let head = "${prime.module_namespace(f.module)}.${prime.function_name(f.name)}"
     if links_to(f) {
-        if !f.changes.is_empty() { fail Cannot { why: "a call to ${f.name}, which changes its arguments" } }
         args.push("mut ${m.heap}")
         if f.counts { args.push(next_level(m)) }
-        return code("${head}_linked(${std.text.join(args, ", ")})?", f.returns)
+        return code("${head}_linked(${std.text.join(args, ", ")})?", if core.is_empty() { "none" } else { core })
     }
     if f.counts && (handed || f.changes.is_empty()) {
         args.push(next_level(m))
@@ -1102,6 +1123,7 @@ fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
         if listed(name, a) is .Some(c) { return c }
         fail Cannot { why: "$name() with these arguments" }
     }
+    if name == "sized" { return code("pylists.sized(${fit(a[0], "i64")?.t})?", "i64") }
     if name == "len" && count == 1 && n.a[0].k != "list" && is_tuple(a[0].kind) { return after(a[0], "${parts_of(a[0].kind, "(").len()}", "i64", mut m) }
     if name.starts_with("math.") { return maths(name[5..name.len()], a, m.digits)? }
     if count == 1 {
@@ -2583,24 +2605,35 @@ pub fn body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, recor
 }
 
 /// A function that takes or gives linked records: it takes them apart, has the work done by a function that other drafts
-/// call as it is, and puts the result together again. `made` is the function with links in its types.
+/// call as it is, and puts the result together again. `made` is the function with links in its types. What it changes is
+/// given back too: linked records are changed where they are kept, anything else in place.
 fn linked_body(item: rules.Item, made: rules.Item, tree: Node, known: Map<str, rules.Function>, records: Map<str, Vec<(str, str)>>, digits: Digits) -> str fails { Cannot } {
-    if !item.f.changes.is_empty() { fail Cannot { why: "a changed argument next to records that lead to each other" } }
     let heap = heap_name(tree)
     let name = prime.function_name(item.f.name)
     let takes: Vec<str> = []
     let gives: Vec<str> = []
+    let result = own_result(item.f)
+    let lowered = own_result(made.f)
+    let back: Vec<str> = []
+    if !result.is_empty() { back.push(put_together(result, lowered, "given")?) }
     let out = "    let heap = linked.empty()\n"
     for i in 0..item.f.params.len() {
         let p = made.f.params[i].clone()
         let shown = prime.function_name(p.name)
-        takes.push("$shown: ${p.kind}")
-        gives.push(shown.clone())
-        if !p.kind.contains("Link<") { continue }
-        let k = kinds.read(item.f.params[i].kind)
-        if shown == "heap" || by_itself(k, made.f.params[i].kind) { fail Cannot { why: "the type ${item.f.params[i].kind} of an argument" } }
-        if k.shape == .Again { out.push("    let $shown = linked.${links.place(k.name)}_new(linked.${links.enter(k, shown)}, mut heap)\n") }
-        else { out.push("    let $shown = linked.${links.enter(k, shown)}\n") }
+        let changes = item.f.changes.contains(p.name)
+        let link = p.kind.contains("Link<")
+        if changes && rebinds(tree, p.name) { fail Cannot { why: "another value for ${p.name}, which also changes" } }
+        let how = if changes && !is_link(p.kind) { "mut " } else { "" }
+        takes.push("$how$shown: ${p.kind}")
+        gives.push("$how$shown")
+        if !link && changes { out.push("    let $shown = $shown.clone()\n") }
+        if link {
+            let k = kinds.read(item.f.params[i].kind)
+            if shown == "heap" || by_itself(k, p.kind) { fail Cannot { why: "the type ${item.f.params[i].kind} of an argument" } }
+            if k.shape == .Again { out.push("    let $shown = linked.${links.place(k.name)}_new(linked.${links.enter(k, shown)}, mut heap)\n") }
+            else { out.push("    let $shown = linked.${links.enter(k, shown)}\n") }
+        }
+        if changes { back.push(put_together(item.f.params[i].kind, p.kind, shown)?) }
     }
     takes.push("mut $heap: linked.Heap")
     gives.push("mut heap")
@@ -2608,15 +2641,21 @@ fn linked_body(item: rules.Item, made: rules.Item, tree: Node, known: Map<str, r
         takes.push("${level_name(tree)}: i64")
         gives.push("0")
     }
-    let call = "${name}_linked(${std.text.join(gives, ", ")})?"
-    let k = kinds.read(item.f.returns)
-    if by_itself(k, made.f.returns) { fail Cannot { why: "the type ${item.f.returns} of a result" } }
-    if !made.f.returns.contains("Link<") { out.push("    $call\n") }
-    else if k.shape == .Again { out.push("    let given = $call\n    linked.${links.leave(k, "heap.${links.place(k.name)}[given - 1]", "0")}\n") }
-    else { out.push("    let given = $call\n    linked.${links.leave(k, "given", "0")}\n") }
-    let returns = if made.f.returns.is_empty() { "" } else { " -> ${made.f.returns}" }
+    out.push("    ${if result.is_empty() { "" } else { "let given = " }}${name}_linked(${std.text.join(gives, ", ")})?\n")
+    out.push("    ${if back.len() == 1 { back[0].clone() } else { "(${std.text.join(back, ", ")})" }}\n")
+    let inner = made.clone()
+    inner.f.returns = lowered.clone()
+    let returns = if lowered.is_empty() { "" } else { " -> $lowered" }
     let deep = if !item.f.counts { "" } else { too_deep(level_name(tree)) }
-    "$out}\n\n/// Part of $name.\npub fn ${name}_linked(${std.text.join(takes, ", ")})$returns fails { paint.Raise } {\n$deep${whole_body(made, tree, known, records, digits)?}"
+    "$out}\n\n/// Part of $name.\npub fn ${name}_linked(${std.text.join(takes, ", ")})$returns fails { paint.Raise } {\n$deep${whole_body(inner, tree, known, records, digits)?}"
+}
+
+/// A value of a draft as the port's own type.
+fn put_together(kind: str, lowered: str, value: str) -> str fails { Cannot } {
+    if !lowered.contains("Link<") { return value.clone() }
+    let k = kinds.read(kind)
+    if by_itself(k, lowered) { fail Cannot { why: "the type $kind of a result" } }
+    "linked.${links.leave(k, if k.shape == .Again { "heap.${links.place(k.name)}[$value - 1]" } else { value }, "0")}"
 }
 
 /// Whether a linked record is inside a type without being an `X | None`: links.blood keeps those apart from the others.
