@@ -1,0 +1,37 @@
+#!/bin/sh
+# run.sh NAME REPOSITORY COMMIT FOLDER [OPTION...] : how much of a project scan, prime and draft get, as one line of JSON.
+# With SPLIT=1, each folder is a port of its own. Logs stay in out/NAME.
+set -eu
+name=$1 repository=$2 commit=$3 folder=$4
+shift 4
+tool=$(cd "$(dirname "$0")/../.." && pwd)/paint2blood
+out=$(pwd)/out/$name
+rm -rf "$out"
+mkdir -p "$out"
+git init -q "$out/source"
+git -C "$out/source" fetch -q --depth 1 "https://github.com/$repository" "$commit"
+git -C "$out/source" checkout -q FETCH_HEAD
+cd "$out/source/$folder"
+"$tool" scan . > "$out/scan.txt"
+parts=.
+[ -z "${SPLIT:-}" ] || parts=$(find . -mindepth 1 -maxdepth 1 -type d ! -name '.*' | sort)
+for part in $parts; do
+  log=$out/$(basename "$(cd "$part" && pwd)")
+  types=
+  # Many Python functions have no types, but doctests that show them.
+  if [ -n "${DOCTESTS:-}" ] && "$tool" types "$part" --doctests --out "$log.types.json" > "$log.types.txt" 2>&1; then types="--types $log.types.json"; fi
+  # shellcheck disable=SC2086
+  "$tool" prime "$part" "$log.port" $types > "$log.prime.txt" 2>&1 || continue
+  "$tool" draft "$log.port" "$@" > "$log.draft.txt" 2>&1 || true
+done
+python3 - "$name" "$repository" "$commit" "$out" <<'P'
+import json, pathlib, re, sys
+name, repository, commit, out = sys.argv[1:]
+out = pathlib.Path(out)
+found = re.search(r"(\d+) of (\d+) functions can be painted", (out / "scan.txt").read_text())
+drafts = [re.search(r"(\d+) of (\d+) unwritten .*?, (\d+) drafted but not checked", f.read_text()) for f in sorted(out.glob("*.draft.txt"))]
+total = [sum(int(d[i]) for d in drafts if d) for i in (1, 2, 3)]
+line = {"name": name, "repository": repository, "commit": commit[:7], "functions": int(found[2]), "stubs": total[1], "matching": total[0], "unchecked": total[2]}
+(out / "result.json").write_text(json.dumps(line) + "\n")
+print(json.dumps(line))
+P

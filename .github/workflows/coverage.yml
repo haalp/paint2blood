@@ -1,0 +1,65 @@
+# How much of real projects paint2blood ports by itself. Run it by hand; the table is in the summary of the run.
+name: coverage
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: python-algorithms, repository: TheAlgorithms/Python, commit: 9059f70e80e3be3c987b9e7c20d63f5053b0d440, folder: ., options: --seed 5 --cases 100 --timeout 2, split: 1, doctests: 1 }
+          - { name: python-keon, repository: keon/algorithms, commit: bd1d152f9ec7331c69be662831610b003b10fc7a, folder: algorithms, options: --seed 5 --cases 100 --timeout 2, split: 1, doctests: 1 }
+          - { name: go-algorithms, repository: TheAlgorithms/Go, commit: 5ba447ec5ff3d1213de65b92e726ee74c5d5cc19, folder: ., options: --seed 11 --timeout 5 }
+          - { name: go-semver, repository: Masterminds/semver, commit: dd2b995c61c39ddd668b23ac919b04d607be35ab, folder: ., options: --seed 11 --timeout 5 }
+          - { name: go-humanize, repository: dustin/go-humanize, commit: 40bf541cde2525d6f62c860877790fbe918b67e1, folder: ., options: --seed 11 --timeout 5 }
+          - { name: go-gods, repository: emirpasic/gods, commit: 1d83d5ae39fbb0de45a60365791ff1c8b9bae953, folder: ., options: --seed 11 --timeout 5 }
+          - { name: typescript-es-toolkit, repository: toss/es-toolkit, commit: e37c4e76296699ac43204c732acedf4cd23ad1ba, folder: src, options: --seed 11 --timeout 5 }
+          - { name: typescript-algorithms, repository: TheAlgorithms/TypeScript, commit: 19b4ced86c99815f142d4a46a028f55487b8038a, folder: ., options: --seed 11 --timeout 5 }
+          - { name: rust-algorithms, repository: TheAlgorithms/Rust, commit: 976f1cdcdab3fab85301c38b28c28e6c5c503e9a, folder: ., options: --seed 5 --timeout 5 }
+          - { name: rust-chrono, repository: chronotope/chrono, commit: e7742ad343abc486d11655b2b8e1a6520e6e82ec, folder: src, options: --seed 5 --cases 100 --timeout 2 }
+          - { name: rust-memchr, repository: BurntSushi/memchr, commit: 9a179612d1a534ccd33546b9b21b44cc4ab3dfa6, folder: src, options: --seed 5 --cases 100 --timeout 2 }
+          - { name: rust-base64, repository: marshallpierce/rust-base64, commit: fe14bcf8e9c5ff6921926297a0783e8a24914632, folder: src, options: --seed 5 --cases 100 --timeout 2 }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install Blood 0.0.23
+        run: |
+          curl -fsSLo /tmp/install-blood.sh https://raw.githubusercontent.com/anomalyco/blood/v0.0.23/tools/install/install.sh
+          sh /tmp/install-blood.sh --version 0.0.23
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with: { python-version: "3.13" }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version: 22 }
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with: { go-version: stable, cache: false }
+      - run: bench/coverage/run.sh ${{ matrix.name }} ${{ matrix.repository }} ${{ matrix.commit }} ${{ matrix.folder }} ${{ matrix.options }}
+        env:
+          SPLIT: ${{ matrix.split }}
+          DOCTESTS: ${{ matrix.doctests }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            out/${{ matrix.name }}/*.txt
+            out/${{ matrix.name }}/result.json
+  table:
+    needs: measure
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { path: out }
+      - run: |
+          python3 - <<'P' >> "$GITHUB_STEP_SUMMARY"
+          import json, pathlib
+          rows = [json.loads(f.read_text()) for f in sorted(pathlib.Path("out").glob("*/result.json"))]
+          print("| Project | Functions | Stubs | Drafted and matching | Drafted, not checked |\n|---|---:|---:|---:|---:|")
+          for r in rows: print(f"| [{r['repository']}](https://github.com/{r['repository']}) at `{r['commit']}` | {r['functions']:,} | {r['stubs']:,} | {r['matching']:,} | {r['unchecked']:,} |")
+          print(f"| all | {sum(r['functions'] for r in rows):,} | {sum(r['stubs'] for r in rows):,} | {sum(r['matching'] for r in rows):,} | {sum(r['unchecked'] for r in rows):,} |")
+          P
