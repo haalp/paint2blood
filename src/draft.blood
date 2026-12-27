@@ -28,7 +28,12 @@ struct Maker {
     known: Map<str, rules.Function>,
     /// A `?` in a type is not known yet.
     kinds: Map<str, str>,
+    /// The types of names that a loop is done with.
+    past: Map<str, str>,
     names: Map<str, str>,
+    /// Set while the condition of an `if` is written: what is left out of it although it could fail.
+    unseen: Vec<str>,
+    settling: bool,
     /// Declarations for names first set inside a block, since Python keeps them afterwards.
     lifted: Vec<str>,
     temporaries: u64,
@@ -194,7 +199,7 @@ fn call_own(n: Node, mut m: Maker) -> Code fails { Cannot } {
         let kind = f.params[i].kind.clone()
         if n.a[i].k != "handed" {
             let nested = f.changes.contains(f.params[i].name) && holds(kind[4..kind.len()])
-            if nested && !fresh(m.records, n.a[i]) { fail Cannot { why: "a value that ${f.name} changes, with lists inside" } }
+            if nested && !fresh(m, n.a[i]) { fail Cannot { why: "a value that ${f.name} changes, with lists inside" } }
             args.push(expr(n.a[i], kind, mut m)?.t.clone())
             continue
         }
@@ -202,7 +207,7 @@ fn call_own(n: Node, mut m: Maker) -> Code fails { Cannot } {
         let name = n.a[i].a[0].v.clone()
         if expr(n.a[i].a[0], "", mut m)?.kind.contains("?") { learn(mut m, n.a[i].a[0], kind) }
         if (m.kinds.lookup(name) ?? "") != kind { fail Cannot { why: "$name, which ${f.name} changes as another type" } }
-        if holds(kind[4..kind.len()]) { deep(m.records, name, m.tree)? }
+        if holds(kind[4..kind.len()]) { deep(m, name, m.tree)? }
         args.push("mut ${m.names.lookup(name) ?? ""}")
     }
     let core = own_result(f)
@@ -216,6 +221,19 @@ fn call_own(n: Node, mut m: Maker) -> Code fails { Cannot } {
     if f.changes.len() == 1 { return made }
     for i in 0..f.changes.len() { if f.changes[i] == f.gives { return code("(${made.t}).$i", parts_of(f.returns, "(")[i]) } }
     fail Cannot { why: "a call to ${f.name}" }
+}
+
+/// Whether working a piece out can fail.
+fn risky(t: str) -> bool { t.contains("?") }
+
+/// A value that is known already, after working out what it was asked of, as Python does.
+fn after(c: Code, value: str, kind: str, mut m: Maker) -> Code {
+    if !risky(c.t) { return code(value, kind) }
+    if m.settling {
+        m.unseen.push(c.t.clone())
+        return code(value, kind)
+    }
+    code("{\n    let _seen = ${c.t}\n    $value\n}", kind)
 }
 
 fn code(t: str, kind: str) -> Code { Code { t: t.clone(), kind: kind.clone(), place: false, loose: false } }
@@ -351,7 +369,10 @@ fn roots(n: Node) -> Vec<str> {
     if n.k == "index" || n.k == "field" { return roots(n.a[0]) }
     let out: Vec<str> = []
     if n.k == "or" || n.k == "and" || n.k == "if" || n.k == "list" || n.k == "record" || n.k == "table" { for x in n.a { for r in roots(x) { out.push(r.clone()) } } }
-    if n.k == "comp" { for r in roots(n.a[0]) { if !std.text.split_whitespace(n.v).contains(r) { out.push(r.clone()) } } }
+    if n.k == "comp" || n.k == "comps" {
+        let own = std.text.split_whitespace(std.text.join([l.v.clone() for l in loops_of(n)], " "))
+        for r in roots(n.a[0]) { if !own.contains(r) { out.push(r.clone()) } }
+    }
     out
 }
 
@@ -380,9 +401,13 @@ fn mutated(n: Node, name: str, inner: bool) -> bool {
 fn alone(value: Node, kind: str, m: Maker) fails { Cannot } {
     if !holds(kind) { return }
     // A new record looked at each of its fields when it was made.
-    if value.k == "record" || value.k == "comp" && value.a[0].k == "record" { return }
+    if value.k == "record" || (value.k == "comp" || value.k == "comps") && value.a[0].k == "record" { return }
     // Nothing changes after a return.
     if m.at < m.here.a.len() && m.here.a[m.at].k == "return" { return }
+    // A new list may still hold the same lists as another.
+    if holds(kind[4..kind.len()]) {
+        for r in sharers(value) { if mutated(m.tree, r, true) { fail Cannot { why: "a second list with the lists in $r, which change" } } }
+    }
     for r in roots(value) {
         if !mutated(m.tree, r, false) { continue }
         let count = m.here.a.len()
@@ -401,6 +426,18 @@ fn alone(value: Node, kind: str, m: Maker) fails { Cannot } {
     }
 }
 
+/// Names of lists that a new list is made from.
+fn sharers(n: Node) -> Vec<str> {
+    if n.k == "name" { return [n.v.clone()] }
+    if n.k == "list" { return roots(n) }
+    let out: Vec<str> = []
+    let from: u64 = if n.k == "slice" || n.k == "reversed" || n.k == "method" { 1 } else { n.a.len() }
+    if from == 1 && n.a.len() > 0 || n.k == "call" || n.k == "bin" || n.k == "if" || n.k == "or" || n.k == "and" {
+        for i in 0..from { for r in sharers(n.a[i]) { out.push(r.clone()) } }
+    }
+    out
+}
+
 fn changes(n: Node, name: str) -> u64 {
     if n.a.is_empty() { return 0 }
     let total: u64 = 0
@@ -417,38 +454,66 @@ fn changes(n: Node, name: str) -> u64 {
 fn keeps(name: str) -> bool { name == "append" || name == "extend" || name == "insert" || name == "add" || name == "update" || name == "setdefault" }
 
 /// Changing a list inside another is safe only when nothing else can hold that inner list.
-fn deep(records: Map<str, Vec<(str, str)>>, name: str, tree: Node) fails { Cannot } {
+fn deep(m: Maker, name: str, tree: Node) fails { Cannot } {
     let shared = false
-    if tree.k == "set" && tree.a[0].v == name { shared = !fresh(records, tree.a[1]) }
+    if tree.k == "set" && tree.a[0].v == name { shared = !fresh(m, tree.a[1]) }
     if (tree.k == "swap" || tree.k == "unpack") && sets(tree, name) { shared = true }
     if tree.k == "for" { for i in 2..tree.a.len() { if tree.a[i].v == name { shared = true } } }
     if tree.k == "method" && tree.a[0].k == "name" && tree.a[0].v == name && keeps(tree.v) {
         // The last argument is what is kept; a key or a position before it can't change.
-        if tree.a.len() > 1 && !fresh(records, tree.a[tree.a.len() - 1]) { shared = true }
+        if tree.a.len() > 1 && !fresh(m, tree.a[tree.a.len() - 1]) { shared = true }
     }
-    if tree.k == "put" && tree.a[0].k == "name" && tree.a[0].v == name && !fresh(records, tree.a[2]) { shared = true }
+    if tree.k == "put" && tree.a[0].k == "name" && tree.a[0].v == name && !fresh(m, tree.a[2]) { shared = true }
     if shared { fail Cannot { why: "a list inside $name that other names may share" } }
-    for x in tree.a { deep(records, name, x)? }
+    for x in tree.a { deep(m, name, x)? }
 }
 
 /// A value that is new here, and so are the lists in it. Numbers and strings can't change, so they count as new.
-fn fresh(records: Map<str, Vec<(str, str)>>, n: Node) -> bool {
-    if n.k == "name" || n.k == "index" || n.k == "field" || n.k == "slice" || n.k == "reversed" || n.k == "own" || n.k == "or" || n.k == "and" || n.k == "if" { return false }
-    if n.k == "comp" { return fresh(records, n.a[0]) || plain_value(n.a[0]) }
+fn fresh(m: Maker, n: Node) -> bool {
+    // A copy of a list without lists in it.
+    let copy = n.k == "slice" || n.k == "reversed" || (n.k == "method" && n.v == "copy") || (n.k == "call" && (n.v == "list" || n.v == "sorted") && n.a.len() == 1)
+    if copy && n.a[0].k == "name" { return flat_name(m, n.a[0]) }
+    if n.k == "name" || n.k == "index" || n.k == "field" || copy || n.k == "own" || n.k == "inner" || n.k == "or" || n.k == "and" || n.k == "if" { return false }
+    if n.k == "method" { for x in ["get", "values", "items", "pop", "setdefault"] { if x == n.v { return false } } }
+    if n.k == "lazy" { return fresh(m, n.a[0]) }
+    if n.k == "comp" || n.k == "comps" { return fresh(m, n.a[0]) || plain_value(n.a[0]) }
     if n.k == "call" { return n.v == "range" || n.v == "Counter" || n.a.is_empty() }
-    if n.k == "bin" && (n.v == "+" || n.v == "*") { return bottom(n.a[0]) && bottom(n.a[1]) }
-    if n.k == "list" { for x in n.a { if !fresh(records, x) && !plain_value(x) { return false } } }
+    if n.k == "bin" && (n.v == "+" || n.v == "*") { return brings_none(m, n.a[0], n.v == "*") && brings_none(m, n.a[1], n.v == "*") }
+    if n.k == "list" { for x in n.a { if !fresh(m, x) && !plain_value(x) { return false } } }
     if n.k == "record" {
-        let fields = records.lookup(kinds.record_name(n.v)) ?? []
-        for i in 0..n.a.len() { if i < fields.len() && holds(fields[i].1) && !fresh(records, n.a[i]) { return false } }
+        let fields = m.records.lookup(kinds.record_name(n.v)) ?? []
+        for i in 0..n.a.len() { if i < fields.len() && holds(fields[i].1) && !fresh(m, n.a[i]) { return false } }
     }
     true
 }
 
-/// A list literal of plain values, or a number: `[0] * n` makes no inner lists.
-fn bottom(n: Node) -> bool {
-    if n.k == "list" { for x in n.a { if x.k == "list" || x.k == "comp" || x.k == "name" || x.k == "index" { return false } } }
-    n.k != "comp"
+/// Whether a value is surely no list and has none in it, so that nobody can see it twice.
+fn listless(m: Maker, n: Node) -> bool {
+    if plain_value(n) || n.k == "concat" { return true }
+    if n.k == "name" {
+        let kind = m.kinds.lookup(n.v) ?? m.past.lookup(n.v) ?? "?"
+        return !holds(kind) && !kind.contains("?")
+    }
+    if n.k == "index" && n.a[0].k == "name" { return flat_name(m, n.a[0]) }
+    if n.k == "bin" { return listless(m, n.a[0]) && listless(m, n.a[1]) }
+    false
+}
+
+/// Whether a name holds a list, dict or set with nothing in it that can change, or something simpler.
+fn flat_name(m: Maker, n: Node) -> bool {
+    let kind = m.kinds.lookup(n.v) ?? m.past.lookup(n.v) ?? ""
+    n.k == "name" && !kind.is_empty() && (!holds(kind) || (kind.len() > 4 && !holds(kind[4..kind.len()])))
+}
+
+/// Whether `n` is a side of `+` or `*` that brings no lists of others into the new one. `[[0] * 3] * 3` has the same list three times.
+fn brings_none(m: Maker, n: Node, times: bool) -> bool {
+    if listless(m, n) || flat_name(m, n) { return true }
+    if n.k == "list" {
+        for x in n.a { if !listless(m, x) && (times || !fresh(m, x)) { return false } }
+        return true
+    }
+    // Repeating what a comprehension made repeats its lists.
+    fresh(m, n) && !(times && (n.k == "comp" || n.k == "comps"))
 }
 
 /// Arithmetic and literals: never a list.
@@ -461,6 +526,10 @@ fn many(nodes: Vec<Node>, want: str, mut m: Maker) -> Vec<Code> fails { Cannot }
 }
 
 fn compare(n: Node, mut m: Maker) -> Code fails { Cannot } {
+    if (n.v == "in" || n.v == "not in") && n.a[1].k == "lazy" {
+        let found = first_of(Node { k: "call", v: "in", a: [n.a[1].clone(), n.a[0].clone()] }, mut m)?
+        return if n.v == "in" { found } else { code("!(${found.t})", "bool") }
+    }
     let a = expr(n.a[0], "", mut m)?
     let op = n.v.clone()
     let right = n.a[1].clone()
@@ -471,6 +540,23 @@ fn compare(n: Node, mut m: Maker) -> Code fails { Cannot } {
         if right.k == "set of" { right = Node { k: "list", ..right } }
         right = row(right)
     }
+    if right.k == "index" && right.a[0].k == "name" && is_table(m.kinds.lookup(right.a[0].v) ?? "") {
+        // Blood has to be told the type of what is looked up before it goes to a helper.
+        let of = expr(right, "", mut m)?
+        if of.kind.starts_with("Vec<") {
+            m.temporaries += 1
+            let looked = "looked_${m.temporaries}"
+            let held = "within_${m.temporaries}"
+            m.kinds.insert(" $looked", a.kind.clone())
+            m.names.insert(" $looked", looked.clone())
+            m.kinds.insert(" $held", of.kind.clone())
+            m.names.insert(" $held", held.clone())
+            let found = compare(Node { a: [Node { k: "name", v: " $looked", a: [] }, Node { k: "name", v: " $held", a: [] }], ..n.clone() }, mut m)?
+            m.kinds.remove(" $looked")
+            m.kinds.remove(" $held")
+            return code("{\nlet $looked = ${owned(a)}\nlet $held: ${of.kind} = ${owned(of)}\n${found.t}\n}", "bool")
+        }
+    }
     let b = expr(right, if right.k == "list" && (number(a.kind) || a.kind == "str") { "Vec<${a.kind}>" } else { "" }, mut m)?
     if (op == "is" || op == "is not") && right.k == "bool" && a.kind == "bool" {
         return code("${if (op == "is") == (right.v == "true") { "" } else { "!" }}${tight(a)}", "bool")
@@ -478,8 +564,18 @@ fn compare(n: Node, mut m: Maker) -> Code fails { Cannot } {
     if op == "is" || op == "is not" || ((op == "==" || op == "!=") && b.kind == "none") {
         if b.kind != "none" { fail Cannot { why: "is, on something other than None" } }
         let none = op == "is" || op == "=="
-        if !a.kind.starts_with("Option<") { return code(if none { "false" } else { "true" }, "bool") }
+        if !a.kind.starts_with("Option<") { return after(a, if none { "false" } else { "true" }, "bool", mut m) }
         return code("${tight(a)}.${if none { "is_none" } else { "is_some" }}()", "bool")
+    }
+    if (op == "in" || op == "not in") && risky(a.t) && risky(b.t) {
+        // Python works out what it looks for first.
+        m.temporaries += 1
+        let looked = "looked_${m.temporaries}"
+        m.kinds.insert(" $looked", a.kind.clone())
+        m.names.insert(" $looked", looked.clone())
+        let found = compare(Node { a: [Node { k: "name", v: " $looked", a: [] }, n.a[1].clone()], ..n.clone() }, mut m)?
+        m.kinds.remove(" $looked")
+        return code("{\nlet $looked = ${owned(a)}\n${found.t}\n}", "bool")
     }
     if op == "in" || op == "not in" {
         let found = b.kind == "str" && a.kind == "str"
@@ -553,7 +649,6 @@ fn arithmetic(op: str, left: Code, right: Code, power: str, digits: Digits) -> C
     if op == "*" && a.kind == "i64" && (b.kind == "str" || b.kind.starts_with("Vec<")) { return arithmetic(op, b, a, "", digits)? }
     if op == "+" && a.kind == "Vec<?>" && b.kind.starts_with("Vec<") { a = fit(a, b.kind)? }
     if op == "+" && b.kind == "Vec<?>" && a.kind.starts_with("Vec<") { b = fit(b, a.kind)? }
-    if op == "*" && a.kind.starts_with("Vec<Vec<") { fail Cannot { why: "a list repeated inside a list, which Python shares" } }
     if op == "+" && a.kind.starts_with("Vec<") && a.kind == b.kind { return code("py.added(${a.t}, ${b.t})", a.kind) }
     if op == "*" && a.kind.starts_with("Vec<") && a.kind != "Vec<?>" && b.kind == "i64" { return code("py.repeated(${a.t}, ${b.t})", a.kind) }
     if a.kind == "bool" { a = fit(a, "i64")? }
@@ -627,6 +722,108 @@ fn inexact(what: str) -> Cannot { Cannot { why: "$what exactly, since the last d
 
 fn exact(n: Node) -> str { if n.k == "int" { n.v.clone() } else { "" } }
 
+/// The loops of a comprehension, each with its names, what it goes over and its conditions.
+fn loops_of(n: Node) -> Vec<Node> {
+    if n.k == "comps" { return [n.a[i].clone() for i in 1..n.a.len()] }
+    [Node { k: "each", v: n.v.clone(), a: [n.a[i].clone() for i in 1..n.a.len()] }]
+}
+
+/// A comprehension as written loops. `head` opens them, and `tails` closes each, the innermost first.
+struct Loops { head: str, tails: Vec<str>, steps: Vec<(str, str, str)>, was: Vec<(str, Option<str>, Option<str>)> }
+
+/// Start the loops of a comprehension. Its names are known until `close`.
+fn open(n: Node, mut m: Maker) -> Loops fails { Cannot } {
+    let out = Loops { head: "", tails: [], steps: [], was: [] }
+    for l in loops_of(n) {
+        let names: Vec<str> = [x.clone() for x in std.text.split_whitespace(l.v)]
+        let taken = false
+        for x in names {
+            out.was.push((x.clone(), m.kinds.lookup(x), m.names.lookup(x)))
+            if m.names.lookup(x).is_some() { taken = true }
+        }
+        let step = prime.function_name(names[0])
+        if taken || names.len() > 1 {
+            m.temporaries += 1
+            // Blood refuses a name that hides another.
+            step = if names.len() > 1 { "at_${m.temporaries}" } else { "${step}_${m.temporaries}" }
+        }
+        let over = ""
+        if names.len() == 1 {
+            let (range, of) = walk(l.a[0], mut m)?
+            over = range
+            m.kinds.insert(names[0].clone(), of)
+            m.names.insert(names[0].clone(), step.clone())
+        } else { over = together(l.a[0], names, step, mut m)? }
+        let conditions: Vec<str> = []
+        for i in 1..l.a.len() { conditions.push(tight(yes(l.a[i], mut m)?)) }
+        let filter = std.text.join(conditions, " && ")
+        out.steps.push((step.clone(), over.clone(), filter.clone()))
+        out.head.push("for $step in $over {\n${if filter.is_empty() { "" } else { "if $filter {\n" }}")
+        out.tails.insert(0, if filter.is_empty() { "}\n" } else { "}\n}\n" }) ?? {}
+    }
+    out
+}
+
+fn close(l: Loops, mut m: Maker) {
+    for i in 0..l.was.len() {
+        let (name, kind, shown) = l.was[l.was.len() - 1 - i].clone()
+        if kind is .Some(k) { m.kinds.insert(name.clone(), k) } else { m.kinds.remove(name) }
+        if shown is .Some(x) { m.names.insert(name.clone(), x) } else { m.names.remove(name) }
+    }
+}
+
+/// any(), all() and next() of a generator, and `x in` one: they stop at the first item that decides.
+fn first_of(n: Node, mut m: Maker) -> Code fails { Cannot } {
+    let c = n.a[0].a[0].clone()
+    m.temporaries += 1
+    let found = "found_${m.temporaries}"
+    let looked = "looked_${m.temporaries}"
+    let start = ""
+    let item = c.a[0].clone()
+    if n.v == "in" {
+        let a = expr(n.a[1], "", mut m)?
+        if a.kind == "none" || a.kind.contains("?") { fail wrong("in", a) }
+        start = "let $looked: ${a.kind} = ${owned(a)}\n"
+        m.kinds.insert(" $looked", a.kind.clone())
+        m.names.insert(" $looked", looked.clone())
+        item = Node { k: "cmp", v: "==", a: [Node { k: "name", v: " $looked", a: [] }, item] }
+    }
+    let l = open(c, mut m)?
+    let body = ""
+    let kind = "bool"
+    let first = "false"
+    let last = found.clone()
+    if n.v == "next" {
+        let x = expr(item, "", mut m)?
+        if x.kind.contains("?") || x.kind == "none" { fail Cannot { why: "next() of values without a clear type" } }
+        kind = x.kind.clone()
+        let given = n.a.len() > 1 && n.a[1].k != "none"
+        if given && !plain_value(n.a[1]) && n.a[1].k != "name" { fail Cannot { why: "a default of next() that is worked out" } }
+        let maybe = if kind.starts_with("Option<") { kind.clone() } else { "Option<$kind>" }
+        body = "$found = ${fit(x, maybe)?.t}\n${found}_set = true\nbreak\n"
+        start.push("let ${found}_set = false\n")
+        first = ".None"
+        close(l, mut m)
+        let other = if n.a.len() == 1 { "fail paint.Raise { kind: \"StopIteration\" }" } else if given { owned(expr(n.a[1], kind, mut m)?) } else { "" }
+        if other.is_empty() { kind = maybe.clone() }
+        else if maybe == kind { last = "if ${found}_set { $found } else { $other }" }
+        else { last = "if $found is .Some(${found}_first) { ${found}_first } else { $other }" }
+        start.push("let $found: $maybe = .None\n")
+        found = "${found}_set"
+    } else {
+        let c2 = yes(item, mut m)?
+        close(l, mut m)
+        if n.v == "all" { first = "true" }
+        body = "if ${if n.v == "all" { "!" } else { "" }}${tight(c2)} {\n$found = ${n.v != "all"}\nbreak\n}\n"
+        start.push("let $found = $first\n")
+        if n.v == "all" { found = "!$found" }
+    }
+    let out = "{\n$start${l.head}$body"
+    for i in 0..l.tails.len() { out.push("${l.tails[i]}${if i + 1 < l.tails.len() { "if $found { break }\n" } else { "" }}") }
+    m.kinds.remove(" $looked")
+    code("$out$last\n}", kind)
+}
+
 fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
     let name = n.v.clone()
     let count = n.a.len()
@@ -634,17 +831,19 @@ fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
         let c = expr(n.a[0], "Vec<bool>", mut m)?
         return code("py.$name(${c.t})", "bool")
     }
+    if (name == "any" || name == "all" || name == "next") && count >= 1 && n.a[0].k == "lazy" { return first_of(n, mut m)? }
     if name == "len" && count == 1 && ((n.a[0].k == "call" && n.a[0].v == "set" && n.a[0].a.len() == 1) || n.a[0].k == "set of") {
         let of = sure(expr(if n.a[0].k == "call" { n.a[0].a[0].clone() } else { Node { k: "list", ..n.a[0].clone() } }, "", mut m)?)?
         if of.kind == "str" { return code("py.distinct(py.chars(${of.t})).len().to_i64()", "i64") }
         if of.kind == "Vec<i64>" || of.kind == "Vec<str>" || of.kind == "Vec<bool>" { return code("py.distinct(${of.t}).len().to_i64()", "i64") }
     }
-    let a = many([row(x) for x in n.a], "", mut m)?
+    let whole_of: Vec<str> = ["sum", "max", "min", "sorted", "list", "set", "dict", "len", "Counter", "max_length", "min_length"]
+    let a = many([if x.k == "lazy" && (whole_of.contains(name) || name.ends_with(" by")) { x.a[0].clone() } else { row(x) } for x in n.a], "", mut m)?
     if count >= 1 { a[0] = sure(a[0])? }
     if count == 0 && name == "set" { return code("Set.new()", "Set<?>") }
     if count == 0 && name == "dict" { return code("Map.new()", "Map<?>") }
     if count == 0 && name == "list" { return code("[]", "Vec<?>") }
-    if name == "len" && count == 1 && n.a[0].k != "list" && is_tuple(a[0].kind) { return code("${parts_of(a[0].kind, "(").len()}", "i64") }
+    if name == "len" && count == 1 && n.a[0].k != "list" && is_tuple(a[0].kind) { return after(a[0], "${parts_of(a[0].kind, "(").len()}", "i64", mut m) }
     if name.starts_with("math.") { return maths(name[5..name.len()], a, m.digits)? }
     if count == 1 {
         let x = a[0].clone()
@@ -788,13 +987,13 @@ fn place(n: Node, depth: u64, mut out: str, mut m: Maker) -> Code fails { Cannot
     if n.k != "index" && n.k != "field" { fail Cannot { why: "changing ${n.k}" } }
     let on = place(n.a[0], depth, mut out, mut m)?
     if n.k == "field" {
-        for r in roots(n) { deep(m.records, r, m.tree)? }
+        for r in roots(n) { deep(m, r, m.tree)? }
         return part_of(on, n.v, m)?
     }
     let of = inside(on.kind, "Vec")
     if is_table(on.kind) { fail Cannot { why: "a change deep inside a dict" } }
     if of.is_empty() || of == "?" { fail wrong("indexing", on) }
-    for r in roots(n) { deep(m.records, r, m.tree)? }
+    for r in roots(n) { deep(m, r, m.tree)? }
     m.temporaries += 1
     out.push("${pad(depth)}let at_${m.temporaries} = py.position(${expr(n.a[1], "i64", mut m)?.t}, ${on.t}.len())?\n")
     code("${on.t}[at_${m.temporaries}]", of)
@@ -852,13 +1051,21 @@ fn popped(n: Node, depth: u64, mut out: str, mut m: Maker) -> Option<Code> fails
         let key = expr(n.a[1], pair[0], mut m)?
         if n.a.len() == 2 { return .Some(code("py.pull(mut ${on.t}, ${key.t})?", pair[1])) }
         if n.a[2].k == "none" { return .Some(code("${on.t}.shift_remove(${key.t})", "Option<${pair[1]}>")) }
-        return .Some(loose("${on.t}.shift_remove(${key.t}) ?? ${owned(expr(n.a[2], pair[1], mut m)?)}", pair[1]))
+        return .Some(eagerly("${on.t}.shift_remove(${key.t})", owned(expr(n.a[2], pair[1], mut m)?), pair[1], mut m))
     }
     if n.a.len() > 2 { return .None }
     let of = inside(on.kind, "Vec")
     if of.is_empty() || of == "?" { fail wrong(".pop()", on) }
     let at = if n.a.len() == 2 { expr(n.a[1], "i64", mut m)?.t.clone() } else { "-1" }
     .Some(code("py.take${if copies(of) { "_number" } else { "" }}(mut ${on.t}, $at)?", of))
+}
+
+/// `value ?? other`, with `other` worked out first where that can fail, as Python does.
+fn eagerly(value: str, other: str, kind: str, mut m: Maker) -> Code {
+    if !risky(other) { return loose("$value ?? $other", kind) }
+    m.temporaries += 1
+    let id = m.temporaries
+    code("{\nlet other_$id = $other\n$value ?? other_$id\n}", kind)
 }
 
 fn method(n: Node, mut m: Maker) -> Code fails { Cannot } {
@@ -870,7 +1077,7 @@ fn method(n: Node, mut m: Maker) -> Code fails { Cannot } {
         on = expr(n.a[0], "", mut m)?
     }
     let a: Vec<Code> = []
-    for i in 1..n.a.len() { a.push(sure(expr(n.a[i], "", mut m)?)?) }
+    for i in 1..n.a.len() { a.push(sure(expr(if n.v == "join" && n.a[i].k == "lazy" { n.a[i].a[0].clone() } else { n.a[i].clone() }, "", mut m)?)?) }
     let count = a.len()
     if on.kind == "str" {
         let text = true
@@ -906,7 +1113,7 @@ fn method(n: Node, mut m: Maker) -> Code fails { Cannot } {
         if n.v == "get" && count == 2 {
             let other = expr(n.a[2], if n.a[2].k == "none" { "" } else { pair[1] }, mut m)?
             if other.kind == "none" { return code("${tight(on)}.lookup(${fit(a[0], pair[0])?.t})", "Option<${pair[1]}>") }
-            return loose("${tight(on)}.lookup(${fit(a[0], pair[0])?.t}) ?? ${owned(other)}", pair[1])
+            return eagerly("${tight(on)}.lookup(${fit(a[0], pair[0])?.t})", owned(other), pair[1], mut m)
         }
         if n.v == "keys" && count == 0 { return code("${tight(on)}.keys()", "Vec<${pair[0]}>") }
         if n.v == "values" && count == 0 { return code("${tight(on)}.values()", "Vec<${pair[1]}>") }
@@ -1030,7 +1237,11 @@ fn plain(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
             code("!${tight(c)}", "bool")
         },
         "and" | "or" => {
+            // What is left out of these depends on the ones before it.
+            let settling = m.settling
+            m.settling = false
             let all = many(n.a, "", mut m)?
+            m.settling = settling
             let bools = true
             for c in all { if c.kind != "bool" { bools = false } }
             if want != "bool" && !bools {
@@ -1162,34 +1373,23 @@ fn plain(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
             if on.kind != "str" && !on.kind.starts_with("Vec<") { fail wrong("reversing", on) }
             code("py.${if on.kind == "str" { "reversed_text" } else { "reversed" }}(${on.t})", on.kind)
         },
-        "comp" => {
-            let names: Vec<str> = [x.clone() for x in std.text.split_whitespace(n.v)]
-            let kept = [m.kinds.lookup(x) for x in names]
-            let was = [m.names.lookup(x) for x in names]
-            let over = ""
-            let step = prime.function_name(names[0])
-            if names.len() == 1 {
-                let (range, of) = walk(n.a[1], mut m)?
-                over = range
-                m.kinds.insert(names[0].clone(), of)
-                m.names.insert(names[0].clone(), step.clone())
-            } else {
-                m.temporaries += 1
-                step = "at_${m.temporaries}"
-                over = together(n.a[1], names, step, mut m)?
-            }
-            let conditions: Vec<str> = []
-            for i in 2..n.a.len() { conditions.push(tight(yes(n.a[i], mut m)?)) }
+        "comp" | "comps" => {
+            let l = open(n, mut m)?
             let c = expr(n.a[0], inside(want, "Vec"), mut m)?
-            for i in 0..names.len() {
-                if kept[i] is .Some(k) { m.kinds.insert(names[i].clone(), k.clone()) } else { m.kinds.remove(names[i]) }
-                if was[i] is .Some(w) { m.names.insert(names[i].clone(), w.clone()) }
-            }
+            close(l, mut m)
             if c.kind == "none" { fail Cannot { why: "a list of None" } }
-            let filter = if conditions.is_empty() { "" } else { " if ${std.text.join(conditions, " && ")}" }
             let each = if whole(c.t) { "${c.t}i64" } else { owned(c) }
-            code("[$each for $step in $over$filter]", "Vec<${c.kind}>")
+            if n.k == "comps" {
+                m.temporaries += 1
+                let made = "made_${m.temporaries}"
+                let out = "{\nlet $made: Vec<${c.kind}> = []\n${l.head}$made.push($each)\n"
+                for t in l.tails { out.push(t) }
+                return code("$out$made\n}", "Vec<${c.kind}>")
+            }
+            let (step, over, filter) = l.steps[0].clone()
+            code("[$each for $step in $over${if filter.is_empty() { "" } else { " if $filter" }}]", "Vec<${c.kind}>")
         },
+        "lazy" => fail Cannot { why: "a generator here" },
         "inner" => call_inner(n, mut m)?,
         "own" => call_own(n, mut m)?,
         "isa" => {
@@ -1201,7 +1401,7 @@ fn plain(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
                 else if is_table(of) { " dict " } else if is_set(of) { " set " } else if is_tuple(of) { " tuple " } else { " list " }
             let yes = false
             for t in std.text.split_whitespace(n.v) { if name.contains(" $t ") { yes = true } }
-            code(if yes { "true" } else { "false" }, "bool")
+            after(c, if yes { "true" } else { "false" }, "bool", mut m)
         },
         "shown" => {
             let c = sure(expr(n.a[0], "", mut m)?)?
@@ -1268,7 +1468,9 @@ fn fit_number(c: Code) -> Code fails { Cannot } {
 /// A value used as a yes or no.
 fn yes(n: Node, mut m: Maker) -> Code fails { Cannot } {
     if n.k == "and" || n.k == "or" { return expr(n, "bool", mut m)? }
-    truth(expr(n, "", mut m)?)?
+    let c = expr(n, "", mut m)?
+    let made = truth(c)?
+    if made.t == "true" && c.t != "true" { after(c, "true", "bool", mut m) } else { made }
 }
 
 fn condition(n: Node, mut m: Maker) -> str fails { Cannot } { yes(n, mut m)?.t }
@@ -1314,7 +1516,8 @@ fn walk(n: Node, mut m: Maker) -> (str, str) fails { Cannot } {
         if n.a.len() == 1 { return (if whole(first.t) { "0i64..${tight(first)}" } else { "0..${tight(first)}" }, "i64") }
         return ("${if whole(first.t) { "(${first.t}i64)" } else { tight(first) }}..${tight(expr(n.a[1], "i64", mut m)?)}", "i64")
     }
-    let on = sure(expr(row(n), "", mut m)?)?
+    let on = sure(expr(if n.k == "lazy" { n.a[0].clone() } else { row(n) }, "", mut m)?)?
+    if n.k == "lazy" && risky(on.t) { fail Cannot { why: "a loop over a generator that can fail" } }
     if on.kind == "str" { return ("py.chars(${on.t})", "str") }
     if is_table(on.kind) && !on.kind.contains("?") { return ("${tight(on)}.keys()", draft_rust.inside(on.kind)[0].clone()) }
     if is_set(on.kind) { fail Cannot { why: "going over a set, whose order varies" } }
@@ -1494,7 +1697,7 @@ fn new_arguments(c: Node, mut m: Maker) -> Option<(Node, Vec<(str, str)>)> fails
     let made: Vec<(str, str)> = []
     for i in 0..f.params.len() {
         let kind = f.params[i].kind.clone()
-        if !f.changes.contains(f.params[i].name) || kind.contains("?") || c.a[i].k == "name" || !fresh(m.records, c.a[i]) { continue }
+        if !f.changes.contains(f.params[i].name) || kind.contains("?") || c.a[i].k == "name" || !fresh(m, c.a[i]) { continue }
         let value = owned(expr(c.a[i], kind, mut m)?)
         m.temporaries += 1
         let name = " made ${m.temporaries}"
@@ -1571,6 +1774,10 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
             if !last { out.push(" else { fail paint.Raise { kind: raised.clone() } }") }
             "$out${if last && n.a.len() == 2 { "" } else { "\n" }}$gap    },\n$gap}\n"
         },
+        "tried" => {
+            let t = try { expr(n.a[0], "", mut m)?.t.clone() } catch { Cannot { .. } => "" }
+            if risky(t) { "${gap}let _seen = $t\n" } else { "" }
+        },
         "raise" => "${gap}fail paint.Raise { kind: \"${n.v}\" }\n",
         "break" => if m.flag.is_empty() { "${gap}break\n" } else { "$gap${m.flag} = false\n${gap}break\n" },
         "else" => {
@@ -1582,10 +1789,19 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
         },
         "continue" => "${gap}continue\n",
         "if" => {
+            let before = m.unseen.clone()
+            m.unseen = []
+            m.settling = true
             let c = condition(n.a[0], mut m)?
+            m.settling = false
+            let unseen = m.unseen.clone()
+            m.unseen = before
+            let first = ""
+            if c == "false" || c == "true" { for t in unseen { first.push("${gap}let _seen = $t\n") } }
+            else if !unseen.is_empty() { c = condition(n.a[0], mut m)? }
             // Types are known here, so checks like isinstance are already settled.
-            if c == "false" { return part(n.a[2], depth, false, mut m)? }
-            let out = "${gap}if $c {\n${part(n.a[1], depth + 1, false, mut m)?}$gap}"
+            if c == "false" { return "$first${part(n.a[2], depth, false, mut m)?}" }
+            let out = "$first${gap}if $c {\n${part(n.a[1], depth + 1, false, mut m)?}$gap}"
             if !n.a[2].a.is_empty() {
                 let next = if n.a[2].a.len() == 1 && n.a[2].a[0].k == "if" { statement(n.a[2].a[0], depth, mut m)?.trim().clone() } else { "" }
                 if next.starts_with("if ") { out.push(" else $next") } else { out.push(" else {\n${part(n.a[2], depth + 1, false, mut m)?}$gap}") }
@@ -1609,7 +1825,7 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
             if value.k == "list" && value.v == "tuple" && !is_tuple(hint) && steady_row(value, mut m) { value = row(value) }
             let c = expr(value, hint, mut m)?
             if value.k == "list" && value.v.is_empty() && !c.kind.contains("?") { c = expr(value, c.kind, mut m)? }
-            let made = value.k == "list" || value.k == "comp" || value.k == "table" || value.k == "set of" || value.k == "record"
+            let made = value.k == "list" || value.k == "comp" || value.k == "comps" || value.k == "table" || value.k == "set of" || value.k == "record"
             if holds(c.kind) && !made && !roots(n.a[1]).is_empty() && mutated(m.tree, n.a[0].v, false) {
                 fail Cannot { why: "two names for one value, ${n.a[0].v}, which changes" }
             }
@@ -1776,13 +1992,19 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
                     if c.v == "setdefault" && c.a.len() == 3 {
                         alone(c.a[2], pair[1], m)?
                         let key = expr(c.a[1], pair[0], mut m)?
-                        return "$out${gap}if !${target.t}.contains(${key.t}) { ${target.t}.insert(${owned(key)}, ${owned(expr(c.a[2], pair[1], mut m)?)}) }\n"
+                        let value = owned(expr(c.a[2], pair[1], mut m)?)
+                        if risky(value) {
+                            m.temporaries += 1
+                            out.push("${gap}let other_${m.temporaries} = $value\n")
+                            value = "other_${m.temporaries}"
+                        }
+                        return "$out${gap}if !${target.t}.contains(${key.t}) { ${target.t}.insert(${owned(key)}, $value) }\n"
                     }
                 }
                 let of = inside(target.kind, "Vec")
                 if of.is_empty() || of == "?" { fail wrong(".${c.v}()", target) }
                 if c.v == "extend" && c.a.len() == 2 && !of.starts_with("Vec<") {
-                    let more = sure(expr(c.a[1], "", mut m)?)?
+                    let more = sure(expr(if c.a[1].k == "lazy" { c.a[1].a[0].clone() } else { c.a[1].clone() }, "", mut m)?)?
                     if more.kind == "str" { more = code("py.chars(${more.t})", "Vec<str>") }
                     return "$out${gap}for added in ${fit(more, target.kind)?.t} { ${target.t}.push(added.clone()) }\n"
                 }
@@ -1811,7 +2033,7 @@ fn inside_table(n: Node, mut m: Maker) -> bool { n.k == "index" && n.a[0].k == "
 fn through(target: Node, inner: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
     let on = expr(target.a[0], "", mut m)?
     if on.kind.contains("?") { fail wrong("looking up", on) }
-    deep(m.records, target.a[0].v, m.tree)?
+    deep(m, target.a[0].v, m.tree)?
     let pair = draft_rust.inside(on.kind)
     m.temporaries += 1
     let id = m.temporaries
@@ -1883,7 +2105,7 @@ fn for_loop(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
         m.names.insert(name.clone(), step.clone())
     } else { inner.push(assign(name, Code { t: step.clone(), kind: of, place: true, loose: false }, "", depth + 1, mut m)?) }
     let text = "${gap}for $step in $range {\n$inner${part(n.a[1], depth + 1, true, mut m)?}$gap}\n"
-    if private { m.kinds.remove(name) }
+    if private { if m.kinds.remove(name) is .Some(of) { m.past.insert(name.clone(), of) } }
     text
 }
 
@@ -1963,6 +2185,49 @@ fn set_names(n: Node, mut out: Set<str>) {
 /// The body of a Blood function, indented, without its braces. One that changes arguments works on them in place in a
 /// function next to it, which other drafts call without a copy, and gives them back itself.
 pub fn body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, records: Map<str, Vec<(str, str)>>, digits: Digits) -> str fails { Cannot } {
+    tidy(rough_body(item, tree, known, records, digits)?)
+}
+
+/// The same text with each line as far in as its braces say, for a body that starts inside one. Braces in strings don't count,
+/// those around a value in a string do.
+fn tidy(text: str) -> str {
+    let out = ""
+    let open: Vec<bool> = []  // what is open: true for a brace, false for a string
+    let depth: u64 = 1
+    for line in text.lines() {
+        let bare = line.trim()
+        let back: u64 = 0
+        while back < bare.len() && bare.byte(back) == '}' && depth > back { back += 1 }
+        if !bare.is_empty() { out.push("${pad(depth - back)}$bare") }
+        out.push("\n")
+        let i: u64 = 0
+        while i < bare.len() {
+            let c = bare.byte(i)
+            let quoted_now = !open.is_empty() && !open[open.len() - 1]
+            if quoted_now {
+                if c == '\\' { i += 1 }
+                else if c == '"' { open.pop() ?? true }
+                else if c == '$' && i + 1 < bare.len() && bare.byte(i + 1) == '$' { i += 1 }
+                else if c == '$' && i + 1 < bare.len() && bare.byte(i + 1) == '{' {
+                    open.push(true)
+                    depth += 1
+                    i += 1
+                }
+            } else if c == '"' { open.push(false) }
+            else if c == '{' {
+                open.push(true)
+                depth += 1
+            } else if c == '}' {
+                if !open.is_empty() { open.pop() ?? true }
+                if depth > 0 { depth -= 1 }
+            }
+            i += 1
+        }
+    }
+    out
+}
+
+fn rough_body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, records: Map<str, Vec<(str, str)>>, digits: Digits) -> str fails { Cannot } {
     if item.f.changes.is_empty() { return whole_body(item, tree, known, records, digits)? }
     let out = ""
     let takes: Vec<str> = []
@@ -2020,7 +2285,7 @@ const TURNS_FLOAT: str = " changes from int to float"
 /// `whole` is the tree of the outermost function: what happens to a list anywhere in it counts.
 /// `part_of_it` is the name of the function inside it that this is, if any.
 fn attempt(item: rules.Item, tree: Node, known: Map<str, rules.Function>, records: Map<str, Vec<(str, str)>>, digits: Digits, floats: Vec<str>, whole: Node, inner: Map<str, Inner>, part_of_it: str) -> str fails { Cannot } {
-    let m = Maker { part_of: part_of_it.clone(), item: item.clone(), body: tree.clone(), tree: whole.clone(), inner: inner.clone(), known: known.clone(), kinds: Map.new(), names: Map.new(), lifted: [], temporaries: 0,
+    let m = Maker { part_of: part_of_it.clone(), item: item.clone(), body: tree.clone(), tree: whole.clone(), inner: inner.clone(), known: known.clone(), kinds: Map.new(), past: Map.new(), names: Map.new(), unseen: [], settling: false, lifted: [], temporaries: 0,
         digits: digits.clone(), floats: floats.clone(), flag: "", pending: "", here: tree.clone(), at: 0, looping: false, records: records.clone(), asking: "", locals: Set.new() }
     let out = ""
     let this_changes = if part_of_it.is_empty() { item.f.changes.clone() } else { [] }

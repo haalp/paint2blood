@@ -698,6 +698,8 @@ class Trees:
                 if isinstance(x, ast.Name) and x.id == given:
                     x.id = name
         self.local.add(name)
+        if isinstance(over, ast.GeneratorExp):
+            over = ast.ListComp(over.elt, over.generators)
         pairs = ast.ListComp(ast.Tuple([value, ast.Name(name, ast.Load())], ast.Load()), [ast.comprehension(ast.Name(name, ast.Store()), over, [], 0)])
         try:
             return tree("call", ("reversed" if back.value else known) + " by", self.expr(pairs))
@@ -800,16 +802,18 @@ class Trees:
             return tree("call", "set", self.expr(ast.ListComp(n.elt, n.generators)))
         if isinstance(n, ast.DictComp):
             return tree("call", "dict", self.expr(ast.ListComp(ast.Tuple([n.key, n.value], ast.Load()), n.generators)))
-        if isinstance(n, (ast.ListComp, ast.GeneratorExp)):
-            if len(n.generators) != 1:
-                self.no(n, "a comprehension with several loops")
-            g = n.generators[0]
-            names = " ".join(self.name(x)["v"] for x in (g.target.elts if isinstance(g.target, ast.Tuple) else [g.target]))
-            over = self.expr(g.iter)
-            before, self.local = self.local, self.local | set(names.split())
-            out = tree("comp", names, self.expr(n.elt), over, *map(self.expr, g.ifs))
+        if isinstance(n, ast.GeneratorExp):
+            return tree("lazy", "", self.expr(ast.ListComp(n.elt, n.generators)))
+        if isinstance(n, ast.ListComp):
+            before, loops = self.local, []
+            for g in n.generators:
+                names = " ".join(self.name(x)["v"] for x in (g.target.elts if isinstance(g.target, ast.Tuple) else [g.target]))
+                over = self.expr(g.iter)
+                self.local = self.local | set(names.split())
+                loops.append(tree("each", names, over, *map(self.expr, g.ifs)))
+            item = self.expr(n.elt)
             self.local = before
-            return out
+            return tree("comps", "", item, *loops) if len(loops) > 1 else tree("comp", loops[0]["v"], item, *loops[0]["a"])
         if isinstance(n, ast.Call):
             named = {k.arg: k.value for k in n.keywords}
             if owner(n.func) not in self.local and self.types.new_type(self.module, n.func) and len(n.args) == 1 and not named:
@@ -828,6 +832,8 @@ class Trees:
                     return tree("reversed", "", made) if named["reverse"].value else made
                 if known in ("max", "min") and set(named) == {"default"} and len(n.args) == 1:
                     over = self.expr(n.args[0])
+                    if not isinstance(named["default"], (ast.Constant, ast.Name)) and not isinstance(getattr(named["default"], "operand", None), ast.Constant):
+                        self.no(n, "a default that is worked out")  # also when it isn't needed
                     return tree("if", "", tree("cmp", "!=", tree("call", "len", over), tree("int", "0")), tree("call", known, over), self.expr(named["default"]))
                 by = self.by_key(n, known, named)
                 if by:
@@ -951,7 +957,7 @@ class Trees:
             return tree("change", BINARY[type(n.op)], to, self.expr(n.value))
         if isinstance(n, ast.Assign):
             calls = ["str" if getattr(x.func, "attr", "") == "join" else ast.unparse(x.func) for x in ast.walk(n.value) if isinstance(x, ast.Call)]
-            if all(isinstance(x, ast.Name) and x.id in self.messages for x in n.targets) and set(calls) <= {"type", "str", "repr", "len"}:
+            if all(isinstance(x, ast.Name) and x.id in self.messages for x in n.targets) and not self.can_raise(n.value) and set(calls) <= {"type", "str", "repr", "len"}:
                 return None
             to = n.targets[0]
             back = self.given_back(n.value)
@@ -983,10 +989,14 @@ class Trees:
             return tree("raise again")
         if isinstance(n, ast.Raise) and n.exc:
             made = n.exc.func if isinstance(n.exc, ast.Call) else n.exc
+            name = ""
             if isinstance(made, ast.Name) and hasattr(builtins, made.id) and made.id not in self.local and made.id not in self.names:
-                return tree("raise", getattr(builtins, made.id).__name__)
+                name = getattr(builtins, made.id).__name__
             if isinstance(made, ast.Name) and made.id in self.classes:
-                return tree("raise", made.id)
+                name = made.id
+            if name:
+                first = self.can_raise(n.exc)
+                return tree("block", "", *(tree("tried", "", x) for x in first), tree("raise", name)) if first else tree("raise", name)
         if isinstance(n, ast.Assert):
             return tree("if", "", tree("not", "", self.expr(n.test)), tree("block", "", tree("raise", "AssertionError")), tree("block"))
         if isinstance(n, ast.Delete) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Subscript) and isinstance(n.targets[0].slice, ast.Slice) \
@@ -1022,6 +1032,20 @@ class Trees:
         for x in parts[1:]:
             out = tree("bin", "+", out, x)
         return tree("refill", "", xs, out)
+
+    def can_raise(self, n):
+        """What is looked up or divided in an exception's message, which can fail before the exception is made. What can't be
+        translated is left out."""
+        out = []
+        for x in ast.iter_child_nodes(n):
+            if isinstance(x, ast.Subscript) and not isinstance(x.slice, ast.Slice) or isinstance(x, ast.BinOp) and isinstance(x.op, (ast.Div, ast.FloorDiv, ast.Mod)):
+                try:
+                    out.append(self.expr(x))
+                except Untranslatable:
+                    pass
+            else:
+                out += self.can_raise(x)
+        return out
 
     def pattern(self, p, subject):
         """A pattern of plain values as a condition, or None when it takes anything."""

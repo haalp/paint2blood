@@ -183,6 +183,9 @@ A node is `{"k": kind, "v": text, "a": [nodes]}`. Values:
 | `slice` | | list or string, start, stop, and the step if there is one |
 | `reversed` | | `xs[::-1]` |
 | `comp` | the names, with spaces between | item, what it goes over, conditions |
+| `comps` | | the same with several loops: the item, then an `each` for every loop, the outermost first |
+| `each` | the names | what it goes over, conditions |
+| `lazy` | | a generator: the `comp` or `comps` it would be as a list. any(), all(), next() and `in` stop as soon as they can |
 | `isa` | the type names | a value |
 | `call` | a builtin or `math.name`; also `commas`, `max_length`, `min_length` | arguments |
 | `method` | its name | the object, then arguments |
@@ -196,6 +199,7 @@ Statements:
 | `block` | | statements |
 | `return` | | a value |
 | `raise` | the exception's class | |
+| `tried` | | something in an exception's message that could fail before the exception is made |
 | `set` | the annotated kind, or empty | name, value |
 | `put` | | list, position, value |
 | `refill` | | a name, and what its list has from now on: the list itself stays the same one |
