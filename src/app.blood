@@ -654,6 +654,63 @@ fn draftable(f: rules.Function, language: str) -> str {
     ""
 }
 
+/// Numbers no larger than this for every argument with whole numbers in it, as `paint.json` writes them, or "" when there is none.
+fn narrow(f: rules.Function, most: u64) -> str {
+    let parts: Vec<str> = []
+    for p in f.params {
+        let k = kinds.read(p.kind)
+        if kinds.plain(k) && kinds.blood(k).contains("i64") { parts.push("${std.json.encode(p.name)}: {\"range\": [-$most, $most]}") }
+    }
+    if parts.is_empty() { "" } else { "{${std.text.join(parts, ", ")}}" }
+}
+
+/// Compare the drafts that outgrow 64 bits again on smaller numbers. Those that then match keep that as their domain.
+fn narrow_down(tried: Project, o: Options, seed: u64, mut rows: Vec<verdict.Row>) -> Map<str, str> needs { std.sys.Host }
+    fails { std.sys.IoError, std.json.Bad, Stop } {
+    let kept: Map<str, str> = Map.new()
+    for most in [100u64, 20, 8] {
+        let again: Vec<rules.Item> = []
+        let domains: Vec<str> = []
+        for i in tried.items {
+            let outgrown = false
+            for r in rows { if r.key == i.key && r.status == .Wrong && r.detail.contains("integer_overflow") { outgrown = true } }
+            let domain = narrow(i.f, most)
+            if !outgrown || domain.is_empty() || !(tried.domains.get(i.key) ?? .Null).is_null() { continue }
+            again.push(i.clone())
+            domains.push("${std.json.encode(i.key)}: $domain")
+        }
+        if again.is_empty() { break }
+        let timings = ""
+        let speeds: Vec<f64> = []
+        let smaller = Project { items: again, domains: std.json.Value.parse("{${std.text.join(domains, ", ")}}")?, ..tried.clone() }
+        for made in compare(smaller, o, seed, mut timings, mut speeds)? {
+            if made.status != .Painted { continue }
+            for k in 0..rows.len() {
+                if rows[k].key != made.key { continue }
+                rows[k] = made.clone()
+                rows[k].detail.push(", for numbers from -$most to $most: larger ones outgrow 64 bits")
+            }
+            kept.insert(made.key.clone(), (smaller.domains.get(made.key) ?? .Null).encode())
+        }
+    }
+    kept
+}
+
+/// Add domains to a port's paint.json.
+fn keep_domains(port: str, added: Map<str, str>) needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    if std.json.Value.parse(std.sys.Fs.read_text("$port/paint.json")?)? is .Object { keys, values } {
+        let parts: Vec<str> = []
+        let domains: Vec<str> = []
+        for k in 0..keys.len() {
+            if keys[k] != "domains" { parts.push("${std.json.encode(keys[k])}: ${values[k].encode()}") }
+            else if values[k] is .Object { keys: names, values: old } { for i in 0..names.len() { domains.push("${std.json.encode(names[i])}: ${old[i].encode()}") } }
+        }
+        for key in added.keys_view() { domains.push("${std.json.encode(key)}: ${added.lookup(key) ?? ""}") }
+        parts.push("\"domains\": {${std.text.join(domains, ", ")}}")
+        std.sys.write_text("$port/paint.json", "${std.json.format_pretty("{${std.text.join(parts, ", ")}}")?}\n")?
+    }
+}
+
 /// Translate the functions nobody has written yet, and keep the translations that build and match.
 /// All of it happens in a copy (outside the port, as Blood refuses a package inside a .blood directory); the port gets only what is kept, at the end.
 fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
@@ -718,6 +775,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
         let b: draft.Body = std.json.decode(line)?
         trees.insert(b.key.clone(), b)
     }
+    if p.language == "python" { rules.mark_circles(mut p.items) }
     let known: Map<str, rules.Function> = Map.new()
     let d = Drafts { bodies: Map.new(), notes: Map.new(), waiting: Set.new() }
     for i in p.items {
@@ -815,6 +873,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     let speeds: Vec<f64> = []
     let tried = Project { port: trial.clone(), items: [i.clone() for i in p.items if d.bodies.contains(i.key)], ..p }
     let rows = compare(tried, o, seed, mut timings, mut speeds)?
+    let narrowed: Map<str, str> = if tried.language == "python" { narrow_down(tried, o, seed, mut rows)? } else { Map.new() }
     let checked: u64 = 0
     let unchecked: u64 = 0
     for r in rows { 
@@ -838,6 +897,8 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
         if !linked.is_empty() { std.sys.write_text("$port/src/linked.blood", linked)? }
         if characters { std.sys.write_text("$port/src/runes.blood", runes)? }
         write_drafts(port, p.items, d, false)?
+        for key in [x.clone() for x in narrowed.keys_view()] { if !d.bodies.contains(key) { narrowed.remove(key) } }
+        if narrowed.len() > 0 { keep_domains(port, narrowed)? }
     }
     for i in p.items {
         if d.notes.lookup(i.key) is .Some(note) {
@@ -847,7 +908,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     }
     let took = ""
     took.push_f64((std.sys.Clock.now() - began).to_f64() / 1_000_000_000.0, 1)
-    say("\n$checked of ${d.waiting.len()} unwritten functions drafted and matching the original, $unchecked drafted but not checked, ${d.waiting.len() - checked - unchecked} left as stubs. Seed $seed, ${took}s.\nRun check to redraw the map.")?
+    say("\n$checked of ${d.waiting.len()} unwritten functions drafted and matching the original, $unchecked drafted but not checked, ${d.waiting.len() - checked - unchecked} left as stubs.${if narrowed.len() > 0 { " ${narrowed.len()} of them only up to the numbers that are in paint.json now." } else { "" }} Seed $seed, ${took}s.\nRun check to redraw the map.")?
 }
 
 fn number(args: Vec<str>, i: u64) -> u64 fails { Stop } {

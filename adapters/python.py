@@ -617,6 +617,7 @@ class Trees:
         self.known, self.node = Known(module, node, types), node
         self.odd = [x for x in types.identity if any(x + "{" in k for k in (*self.known.args.values(), types.place(module, node.name, "return", node.returns)))]
         self.changes, self.key = changes, f"{module}.{node.name}"
+        self.frames = 0  # of Python's own around what is translated: a generator is a call too, and before 3.12 a comprehension
         self.whole = None  # the call that is all of a statement's value, so that it may change its arguments
         # Names that only go into an exception's message, which isn't compared.
         messages = {id(x) for n in ast.walk(node) if isinstance(n, ast.Raise) for x in ast.walk(n)}
@@ -822,6 +823,7 @@ class Trees:
                 if isinstance(x, ast.Name) and x.id == given:
                     x.id = name
         self.local.add(name)
+        self.frames += isinstance(key, ast.Lambda)
         if isinstance(over, ast.GeneratorExp):
             over = ast.ListComp(over.elt, over.generators)
         pairs = ast.ListComp(ast.Tuple([value, ast.Name(name, ast.Load())], ast.Load()), [ast.comprehension(ast.Name(name, ast.Store()), over, [], 0)])
@@ -829,6 +831,7 @@ class Trees:
             return tree("call", ("reversed" if back.value else known) + " by", self.expr(pairs))
         finally:
             self.local.discard(name)
+            self.frames -= isinstance(key, ast.Lambda)
 
     def applied(self, f, over, keep=False):
         """map(f, over) as a generator, or filter(f, over) with `keep`; None when `f` isn't something that can be written out."""
@@ -984,7 +987,13 @@ class Trees:
         if isinstance(n, ast.DictComp):
             return tree("call", "dict", self.expr(ast.ListComp(ast.Tuple([n.key, n.value], ast.Load()), n.generators)))
         if isinstance(n, ast.GeneratorExp):
-            return tree("lazy", "", self.expr(ast.ListComp(n.elt, n.generators)))
+            self.frames += 1
+            made = tree("lazy", "", self.expr(ast.ListComp(n.elt, n.generators)))
+            self.frames -= 1
+            return made
+        if isinstance(n, ast.Call) and self.frames and not getattr(n, "counted", False) and (isinstance(n.func, ast.Name) and n.func.id in self.inner or self.project(n.func, self.types.functions)):
+            n.counted = True
+            return tree("deeper", str(self.frames), self.expr(n))
         if isinstance(n, ast.ListComp):
             before, loops = self.local, []
             for g in n.generators:
@@ -1636,6 +1645,14 @@ def proof(root):
     channel.close()
 
 
+def frames():
+    """How many calls deep the caller is."""
+    count, f = 0, sys._getframe(1)
+    while f:
+        count, f = count + 1, f.f_back
+    return count
+
+
 def run(root, work, wired=None):
     if wired:
         return cross(root, work, wired)
@@ -1652,6 +1669,7 @@ def run(root, work, wired=None):
             asked = 0
             either = json.loads(pathlib.Path(work, "kinds.json").read_text())[f"{request['module']}.{request['name']}"]["either"]
         args = [build(k, v) for (_, k), v in zip(params, request["args"])]
+        sys.setrecursionlimit(frames() + 1000)  # the usual limit, all of it for this function
         before = [json.dumps(flat(k, v)) for (_, k), v in zip(params, args)]
         try:
             value = call(*args)
@@ -1663,6 +1681,8 @@ def run(root, work, wired=None):
                 reply = json.dumps({"ok": out if len(out) > 1 else out[0]}, allow_nan=False)
             except (TypeError, ValueError):
                 reply = json.dumps({"skip": repr(value)[:80]})
+        except MemoryError:
+            reply = json.dumps({"skip": "no memory"})  # that says more about this machine than about the function
         except Exception as error:
             reply = json.dumps({"error": type(error).__name__})
         else:

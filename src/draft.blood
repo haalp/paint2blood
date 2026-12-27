@@ -56,19 +56,23 @@ struct Maker {
     inner: Map<str, Inner>,
     /// The names that are assigned to, so that they are variables here.
     locals: Set<str>,
+    /// What counts how deep this function is, or "", and how many calls of Python's own a call from here goes through.
+    level: str,
+    extra: u64,
     /// The one of them that is being written, or `?name?` for each whose result is being found.
     part_of: str,
 }
 
 /// A function inside another becomes one next to it, which is handed what it used from outside: `captures`.
 /// What it changes, it is handed to change. `cached`: it is also handed the answers so far.
-struct Inner { shown: str, body: Node, returns: str, cached: bool, captures: Vec<str>, params: Vec<rules.Param>, changes: Vec<str> }
+/// `deep`: it leads back to itself, so it counts how deep it is.
+struct Inner { deep: bool, shown: str, body: Node, returns: str, cached: bool, captures: Vec<str>, params: Vec<rules.Param>, changes: Vec<str> }
 
 fn inner_functions(n: Node, outer: str, mut found: Map<str, Inner>) {
     if n.k == "def" {
         let params = [rules.Param { name: p.v.clone(), kind: kinds.blood(kinds.read(p.a[0].v)) } for p in n.a[4].a]
         let returns = if n.a[1].v.is_empty() { "" } else { kinds.blood(kinds.read(n.a[1].v)) }
-        found.insert(n.v.clone(), Inner { shown: "${outer}_${prime.function_name(n.v)}", body: n.a[0].clone(), returns, cached: n.a[2].k == "cached",
+        found.insert(n.v.clone(), Inner { deep: false, shown: "${outer}_${prime.function_name(n.v)}", body: n.a[0].clone(), returns, cached: n.a[2].k == "cached",
             captures: [c.v.clone() for c in n.a[3].a], params, changes: [] })
     }
     for x in n.a { inner_functions(x, outer, mut found) }
@@ -125,7 +129,20 @@ fn returns_none(n: Node) -> bool {
     false
 }
 
+/// Whether one function inside this one leads to another.
+fn leads_to(all: Map<str, Inner>, from: str, to: str, mut seen: Set<str>) -> bool {
+    let .Some(f) = all.lookup(from) else { return false }
+    if calls_inner(f.body, to) { return true }
+    if !seen.insert(from.clone()) { return false }
+    for name in all.keys_view() { if calls_inner(f.body, name) && leads_to(all, name, to, mut seen) { return true } }
+    false
+}
+
 fn work_out_changes(mut all: Map<str, Inner>) {
+    for name in [n.clone() for n in all.keys_view()] {
+        let seen: Set<str> = Set.new()
+        if leads_to(all, name, name, mut seen) { if all.lookup(name) is .Some(f) { all.insert(name.clone(), Inner { deep: true, ..f.clone() }) } }
+    }
     let names = [n.clone() for n in all.keys_view()]
     for _round in 0..names.len() + 1 {
         for name in names {
@@ -179,6 +196,7 @@ fn call_inner(n: Node, mut m: Maker) -> Code fails { Cannot } {
         } else { args.push(given.t.clone()) }
     }
     if f.cached { args.push("mut ${f.shown}_known") }
+    if f.deep { args.push(next_level(m)) }
     code("${f.shown}(${std.text.join(args, ", ")})?", if f.returns.is_empty() { "none" } else { f.returns.clone() })
 }
 
@@ -188,6 +206,17 @@ fn own_result(f: rules.Function) -> str {
     let all = parts_of(f.returns, "(")
     if all.len() > f.changes.len() { all[0].clone() } else { "" }
 }
+
+/// How many calls deep Python lets a function go into itself. Its limit is for the whole program; this is all of it.
+const DEEPEST: str = "1000"
+
+/// The name of the parameter that counts how deep a function is: one that nothing in the original has.
+fn level_name(whole: Node) -> str { if held_by(whole).contains("level") || sets(whole, "level") { "call_level" } else { "level" } }
+
+/// How deep a function that is called here is, going by this one. The one that starts it all is at 0.
+fn next_level(m: Maker) -> str { if m.level.is_empty() { "${m.extra + 1}" } else { "${m.level} + ${m.extra + 1}" } }
+
+fn too_deep(level: str) -> str { "    if $level >= $DEEPEST { fail paint.Raise { kind: \"RecursionError\" } }\n" }
 
 /// A call to a function of the project. A `handed` argument is changed where it is, by the part of the draft that does so.
 fn call_own(n: Node, mut m: Maker) -> Code fails { Cannot } {
@@ -212,6 +241,10 @@ fn call_own(n: Node, mut m: Maker) -> Code fails { Cannot } {
     }
     let core = own_result(f)
     let head = "${prime.module_namespace(f.module)}.${prime.function_name(f.name)}"
+    if !f.circle.is_empty() && f.circle == m.item.f.circle && !m.level.is_empty() && (handed || f.changes.is_empty()) {
+        args.push(next_level(m))
+        return code("${head}_deep(${std.text.join(args, ", ")})?", if !handed { f.returns.clone() } else if core.is_empty() { "none" } else { core })
+    }
     if handed { return code("${head}_in_place(${std.text.join(args, ", ")})?", if core.is_empty() { "none" } else { core }) }
     let made = code("$head(${std.text.join(args, ", ")})?", f.returns)
     if f.changes.is_empty() { return made }
@@ -1454,6 +1487,13 @@ fn plain(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
         "lazy" => fail Cannot { why: "a generator here" },
         "inner" => call_inner(n, mut m)?,
         "own" => call_own(n, mut m)?,
+        "deeper" => {
+            let before = m.extra
+            m.extra = std.num.parse_u64(n.v) ?? 1
+            let c = expr(n.a[0], want, mut m)?
+            m.extra = before
+            c
+        },
         "isa" => {
             let c = expr(n.a[0], "", mut m)?
             let of = c.kind.clone()
@@ -2303,7 +2343,7 @@ fn tidy(text: str) -> str {
 }
 
 fn rough_body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, records: Map<str, Vec<(str, str)>>, digits: Digits) -> str fails { Cannot } {
-    if item.f.changes.is_empty() { return whole_body(item, tree, known, records, digits)? }
+    if item.f.changes.is_empty() { return deep_body(item, tree, known, records, digits)? }
     let out = ""
     let takes: Vec<str> = []
     let gives: Vec<str> = []
@@ -2325,8 +2365,27 @@ fn rough_body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, rec
     out.push("pub fn ${name}_in_place(${std.text.join(takes, ", ")})${if result.is_empty() { "" } else { " -> $result" }} fails { paint.Raise } {\n")
     let inner = item.clone()
     inner.f.returns = result
-    out.push(whole_body(inner, tree, known, records, digits)?)
+    out.push(deep_body(inner, tree, known, records, digits)?)
     out
+}
+
+/// The body of a function, or of its `_in_place` part. One that leads back to itself only starts another, which counts how
+/// deep it is and fails where Python does, before Blood's own stack ends.
+fn deep_body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, records: Map<str, Vec<(str, str)>>, digits: Digits) -> str fails { Cannot } {
+    let body = whole_body(item, tree, known, records, digits)?
+    if item.f.circle.is_empty() { return body }
+    let name = prime.function_name(item.f.name)
+    let takes: Vec<str> = []
+    let gives: Vec<str> = []
+    for p in item.f.params {
+        let how = "${if item.f.changes.contains(p.name) { "mut " } else { "" }}${prime.function_name(p.name)}"
+        takes.push("$how: ${p.kind}")
+        gives.push(how)
+    }
+    takes.push("${level_name(tree)}: i64")
+    gives.push("0")
+    let returns = if item.f.returns.is_empty() { "" } else { " -> ${item.f.returns}" }
+    "    ${name}_deep(${std.text.join(gives, ", ")})?\n}\n\n/// Part of $name.\npub fn ${name}_deep(${std.text.join(takes, ", ")})$returns fails { paint.Raise } {\n${too_deep(level_name(tree))}$body"
 }
 
 fn whole_body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, records: Map<str, Vec<(str, str)>>, digits: Digits) -> str fails { Cannot } {
@@ -2360,7 +2419,8 @@ const TURNS_FLOAT: str = " changes from int to float"
 /// `whole` is the tree of the outermost function: what happens to a list anywhere in it counts.
 /// `part_of_it` is the name of the function inside it that this is, if any.
 fn attempt(item: rules.Item, tree: Node, known: Map<str, rules.Function>, records: Map<str, Vec<(str, str)>>, digits: Digits, floats: Vec<str>, whole: Node, inner: Map<str, Inner>, part_of_it: str) -> str fails { Cannot } {
-    let m = Maker { part_of: part_of_it.clone(), item: item.clone(), body: tree.clone(), tree: whole.clone(), inner: inner.clone(), known: known.clone(), kinds: Map.new(), past: Map.new(), names: Map.new(), unseen: [], settling: false, lifted: [], temporaries: 0,
+    let deep_now = if inner.lookup(part_of_it) is .Some(f) { f.deep } else { part_of_it.is_empty() && !item.f.circle.is_empty() }
+    let m = Maker { level: if deep_now { level_name(whole) } else { "" }, extra: 0, part_of: part_of_it.clone(), item: item.clone(), body: tree.clone(), tree: whole.clone(), inner: inner.clone(), known: known.clone(), kinds: Map.new(), past: Map.new(), names: Map.new(), unseen: [], settling: false, lifted: [], temporaries: 0,
         digits: digits.clone(), floats: floats.clone(), flag: "", pending: "", here: tree.clone(), at: 0, looping: false, records: records.clone(), asking: "", locals: Set.new() }
     let out = ""
     let this_changes = if part_of_it.is_empty() { item.f.changes.clone() } else { [] }
@@ -2426,8 +2486,12 @@ fn write_inner(item: rules.Item, f: Inner, outside: Map<str, str>, known: Map<st
             gives.push("mut ${other.shown}_known")
         } }
     }
+    if f.deep {
+        takes.push("${level_name(whole)}: i64")
+        gives.push(level_name(whole))
+    }
     let returns = if f.returns.is_empty() { "" } else { " -> ${f.returns}" }
-    let body = attempt(made, f.body, known, records, digits, floats, whole, inner, own_name)?
+    let body = "${if f.deep { too_deep(level_name(whole)) } else { "" }}${attempt(made, f.body, known, records, digits, floats, whole, inner, own_name)?}"
     let head = "}\n\n/// Part of ${prime.function_name(item.f.name)}.\nfn "
     if !f.cached { return "$head${f.shown}(${std.text.join(takes, ", ")})$returns fails { paint.Raise } {\n$body" }
     let keys = [prime.function_name(p.name) for p in f.params]

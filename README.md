@@ -321,6 +321,9 @@ Blood from another language costs extra and isn't included. For larger pieces of
   one length, and numbers that are places in them. For Rust, some are made from the texts and numbers in the original's own source.
 - An input that hangs or stops the original is left out, twice at most. After that the function is tried again with small numbers and short lists
   only, and its line says so. `--seed` repeats a run.
+- A Python draft that outgrows 64 bits, where Python's own numbers can't, is tried with smaller numbers. When it matches on those, `draft` keeps it and
+  writes them into `paint.json` as the function's domain, and its line says so. An input that takes the original more memory than there is says nothing.
+- A Python function that calls itself fails with `RecursionError` at the same depth as in Python, 1000 calls, instead of ending the process.
 - Failures count: if Python raises `ValueError`, the port must fail with `ValueError`. Messages aren't compared. A panic in Go or Rust matches a trap in Blood.
 - A crash or a hang is reported with the input that caused it.
 - Fewer than 16 usable inputs, or the same answer for all of them, isn't called painted. A function without input needs only its one

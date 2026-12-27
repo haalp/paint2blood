@@ -27,6 +27,8 @@ pub struct Function {
     pub gives: str = "",
     /// Some of its floats may be whole numbers too, as in `int | float`. Running it shows whether it treats them the same.
     pub either: bool = false,
+    /// For a function that leads back to itself, the key of one in that circle, the same for all of them. No adapter says this.
+    pub circle: str = "",
 }
 
 @derive(std.Json)
@@ -181,6 +183,33 @@ pub fn judge(facts: Facts, language: str) -> Vec<Item> {
         }
     }
     [items[i].clone() for i in order]
+}
+
+/// Name the circle of every function that leads back to itself, through others or directly.
+pub fn mark_circles(mut items: Vec<Item>) {
+    let at: Map<str, u64> = Map.new()
+    for i in 0..items.len() { at.insert(items[i].key.clone(), i) }
+    let reach: Vec<Set<str>> = []
+    for i in items {
+        let seen: Set<str> = Set.new()
+        let todo = i.calls.clone()
+        for u in i.f.uses { if u.what == "function" && u.name == i.f.name && (u.origin.is_empty() || u.origin == i.f.module) { todo.push(i.key.clone()) } }
+        while !todo.is_empty() {
+            let key = todo.pop() ?? ""
+            if !seen.insert(key.clone()) { continue }
+            if at.lookup(key) is .Some(j) { for c in items[j].calls { todo.push(c.clone()) } }
+        }
+        reach.push(seen)
+    }
+    for i in 0..items.len() {
+        if !reach[i].contains(items[i].key) { continue }
+        let first = items[i].key.clone()
+        for key in reach[i].items_view() {
+            let .Some(j) = at.lookup(key) else { continue }
+            if reach[j].contains(items[i].key) && key.cmp(first) == .Less { first = key.clone() }
+        }
+        items[i].f.circle = first
+    }
 }
 
 /// An unpaintable callee makes its callers unpaintable.

@@ -1,5 +1,5 @@
 """Drafts do as much work as Python and no more: python3 -m unittest discover tests. They need blood on PATH."""
-import pathlib, re, subprocess, tempfile, unittest
+import json, pathlib, re, subprocess, tempfile, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -252,6 +252,42 @@ def rows11(n: int) -> list[list[int]]:
 '''
 
 
+# How deep they go into themselves shows, up to Python's limit and past it.
+DEEP = '''
+import functools
+def fact(n: int) -> int: return n if n == 1 else (n * fact(n - 1)) % 1000007
+def down(n: int) -> int: return 0 if n <= 0 else down(n - 1)
+def even(n: int) -> bool: return True if n == 0 else odd(n - 1)
+def odd(n: int) -> bool: return False if n == 0 else even(n - 1)
+def gen(n: int) -> int: return 1 if n < 1 else sum(gen(n - 1) for _ in range(1))
+def inner(n: int) -> int:
+    def go(k):
+        if k == 0: return 1
+        return go(k - 2) + 1
+    return go(n)
+def cached(n: int, level: int) -> int:
+    @functools.cache
+    def go(k: int) -> int:
+        if k == 0: return level
+        return go(k - 1) % 97 + 1
+    return go(n)
+def fill(xs: list[int], i: int) -> None:
+    if i == len(xs): return
+    xs[i] += 1
+    fill(xs, i + 1)
+def caught(n: int) -> int:
+    try:
+        return down(n) + fact(n)
+    except RecursionError:
+        return -5
+def flood(d: dict[int, int], n: int) -> dict[int, int]:
+    d[n] = 1
+    return flood(d, n - 1) if n else d
+def level(level: int) -> int: return level if level < 5 else level_(level - 1)
+def level_(n: int) -> int: return level(n - 1)
+'''
+
+
 def run(*args):
     return subprocess.run([str(ROOT / "paint2blood"), *map(str, args)], capture_output=True, text=True)
 
@@ -272,6 +308,45 @@ class DraftOrder(unittest.TestCase):
             # Lines are as far in as their braces.
             text = (root / "port/src/m.blood").read_text()
             self.assertIn("\n        for i in 0..(xs.len().to_i64() + 1) {\n            if (py.at(xs, i)? == n) {\n                found_1 = true\n", text)
+            self.assertIn(" 0 differ", run("check", root / "port", "--seed", 6).stdout)
+
+
+    def test_how_deep(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            (root / "m.py").write_text(DEEP)
+            run("prime", root / "m.py", root / "port")
+            self.assertIn("12 of 12 unwritten functions drafted", run("draft", root / "port", "--seed", 5).stdout)
+            self.assertIn("12 painted, 0 differ", run("check", root / "port", "--seed", 6).stdout)
+
+    def test_numbers_that_outgrow_64_bits(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            (root / "m.py").write_text("""def bit(n: int, at: int) -> bool:
+    return n & (1 << abs(at)) != 0
+
+def mean(xs: list[int]) -> float:
+    total = 1
+    for x in xs:
+        total *= x
+    return total / 2
+
+def kept(n: int) -> int:
+    return (1 << abs(n)) % 7
+
+def greedy(n: int) -> list[int]:
+    return [n] * (10 ** 12) if n > 5 else [n]
+""")
+            run("prime", root / "m.py", root / "port")
+            config = json.loads((root / "port/paint.json").read_text())
+            config["domains"] = {"m.kept": {"n": {"range": [0, 900]}}}
+            (root / "port/paint.json").write_text(json.dumps(config))
+            out = run("draft", root / "port", "--seed", 5).stdout
+            self.assertRegex(out, r"█ m\.bit +drafted, .* for numbers from -20 to 20: larger ones outgrow 64 bits")
+            self.assertRegex(out, r"░ m\.kept +translated, but it differs")  # what the user says stays
+            self.assertRegex(out, r"m\.greedy +drafted, .*skipped")
+            domains = json.loads((root / "port/paint.json").read_text())["domains"]
+            self.assertEqual((domains["m.kept"], domains["m.bit"]), ({"n": {"range": [0, 900]}}, {"n": {"range": [-20, 20]}, "at": {"range": [-20, 20]}}))
             self.assertIn(" 0 differ", run("check", root / "port", "--seed", 6).stdout)
 
 
