@@ -23,6 +23,8 @@ for part in $parts; do
   # shellcheck disable=SC2086
   "$tool" prime "$part" "$log.port" $types > "$log.prime.txt" 2>&1 || continue
   "$tool" draft "$log.port" "$@" > "$log.draft.txt" 2>&1 || true
+  # A second look, with other and more inputs than the ones that draft accepted them with.
+  "$tool" check "$log.port" --seed 101 --cases 300 --timeout 5 > "$log.check.txt" 2>&1 || true
 done
 python3 - "$name" "$repository" "$commit" "$out" <<'P'
 import json, pathlib, re, sys
@@ -30,8 +32,9 @@ name, repository, commit, out = sys.argv[1:]
 out = pathlib.Path(out)
 found = re.search(r"(\d+) of (\d+) functions can be painted", (out / "scan.txt").read_text())
 drafts = [re.search(r"(\d+) of (\d+) unwritten .*?, (\d+) drafted but not checked", f.read_text()) for f in sorted(out.glob("*.draft.txt"))]
+differ = sum(int(n) for f in sorted(out.glob("*.check.txt")) for n in re.findall(r" painted, (\d+) differ", f.read_text()))
 total = [sum(int(d[i]) for d in drafts if d) for i in (1, 2, 3)]
-line = {"name": name, "repository": repository, "commit": commit[:7], "functions": int(found[2]), "stubs": total[1], "matching": total[0], "unchecked": total[2]}
+line = {"name": name, "repository": repository, "commit": commit[:7], "functions": int(found[2]), "stubs": total[1], "matching": total[0], "unchecked": total[2], "differ": differ}
 (out / "result.json").write_text(json.dumps(line) + "\n")
 print(json.dumps(line))
 P

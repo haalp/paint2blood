@@ -65,7 +65,7 @@ jobs:
           python3 - <<'P' >> "$GITHUB_STEP_SUMMARY"
           import json, pathlib
           rows = [json.loads(f.read_text()) for f in sorted(pathlib.Path("out").glob("*/result.json"))]
-          print("| Project | Functions | Stubs | Drafted and matching | Drafted, not checked |\n|---|---:|---:|---:|---:|")
-          for r in rows: print(f"| [{r['repository']}](https://github.com/{r['repository']}) at `{r['commit']}` | {r['functions']:,} | {r['stubs']:,} | {r['matching']:,} | {r['unchecked']:,} |")
-          print(f"| all | {sum(r['functions'] for r in rows):,} | {sum(r['stubs'] for r in rows):,} | {sum(r['matching'] for r in rows):,} | {sum(r['unchecked'] for r in rows):,} |")
+          print("| Project | Functions | Stubs | Drafted and matching | Drafted, not checked | Differ on a second look |\n|---|---:|---:|---:|---:|---:|")
+          for r in rows: print(f"| [{r['repository']}](https://github.com/{r['repository']}) at `{r['commit']}` | {r['functions']:,} | {r['stubs']:,} | {r['matching']:,} | {r['unchecked']:,} | {r['differ']:,} |")
+          print(f"| all | {sum(r['functions'] for r in rows):,} | {sum(r['stubs'] for r in rows):,} | {sum(r['matching'] for r in rows):,} | {sum(r['unchecked'] for r in rows):,} | {sum(r['differ'] for r in rows):,} |")
           P
