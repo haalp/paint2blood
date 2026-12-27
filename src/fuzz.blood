@@ -184,8 +184,11 @@ fn sample(k: kinds.Kind, mut rng: std.rand.Rng, domain: std.json.Value, n: u64) 
             // A value that contains its own type mustn't grow without end.
             let deep = kinds.depth(k.parts[0])
             if deep > 0 && kinds.fixed(k).is_none() { size = if deep >= DEEPEST { 0 } else { std.num.min(size, 2) } }
+            // Every other list of options has nothing left out: one missing item is often enough to fail.
+            let all = k.parts[0].shape == .Maybe && rng.below(2) == 0
             for _i in 0..size {
                 let at = PAST + rng.below(40)
+                if all && at % 5 == 0 { at += 1 }
                 items.push(sample(k.parts[0], mut rng, domain, at))
             }
             return "[${std.text.join(items, ", ")}]"

@@ -186,13 +186,17 @@ On folders of [TheAlgorithms/Go](https://github.com/TheAlgorithms/Go) at commit
 | `dynamic` | 24 | 20 | 2 |
 | `conversion` | 6 | 6 | 0 |
 
-`math.Log`, `Exp` and `Pow` take the same steps as Go on x86-64. Sines and the like, regular expressions, function values, loops over maps and slices shared under two names are left out.
+`math.Log`, `Exp` and `Pow` take the same steps as Go on x86-64. Sines and the like, regular expressions, `any`, functions that arrive as arguments or in fields, loops over maps and slices shared under two names are left out.
 
 - A method is a function with its type in front: `func (v *Version) Compare(o *Version) int` is `version_compare(this: Version, o: Version) -> i64`.
 - What a function changes behind a pointer, or inside a slice or map it is given, it gives back: `func (s *Stack) Pop() (int, error)` is
   `stack_pop(this: Vec<i64>) -> (i64, Vec<i64>)`, around a function that works in place, which other drafts call without a copy.
   What it changed before an error isn't compared.
-- A pointer that comes back is an `Option`. Those that go in are never nil.
+- A pointer that comes back is an `Option`. One that goes in is never nil, unless its type leads back to itself.
+- Lists and trees, whose pointers lead to their own type, are `Option<Box<Node>>`. Inside the drafts every node has a place in one list, in the generated
+  `src/linked.blood`, so two pointers to one node stay one node. Inputs are trees or nil. An input whose result leads
+  back to itself is skipped, and a node that a result holds twice is compared as two.
+- A function inside another is written next to it. An error that is kept, as in `if err != nil`, is only there or not: `errors.Is` is left out.
 - Methods of a generic type are taken for the first type that its constraint allows, as generic functions are.
 
 In TypeScript, with `draft PORT --seed 11`:
@@ -279,7 +283,7 @@ on 3, with a median of 1.3x. Run it yourself with `ports/es-toolkit/run.sh`.
 | From | Types | A failure is | Needs |
 |---|---|---|---|
 | Python 3.10+ | `int`, `float`, `str`, `bool`, `list`, `dict`, `tuple`, `set`, `Sequence`, `Iterable`, optional, string `Literal`, type variables as `int` where they allow one, names for types, `NewType`, `int \| float`, dataclasses, `NamedTuple`, `TypedDict` | the exception's class | `python3` |
-| Go | all integers, floats, `string`, `bool`, slices, maps, `...T`, several results, structs and pointers to them, methods, generic functions | `error`, or a panic | `go` |
+| Go | all integers, floats, `string`, `bool`, slices, maps, `...T`, several results, structs and pointers to them, lists and trees, `map[K]struct{}` as a set, methods, generic functions | `error`, or a panic | `go` |
 | TypeScript | `number`, `string`, `boolean`, arrays, tuples, `Record`, `Map`, object types, string unions, `null` and `undefined` | the error's class | `node` 20+ |
 | Rust | all integers, floats, `&str`, `String`, `char`, `bool`, `Vec`, `VecDeque`, slices, arrays, tuples, ranges, maps, sets, structs, enums, `Box`, `Option`, `Result`, `Ordering` | `Err`, or a panic | `cargo` |
 

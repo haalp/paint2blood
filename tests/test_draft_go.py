@@ -465,6 +465,7 @@ func Halves(xs []int) ([]int, []int) {
 REFUSED = '''package refused
 
 import (
+	"errors"
 	"math"
 	"strconv"
 	"strings"
@@ -565,17 +566,15 @@ func Falling(n int) int { // fallthrough
 
 func Curve(x float64) float64 { return math.Sinh(x) } // a call to math.Sinh
 func Room(xs []int) int       { return cap(xs) }          // cap()
-func Verb(x float64) string   { return strconv.FormatFloat(x, 'g', -1, 64) } // a call to strconv.FormatFloat
-func Mapped(s string) string { // a function value
-	return strings.Map(func(r rune) rune { return r + 1 }, s)
+func Verb(x float64) string   { return strconv.FormatFloat(x, 'g', -1, 32) } // this format of a float
+func Mapped(s string) string { // a method used as a value
+	f := strings.ToUpper
+	return f(s)
 }
 
-func Ignored(n string) int { // an error that is handled and then forgotten
-	x, err := strconv.Atoi(n)
-	if err != nil {
-		x = 3
-	}
-	return x
+func Ignored(n string) bool { // an error used as a value
+	_, err := strconv.Atoi(n)
+	return errors.Is(err, strconv.ErrSyntax)
 }
 
 func Tear(xs []int) ([]int, []int) { return append(xs[:1], 5), xs } // an append that may write into another result
@@ -949,7 +948,7 @@ func perhaps(n int) *cell      { if n < 0 { return nil }; return &cell{n} }
 
 func ReadAndNext(b *bag) int      { return b.n + b.next() } // b, which one statement reads and changes
 func Formats(l level) string      { return fmt.Sprintf("%v", l) } // a value that formats itself
-func Shared(b bag) int            { c := b; c.xs[0] = 5; return b.xs[0] } // slices that share memory and change
+func Shared(b bag) int            { c := b; c.xs[0] = 5; return b.xs[0] } // pointers to the same memory, which changes: c, b
 func Kept(b *bag, xs []int) int   { b.take(xs); b.ys[0] = 5; return xs[0] } // slices that share memory and change
 func Before(b *bag) int           { ys := b.xs; b.fill(); return ys[0] } // slices that share memory and change
 func Parts(b *bag)                { b.ys = b.xs[:1]; b.ys = append(b.ys, 9) } // parts of b that share memory
@@ -959,8 +958,8 @@ func Behind(n int) int            { a := cell{1}; p := same(&a); a.v = n; return
 func Behind2(n int) int           { a := cell{1}; p := same(&a); a.set(n); return p.v } // pointers to the same memory
 func Twice(n int) int             { a := cell{n}; both(&a, &a); return a.v } // a, which one statement reads and changes
 func Positions(b *bag, n int) int { b.n, b.xs[b.n] = n, 1; return b.n } // b, set and used on the left at once
-func Given(n int) int             { perhaps(n).set(1); return n } // a pointer that may be nil
-func NilMap(n int) bag            { return bag{n: n} } // a map that is nil
+func Given(n int) int             { perhaps(n).set(1); return n } // a function that changes a value nobody keeps
+func NilMap(n int) map[string]int { b := bag{n: n}; b.seen["a"] = n; return b.seen } // a map that is nil
 func Lost(b *bag) int             { b.checked(); return b.n } // an error that is ignored
 func Which(b, c *bag) bool        { return b == c } // a comparison of pointers
 func Other(b *bag) int            { b = &bag{}; b.n++; return b.n } // a pointer that is set again
@@ -968,8 +967,258 @@ func Method(b *bag) int           { f := b.next; return f() } // a method used a
 func Local(n int) int             { h := hidden{n}; return h.a } // a value of shaky.Hidden, which is in no signature
 func Mixed(b bag, i int)          { b.xs[i] = 4; b.n = 1 } // an argument that is set, and changed inside
 func Longer(xs []int)             { xs[0] = 1; xs = append(xs, 1); xs[0] = 2 } // an argument that is set
-func clear(xs []int)              { for i := range xs { xs[i] = 0 } }
-func Part(xs []int) int           { clear(xs[1:]); return xs[0] } // a function that changes a value nobody keeps
+'''
+
+# Lists and trees, whose pointers lead to each other, and other pointers that structs and slices hold.
+TREES = r'''package tree
+
+import "errors"
+
+type Node struct {
+	val         int
+	left, right *Node
+}
+type Item struct {
+	v          string
+	next, prev *Item
+	tags       []int
+}
+type List struct {
+	first, last *Item
+	size        int
+}
+type Trie struct {
+	kids map[string]*Trie
+	end  bool
+}
+type Many struct {
+	n    int
+	kids []*Many
+}
+type Ver struct{ major, minor int }
+type Rule struct {
+	con  *Ver
+	name string
+	ors  [][]*Ver
+}
+
+func Insert(n *Node, v int) *Node {
+	if n == nil {
+		return &Node{val: v}
+	}
+	if v < n.val {
+		n.left = Insert(n.left, v)
+	} else if v > n.val {
+		n.right = Insert(n.right, v)
+	}
+	return n
+}
+func (n *Node) Size() int {
+	if n == nil {
+		return 0
+	}
+	return 1 + n.left.Size() + n.right.Size()
+}
+func (n *Node) Walk(out []int) []int {
+	if n == nil {
+		return out
+	}
+	out = n.left.Walk(out)
+	out = append(out, n.val)
+	return n.right.Walk(out)
+}
+func (n *Node) Rotate() *Node {
+	x := n.left
+	n.left = x.right
+	x.right = n
+	return x
+}
+func (n *Node) Min() *Node {
+	for n.left != nil {
+		n = n.left
+	}
+	return n
+}
+func Build(xs []int) int {
+	var root *Node
+	for _, x := range xs {
+		root = Insert(root, x)
+	}
+	return root.Size()
+}
+func (l *List) Add(v string) {
+	it := &Item{v: v, prev: l.last}
+	if l.last == nil {
+		l.first = it
+	} else {
+		l.last.next = it
+	}
+	l.last = it
+	l.size++
+}
+func (l *List) Front() (string, error) {
+	if l.first == nil {
+		return "", errors.New("empty")
+	}
+	return l.first.v, nil
+}
+func (l *List) Pop() string {
+	v := l.first.v
+	l.first = l.first.next
+	if l.first == nil {
+		l.last = nil
+	} else {
+		l.first.prev = nil
+	}
+	l.size--
+	return v
+}
+func (l *List) Values() []string {
+	out := []string{}
+	for p := l.first; p != nil; p = p.next {
+		out = append(out, p.v)
+	}
+	return out
+}
+func Joined(xs []string) string {
+	l := &List{}
+	for _, x := range xs {
+		l.Add(x)
+	}
+	s := ""
+	for l.size > 0 {
+		s += l.Pop() + ","
+	}
+	return s
+}
+func (l *List) AddAll(xs []string) {
+	for _, x := range xs {
+		l.Add(x)
+	}
+}
+func (l *List) Reverse() {
+	var before *Item
+	for p := l.first; p != nil; {
+		after := p.next
+		p.next, p.prev = before, after
+		before = p
+		p = after
+	}
+	l.first, l.last = l.last, l.first
+}
+func (t *Trie) Put(w string) {
+	at := t
+	for _, c := range w {
+		k := string(c)
+		if at.kids[k] == nil {
+			at.kids[k] = &Trie{kids: map[string]*Trie{}}
+		}
+		at = at.kids[k]
+	}
+	at.end = true
+}
+func (t *Trie) Has(w string) bool {
+	at := t
+	for _, c := range w {
+		at = at.kids[string(c)]
+		if at == nil {
+			return false
+		}
+	}
+	return at.end
+}
+func (m *Many) Sum() int {
+	t := m.n
+	for _, k := range m.kids {
+		if k != nil {
+			t += k.Sum()
+		}
+	}
+	return t
+}
+func (m *Many) Grow(n int) *Many { m.kids = append(m.kids, &Many{n: n}); return m.kids[0] }
+func (m *Many) Mark() {
+	for _, k := range m.kids {
+		k.n = m.n
+	}
+}
+func Same(a, b *Node) bool       { return a == b || a.left == b.right }
+func (l List) Last() *Item       { return l.last }
+func (i Item) Copy() Item        { i.v += "!"; return i }
+func NewRule(a, b int) *Rule     { return &Rule{con: &Ver{a, b}, ors: [][]*Ver{{{a, 1}, nil}, {}}} }
+func (r *Rule) Major() int       { return r.con.major }
+func (r *Rule) Any() bool {
+	for _, o := range r.ors {
+		for _, v := range o {
+			if v != nil && v.major == r.con.major {
+				return true
+			}
+		}
+	}
+	return false
+}
+func (r *Rule) Set(v *Ver)       { r.con = v }
+func (r *Rule) Clear()           { r.con = nil; r.name = "" }
+func Sorted(vs []*Ver) []*Ver {
+	for i := range vs {
+		for j := i + 1; j < len(vs); j++ {
+			if vs[j].major < vs[i].major {
+				vs[i], vs[j] = vs[j], vs[i]
+			}
+		}
+	}
+	return vs
+}
+func Pick(vs []*Ver, n int) int {
+	var best *Ver
+	for _, v := range vs {
+		if v == nil {
+			continue
+		}
+		if best == nil || v.minor > best.minor {
+			best = v
+		}
+	}
+	if best == nil {
+		return n
+	}
+	return best.major
+}
+func (m *Many) Deep() []int {
+	out := []int{}
+	for _, k := range m.kids {
+		if k == nil { continue }
+		for _, g := range k.kids { if g != nil { out = append(out, g.n+k.n) } }
+	}
+	return out
+}
+func (r *Rule) Ref() *Ver { return r.con }
+func (r *Rule) Ref2() int { v := r.Ref(); w := r.con; if v == nil || w == nil { return 0 }; return v.major + w.minor }
+func fill(ps []*Ver) int { t := 0; for _, p := range ps { if p != nil { t += p.major } }; return t }
+func Make(a int) int { return fill([]*Ver{{a, 2}, {major: 3}}) }
+func (i *Item) Tags() []int { return i.tags }
+func (l *List) Rec(n int) int { if n%5 <= 0 { return l.size }; l.Add("x"); return l.Rec(n%5 - 1) }
+'''
+
+# What is shared behind such a pointer is only refused where it is a slice, or where the pointer isn't part of a list.
+KNOTS = r'''package knots
+
+type node struct {
+	val  int
+	next *node
+	tags []int
+}
+type ver struct{ major int }
+type rule struct{ con *ver }
+
+func (n *node) bump() int      { n.val++; return n.val }
+func (n *node) keep() []int    { return n.tags }
+func Reads(n *node) int        { return n.val + n.bump() } // a statement that calls what may change a list, and reads it
+func Tags(n *node, k int) int  { t := n.tags; n.tags[0] = k; return t[0] } // slices that share memory and change
+func Kept(n *node, k int) int  { t := n.keep(); n.tags = append(n.tags[:0], k); return t[0] } // slices that share memory
+func Deep(r *rule, v *ver) int { r.con = v; v.major = 7; return r.con.major } // pointers to the same memory
+func Local(v int) int          { n := node{val: v}; p := &n; p.val = 3; return n.val } // the address of a variable
+func Loop(n *node) (t int)     { for i, x := range n.tags { n.tags = n.tags[:i]; n.next.tags[0] = 1; t += x }; return t } // a loop over part of
 '''
 
 # Generic types are taken for one type each, with their methods.
@@ -1003,11 +1252,298 @@ func Max[T rules.Ordered](a, b T) T      { if a > b { return a }; return b }
 func Of(h rules.Hold) int                { return h.N + 1 }
 '''
 
+# The library, functions inside functions, sets and errors that are kept. All of it must be drafted and match.
+LIBRARY = r'''package shelf
+
+import (
+	"bytes"
+	"cmp"
+	"errors"
+	"fmt"
+	"maps"
+	"math"
+	"math/bits"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+var ErrBad = errors.New("bad")
+
+type person struct {
+	name string
+	age  int
+}
+
+func Slices(xs []int, x int) (int, bool, []int) {
+	ys := slices.Clone(xs)
+	slices.Reverse(ys)
+	ys = slices.Insert(ys, len(ys)/2, x, 7)
+	if slices.Contains(xs, x) {
+		ys = slices.Delete(ys, 0, 1)
+	}
+	return slices.Index(ys, 7), slices.Equal(xs, ys), slices.Compact(ys)
+}
+func Extremes(xs []int) int { return slices.Max(xs)*100 + slices.Min(xs) }
+func Where(xs []string, n int) int {
+	return slices.IndexFunc(xs, func(s string) bool { return len(s) > n%10 })
+}
+func Keys(m map[string]int) []string { return slices.Sorted(maps.Keys(m)) }
+func Down(xs []int) []int {
+	ys := append([]int(nil), xs...)
+	sort.Slice(ys, func(i, j int) bool { return ys[i] > ys[j] })
+	return ys
+}
+func Down2(xs []string) []string { sort.Sort(sort.Reverse(sort.StringSlice(xs))); return xs }
+func ByAge(ps []person) []person {
+	sort.SliceStable(ps, func(i, j int) bool {
+		if ps[i].age != ps[j].age {
+			return ps[i].age < ps[j].age
+		}
+		return len(ps[i].name) > len(ps[j].name)
+	})
+	return ps
+}
+func ByName(ps []person) []person {
+	slices.SortStableFunc(ps, func(a, b person) int { return cmp.Compare(a.name, b.name) })
+	return ps
+}
+func Letters(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return unicode.ToUpper(r)
+		}
+		if unicode.IsPunct(r) {
+			return '.'
+		}
+		return -1
+	}, s)
+}
+func Shift(s string, n int) string {
+	return strings.Map(func(r rune) rune { return r + rune(n%5) }, s)
+}
+func Words(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return !unicode.IsLetter(r) && r != '\'' })
+}
+func Trimmed(s string) string {
+	return strings.TrimFunc(s, unicode.IsSpace) + "|" + strings.TrimLeftFunc(s, unicode.IsUpper) + "|" + strings.TrimRightFunc(s, unicode.IsLower)
+}
+func Kinds(s string) (n int) {
+	for i, r := range s {
+		if unicode.IsUpper(r) {
+			n += i
+		}
+		if unicode.IsLower(r) {
+			n += 100
+		}
+		if unicode.IsSymbol(r) || unicode.IsNumber(r) || unicode.IsControl(r) {
+			n += 10000
+		}
+	}
+	return
+}
+func Splits(s, t string) []string {
+	a, b, ok := strings.Cut(s, t)
+	out := append(strings.SplitN(s, t, 2), strings.SplitAfter(s, t)...)
+	return append(out, a, b, strconv.FormatBool(ok), strings.Replace(s, t, "-", 2))
+}
+func Ints(s string) (int64, error) { return strconv.ParseInt(s, 16, 32) }
+func Uints(s string) uint64 {
+	n, err := strconv.ParseUint(s, 10, 8)
+	if err != nil {
+		return n + 1000
+	}
+	return n
+}
+func clear(xs []int)       { for i := range xs { xs[i] = 0 } }
+func Tail(xs []int) int    { clear(xs[1:]); return xs[0] }
+func Bools(s string) (bool, error) { return strconv.ParseBool(s) }
+func Reals(s string) (float64, error) { return strconv.ParseFloat(s, 64) }
+func Reread(x float64) (float64, error) { return strconv.ParseFloat(strconv.FormatFloat(x, 'g', -1, 64), 64) }
+func Floats(x float64) string {
+	return strconv.FormatFloat(x, 'f', -1, 64) + " " + strconv.FormatFloat(x, 'e', -1, 64) + " " + strconv.FormatFloat(x, 'g', -1, 64) + " " + strconv.FormatFloat(x, 'f', 3, 64)
+}
+func Scaled(x float64, n int) string {
+	y := x * math.Pow10(n%25)
+	return fmt.Sprintf("%v %g %f %.2f %8.1f|%-9.3f|%06.1f %.0f", y, y, x, y, x, x, x, x)
+}
+func Padded(s string, n int) string { return fmt.Sprintf("[%5s|%-6s|%-5d|%3v]", s, s, n, n) }
+func Lists(xs []int, ys []string) string { return fmt.Sprintf("%v %v %d", xs, ys, len(xs)) + fmt.Sprint(xs) }
+func Quoted(n int) string { return fmt.Sprintf("%q", "a\"\\\n"+strconv.Itoa(n)) }
+func Buffered(xs []string) string {
+	var b bytes.Buffer
+	for i, x := range xs {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, "%s=%d", x, i)
+	}
+	b.Write([]byte("!"))
+	return b.String()
+}
+func Runes(s string) int {
+	r, n := utf8.DecodeRuneInString(s)
+	q, k := utf8.DecodeLastRuneInString(s)
+	return int(r) + n + int(q)*3 + k + utf8.RuneLen(q)
+}
+func Bits(x uint32) int { return bits.TrailingZeros32(x)*100 + bits.LeadingZeros32(x) }
+func Rest(x, y float64) float64 {
+	if math.IsInf(x, 0) || y == 0 {
+		return math.Inf(1)
+	}
+	return math.Mod(x, y)
+}
+func Unique(xs []int) []int {
+	seen := map[int]struct{}{3: {}}
+	out := []int{}
+	for _, x := range xs {
+		if _, ok := seen[x]; !ok {
+			seen[x] = struct{}{}
+			out = append(out, x)
+		}
+	}
+	delete(seen, 4)
+	return append(out, len(seen))
+}
+func Common(a map[string]struct{}, b string) bool { _, ok := a[b]; return ok }
+func Nested(xs []int) int {
+	m := map[int]map[int]int{0: {}, 1: {5: 5}}
+	g := map[string][]int{"a": {1, 2}}
+	for _, x := range xs {
+		if x%3 == 0 || x%3 == 1 {
+			m[x%3][x]++
+		}
+		g["a"][1] += x
+	}
+	return len(m[0])*1000 + m[1][1] + g["a"][1]
+}
+func Closure(xs []int, by int) int {
+	total := 0
+	add := func(x int) int {
+		total += x * by
+		return total
+	}
+	for _, x := range xs {
+		add(x)
+	}
+	last := add(1)
+	return last + total
+}
+func Paths(n int) [][]int {
+	n %= 6
+	out := [][]int{}
+	seen := make([]bool, 7)
+	var walk func(at, left int)
+	walk = func(at, left int) {
+		if left == 0 {
+			out = append(out, []int{at})
+			return
+		}
+		for i := at; i < n; i++ {
+			if !seen[i] {
+				seen[i] = true
+				walk(i+1, left-1)
+				seen[i] = false
+			}
+		}
+	}
+	walk(0, 2)
+	return out
+}
+func Fib(n int) int {
+	memo := map[int]int{}
+	var fib func(int) int
+	fib = func(k int) int {
+		if k < 2 {
+			return k
+		}
+		if v, ok := memo[k]; ok {
+			return v
+		}
+		memo[k] = fib(k-1) + fib(k-2)
+		return memo[k]
+	}
+	return fib(n % 40)
+}
+func half(n int) (int, error) {
+	if n%2 != 0 {
+		return 0, ErrBad
+	}
+	return n / 2, nil
+}
+func Keeps(a, b int) (int, error) {
+	x, err := half(a)
+	y, err2 := half(b)
+	if err != nil && err2 != nil {
+		return 0, err
+	}
+	if err != nil {
+		return y, nil
+	}
+	z, _ := half(x)
+	return x + y*3 + z, err2
+}
+func Late(a int) (n int, err error) {
+	if a > 5 {
+		err = ErrBad
+	}
+	n = a + 1
+	if a < 0 {
+		err = nil
+	}
+	return
+}
+func Looped(ss []string) (int, error) {
+	var last error
+	sum := 0
+	for _, s := range ss {
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			last = err
+			continue
+		}
+		sum += n
+	}
+	if sum > 3 {
+		return sum, nil
+	}
+	return 0, last
+}
+func Fold(a, b string) bool { return a == "" || strings.EqualFold("abC", "aBc") == (a == b) }
+'''
+
+HELD = r'''package held
+
+import (
+	"sort"
+	"strings"
+)
+
+type pair struct{ key, rank int }
+
+func Ties(ps []pair) []pair        { sort.Slice(ps, func(i, j int) bool { return ps[i].rank < ps[j].rank }); return ps } // a sort that may change the order of equal elements
+func Whole(xs []string) []string   { sort.SliceStable(xs, func(i, j int) bool { return len(xs[i]) < len(xs) }); return xs } // a comparison that uses positions or the whole list
+func Counted(s string) (n int)     { strings.Map(func(r rune) rune { n++; return r }, s); return } // a call used for its effect
+func Hands(s string) (int, string) { n := 0; t := strings.Map(func(r rune) rune { n++; return r }, s); return n, t } // a function that changes what is around it, handed over
+func Both(xs []int) int            { n := 0; add := func(x int) int { n += x; return n }; return add(1) + n } // n, which one statement reads and changes
+func Swaps(a int) int              { f := func(x int) int { return x + 1 }; if a > 3 { f = func(x int) int { return x } }; return f(a) } // a function value
+func NilMap(k string) int          { var m map[string]int; if k != "" { m[k] = 1 }; return len(m) } // a map that is nil
+func bad(n int) (int, error)       { if n > 5 { return n, errBad{} }; return n, nil }
+func Beside(n int) int             { x, _ := bad(n); return x } // a result kept although its error is ignored
+
+type errBad struct{}
+
+func (errBad) Error() string { return "bad" }
+'''
+
 LEFT = r'''package left
 
 import "example.com/left/sub"
 
-type tree struct{ left *tree }
+type tree struct{ left func() }
 type list[T interface{ Name() string }] struct{ xs []T }
 
 func (t *tree) Depth() int { return 1 } // uses tree, whose field left has an unsupported type
@@ -1023,11 +1559,11 @@ def run(*args):
 
 @unittest.skipUnless(shutil.which("go"), "needs go")
 class DraftGo(unittest.TestCase):
-    def draft(self, name, source, *options):
+    def draft(self, name, source, *options, go="1.22"):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root = pathlib.Path(folder.name)
-        (root / "go.mod").write_text(f"module example.com/{name}\n\ngo 1.22\n")
+        (root / "go.mod").write_text(f"module example.com/{name}\n\ngo {go}\n")
         (root / f"{name}.go").write_text(source)
         port = root / "port"
         done = run("prime", root, port)
@@ -1111,6 +1647,44 @@ class DraftGo(unittest.TestCase):
             self.assertIn("10 of 10 unwritten functions drafted", out)
             self.assertIn("pub fn list_add(this: List, x: i64) -> List", (port / "src/pile.blood").read_text())
             self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+
+    def test_lists_and_trees(self):
+        port, out = self.draft("tree", TREES, "--seed", 5)
+        for of, name in re.findall(r"^func (?:\(\w+ \*?(\w+)\) )?(\w+)", TREES, re.M):
+            with self.subTest(name):
+                self.assertRegex(out, rf"█ tree\.{of + '_' if of else ''}{name} +drafted, \d+ inputs")
+        self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+        text = (port / "src/tree.blood").read_text()
+        self.assertIn("pub fn insert(n: Option<Box<Node>>, v: i64) -> (Option<Box<Node>>, Option<Box<Node>>)", text)
+        self.assertIn("tree.insert_linked(heap.tree_node[n - 1].left, v, mut heap)?", text)
+        done = run("bench", port)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_slices_shared_in_lists_are_refused(self):
+        _, out = self.draft("knots", KNOTS)
+        for name, why in re.findall(r"^func ([A-Z]\w*)\(.*// (.+)$", KNOTS, re.M):
+            with self.subTest(name):
+                self.assertRegex(out, rf"░ knots\.{name} +can't translate {re.escape(why)}")
+
+    def drafts_all(self, name, source, go="1.23"):
+        port, out = self.draft(name, source, "--seed", 5, go=go)
+        for of, function in re.findall(r"^func (?:\(\w+ \*?(\w+)\) )?(\w+)", source, re.M):
+            with self.subTest(function):
+                self.assertRegex(out, rf"█ {name}\.{of + '_' if of else ''}{function} +drafted, \d+ inputs")
+        self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+        return port
+
+    def refuses_all(self, name, source):
+        _, out = self.draft(name, source)
+        for function, why in re.findall(r"^func ([A-Z]\w*)\(.*// (.+)$", source, re.M):
+            with self.subTest(function):
+                self.assertRegex(out, rf"░ {name}\.{function} +can't translate (a loop over a map )?{re.escape(why)}")
+
+    def test_library_and_functions_inside(self):
+        port = self.drafts_all("shelf", LIBRARY)
+        # The tables of characters come along only for those that need them.
+        self.assertTrue((port / "src/runes.blood").exists())
+        self.refuses_all("held", HELD)
 
     def test_what_shares_memory_is_refused(self):
         _, out = self.draft("shaky", SHAKY)

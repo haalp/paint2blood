@@ -90,7 +90,7 @@ fn adapter(language: str) -> Vec<str> needs { std.sys.Env } fails { Stop } {
     let dir = "${env_or("PAINT2BLOOD_HOME", ".")}/adapters"
     match language {
         "python" => [env_or("PYTHON", "python3"), "$dir/python.py"],
-        "go" => ["go", "run", "$dir/go/main.go", "$dir/go/generic.go", "$dir/go/methods.go", "$dir/go/pointers.go", "$dir/go/trees.go"],
+        "go" => ["go", "run", "$dir/go/main.go", "$dir/go/alias.go", "$dir/go/closures.go", "$dir/go/generic.go", "$dir/go/library.go", "$dir/go/methods.go", "$dir/go/pointers.go", "$dir/go/trees.go"],
         "typescript" => ["node", "$dir/typescript.cjs"],
         "rust" => ["cargo", "run", "-q", "--release", "--manifest-path", "$dir/rust/Cargo.toml", "--target-dir",
             "${env_or("PAINT2BLOOD_CACHE", "/tmp/paint2blood")}/rust", "--"],
@@ -614,8 +614,9 @@ fn familiar(k: kinds.Kind, language: str) -> bool {
         .Scalar | .List | .Maybe => true,
         .Tuple | .Table | .Record => true,
         .Choice => language == "rust" || (language == "python" || language == "typescript") && k.name.starts_with("fn(") == (language == "typescript"),
-        .Set => language != "go",
-        .Union | .Box | .Again => language == "rust",
+        .Set => true,
+        .Union => language == "rust",
+        .Box | .Again => language == "rust" || language == "go",
     }
     if !known { return false }
     for p in k.parts { if !familiar(p, language) { return false } }
@@ -673,6 +674,10 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     if with_libm { names.push("libm") }
     if !lists.is_empty() { names.push("pylists") }
     if helper == "rust" { names.push("wide") }
+    if go {
+        names.push("linked")
+        names.push("runes")
+    }
     for name in names {
         if std.sys.Fs.exists("$port/src/$name.blood")? && !std.sys.Fs.read_text("$port/src/$name.blood")?.starts_with(helpers.lines()[0]) {
             fail Stop { message: "draft needs the name $port/src/$name.blood for its helpers; rename yours" }
@@ -734,6 +739,12 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
         digits.tolerant = p.tolerance > 0.0
     }
     let records = record_fields(paintable(p.items))
+    let runes = if go { std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/helpers/src/runes.blood")? } else { "" }
+    let linked = if go { links.file(paintable(p.items)) } else { "" }
+    if !linked.is_empty() {
+        let inner = links.fields(paintable(p.items))
+        for name in inner.keys() { records.insert(name.clone(), inner.lookup(name) ?? []) }
+    }
     let plain: Map<str, rules.Function> = Map.new()
     for i in p.items { if known.contains(i.key) { plain.insert(i.key.clone(), plainer(i).f.clone()) } }
     for i in p.items {
@@ -743,7 +754,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
         if why.is_empty() { why = b.problem.clone() }
         if why.is_empty() {
             try {
-                d.bodies.insert(i.key.clone(), if go_trees.get_view(i.key) is .Some(g) { draft_go.body(plainer(i), g, known, records)? }
+                d.bodies.insert(i.key.clone(), if go_trees.get_view(i.key) is .Some(g) { draft_go.body(plainer(i), i.f, g, known, records)? }
                     else if ts_trees.get_view(i.key) is .Some(x) { draft_ts.body(i, x.body, known, p.tolerance > 0.0)? }
                     else if rust_trees.get_view(i.key) is .Some(r) { draft_rust.drafted(plainer(i), r, known, digits)? }
                     else { draft.body(plainer(i), b.body, plain, records, digits)? })
@@ -762,6 +773,11 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     if with_libm { std.sys.write_text("$trial/src/libm.blood", libm)? }
     if !lists.is_empty() { std.sys.write_text("$trial/src/pylists.blood", lists)? }
     if !wide.is_empty() { std.sys.write_text("$trial/src/wide.blood", wide)? }
+    if !linked.is_empty() { std.sys.write_text("$trial/src/linked.blood", linked)? }
+    // The tables of characters are large, so they are only there when something needs them.
+    let characters = false
+    for i in p.items { if (d.bodies.lookup(i.key) ?? "").contains("runes.") { characters = true } }
+    if characters { std.sys.write_text("$trial/src/runes.blood", runes)? }
     write_drafts(trial, p.items, d, true)?
     // The compiler names the functions it refuses; drop those and go on.
     let problem = build(trial)?
@@ -819,6 +835,8 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
         for key in d.bodies.keys_view() { if (d.bodies.lookup(key) ?? "").contains("pylists.") { listed = true } }
         if listed { std.sys.write_text("$port/src/pylists.blood", lists)? }
         if !wide.is_empty() { std.sys.write_text("$port/src/wide.blood", wide)? }
+        if !linked.is_empty() { std.sys.write_text("$port/src/linked.blood", linked)? }
+        if characters { std.sys.write_text("$port/src/runes.blood", runes)? }
         write_drafts(port, p.items, d, false)?
     }
     for i in p.items {

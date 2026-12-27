@@ -1,0 +1,135 @@
+/// Lists and trees from Go: structs that pointers link to each other. Drafts keep all structs of such a type in one list,
+/// and a pointer is its place there, counted from 1, with 0 for nil. So two pointers can lead to the same struct, as in Go.
+/// This writes linked.blood: those structs, and how a value of the port's own types is taken apart and put together.
+namespace links
+
+/// Whether a pointer that links a type to itself is somewhere in this. Only those are boxed.
+pub fn linked(k: kinds.Kind) -> bool {
+    if k.shape == .Box { return true }
+    for p in k.parts { if linked(p) { return true } }
+    false
+}
+
+fn is_link(k: kinds.Kind) -> bool { k.shape == .Maybe && k.parts[0].shape == .Box }
+
+/// `structure_tree.Node` as one name.
+fn joined(name: str) -> str { kinds.record_name(name).replace(".", "_") }
+
+/// The struct in linked.blood for one of the original.
+pub fn named(name: str) -> str {
+    let out = "linked."
+    let up = true
+    for i in 0..joined(name).len() {
+        let c = joined(name).byte(i)
+        if c == '_' { up = true
+            continue }
+        out.push_byte(if up && c >= 'a' && c <= 'z' { c - 32 } else { c })
+        up = false
+    }
+    out
+}
+
+/// The list of them.
+pub fn place(name: str) -> str { prime.function_name(joined(name)) }
+
+/// The Blood type inside a draft.
+pub fn lower(k: kinds.Kind) -> str {
+    if is_link(k) { return "u64" }
+    if !linked(k) { return kinds.blood(k) }
+    let inner = std.text.join([lower(p) for p in k.parts], ", ")
+    match k.shape { .Record | .Again => named(k.name), .List => "Vec<$inner>", .Tuple => "($inner)", _ => "${k.name}<$inner>" }
+}
+
+/// What a function in linked.blood for this type is called, without `_in` or `_out`.
+fn title(k: kinds.Kind) -> str {
+    if k.shape == .Record || k.shape == .Again { return place(k.name) }
+    let out = ""
+    for c in kinds.blood(k).chars() {
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { out.push_char(c) }
+        else if c >= 'A' && c <= 'Z' { out.push_byte((c + 32).to_u8()) }
+        else if !out.ends_with("_") { out.push("_") }
+    }
+    if out.ends_with("_") { out[0..out.len() - 1].clone() } else { out }
+}
+
+/// A value on its way into a draft, and out of one.
+pub fn enter(k: kinds.Kind, value: str) -> str { if inside(k) { "${title(k)}_in($value, mut heap)" } else { "$value.clone()" } }
+pub fn leave(k: kinds.Kind, value: str, deep: str) -> str { if inside(k) { "${title(k)}_out($value, heap, $deep)" } else { "$value.clone()" } }
+/// A type that stands for itself inside itself is linked too: this is only asked about types from Go.
+fn inside(k: kinds.Kind) -> bool { linked(k) || k.shape == .Again }
+
+fn collect(k: kinds.Kind, mut all: Map<str, kinds.Kind>) {
+    for p in k.parts { collect(p, mut all) }
+    if !linked(k) || k.shape == .Again || k.shape == .Box { return }
+    all.insert(title(k), k.clone())
+}
+
+fn every(items: Vec<rules.Item>) -> Map<str, kinds.Kind> {
+    let all: Map<str, kinds.Kind> = Map.new()
+    for i in items {
+        for p in i.f.params { collect(kinds.read(p.kind), mut all) }
+        let given = kinds.read(i.f.returns)
+        if given.shape == .Tuple { for p in given.parts { collect(p, mut all) } } else { collect(given, mut all) }
+    }
+    all
+}
+
+/// The fields of the structs in linked.blood, as `record_fields` gives those of others.
+pub fn fields(items: Vec<rules.Item>) -> Map<str, Vec<(str, str)>> {
+    let out: Map<str, Vec<(str, str)>> = Map.new()
+    for k in every(items).values() {
+        if k.shape == .Record { out.insert(named(k.name), [(k.names[i].clone(), lower(k.parts[i])) for i in 0..k.names.len()]) }
+    }
+    out
+}
+
+/// linked.blood, or "" when nothing is linked.
+pub fn file(items: Vec<rules.Item>) -> str {
+    let all = every(items)
+    if all.is_empty() { return "" }
+    let out = "// Written by paint2blood draft. Edits here are overwritten.\n/// Structs that pointers link to each other: a pointer is a place in the list of its type, counted from 1, and 0 is nil.\nnamespace linked\n\npub struct Heap {\n"
+    let names = [n.clone() for n in all.keys()]
+    names.sort()
+    let kept: Vec<kinds.Kind> = []
+    for n in names { if all.lookup(n) is .Some(k) { if k.shape == .Record { kept.push(k) } } }
+    for k in kept { out.push("    pub ${place(k.name)}: Vec<${named(k.name)[7..named(k.name).len()]}>,\n") }
+    out.push("}\npub fn empty() -> Heap { Heap { ${std.text.join(["${place(k.name)}: []" for k in kept], ", ")} } }\n")
+    for n in names {
+        let .Some(k) = all.lookup(n) else { continue }
+        let own = lower(k).replace("linked.", "")
+        let whole = kinds.blood(k)
+        if k.shape == .Record {
+            let list = place(k.name)
+            out.push("\n// ${k.name} of the original\n@derive(Eq)\npub struct $own {\n")
+            for i in 0..k.names.len() { out.push("    pub ${prime.function_name(k.names[i])}: ${lower(k.parts[i]).replace("linked.", "")},\n") }
+            out.push("}\npub fn ${list}_new(move x: $own, mut heap: Heap) -> u64 {\n    heap.$list.push(x)\n    heap.$list.len()\n}\n")
+            out.push("pub fn ${list}_in(x: $whole, mut heap: Heap) -> $own {\n    $own { ${std.text.join(["${prime.function_name(k.names[i])}: ${enter(k.parts[i], "x.${prime.function_name(k.names[i])}")}" for i in 0..k.names.len()], ", ")} }\n}\n")
+            out.push("pub fn ${list}_out(x: $own, heap: Heap, deep: u64) -> $whole {\n    $whole { ${std.text.join(["${prime.function_name(k.names[i])}: ${leave(k.parts[i], "x.${prime.function_name(k.names[i])}", "deep")}" for i in 0..k.names.len()], ", ")} }\n}\n")
+            continue
+        }
+        if is_link(k) {
+            let list = place(k.parts[0].parts[0].name)
+            out.push("\npub fn ${n}_in(x: $whole, mut heap: Heap) -> u64 { if x is .Some(y) { ${list}_new(${list}_in(y.view(), mut heap), mut heap) } else { 0 } }\n")
+            out.push("pub fn ${n}_out(x: u64, heap: Heap, deep: u64) -> $whole {\n    if x == 0 { return .None }\n    // A list that ends nowhere has no value.\n    assert deep < 100000\n    .Some(Box.new(${list}_out(heap.$list[x - 1], heap, deep + 1)))\n}\n")
+            continue
+        }
+        let into = ""
+        let back = ""
+        match k.shape {
+            .List => {
+                into = "    let out: $own = []\n    for y in x { out.push(${enter(k.parts[0], "y")}) }\n    out\n"
+                back = "    let out: $whole = []\n    for y in x { out.push(${leave(k.parts[0], "y", "deep")}) }\n    out\n"
+            },
+            .Table => {
+                into = "    let out: $own = Map.new()\n    for i in 0..x.len() { if x.get_view(x.keys_view()[i]) is .Some(y) { out.insert(x.keys_view()[i].clone(), ${enter(k.parts[1], "y")}) } }\n    out\n"
+                back = "    let out: $whole = Map.new()\n    for i in 0..x.len() { if x.get_view(x.keys_view()[i]) is .Some(y) { out.insert(x.keys_view()[i].clone(), ${leave(k.parts[1], "y", "deep")}) } }\n    out\n"
+            },
+            _ => {
+                into = "    if x is .Some(y) { .Some(${enter(k.parts[0], "y")}) } else { .None }\n"
+                back = "    if x is .Some(y) { .Some(${leave(k.parts[0], "y", "deep")}) } else { .None }\n"
+            },
+        }
+        out.push("\npub fn ${n}_in(x: $whole, mut heap: Heap) -> $own {\n$into}\npub fn ${n}_out(x: $own, heap: Heap, deep: u64) -> $whole {\n$back}\n")
+    }
+    out
+}

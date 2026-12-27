@@ -55,7 +55,7 @@ func fail(args ...any) {
 var plainName = regexp.MustCompile(`^[\w./-]+$`)
 
 // kind describes a Go type as ../README.md says, or "" when nothing fits. The type is read as file f of package k
-// spells it; open holds the named types being described, because one that contains itself has no kind.
+// spells it; open holds the named types being described: inside those their name is enough.
 func (p *project) kind(k *pkg, f *ast.File, e ast.Expr, open ...*ast.TypeSpec) string {
 	switch t := e.(type) {
 	case *ast.Ident:
@@ -71,6 +71,16 @@ func (p *project) kind(k *pkg, f *ast.File, e ast.Expr, open ...*ast.TypeSpec) s
 		}
 	case *ast.ParenExpr:
 		return p.kind(k, f, t.X, open...)
+	case *ast.StarExpr:
+		inner := p.kind(k, f, t.X, open...)
+		if inner == "" || strings.HasPrefix(inner, "Option<") {
+			return ""
+		}
+		// In a type that contains itself Blood needs a box there.
+		if p.links(k, f, t.X) {
+			inner = "Box<" + inner + ">"
+		}
+		return "Option<" + inner + ">"
 	case *ast.ArrayType:
 		if inner := p.kind(k, f, t.Elt, open...); inner != "" && t.Len == nil {
 			return "Vec<" + inner + ">"
@@ -79,7 +89,13 @@ func (p *project) kind(k *pkg, f *ast.File, e ast.Expr, open ...*ast.TypeSpec) s
 		return p.kind(k, f, &ast.ArrayType{Elt: t.Elt}, open...)
 	case *ast.MapType:
 		key, inner := p.kind(k, f, t.Key, open...), p.kind(k, f, t.Value, open...)
+		if s, ok := t.Value.(*ast.StructType); ok && len(s.Fields.List) == 0 && key != "" {
+			inner = "()"
+		}
 		if inner != "" && (key == "str" || len(key) > 1 && len(key) < 4 && (key[0] == 'i' || key[0] == 'u')) {
+			if inner == "()" {
+				return "Set<" + key + ">"
+			}
 			return "Map<" + key + ", " + inner + ">"
 		}
 	}
@@ -88,7 +104,13 @@ func (p *project) kind(k *pkg, f *ast.File, e ast.Expr, open ...*ast.TypeSpec) s
 
 // named is the kind of a type the project declares: a struct whose fields all have one, or what else it stands for.
 func (p *project) named(k *pkg, s *declared, open []*ast.TypeSpec) string {
-	if s.spec.TypeParams != nil || slices.Contains(open, s.spec) {
+	if s.spec.TypeParams != nil {
+		return ""
+	}
+	if slices.Contains(open, s.spec) {
+		if _, ok := s.spec.Type.(*ast.StructType); ok {
+			return k.module + "." + s.spec.Name.Name // inside itself its name stands for it
+		}
 		return ""
 	}
 	open = append(slices.Clone(open), s.spec)
@@ -191,6 +213,8 @@ func (p *project) spell(k *pkg, f *ast.File, e ast.Expr, imports map[string]stri
 		return "[]" + p.spell(k, f, t.Elt, imports)
 	case *ast.Ellipsis:
 		return "[]" + p.spell(k, f, t.Elt, imports)
+	case *ast.StructType:
+		return "struct{}" // in a set
 	case *ast.MapType:
 		return "map[" + p.spell(k, f, t.Key, imports) + "]" + p.spell(k, f, t.Value, imports)
 	}
@@ -249,6 +273,15 @@ type project struct {
 	homes      map[*ast.FuncDecl]method
 	methods    map[string]method // those that something uses, by place and name
 	done       map[*ast.FuncDecl]*effects
+	nilMaps    map[*ast.FuncDecl]bool
+	stricts    map[[2]any]bool
+	echoes     map[*ast.FuncDecl]int
+	sures      map[*ast.FuncDecl]bool
+	replacing  map[*ast.FuncDecl]bool
+	cutting    map[*ast.FuncDecl]bool
+	keeps      map[*ast.FuncDecl]reach
+	gives      map[*ast.FuncDecl]lead // what the results may lead into
+	rounds     map[*ast.TypeSpec]bool // whether a type is linked to itself by pointers
 	checked    *checker
 }
 
@@ -280,7 +313,7 @@ func load(src string) *project {
 	if !info.IsDir() {
 		only, src = src, filepath.Dir(src)
 	}
-	p := &project{fset: token.NewFileSet(), others: map[string]*pkg{}}
+	p := &project{fset: token.NewFileSet(), others: map[string]*pkg{}, rounds: map[*ast.TypeSpec]bool{}, cutting: map[*ast.FuncDecl]bool{}, replacing: map[*ast.FuncDecl]bool{}, sures: map[*ast.FuncDecl]bool{}, echoes: map[*ast.FuncDecl]int{}, stricts: map[[2]any]bool{}, nilMaps: map[*ast.FuncDecl]bool{}, keeps: map[*ast.FuncDecl]reach{}}
 	p.root, p.path = findRoot(src)
 	byDir := map[string]*pkg{}
 	err = filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
@@ -564,25 +597,11 @@ func nested(dir string) bool {
 }
 
 // look lists what a body touches outside itself, in reading order, and what it changes through pointers.
-func (p *project) look(c *checker, k *pkg, f *ast.File, d *ast.FuncDecl) *effects {
-	found := &effects{uses: []Use{}, through: map[int]bool{}}
+func (p *project) look(c *checker, k *pkg, f *ast.File, d *ast.FuncDecl, gives map[*ast.FuncDecl]lead) *effects {
+	found := &effects{uses: []Use{}, through: map[int]bool{}, nils: asksNil(c, d)}
 	imports := importsOf(f)
-	local, params := map[string]bool{}, map[string]int{}
-	given := inputs(d)
-	of := []*ast.Field{}
-	if d.Recv != nil {
-		of = append(of, d.Recv.List...)
-	}
-	i := 0
-	for _, field := range append(of, d.Type.Params.List...) {
-		for _, n := range field.Names {
-			params[n.Name], local[n.Name] = i, true
-			i++
-		}
-		if len(field.Names) == 0 {
-			i++
-		}
-	}
+	local, given := map[string]bool{}, inputs(d)
+	texts := map[string]bool{} // builders of text made here: printing into one touches nothing else
 	ast.Inspect(d, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.AssignStmt:
@@ -596,6 +615,9 @@ func (p *project) look(c *checker, k *pkg, f *ast.File, d *ast.FuncDecl) *effect
 		case *ast.ValueSpec:
 			for _, id := range n.Names {
 				local[id.Name] = true
+				if t, ok := n.Type.(*ast.SelectorExpr); ok {
+					texts[id.Name] = t.Sel.Name == "Builder" || t.Sel.Name == "Buffer"
+				}
 			}
 		case *ast.TypeSpec:
 			local[n.Name.Name] = true
@@ -615,68 +637,31 @@ func (p *project) look(c *checker, k *pkg, f *ast.File, d *ast.FuncDecl) *effect
 		return true
 	})
 	note := func(what, name, origin string) { found.uses = append(found.uses, Use{what, name, origin}) }
+	at := p.leadsOf(c, d, gives)
 	// written reports an assignment to e: to an element of an argument, or to a package variable.
 	written := func(e ast.Expr) {
-		deep, whole := false, e
-		for {
-			switch t := e.(type) {
-			case *ast.IndexExpr:
-				e, deep = t.X, true
-				continue
-			case *ast.SliceExpr:
-				e, deep = t.X, true
-				continue
-			case *ast.SelectorExpr:
-				e = t.X
-				continue
-			case *ast.StarExpr:
-				e, deep = t.X, true
-				continue
-			case *ast.ParenExpr:
-				e = t.X
-				continue
-			case *ast.Ident:
-				if i, ok := params[t.Name]; ok {
-					if _, many := given[i].kind.(*ast.Ellipsis); many && deep {
-						note("mutates", given[i].name, "")
-					} else if deep || e != whole && isPointer(given[i].kind) {
-						found.through[i] = true
-					}
-				} else if !local[t.Name] && k.vars[t.Name] {
-					note("outer", "", "")
-				}
-			}
+		o, outside := at.root(e)
+		if o == nil {
 			return
 		}
-	}
-	// mine is the input that e is a part of, or -1. With `behind` only one that is a pointer counts.
-	mine := func(e ast.Expr, behind bool) int {
-		for {
-			switch t := e.(type) {
-			case *ast.UnaryExpr:
-				e = t.X
+		r := reach(0)
+		if outside > 0 {
+			r = at.to[o].is
+		}
+		if outside > 1 {
+			r = at.to[o].all()
+		}
+		if !local[o.Name()] && k.vars[o.Name()] {
+			note("outer", "", "")
+		}
+		for i, x := range given {
+			if _, many := x.kind.(*ast.Ellipsis); i > 62 || r&(1<<i) == 0 {
 				continue
-			case *ast.ParenExpr:
-				e = t.X
-				continue
-			case *ast.SelectorExpr:
-				e = t.X
-				continue
-			case *ast.StarExpr:
-				e = t.X
-				continue
-			case *ast.IndexExpr:
-				e = t.X
-				continue
-			case *ast.SliceExpr:
-				e = t.X
-				continue
-			case *ast.Ident:
-				if i, ok := params[t.Name]; ok && (!behind || isPointer(given[i].kind)) {
-					return i
-				}
+			} else if many {
+				note("mutates", x.name, "")
+			} else {
+				found.through[i] = true
 			}
-			return -1
 		}
 	}
 	var visit func(n ast.Node) bool
@@ -697,12 +682,22 @@ func (p *project) look(c *checker, k *pkg, f *ast.File, d *ast.FuncDecl) *effect
 		case *ast.IncDecStmt:
 			written(n.X)
 		case *ast.CallExpr:
-			handsOn(c, n, mine, func(h handed) { found.handed = append(found.handed, h) })
+			at.handsOn(n, func(h handed) { found.handed = append(found.handed, h) })
 			target := ""
 			switch fun := n.Fun.(type) {
 			case *ast.Ident:
 				target = fun.Name
 			case *ast.SelectorExpr:
+				if x, ok := fun.X.(*ast.Ident); ok && !local[x.Name] && imports[x.Name] == "fmt" && strings.HasPrefix(fun.Sel.Name, "Fprint") && len(n.Args) > 0 {
+					if to, ok := n.Args[0].(*ast.UnaryExpr); ok && to.Op == token.AND {
+						if id, ok := to.X.(*ast.Ident); ok && texts[id.Name] {
+							for _, e := range n.Args[1:] {
+								ast.Inspect(e, visit)
+							}
+							return false
+						}
+					}
+				}
 				if x, ok := fun.X.(*ast.Ident); ok && !local[x.Name] && (imports[x.Name] == "sort" ||
 					imports[x.Name] == "slices" && (strings.HasPrefix(fun.Sel.Name, "Sort") || fun.Sel.Name == "Reverse")) {
 					target = "sort"
@@ -806,6 +801,12 @@ const harness = `
 func __p2bDecode(raw []byte, v __reflect.Value) error {
 	var items []__json.RawMessage
 	switch v.Kind() {
+	case __reflect.Pointer:
+		if string(raw) == "null" {
+			return nil
+		}
+		v.Set(__reflect.New(v.Type().Elem()))
+		return __p2bDecode(raw, v.Elem())
 	case __reflect.Slice, __reflect.Map:
 		if err := __json.Unmarshal(raw, &items); err != nil {
 			return err
@@ -858,6 +859,14 @@ func __p2bDecode(raw []byte, v __reflect.Value) error {
 	}
 	v.Set(__reflect.MakeMap(v.Type()))
 	for i := range items {
+		if v.Type().Elem().Kind() == __reflect.Struct && v.Type().Elem().NumField() == 0 { // a set
+			key := __reflect.New(v.Type().Key()).Elem()
+			if err := __p2bDecode(items[i], key); err != nil {
+				return err
+			}
+			v.SetMapIndex(key, __reflect.New(v.Type().Elem()).Elem())
+			continue
+		}
 		var pair []__json.RawMessage
 		if err := __json.Unmarshal(items[i], &pair); err != nil {
 			return err
@@ -873,6 +882,14 @@ func __p2bDecode(raw []byte, v __reflect.Value) error {
 	}
 	return nil
 }
+
+type __p2bPlace struct {
+	of __reflect.Type
+	at uintptr
+}
+
+var __p2bInside = map[__p2bPlace]bool{}
+var __p2bSize = 0
 
 func __p2bEncode(v __reflect.Value) (string, bool) {
 	list := func(n int, item func(i int) (string, bool)) (string, bool) {
@@ -891,6 +908,13 @@ func __p2bEncode(v __reflect.Value) (string, bool) {
 		if v.IsNil() {
 			return "null", true
 		}
+		// What leads back to itself can't be written, nor what grows too large because parts of it are shared.
+		at := __p2bPlace{v.Type(), v.Pointer()}
+		if __p2bSize++; __p2bInside[at] || __p2bSize > 100000 {
+			return "", false
+		}
+		__p2bInside[at] = true
+		defer delete(__p2bInside, at)
 		return __p2bEncode(v.Elem())
 	case __reflect.Slice:
 		text, ok := list(v.Len(), func(i int) (string, bool) { return __p2bEncode(v.Index(i)) })
@@ -902,6 +926,10 @@ func __p2bEncode(v __reflect.Value) (string, bool) {
 			b, fine := __p2bEncode(v.MapIndex(key))
 			if !ok || !fine {
 				return "", false
+			}
+			if b == "{}" {
+				pairs = append(pairs, a)
+				continue
 			}
 			pairs = append(pairs, "["+a+","+b+"]")
 		}
@@ -948,6 +976,7 @@ func __p2bReply(err error, values ...any) string {
 	out := make([]string, len(values))
 	for i, v := range values {
 		var ok bool
+		__p2bSize = 0
 		if out[i], ok = __p2bEncode(__reflect.ValueOf(v)); !ok {
 			return "{\"skip\":\"not JSON\"}"
 		}
@@ -962,10 +991,12 @@ func __p2bReply(err error, values ...any) string {
 func __p2bWatch(names string, call func() string, args ...any) string {
 	before := make([]string, len(args))
 	for i, a := range args {
+		__p2bSize = 0
 		before[i], _ = __p2bEncode(__reflect.ValueOf(a))
 	}
 	reply := __p2bSafe(call)
 	for i, a := range args {
+		__p2bSize = 0
 		if after, ok := __p2bEncode(__reflect.ValueOf(a)); !ok || after != before[i] {
 			return "{\"changes\":" + __strconv.Quote(__strings.Fields(names)[i]) + "}"
 		}
@@ -1068,11 +1099,13 @@ func prepare(root, work string) {
 			changed := p.changed(d)
 			for i, x := range inputs(d) {
 				t, by := p.spell(k, f, pointed(x.kind), imports), ""
-				if isPointer(x.kind) {
+				if p.nilable(k, f, d, i) {
+					t = "*" + t
+				} else if isPointer(x.kind) {
 					by = "&"
 				}
 				args = append(args, fmt.Sprintf("%s__p2bA%d", by, i))
-				sent = append(sent, fmt.Sprintf("%sx.a%d", by, i))
+				sent = append(sent, fmt.Sprintf("%s__p2bX.a%d", by, i))
 				fields = append(fields, fmt.Sprintf("a%d %s", i, t))
 				loads = append(loads, fmt.Sprintf("__p2bArg[%s](r.Args, %d)", t, i))
 				lets = append(lets, fmt.Sprintf("\t\t__p2bA%d := %s\n", i, loads[i]))
@@ -1098,7 +1131,7 @@ func prepare(root, work string) {
 			for i, t := range returned {
 				values = append(values, fmt.Sprintf("__p2bV%d", i))
 				outputs = append(outputs, fmt.Sprintf("r%d %s", i, p.spell(k, f, t, imports)))
-				kept = append(kept, fmt.Sprintf("kept[i].r%d", i))
+				kept = append(kept, fmt.Sprintf("__p2bKept[__p2bI].r%d", i))
 			}
 			taken, failure := values, "nil"
 			if fails {
@@ -1112,28 +1145,28 @@ func prepare(root, work string) {
 			gives, again := append([]string{failure}, values...), ""
 			for _, i := range changed {
 				gives = append(gives, args[i])
-				again += fmt.Sprintf("\t\t\t\tinputs[i].a%d = %s\n", i, loads[i])
+				again += fmt.Sprintf("\t\t\t\t__p2bInputs[__p2bI].a%d = %s\n", i, loads[i])
 			}
 			if again != "" {
-				again = "\t\t\tfor i, r := range batch {\n" + again + "\t\t\t}\n"
+				again = "\t\t\tfor __p2bI, r := range batch {\n" + again + "\t\t\t}\n"
 			}
 			fmt.Fprintf(&calls, "\tcase %q:\n%s\t\treturn __p2bWatch(%q, func() string {\n\t\t\t%s%s\n\t\t\treturn __p2bReply(%s)\n\t\t}, %s)\n",
 				called(d), strings.Join(lets, ""), strings.Join(names, " "), into, call(args), strings.Join(gives, ", "), strings.Join(watched, ", "))
 			fmt.Fprintf(&times, `	case %q:
-		type input struct{ %s }
-		type output struct{ %s }
-		inputs := []input{}
+		type __p2bIn struct{ %s }
+		type __p2bOut struct{ %s }
+		__p2bInputs := []__p2bIn{}
 		for _, r := range batch {
 			_ = r
-			inputs = append(inputs, input{%s})
+			__p2bInputs = append(__p2bInputs, __p2bIn{%s})
 		}
-		kept := make([]output, len(inputs))
-		_ = kept
-		return __p2bLoop(len(inputs), func() {
+		__p2bKept := make([]__p2bOut, len(__p2bInputs))
+		_ = __p2bKept
+		return __p2bLoop(len(__p2bInputs), func() {
 %s		}, func() {
-			for i := range inputs {
-				x := &inputs[i]
-				_ = x
+			for __p2bI := range __p2bInputs {
+				__p2bX := &__p2bInputs[__p2bI]
+				_ = __p2bX
 				%s%s
 			}
 		})

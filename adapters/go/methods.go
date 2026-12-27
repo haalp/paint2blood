@@ -86,6 +86,8 @@ type effects struct {
 	through map[int]bool
 	// Its inputs that it hands on: to which function, and as which input there.
 	handed []handed
+	// The inputs that it compares with nil.
+	nils map[int]bool
 }
 type handed struct {
 	from int
@@ -98,7 +100,21 @@ func (p *project) effectsOf(d *ast.FuncDecl) *effects {
 	if p.done == nil {
 		p.done = map[*ast.FuncDecl]*effects{}
 		c := p.check()
-		p.each(func(k *pkg, f *ast.File, d *ast.FuncDecl) { p.done[d] = p.look(c, k, f, d) })
+		gives := map[*ast.FuncDecl]lead{}
+		for more := true; more; {
+			more = false
+			p.each(func(k *pkg, f *ast.File, d *ast.FuncDecl) {
+				l := p.leadsOf(c, d, gives)
+				if r := l.returned(d.Type.Results, d.Body).or(gives[d]); r != gives[d] {
+					gives[d], more = r, true
+				}
+				if r := l.kept(c.given(d)) | p.keeps[d]; r != p.keeps[d] {
+					p.keeps[d], more = r, true
+				}
+			})
+		}
+		p.gives = gives
+		p.each(func(k *pkg, f *ast.File, d *ast.FuncDecl) { p.done[d] = p.look(c, k, f, d, gives) })
 		for more := true; more; {
 			more = false
 			for _, e := range p.done {
@@ -199,21 +215,21 @@ func (p *project) signature(k *pkg, f *ast.File, d *ast.FuncDecl, changed []int)
 			trouble = p.lacking(k, f, pointed(e))
 		}
 	}
-	for _, x := range inputs(d) {
+	for i, x := range inputs(d) {
 		kind := p.kind(k, f, pointed(x.kind))
 		if kind == "" {
 			why(x.kind)
+		} else if p.nilable(k, f, d, i) {
+			kind = p.kind(k, f, x.kind)
 		}
 		params = append(params, Param{x.name, kind})
 	}
 	kinds := []string{}
 	of, fails := results(d)
 	for _, t := range of {
-		kind := p.kind(k, f, pointed(t))
+		kind := p.kind(k, f, t)
 		if kind == "" {
 			why(t)
-		} else if isPointer(t) {
-			kind = "Option<" + kind + ">"
 		}
 		kinds = append(kinds, kind)
 	}
@@ -228,6 +244,12 @@ func (p *project) signature(k *pkg, f *ast.File, d *ast.FuncDecl, changed []int)
 		returns = "(" + strings.Join(kinds, ", ") + ")"
 	}
 	return
+}
+
+// nilable: nil is one of the inputs here. Only a list or a tree is asked for that, where it means that there is no more.
+func (p *project) nilable(k *pkg, f *ast.File, d *ast.FuncDecl, i int) bool {
+	x := inputs(d)[i]
+	return isPointer(x.kind) && p.effectsOf(d).nils[i] && p.links(k, f, pointed(x.kind))
 }
 
 // lacking names the field that keeps a struct from having a kind.
@@ -291,35 +313,6 @@ func (p *project) noteMethod(c *checker, n *ast.SelectorExpr, note func(what, na
 		key := at.home.dir + " " + called(d)
 		p.methods[key] = at
 		note(inside, key, "")
-	}
-}
-
-// handsOn notes the inputs that a call hands on.
-func handsOn(c *checker, e *ast.CallExpr, mine func(e ast.Expr, behind bool) int, note func(handed)) {
-	fun := ast.Unparen(e.Fun)
-	args := e.Args
-	id, ok := fun.(*ast.Ident)
-	s, selected := fun.(*ast.SelectorExpr)
-	if selected {
-		id, ok = s.Sel, true
-	}
-	if !ok {
-		return
-	}
-	g, ok := c.info.Uses[id].(*types.Func)
-	if !ok || c.bodies[g.Origin()] == nil {
-		return
-	}
-	d := c.bodies[g.Origin()]
-	if d.Recv != nil && selected {
-		args = append([]ast.Expr{s.X}, args...)
-	}
-	for i, x := range inputs(d) {
-		if i < len(args) {
-			if from := mine(args[i], isPointer(x.kind)); from >= 0 {
-				note(handed{from, d, i})
-			}
-		}
 	}
 }
 

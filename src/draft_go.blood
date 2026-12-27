@@ -4,16 +4,23 @@ namespace draft_go
 
 /// `t` is the Blood type of the value; an array is `Array<length,type>`, because Go copies those.
 /// `builder` is a strings.Builder, kept as its bytes. `struct m.T` is a record, `struct* m.T` one that holds slices or maps;
-/// `pointer T` is never nil, and `maybe T` may be.
+/// `pointer T` is never nil, and `maybe T` may be; with `struct^ m.T` those are inside. `link m.T` and `linked m.T` are
+/// explained in links.blood.
 @derive(std.Json)
-pub struct Node { pub k: str, pub v: str, pub t: str, pub a: Vec<Node> }
+pub struct Node { pub k: str, pub v: str, pub t: str, pub a: Vec<Node>,
+    /// Of a call: the numbers of the arguments that its result may share memory with, and `links`.
+    pub s: str = "" }
 
 @derive(std.Json)
 pub struct Body { pub key: str, pub problem: str, pub body: Node,
     /// What it gives besides an error and what it changed.
     pub gives: str = "",
     /// The parameters that it changes through a pointer.
-    pub changes: Vec<str> = [] }
+    pub changes: Vec<str> = [],
+    /// The types of its parameters.
+    pub takes: Vec<str> = [],
+    /// The functions written inside it: `inner` nodes with the parameters, those that are set for the caller, and the body.
+    pub inner: Vec<Node> = [] }
 
 /// A piece of Blood. `place`: it names something that must be cloned to be kept.
 /// `loose`: it needs parentheses inside a larger expression.
@@ -30,6 +37,11 @@ struct Maker {
     wraps: bool,
     /// Variables that are the function's own, which can be given away in a return.
     locals: Set<str>,
+    /// Whether a map that is nil can be an empty one: nothing here sets a key.
+    empties: bool,
+    /// The functions written inside this one, by their name in the tree.
+    inner: Map<str, str>,
+    module: str,
 }
 
 fn code(t: str) -> Code { Code { t: t.clone(), place: false, loose: false } }
@@ -40,9 +52,10 @@ fn cannot(why: str) -> draft.Cannot { draft.Cannot { why: why.clone() } }
 fn whole(t: str) -> bool { fuzz.whole(t) }
 fn floating(t: str) -> bool { t == "f64" || t == "f32" }
 fn signed(t: str) -> bool { t.starts_with("i") }
-fn copies(t: str) -> bool { whole(t) || floating(t) || t == "bool" }
+fn copies(t: str) -> bool { t.starts_with("link ") || t == "error" || whole(t) || floating(t) || t == "bool" }
 fn owned(c: Code, t: str) -> str { if c.place && !copies(t) { "${tight(c)}.clone()" } else { c.t.clone() } }
 
+fn over(n: str, most: i64) -> bool { let n = std.num.parse_i64(n) ?? -1; n < 0 || n > most }
 fn bits(t: str) -> i64 { std.num.parse_i64(t[1..t.len()]) ?? 64 }
 
 /// The type inside a Vec or an Array, or the value type of a Map.
@@ -59,8 +72,11 @@ pub fn element(t: str) -> str {
 pub fn shown(t: str) -> str {
     if t.starts_with("pointer ") { return shown(t[8..t.len()].clone()) }
     if t.starts_with("maybe ") { return "Option<${shown(t[6..t.len()].clone())}>" }
-    if t.starts_with("struct ") || t.starts_with("struct* ") { return kinds.record_name(t[(t.find(" ") ?? 0) + 1..t.len()].clone()) }
+    if t.starts_with("link ") { return "u64" }
+    if t.starts_with("linked") { return links.named(t[(t.find(" ") ?? 0) + 1..t.len()].clone()) }
+    if t.starts_with("struct") { return kinds.record_name(t[(t.find(" ") ?? 0) + 1..t.len()].clone()) }
     if t == "builder" { return "Vec<u8>" }
+    if t == "error" { return "bool" }
     if t.starts_with("Vec<") || t.starts_with("Array<") { return "Vec<${shown(element(t))}>" }
     if t.starts_with("Map<") { return "Map<${t[4..t.find(",") ?? 4]}, ${shown(element(t))}>" }
     t.clone()
@@ -69,21 +85,25 @@ pub fn shown(t: str) -> str {
 fn zero(t: str, m: Maker) -> str fails { draft.Cannot } {
     if whole(t) { return "0" }
     if floating(t) { return "0.0" }
-    if t == "bool" { return "false" }
+    if t == "bool" || t == "error" { return "false" }
     if t == "str" { return "\"\"" }
     if t.starts_with("pointer ") { return zero(t[8..t.len()], m)? }
-    if t.starts_with("maybe ") { return ".None" }
+    if t.starts_with("maybe ") || t.starts_with("Option<") { return ".None" }
+    if t.starts_with("link ") { return "0" }
     if t == "builder" || t.starts_with("Vec<") { return "[]" }
     if t.starts_with("Array<") { return "Vec.filled(${t[6..t.find(",") ?? 6]}, ${typed_zero(element(t), m)?})" }
-    if t.starts_with("Map<") { fail cannot("a map that is nil") }
+    if t.starts_with("Map<") || t.starts_with("Set<") {
+        if m.empties { return if t.starts_with("Map<") { "Map.new()" } else { "Set.new()" } }
+        fail cannot("a map that is nil")
+    }
     // A field's type is written as Blood writes it.
-    let name = if t.starts_with("struct") { shown(t) } else { t.clone() }
+    let name = if t.starts_with("struct") || t.starts_with("linked") { shown(t) } else { t.clone() }
     let .Some(fields) = m.records.lookup(name) else { fail cannot("a value of $name, which is in no signature") }
     "$name { ${std.text.join(["${prime.function_name(f.0)}: ${zero(f.1, m)?}" for f in fields], ", ")} }"
 }
 
 fn typed_zero(t: str, m: Maker) -> str fails { draft.Cannot } {
-    if whole(t) { "0$t" } else if floating(t) { "0.0$t" } else { zero(t, m)? }
+    if t.starts_with("link ") { "0u64" } else if whole(t) { "0$t" } else if floating(t) { "0.0$t" } else { zero(t, m)? }
 }
 
 pub fn inner_text(text: str) -> str fails { draft.Cannot } {
@@ -95,7 +115,7 @@ pub fn inner_text(text: str) -> str fails { draft.Cannot } {
         else if c == '\n' { out.push("\\n") }
         else if c == '\t' { out.push("\\t") }
         else if c == '\r' { out.push("\\r") }
-        else if c < 32 || c == 127 { fail cannot("a control character in a string") }
+        else if c < 32 || c == 127 { out.push("\\u{${std.text.fmt_hex_u64(c.to_u64(), 1)}}") }
         else { out.push_char(c) }
     }
     out
@@ -202,21 +222,37 @@ fn convert(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
 }
 
 fn make(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
-    if n.t.starts_with("Map<") {
+    if n.t.starts_with("Map<") || n.t.starts_with("Set<") {
         for x in n.a { if x.k == "index" || x.k.starts_with("own") { fail cannot("a map sized by ${x.k}") } }
-        return code("Map.new()")
+        return code(if n.t.starts_with("Map<") { "Map.new()" } else { "Set.new()" })
     }
     let size = n.a[0].clone()
     if n.a.len() > 1 && n.a[1].k != "const" {
-        if size.k != "const" || size.v != "0" { fail cannot("make with a varying capacity") }
+        if size.k != "const" || size.v != "0" {
+            let item = element(n.t)
+            let blank = if item.starts_with("Vec<") { "Vec.new<${shown(element(item))}>()" } else { typed_zero(item, m)? }
+            return code("golang.filled_within(${as_i64(size, mut m)?}, ${as_i64(n.a[1], mut m)?}, $blank)")
+        }
         return code("golang.room(${as_i64(n.a[1], mut m)?})")
     }
-    if n.a.len() > 1 && size.k != "const" { fail cannot("make with a capacity that may be too small") }
+    if n.a.len() > 1 && size.k != "const" {
+        let item = element(n.t)
+        let blank = if item.starts_with("Vec<") { "Vec.new<${shown(element(item))}>()" } else { typed_zero(item, m)? }
+        return code("golang.filled_within(${as_i64(size, mut m)?}, ${as_i64(n.a[1], mut m)?}, $blank)")
+    }
     if size.k == "const" && size.v == "0" { return code("[]") }
     // Rows need their type said.
     let item = element(n.t)
     let blank = if item.starts_with("Vec<") { "Vec.new<${shown(element(item))}>()" } else { typed_zero(item, m)? }
     code("golang.filled(${as_i64(size, mut m)?}, $blank)")
+}
+
+/// A value whose type can be seen from itself.
+fn typed(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
+    let c = owned(expr(n, mut m)?, n.t)
+    if n.k == "const" && whole(n.t) { return if n.v.starts_with("-") { "($c${n.t})" } else { "$c${n.t}" } }
+    if n.k == "const" && floating(n.t) { return "$c${n.t}" }
+    c
 }
 
 fn args(nodes: Vec<Node>, mut m: Maker) -> Vec<str> fails { draft.Cannot } { [expr(n, mut m)?.t.clone() for n in nodes] }
@@ -233,13 +269,20 @@ fn sprintf(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         out.push(inner_text(format[i..stop])?)
         if stop == format.len() { break }
         i = stop + 1
+        let left = i < format.len() && format.byte(i) == '-'
+        if left { i += 1 }
         let zeros = i < format.len() && format.byte(i) == '0'
         let width: u64 = 0
         while i < format.len() && format.byte(i) >= '0' && format.byte(i) <= '9' {
             width = width * 10 + (format.byte(i) - '0').to_u64()
             i += 1
         }
-        if i >= format.len() || width > 99 { fail cannot("the format $format") }
+        let precision: i64 = -1
+        if i + 1 < format.len() && format.byte(i) == '.' && format.byte(i + 1) >= '0' && format.byte(i + 1) <= '9' {
+            precision = (format.byte(i + 1) - '0').to_i64()
+            i += 2
+        }
+        if i >= format.len() || width > 99 || (left && zeros) { fail cannot("the format $format") }
         let verb = format.byte(i)
         i += 1
         if verb == '%' && width == 0 {
@@ -250,6 +293,30 @@ fn sprintf(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         let x = n.a[next].clone()
         next += 1
         let c = expr(x, mut m)?
+        if verb == 'v' && whole(x.t) { verb = 'd' }
+        if (left || precision >= 0 || width > 0) && (x.t == "str" || floating(x.t) || left) {
+            // A text that is made on its own, and then filled up.
+            let made = ""
+            if (verb == 's' || verb == 'v') && x.t == "str" && precision < 0 { made = c.t.clone() }
+            if (verb == 'd' || verb == 'v') && whole(x.t) && precision < 0 { made = "\"$${${c.t}}\"" }
+            if x.t == "f64" && (verb == 'f' || verb == 'F') { made = "golang.fixed(${c.t}, ${if precision < 0 { 6 } else { precision }})" }
+            if x.t == "f64" && (verb == 'v' || verb == 'g') && precision < 0 { made = "golang.float_short(${c.t})" }
+            if made.is_empty() || (zeros && x.t == "str") { fail cannot("the format $format") }
+            out.push(if width == 0 { "$${$made}" } else { "$${golang.filled_up($made, $width, $zeros, $left)}" })
+            continue
+        }
+        if x.t == "f64" && (verb == 'f' || verb == 'v' || verb == 'g') {
+            out.push(if verb == 'f' { "$${golang.fixed(${c.t}, 6)}" } else { "$${golang.float_short(${c.t})}" })
+            continue
+        }
+        if (verb == 'v' || verb == 'd') && x.t.starts_with("Vec<") && whole(element(x.t)) || (verb == 'v' || verb == 's') && x.t == "Vec<str>" {
+            out.push("$${golang.listed(${c.t}, { x => \"$$x\" })}")
+            continue
+        }
+        if verb == 'q' && x.t == "str" {
+            out.push("$${golang.quoted(${c.t})}")
+            continue
+        }
         if (verb == 's' || verb == 'v') && x.t == "str" && width == 0 {
             out.push(if x.k == "const" { inner_text(x.v)? } else { "$${${c.t}}" })
             continue
@@ -283,7 +350,50 @@ fn library(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     let a = args(n.a, mut m)?
     let all = std.text.join(a, ", ")
     let first = if a.is_empty() { "" } else { tight(expr(n.a[0], mut m)?) }
+    let fails_ = if !n.a.is_empty() && asks(n.a[n.a.len() - 1]) && n.a[n.a.len() - 1].k == "closure" { "?" } else { "" }
     let direct = match name {
+        "strings.Map" => "map_text",
+        "strings.IndexFunc" => "index_where",
+        "strings.LastIndexFunc" => "last_index_where",
+        "strings.ContainsFunc" => "contains_where",
+        "strings.FieldsFunc" => "fields_where",
+        "strings.TrimFunc" => "trim_where",
+        "strings.TrimLeftFunc" => "trim_left_where",
+        "strings.TrimRightFunc" => "trim_right_where",
+        "strings.SplitN" => "split_n",
+        "strings.SplitAfter" => "split_after",
+        "strings.Replace" => "replace_n",
+        "strings.EqualFold" => "same_fold",
+        "strings.LastIndexByte" => "last_index_byte",
+        "strings.IndexAny" => "index_any",
+        "strings.Cut" => "cut_at",
+        "strings.CutPrefix" => "cut_prefix",
+        "strings.CutSuffix" => "cut_suffix",
+        "strings.Compare" | "cmp.Compare" => "compare",
+        "slices.Contains" => "has",
+        "slices.Index" => "index_in",
+        "slices.IndexFunc" => "index_in_where",
+        "slices.ContainsFunc" => "has_where",
+        "slices.Equal" | "bytes.Equal" => "equal",
+        "slices.Insert" => "inserted",
+        "slices.Delete" => "deleted",
+        "slices.Concat" => "joined_all",
+        "slices.Compact" => "compacted",
+        "slices.Repeat" => "repeated",
+        "slices.IsSorted" => "is_sorted",
+        "slices.BinarySearch" => "search",
+        "sort.SearchInts" | "sort.SearchStrings" => "place_in",
+        "sort.IntsAreSorted" | "sort.StringsAreSorted" => "is_sorted",
+        "sorted keys" => "sorted_keys",
+        "strconv.Quote" => "quoted",
+        "unicode/utf8.RuneLen" => "rune_len",
+        "unicode/utf8.DecodeRuneInString" => "first_rune",
+        "unicode/utf8.DecodeLastRuneInString" => "last_rune",
+        "math.Mod" => "fmod",
+        "math.Inf" => "infinity",
+        "math.IsInf" => "is_infinite",
+        "math.Pow10" => "pow10",
+        "math.Cbrt" => "cbrt",
         "strings.Index" => "index",
         "strings.LastIndex" => "last_index",
         "strings.IndexByte" => "index_byte",
@@ -317,7 +427,52 @@ fn library(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         "math.Pow" => "pow",
         _ => "",
     }
-    if !direct.is_empty() { return code("golang.$direct($all)") }
+    if direct == "cbrt" { fail cannot("a call to math.Cbrt") }
+    if direct == "compare" && (whole(n.a[0].t) || n.a[0].t == "str") == false { fail cannot("a comparison of type ${n.a[0].t}") }
+    if (direct == "is_sorted" || direct == "sorted_keys") && n.a[0].t.contains("f64") { fail cannot("an order of floats") }
+    if !direct.is_empty() { return code("golang.$direct($all)$fails_") }
+    let runes = match name {
+        "unicode.IsLetter" => "is_letter",
+        "unicode.IsUpper" => "is_upper",
+        "unicode.IsLower" => "is_lower",
+        "unicode.IsDigit" => "is_digit",
+        "unicode.IsNumber" => "is_number",
+        "unicode.IsPunct" => "is_punct",
+        "unicode.IsSymbol" => "is_symbol",
+        _ => "",
+    }
+    if !runes.is_empty() { return code("runes.$runes($all)") }
+    if name == "unicode.IsControl" { return code("golang.is_control($all)") }
+    if name == "slices.Clone" || name == "bytes.Clone" { return code("golang.part_from($all, 0)") }
+    if name == "slices.Max" || name == "slices.Min" {
+        if !whole(n.t) && n.t != "str" { fail cannot("$name of type ${n.t}") }
+        return code("golang.${if name == "slices.Max" { "most" } else { "least" }}($all)")
+    }
+    if name == "math.NaN" { return code("std.f64.NAN") }
+    if name == "math.Signbit" { return loose("std.f64.to_bits($all) >> 63 == 1") }
+    if name == "math.Copysign" { return code("std.f64.copysign($all)") }
+    if name == "unicode/utf8.RuneCount" { return code("golang.rune_count($all)") }
+    if name == "unicode/utf8.ValidString" { return code("golang.valid($all)") }
+    if name.starts_with("math/bits.TrailingZeros") { return code("golang.trailing(${as_u64(n.a[0], mut m)?}, ${bits(n.a[0].t)})") }
+    if name.starts_with("math/bits.LeadingZeros") { return code("golang.leading(${as_u64(n.a[0], mut m)?}, ${bits(n.a[0].t)})") }
+    let both = name.ends_with(", both")
+    let reading = if both { name[0..name.len() - 6].clone() } else { name.clone() }
+    let how = match reading { "strconv.Atoi" => "atoi", "strconv.ParseInt" => "parse_int", "strconv.ParseUint" => "parse_uint", "strconv.ParseBool" => "parse_bool", "strconv.ParseFloat" => "parse_float", _ => "" }
+    if !how.is_empty() {
+        for i in 1..n.a.len() { if n.a[i].k != "const" { fail cannot("a number read in a varying base") } }
+        if (how == "parse_int" || how == "parse_uint") && (n.a[1].v == "0" || n.a[1].v == "1") { fail cannot("a number read in any base") }
+        if (how == "parse_int" || how == "parse_uint") && (over(n.a[1].v, 36) || over(n.a[2].v, 64)) { fail cannot("a number read in a base or a size that Go refuses") }
+        if how == "parse_float" && n.a[1].v != "64" { fail cannot("a float of ${n.a[1].v} bits") }
+        let given = if how == "parse_float" { a[0].clone() } else { all }
+        return code(if both { "golang.${how}_both($given)" } else { "golang.sure(golang.${how}_both($given))?" })
+    }
+    if name == "strconv.FormatFloat" {
+        for i in 1..4 { if n.a[i].k != "const" { fail cannot("a format of a float that varies") } }
+        if n.a[3].v != "64" || (n.a[1].v != "102" && !(n.a[2].v == "-1" && (n.a[1].v == "103" || n.a[1].v == "101"))) { fail cannot("this format of a float") }
+        if n.a[1].v == "102" { return code(if n.a[2].v == "-1" { "golang.float_plain(${a[0]})" } else { "golang.fixed(${a[0]}, ${n.a[2].v})" }) }
+        return code("golang.float_${if n.a[1].v == "103" { "short" } else { "exponent" }}(${a[0]})")
+    }
+    if name == "strconv.FormatBool" { return code("\"$${$all}\"") }
     let float = match name {
         "math.Sqrt" => "sqrt",
         "math.Abs" => "abs",
@@ -359,7 +514,11 @@ fn library(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
 fn call(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     let name = n.v.clone()
     if name == "len" {
-        return code("${tight(expr(n.a[0], mut m)?)}.len().to_i64()")
+        let before = m.empties
+        if n.a[0].k == "index" && n.a[0].t.starts_with("Map<") { m.empties = true }
+        let size = "${tight(expr(n.a[0], mut m)?)}.len().to_i64()"
+        m.empties = before
+        return code(size)
     }
     if name == "min" || name == "max" {
         if !whole(n.t) && n.t != "f64" { fail cannot("$name of type ${n.t}") }
@@ -379,13 +538,14 @@ fn call(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         for i in 1..n.a.len() { more.push(owned(expr(n.a[i], mut m)?, n.a[i].t)) }
         return code("golang.added(${expr(n.a[0], mut m)?.t}, [${std.text.join(more, ", ")}])")
     }
-    if !name.contains(".") { fail cannot("$name()") }
+    if !name.contains(".") && name != "sorted keys" { fail cannot("$name()") }
     library(n, mut m)?
 }
 
 /// Something that can be changed: a variable, or an element of one.
 fn place(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
     if n.k == "field" { return "${place(n.a[0], mut m)?}.${prime.function_name(n.v)}" }
+    if n.k == "deref" { return "heap.${links.place(n.v)}[${tight(expr(n.a[0], mut m)?)} - 1]" }
     if n.k == "name" { return prime.function_name(n.v) }
     if n.k == "index" && (n.a[0].t.starts_with("Vec<") || n.a[0].t.starts_with("Array<")) {
         return "${place(n.a[0], mut m)?}[${as_u64(n.a[1], mut m)?}]"
@@ -410,7 +570,10 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
             if n.v == "-9223372036854775808" { return code("std.i64.MIN") }
             Code { t: n.v.clone(), place: false, loose: n.v.starts_with("-") }
         },
+        "field" if n.a[0].k == "there" => Code { t: "golang.seen(${expr(n.a[0].a[0], mut m)?.t}).${prime.function_name(n.v)}", place: true, loose: false },
         "field" => Code { t: "${tight(expr(n.a[0], mut m)?)}.${prime.function_name(n.v)}", place: true, loose: false },
+        "deref" => Code { t: "heap.${links.place(n.v)}[${tight(expr(n.a[0], mut m)?)} - 1]", place: true, loose: false },
+        "new of" => code("linked.${links.place(n.v)}_new(${expr(n.a[0], mut m)?.t}, mut heap)"),
         "there" => code("golang.there(${expr(n.a[0], mut m)?.t})"),
         "addr" => expr(n.a[0], mut m)?,
         "some" => code(".Some(${owned(expr(n.a[0], mut m)?, n.a[0].t)})"),
@@ -450,7 +613,11 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         "not" => code("!${tight(expr(n.a[0], mut m)?)}"),
         "index" => {
             let on = n.a[0].t.clone()
+            // Only looking into a map that isn't there is fine.
+            let before = m.empties
+            if n.a[0].k == "index" && on.starts_with("Map<") { m.empties = true }
             let c = expr(n.a[0], mut m)?
+            m.empties = before
             if on == "str" { return code("${tight(c)}.byte(${as_u64(n.a[1], mut m)?})") }
             if on.starts_with("Map<") { return loose("${tight(c)}.lookup(${expr(n.a[1], mut m)?.t}) ?? ${zero(n.t, m)?}") }
             Code { t: "${tight(c)}[${as_u64(n.a[1], mut m)?}]", place: true, loose: false }
@@ -472,20 +639,43 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
             code("[${std.text.join(parts, ", ")}]")
         },
         "map" => {
-            if !n.a.is_empty() { fail cannot("a map literal with values here") }
-            code("Map.new()")
+            if n.a.is_empty() { return code("Map.new()") }
+            let pairs: Vec<str> = []
+            for i in 0..n.a.len() / 2 {
+                let (k, v) = (n.a[i * 2].clone(), n.a[i * 2 + 1].clone())
+                pairs.push("(${typed(k, mut m)?}, ${typed(v, mut m)?})")
+            }
+            code("golang.map_of([${std.text.join(pairs, ", ")}])")
         },
+        "set of" => {
+            if n.a.is_empty() { return code("Set.new()") }
+            let all: Vec<str> = []
+            for x in n.a { all.push(typed(x, mut m)?) }
+            code("golang.set_of([${std.text.join(all, ", ")}])")
+        },
+        "closure" => code("{ ${n.v.replace(" ", ", ")} => ${expr(n.a[0], mut m)?.t} }"),
         "make" => make(n, mut m)?,
         "call" => call(n, mut m)?,
         "own" | "own!" => {
-            let .Some(f) = m.known.lookup(n.v) else { fail cannot("a call to ${n.v}") }
+            let within = n.v.starts_with("inner:")
+            let f = rules.Function { module: m.module.clone(), name: m.inner.lookup(n.v) ?? "", line: 0, trouble: "", lines: 0, params: [], returns: "", uses: [] }
+            if !within {
+                let .Some(found) = m.known.lookup(n.v) else { fail cannot("a call to ${n.v}") }
+                f = found.clone()
+            }
             let given: Vec<str> = []
             let changes = false
+            let heap = !n.a.is_empty() && n.a[n.a.len() - 1].k == "heap"
             for x in n.a {
                 if x.k == "lend" { changes = true }
+                if x.k == "heap" { given.push("mut heap")
+                    continue }
+                // It can't be read where it is while the call may add to the lists.
+                if heap && x.k != "lend" && root(x) == HEAP { given.push(owned(expr(x, mut m)?, x.t))
+                    continue }
                 given.push("${if x.k == "lend" { "mut ${place(x.a[0], mut m)?}" } else { expr(x, mut m)?.t }}")
             }
-            code("${prime.module_namespace(f.module)}.${prime.function_name(f.name)}${if changes { "_in_place" } else { "" }}(${std.text.join(given, ", ")})?")
+            code("${prime.module_namespace(f.module)}.${prime.function_name(f.name)}${if within { "" } else if heap { "_linked" } else if changes { "_in_place" } else { "" }}(${std.text.join(given, ", ")})?")
         },
         "method" => {
             let on = expr(n.a[0], mut m)?
@@ -497,6 +687,9 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     }
 }
 
+/// What everything behind a link belongs to: any two may lead to the same.
+pub const HEAP: str = "the lists that are linked"
+
 fn pad(depth: u64) -> str { "    ".repeat(depth) }
 
 /// Whether two expressions are written the same.
@@ -506,7 +699,7 @@ pub fn same(a: Node, b: Node) -> bool {
     true
 }
 
-pub fn mentions(n: Node, name: str) -> bool { times(n, name) > 0 }
+pub fn mentions(n: Node, name: str) -> bool { if name == HEAP { follows(n) || writes(n) } else { times(n, name) > 0 } }
 
 pub fn times(n: Node, name: str) -> u64 {
     let found: u64 = if (n.k == "name" || n.k == "new") && n.v == name { 1 } else { 0 }
@@ -518,6 +711,7 @@ pub fn once(n: Node, name: str) -> bool { times(n, name) == 1 }
 
 /// The variable an element or a part belongs to.
 pub fn root(n: Node) -> str {
+    if n.k == "deref" { return HEAP }
     if n.k == "name" || n.k == "new" { return n.v.clone() }
     if n.k == "index" || n.k == "slice" || n.k == "field" || n.k == "there" || n.k == "lend" || n.k == "addr" { return root(n.a[0]) }
     ""
@@ -527,6 +721,7 @@ pub fn root(n: Node) -> str {
 pub fn targets(n: Node) -> Vec<Node> {
     match n.k {
         "lend" => [n.a[0].clone()],
+        "caught" => [n.a[0].clone(), n.a[1].clone()],
         "set" | "change" | "try" | "do" => if n.a.is_empty() { [] } else { [n.a[0].clone()] },
         "lookup" => [n.a[0].clone(), n.a[1].clone()],
         "split" => [n.a[i].clone() for i in 1..n.a.len()],
@@ -546,6 +741,7 @@ fn changed(n: Node, name: str, deep: bool) -> bool {
 
 /// Whether an expression gives the same value all through a loop's body.
 fn steady(n: Node, body: Node) -> bool {
+    if (n.k == "deref" || n.k == "heap") && alters(body) { return false }
     if n.k == "lend" { return false }
     if n.k == "name" { return !changed(body, n.v, true) }
     if n.k == "call" && n.v == "len" && n.a[0].k == "name" { return !changed(body, n.a[0].v, false) }
@@ -554,11 +750,45 @@ fn steady(n: Node, body: Node) -> bool {
 }
 
 /// An expression without what its calls work out before they change anything.
-pub fn settled(n: Node) -> Node { Node { a: [settled(x) for x in n.a if !early(x, n)], ..n.clone() } }
+pub fn settled(n: Node) -> Node {
+    if n.k == "lend" && n.v == "part" { return Node { a: [n.a[0].a[0].clone()], ..n.clone() } }
+    Node { a: [settled(x) for x in n.a if !early(x, n)], ..n.clone() }
+}
 
 fn early(x: Node, call: Node) -> bool {
-    if x.k == "lend" || (!copies(x.t) && x.t != "str") { return false }
+    if x.k == "lend" || x.k == "heap" || (!copies(x.t) && x.t != "str") { return false }
+    if call.a[call.a.len() - 1].k == "heap" { return true }
     for y in call.a { if y.k == "lend" && mentions(x, root(y)) { return true } }
+    false
+}
+
+/// Whether something behind a link is set.
+pub fn alters(n: Node) -> bool {
+    for t in targets(n) { if root(t) == HEAP { return true } }
+    writes(n)
+}
+/// Whether something in this calls a function that may set what is behind a link.
+pub fn writes(n: Node) -> bool {
+    if n.k == "heap" && n.v == "w" { return true }
+    for x in n.a { if alters(x) { return true } }
+    false
+}
+pub fn follows(n: Node) -> bool {
+    if n.k == "deref" { return true }
+    for x in n.a { if follows(x) { return true } }
+    false
+}
+
+/// Whether a field with this name is set anywhere behind a link, or something in it.
+fn sets_field(n: Node, name: str) -> bool {
+    if n.k == "heap" && n.v == "w" { return true }
+    for t in targets(n) {
+        if t.k == "deref" { return true }
+        let at = t.clone()
+        while at.k == "index" || at.k == "slice" || (at.k == "field" && at.v != name) { at = at.a[0].clone() }
+        if at.k == "field" { return true }
+    }
+    for x in n.a { if sets_field(x, name) { return true } }
     false
 }
 
@@ -581,10 +811,11 @@ pub fn read_by(to: Node, value: Node) -> Vec<Node> {
     if to.k != "index" { return [] }
     let out = read_by(to.a[0], value)
     out.push(to.a[1].clone())
-    if gives_away(value, to.a[0]) { out.push(to.a[0].clone()) }
+    if gives_away(value, to.a[0]) || (root(to) == HEAP && writes(value)) { out.push(to.a[0].clone()) }
     out
 }
 fn gives_away(n: Node, list: Node) -> bool {
+    if n.s.contains("inplace") { return false }
     if n.k == "lend" && within(list, n.a[0]) { return true }
     for x in n.a { if gives_away(x, list) { return true } }
     false
@@ -630,7 +861,11 @@ fn jumps(n: Node) -> bool {
 
 fn block(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
     let out = ""
-    for s in n.a { out.push(statement(s, depth, mut m)?) }
+    for i in 0..n.a.len() {
+        let s = n.a[i].clone()
+        if s.k == "range" && (s.a[0].t.starts_with("Map<") || s.a[0].t.starts_with("Set<")) { fail cannot("a loop over a map") }
+        out.push(statement(s, depth, mut m)?)
+    }
     out
 }
 
@@ -659,14 +894,13 @@ fn put(to: Node, value: str, t: str, spelled: bool, depth: u64, mut m: Maker) ->
 
 /// Types that Blood can't always see from the value itself.
 fn unclear(n: Node) -> bool {
-    n.k == "const" || n.k == "zero" || n.k == "list" || n.k == "map" || n.k == "make" || (n.k == "call" && (n.v == "min" || n.v == "max"))
+    n.k == "const" || n.k == "zero" || n.k == "set of" || n.k == "list" || n.k == "map" || n.k == "make" || (n.k == "call" && (n.v == "min" || n.v == "max"))
 }
 
 fn set(to: Node, value: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
     let gap = pad(depth)
     if value.t == "builder" && value.k != "zero" { fail cannot("a copy of a strings.Builder") }
-    if value.k == "map" && !value.a.is_empty() {
-        if to.k != "new" { fail cannot("a map literal with values here") }
+    if value.k == "map" && !value.a.is_empty() && to.k == "new" {
         let name = prime.function_name(to.v)
         let out = "${gap}let $name: ${shown(to.t)} = Map.new()\n"
         for i in 0..value.a.len() / 2 {
@@ -687,6 +921,13 @@ fn set(to: Node, value: Node, depth: u64, mut m: Maker) -> str fails { draft.Can
         }
         if itself && value.a.len() > 2 { return "$gap$on = ${call(value, mut m)?.t}\n" }
         let out = ""
+        if root(to) == HEAP && holds_heap(value) {
+            for i in 1..value.a.len() {
+                let held = fresh("next", mut m)
+                out.push("${gap}let $held: ${shown(value.a[i].t)} = ${owned(expr(value.a[i], mut m)?, value.a[i].t)}\n$gap$on.push($held)\n")
+            }
+            return out
+        }
         for i in 1..value.a.len() { out.push("$gap$on.push(${owned(expr(value.a[i], mut m)?, value.a[i].t)})\n") }
         return out
     }
@@ -706,7 +947,30 @@ fn lends(n: Node) -> bool {
 }
 
 /// Several assignments at once: every right side is worked out before any name changes.
-fn sets(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
+fn sets(whole_: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
+    let half = whole_.a.len() / 2
+    let gap = pad(depth)
+    // Where the places behind links are is worked out before anything is set: two of them may be the same.
+    let before = ""
+    let n = Node { a: [], ..whole_.clone() }
+    for i in 0..whole_.a.len() { n.a.push(if i < half && root(whole_.a[i]) == HEAP { fixed(whole_.a[i], mut before, depth, mut m)? } else { whole_.a[i].clone() }) }
+    "$before${sets_plainly(n, depth, mut m)?}"
+}
+
+/// A place whose links and positions are in variables of their own.
+fn fixed(n: Node, mut before: str, depth: u64, mut m: Maker) -> Node fails { draft.Cannot } {
+    let out = n.clone()
+    if n.k == "field" || n.k == "index" { out.a[0] = fixed(n.a[0], mut before, depth, mut m)? }
+    let at: u64 = if n.k == "index" { 1 } else { 0 }
+    if (n.k == "index" || n.k == "deref") && n.a[at].k != "const" {
+        let held = fresh("at", mut m)
+        before.push("${pad(depth)}let $held = ${owned(expr(n.a[at], mut m)?, n.a[at].t)}\n")
+        out.a[at] = Node { k: "name", v: held, t: n.a[at].t.clone(), a: [] }
+    }
+    out
+}
+
+fn sets_plainly(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
     let half = n.a.len() / 2
     let gap = pad(depth)
     let names: Vec<str> = []
@@ -811,7 +1075,26 @@ fn range_loop(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
         head = "for $key_name in ${if over.k == "const" { "0${over.t}..${over.v}" } else { "0..${tight(expr(over, mut m)?)}" }}"
     } else {
         let name = root(over)
+        let nil = m.empties
+        if over.k == "index" && over.a[0].t.starts_with("Map<") { m.empties = true }
         let from = expr(over, mut m)?
+        m.empties = nil
+        if over.k == "index" && (over.t.starts_with("Map<") || over.t.starts_with("Set<")) {
+            let held = fresh("over", mut m)
+            out.push("${gap}let $held = ${owned(from, over.t)}\n")
+            from = code(held)
+        }
+        if over.t.starts_with("Map<") || over.t.starts_with("Set<") {
+            // The order doesn't matter in here: see unordered.blood.
+            let all = fresh("keys", mut m)
+            out.push("${gap}let $all = ${tight(from)}.${if over.t.starts_with("Map<") { "keys" } else { "items" }}()\n")
+            if key.k == "new" && key_name != prime.function_name(key.v) { first = "${deeper}let ${prime.function_name(key.v)} = $key_name.clone()\n" }
+            if item.k == "new" { first.push("${deeper}let ${prime.function_name(item.v)}: ${shown(item.t)} = ${tight(from)}.lookup($key_name) ?? ${zero(item.t, m)?}\n") }
+            m.ends.push(Node { k: "seq", v: "", t: "", a: [] })
+            let inner = block(body, depth + 1, mut m)?
+            let _last = m.ends.pop() catch { std.NotFound => n.clone() }
+            return "$out${gap}for $key_name in $all {\n$first$inner$gap}\n"
+        }
         let live = own_field(over) && !replaced(body, over)
         if over.k == "name" && changed(body, name, false) {
             // Go goes on over the old value; elements that change under it are another matter.
@@ -822,7 +1105,7 @@ fn range_loop(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
         } else if over.k != "name" && over.k != "const" && !live {
             if own_field(over) && stirred(body, over) && over.t != "str" { fail cannot("a loop over a part of $name, which its body replaces and changes") }
             // The copy hides later changes, which Go would see in a slice.
-            if !name.is_empty() && over.t != "str" && changed(body, name, true) && !own_field(over) { fail cannot("a loop over part of $name, which its body changes") }
+            if !name.is_empty() && over.t != "str" && !own_field(over) && (if name == HEAP && over.k == "field" { sets_field(body, over.v) } else { changed(body, name, true) || (name == HEAP && alters(body)) }) { fail cannot("a loop over part of $name, which its body changes") }
             let held = fresh("over", mut m)
             if over.k == "slice" && over.a[0].k == "name" && over.t.starts_with("Vec<") && from.t.starts_with("golang.part") { from = code("golang.view${from.t[11..from.t.len()]}") }
             out.push("${gap}let $held${if unclear(over) { ": ${shown(over.t)}" } else { "" }} = ${owned(from, over.t)}\n")
@@ -902,8 +1185,68 @@ fn choice(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
     out
 }
 
+/// The value of a map that a place is inside of, nearest to the variable.
+fn in_value(n: Node) -> Option<Node> {
+    if n.k != "index" && n.k != "field" { return .None }
+    if in_value(n.a[0]) is .Some(found) { return .Some(found) }
+    if n.a[0].k == "index" && n.a[0].a[0].t.starts_with("Map<") { return .Some(n.a[0].clone()) }
+    .None
+}
+fn exchanged(n: Node, old: Node, new: Node) -> Node { if same(n, old) { new.clone() } else { Node { a: [exchanged(x, old, new) for x in n.a], ..n.clone() } } }
+
+/// A change inside a value of a map: that is taken out, changed and put back. When it isn't there Go fails too, as there
+/// is nothing in it to set.
+fn taken_out(n: Node, at: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
+    let gap = pad(depth)
+    let out = ""
+    let now = n.clone()
+    for i in 1..n.a.len() {
+        if !mentions(n.a[i], root(at)) { continue }
+        let held = fresh("next", mut m)
+        out.push("${gap}let $held: ${shown(n.a[i].t)} = ${owned(expr(n.a[i], mut m)?, n.a[i].t)}\n")
+        now.a[i] = Node { k: "name", v: held, t: n.a[i].t.clone(), a: [] }
+    }
+    let (key, value) = (fresh("key", mut m), fresh("value", mut m))
+    let on = place(at.a[0], mut m)?
+    out.push("${gap}let $key: ${shown(at.a[1].t)} = ${owned(expr(at.a[1], mut m)?, at.a[1].t)}\n${gap}let $value = golang.taken(mut $on, $key)\n")
+    now.a[0] = exchanged(n.a[0], at, Node { k: "name", v: value.clone(), t: at.t.clone(), a: [] })
+    out.push(statement(now, depth, mut m)?)
+    "$out$gap$on.insert($key, $value)\n"
+}
+
+/// The part of a list that a call is handed to change.
+fn lent_part(n: Node) -> Option<Node> {
+    if n.k == "lend" && n.v == "part" { return .Some(n.clone()) }
+    for x in n.a { if lent_part(x) is .Some(found) { return .Some(found) } }
+    .None
+}
+
+/// A call that changes a part of a list: it gets a copy of that part, which is written back afterwards. The call can't
+/// make the part longer or shorter for anyone else.
+fn put_back(n: Node, lent: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
+    let gap = pad(depth)
+    if grows(n) { fail cannot("a function that appends to a part of a list") }
+    let of = lent.a[0].clone()
+    let (from, held) = (fresh("from", mut m), fresh("piece", mut m))
+    let on = place(of.a[0], mut m)?
+    let start = if of.a[1].k == "none" { "0" } else { as_i64(of.a[1], mut m)? }
+    let piece = if of.a[2].k == "none" { "golang.part_from($on, $from)" } else { "golang.part($on, $from, ${as_i64(of.a[2], mut m)?})" }
+    let now = exchanged(n, lent, Node { k: "lend", v: "", t: lent.t.clone(), a: [Node { k: "name", v: held.clone(), t: lent.t.clone(), a: [] }] })
+    "${gap}let $from: i64 = $start\n${gap}let $held = $piece\n${statement(now, depth, mut m)?}${gap}golang.back(mut $on, $from, $held)\n"
+}
+fn grows(n: Node) -> bool {
+    if n.k == "own!" { return true }
+    for x in n.a { if grows(x) { return true } }
+    false
+}
+
 fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
     let gap = pad(depth)
+    if n.k == "run" || (n.k == "set" && n.a[0].k == "new") { if lent_part(n) is .Some(lent) { return put_back(n, lent, depth, mut m)? } }
+    if (n.k == "set" || n.k == "change" || n.k == "do") && !n.a.is_empty() {
+        if in_value(n.a[0]) is .Some(at) { return taken_out(n, at, depth, mut m)? }
+        if n.k == "do" && n.a[0].k == "index" && n.a[0].a[0].t.starts_with("Map<") { return taken_out(n, n.a[0], depth, mut m)? }
+    }
     match n.k {
         // Every variable has its own name already, so a block needs no braces.
         "block" | "seq" => block(n, depth, mut m)?,
@@ -962,9 +1305,28 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
             if n.t == "()" { return "$gap$caught\n" }
             put(n.a[0], caught, n.t, false, depth, mut m)?
         },
+        "caught" => {
+            let failed = fresh("failed", mut m)
+            let out = "${gap}let $failed = false\n"
+            let kind = fresh("kind", mut m)
+            let nothing = n.t == "()"
+            let start = if nothing { "$gap" } else { "${gap}let ${fresh("got", mut m)}: ${shown(n.t)} = " }
+            let got = "got_${m.temporaries}_"
+            let value = expr(n.a[2], mut m)?.t
+            out.push("${start}try { $value } catch {\n$gap    paint.Raise { kind: $kind } => {\n$gap        if $kind != \"error\" { fail paint.Raise { kind: $kind } }\n$gap        $failed = true\n")
+            if !nothing { out.push("$gap        ${typed_zero(n.t, m)?}\n") }
+            out.push("$gap    },\n$gap}\n")
+            if n.a[1].k != "skip" { out.push(put(n.a[1], got, n.t, false, depth, mut m)?) }
+            if n.a[0].k != "skip" { out.push(put(n.a[0], failed, "error", false, depth, mut m)?) }
+            out
+        },
         "lookup" => {
             let found = fresh("found", mut m)
             let out = "${gap}let $found = ${tight(expr(n.a[2], mut m)?)}.lookup(${expr(n.a[3], mut m)?.t})\n"
+            if n.a[2].t.starts_with("Set<") {
+                if n.a[0].k != "skip" { fail cannot("a value of a set") }
+                return put(n.a[1], "${tight(expr(n.a[2], mut m)?)}.contains(${expr(n.a[3], mut m)?.t})", "bool", false, depth, mut m)?
+            }
             let of = element(n.a[2].t)
             if n.a[1].k != "skip" { out.push(put(n.a[1], "$found.is_some()", "bool", false, depth, mut m)?) }
             if n.a[0].k != "skip" { out.push(put(n.a[0], "$found ?? ${zero(of, m)?}", of, false, depth, mut m)?) }
@@ -979,6 +1341,19 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
                 let from = expr(n.a[1], mut m)?.t
                 return "${gap}golang.copy(mut $on, ${if n.a[1].t == "str" { "std.bytes.of_str($from)" } else { from }})\n"
             }
+            if n.v == "add" { return "${gap}let ${fresh("new", mut m)} = $on.insert(${owned(expr(n.a[1], mut m)?, n.a[1].t)})\n" }
+            if n.v == "reverse" { return "$gap$on.reverse()\n" }
+            if n.v == "sort down" { return "$gap$on.sort()\n$gap$on.reverse()\n" }
+            if n.v == "sort by less" || n.v == "sort by order" {
+                let failing = asks(n.a[1])
+                return "${gap}golang.${n.v.replace(" ", "_")}(mut $on, ${expr(n.a[1], mut m)?.t})${if failing { "?" } else { "" }}\n"
+            }
+            if n.v == "clear" {
+                if n.a[0].t.starts_with("Map<") || n.a[0].t.starts_with("Set<") { return "$gap$on = ${if n.a[0].t.starts_with("Map<") { "Map" } else { "Set" }}.new()\n" }
+                let of = element(n.a[0].t)
+                return "${gap}golang.fill(mut $on, ${typed_zero(of, m)?})\n"
+            }
+            if n.v == "Write" { return "${gap}golang.extend(mut $on, ${expr(n.a[1], mut m)?.t})\n" }
             if n.v == "delete" { return "${gap}let ${fresh("gone", mut m)} = $on.remove(${expr(n.a[1], mut m)?.t})\n" }
             if n.v == "WriteString" { return "${gap}golang.write(mut $on, ${expr(n.a[1], mut m)?.t})\n" }
             if n.v == "WriteByte" { return "$gap$on.push(${expr(n.a[1], mut m)?.t})\n" }
@@ -995,20 +1370,44 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
 ///
 /// What it is handed to change it works on in place, in a function that other drafts call without a copy, and the function
 /// itself gives those back.
-pub fn body(item: rules.Item, tree: Body, known: Map<str, rules.Function>, records: Map<str, Vec<(str, str)>>) -> str fails { draft.Cannot } {
+/// `whole` is the function with its types in full.
+pub fn body(item: rules.Item, whole: rules.Function, tree: Body, known: Map<str, rules.Function>, records: Map<str, Vec<(str, str)>>) -> str fails { draft.Cannot } {
     let n = tree.body.clone()
+    let linked = holds_links(tree.gives)
+    for t in tree.takes { if holds_links(t) { linked = true } }
+    for p in item.f.params { if prime.function_name(p.name) == "heap" && (linked || holds_heap(n)) { fail cannot("an argument that is called heap") } }
     sharing.check(n, [p.name.clone() for p in item.f.params], tree.changes)?
-    let m = Maker { known: known.clone(), records: records.clone(), ends: [], temporaries: 0, wraps: false, locals: Set.new() }
+    let keys = sets_key(n)
+    let inner: Map<str, str> = Map.new()
+    for f in tree.inner {
+        if sets_key(f) { keys = true }
+        inner.insert("inner:${f.v}", "${prime.function_name(item.f.name)}_${prime.function_name(f.v)}")
+    }
+    if keys && (leaves_nil(n) || { let some = false
+        for f in tree.inner { if leaves_nil(f) { some = true } }
+        some }) { fail cannot("a map that may be nil") }
+    let m = Maker { known: known.clone(), records: records.clone(), ends: [], temporaries: 0, wraps: false, locals: Set.new(), empties: !keys, inner, module: item.f.module.clone() }
     let head = ""
     let out = ""
-    for p in item.f.params {
+    for i in 0..item.f.params.len() {
+        let p = item.f.params[i].clone()
         let name = prime.function_name(p.name)
-        if !tree.changes.contains(p.name) && changed(n, p.name, true) { out.push("    let $name = $name${if copies(p.kind) { "" } else { ".clone()" }}\n") }
+        // A link is only a number: what it leads to is another matter.
+        let link = i < tree.takes.len() && tree.takes[i].starts_with("link ")
+        if (link || !tree.changes.contains(p.name)) && changed(n, p.name, true) { out.push("    let $name = $name${if copies(p.kind) || link { "" } else { ".clone()" }}\n") }
     }
+    if !linked && holds_heap(n) { out = "    let heap = linked.empty()\n$out" }
     out.push(block(n, 1, mut m)?)
     // Go ends here only through a loop without a condition, or a switch that Blood can't see is complete.
     if !stops(n) && tree.gives != "()" { out.push("    fail paint.Raise { kind: \"panic\" }\n") }
-    if tree.changes.is_empty() { return if m.wraps { "$WRAP$out" } else { out } }
+    let wraps = m.wraps
+    let parts = ""
+    for f in tree.inner {
+        m.wraps = false
+        parts.push(aside(item, f, mut m)?)
+    }
+    if linked { return "${around(item, whole, tree, if wraps { WRAP.clone() } else { "" }, out)?}$parts" }
+    if tree.changes.is_empty() { return if wraps { "$WRAP$out$parts" } else { "$out$parts" } }
     let takes: Vec<str> = []
     let passes: Vec<str> = []
     let nothing = tree.gives == "()"
@@ -1025,8 +1424,105 @@ pub fn body(item: rules.Item, tree: Body, known: Map<str, rules.Function>, recor
     }
     let own = prime.function_name(item.f.name)
     head.push("    ${if nothing { "" } else { "let given = " }}${own}_in_place(${std.text.join(passes, ", ")})?\n")
-    head.push("    ${if back.len() == 1 { back[0].clone() } else { "(${std.text.join(back, ", ")})" }}\n}\n\n/// Part of $own.\n${if m.wraps { WRAP.clone() } else { "" }}")
-    "${head}pub fn ${own}_in_place(${std.text.join(takes, ", ")})${if nothing { "" } else { " -> ${if each.len() == 1 { shown(each[0]) } else { "(${std.text.join([shown(t) for t in each], ", ")})" }}" }} fails { paint.Raise } {\n$out"
+    head.push("    ${if back.len() == 1 { back[0].clone() } else { "(${std.text.join(back, ", ")})" }}\n}\n\n/// Part of $own.\n${if wraps { WRAP.clone() } else { "" }}")
+    "${head}pub fn ${own}_in_place(${std.text.join(takes, ", ")})${if nothing { "" } else { " -> ${if each.len() == 1 { shown(each[0]) } else { "(${std.text.join([shown(t) for t in each], ", ")})" }}" }} fails { paint.Raise } {\n$out$parts"
+}
+
+/// A function that was written inside this one, as one next to it.
+fn aside(item: rules.Item, f: Node, mut m: Maker) -> str fails { draft.Cannot } {
+    let (params, sets, n) = (f.a[0].a.clone(), [x.v.clone() for x in f.a[1].a], f.a[2].clone())
+    sharing.check(n, [p.v.clone() for p in params], sets)?
+    let out = ""
+    let takes: Vec<str> = []
+    for p in params {
+        let name = prime.function_name(p.v)
+        let set = sets.contains(p.v) && !p.t.starts_with("link ")
+        takes.push("${if set { "mut " } else { "" }}$name: ${shown(p.t)}")
+        if !set && changed(n, p.v, true) { out.push("    let $name = $name${if copies(p.t) { "" } else { ".clone()" }}\n") }
+        // The variable is the caller's.
+        m.locals.remove(p.v)
+    }
+    if f.s == "heap" { takes.push("mut heap: linked.Heap") }
+    out.push(block(n, 1, mut m)?)
+    if !stops(n) && f.t != "()" { out.push("    fail paint.Raise { kind: \"panic\" }\n") }
+    let own = prime.function_name(item.f.name)
+    let each = members(f.t)
+    let gives = if f.t == "()" { "" } else if each.len() == 1 { " -> ${shown(each[0])}" } else { " -> (${std.text.join([shown(t) for t in each], ", ")})" }
+    "}\n\n/// Part of $own.\n${if m.wraps { WRAP.clone() } else { "" }}pub fn ${m.inner.lookup("inner:${f.v}") ?? ""}(${std.text.join(takes, ", ")})$gives fails { paint.Raise } {\n$out"
+}
+
+/// Whether anything sets a key of a map, or may do so in a call.
+fn sets_key(n: Node) -> bool {
+    for t in targets(n) {
+        let at = t.clone()
+        while at.k == "index" || at.k == "field" {
+            if at.k == "index" && at.a[0].t.starts_with("Map<") { return true }
+            at = at.a[0].clone()
+        }
+    }
+    if n.k == "do" && n.v == "add" { return true }
+    if (n.k == "lend" && (n.t.contains("Map<") || n.t.contains("Set<") || n.t.contains("*") || n.t.contains("^"))) || (n.k == "heap" && n.v == "w") { return true }
+    for x in n.a { if sets_key(x) { return true } }
+    false
+}
+fn leaves_nil(n: Node) -> bool {
+    if n.s.contains("nilmap") { return true }
+    for x in n.a { if leaves_nil(x) { return true } }
+    false
+}
+/// Whether a function that is handed over may fail.
+fn asks(n: Node) -> bool {
+    if n.k.starts_with("own") { return true }
+    for x in n.a { if asks(x) { return true } }
+    false
+}
+
+fn holds_links(t: str) -> bool { t.contains("link ") || t.contains("linked") }
+fn holds_heap(n: Node) -> bool {
+    if n.k == "heap" || n.k == "deref" || n.k == "new of" { return true }
+    for x in n.a { if holds_heap(x) { return true } }
+    false
+}
+
+/// A function that takes or gives something linked: it takes that apart, has the work done by a function that other
+/// drafts call as it is, and puts the results together again.
+fn around(item: rules.Item, whole: rules.Function, tree: Body, attribute: str, body: str) -> str fails { draft.Cannot } {
+    let own = prime.function_name(item.f.name)
+    let head = "    let heap = linked.empty()\n"
+    let takes: Vec<str> = []
+    let passes: Vec<str> = []
+    let nothing = tree.gives == "()"
+    let each = members(tree.gives)
+    let results = kinds.read(whole.returns)
+    let given: Vec<kinds.Kind> = if results.shape == .Tuple { results.parts.clone() } else { [results] }
+    let back: Vec<str> = []
+    if !nothing {
+        for i in 0..each.len() {
+            let from = if each.len() == 1 { "given" } else { "given.$i" }
+            back.push(if copies(given[i].name) && given[i].shape == .Scalar { from } else if links.linked(given[i]) { "linked.${links.leave(given[i], from, "0")}" } else { "$from.clone()" })
+        }
+    }
+    for i in 0..item.f.params.len() {
+        let (p, t) = (item.f.params[i].clone(), tree.takes[i].clone())
+        let k = kinds.read(whole.params[i].kind)
+        let name = prime.function_name(p.name)
+        let changes = tree.changes.contains(p.name)
+        let single = t.starts_with("link ") && k.shape == .Record  // never nil
+        let inner = if t.starts_with("maybe ") { t[6..t.len()].clone() } else { t }
+        takes.push("${if changes && !t.starts_with("link ") { "mut " } else { "" }}$name: ${shown(inner)}")
+        passes.push("${if changes && !t.starts_with("link ") { "mut " } else { "" }}$name")
+        if single { head.push("    let $name = linked.${links.place(k.name)}_new(linked.${links.enter(k, name)}, mut heap)\n") }
+        else if links.linked(k) { head.push("    let $name = linked.${links.enter(k, name)}\n") }
+        else if changes { head.push("    let $name = $name${if copies(p.kind) { "" } else { ".clone()" }}\n") }
+        if !changes { continue }
+        back.push(if single { "linked.${links.leave(k, "heap.${links.place(k.name)}[$name - 1]", "0")}" } else if links.linked(k) { "linked.${links.leave(k, name, "0")}" } else { name })
+    }
+    takes.push("mut heap: linked.Heap")
+    passes.push("mut heap")
+    head.push("    ${if nothing { "" } else { "let given = " }}${own}_linked(${std.text.join(passes, ", ")})?\n")
+    head.push("    ${if back.is_empty() { "()" } else if back.len() == 1 { back[0].clone() } else { "(${std.text.join(back, ", ")})" }}\n}\n\n/// Part of $own.\n$attribute")
+    let gives = if nothing { "" } else if each.len() == 1 { " -> ${shown(each[0])}" } else { " -> (${std.text.join([shown(t) for t in each], ", ")})" }
+    "${head}pub fn ${own}_linked(${std.text.join(takes, ", ")})$gives fails { paint.Raise } {\n$body"
 }
 
 /// The types of what a function gives, one or several.

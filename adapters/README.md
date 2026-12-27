@@ -43,7 +43,7 @@ A kind is a Blood type, or `""` when nothing fits. The third column is how its v
 | `m.Tree{left: Option<Box<m.Tree>>}` | a type that contains itself: inside it, its name alone stands for it | like any record or union |
 | `fn(f64) -> f64{"half", "bowl"}` | a function that is handed over, by the names it has in `helpers/src/given.blood` | a string; in a result, what it gives for the pairs of five numbers |
 
-Everything from the array on comes only from Rust so far.
+Everything from the array on comes only from Rust so far, except that Go also has `Set<T>`, from `map[T]struct{}`, and types that contain themselves.
 
 A record is a type that is nothing but its fields: making one runs no code of the project, and every field can be set and has a kind.
 Its name has only letters, digits, `_`, `$`, `.`, `/` and `-`. What each adapter takes:
@@ -52,7 +52,8 @@ Its name has only letters, digits, `_`, `$`, `.`, `/` and `-`. What each adapter
   their module, named `Type_method`, with `this` for `self`. `Sequence`, `MutableSequence`, `Iterable` and `Collection` are lists. `set` crosses as a sorted list. A type variable is an `int` when its
   bound or limits allow one. `@dataclass` without a base class or `__post_init__`, `NamedTuple`, and `TypedDict` with all keys required.
 - Go: structs, unless a field has no kind, or isn't exported and the function is in another package. Any other type the project
-  declares stands for what is under it, so `type ID string` is a `str`. A pointer is what it points to, and an `Option` as a result. Methods
+  declares stands for what is under it, so `type ID string` is a `str`. A pointer is what it points to, and an `Option` as a result. One to a type that
+  contains itself is an `Option<Box<T>>` in fields and lists, and as an argument that the function compares with nil. Methods
   are named, and what a function changes is given back, as in Rust.
 - TypeScript: interfaces and object types, not classes. One without a name is named after the function and argument. An enum of strings
   counts by its values. A function as an argument is one that takes and gives numbers, strings and booleans; the last arguments may
@@ -154,7 +155,8 @@ Print one line per function: `{"key": "module.name", "problem": "", "body": NODE
 node, `problem` names it (`"a lambda"`) and `body` is an empty block. `src/draft.blood` turns the nodes into Blood and refuses
 what it can't translate surely. It calls the helpers in `helpers/src/py.blood`, which `draft` copies into the port.
 
-The Go adapter's trees also have `gives`, the type of the result alone, and `changes`, the arguments it gives back. Its nodes have `t`, the Blood type of the expression, and go through `src/draft_go.blood` with the helpers in
+The Go adapter's trees also have `gives`, the type of the result alone, `changes`, the arguments it gives back, `takes`, the types of the arguments, and `inner`, the functions inside. `s` in a call of an `own` says what the
+result may share with the arguments: ` 0 ` is the first one. Its nodes have `t`, the Blood type of the expression, and go through `src/draft_go.blood` with the helpers in
 `helpers/src/golang.blood`. TypeScript's have it too, with `text` for a string that may hold half of a surrogate pair and `none`
 for null or undefined; they go through `src/draft_ts.blood`, with the helpers in `helpers/src/ecma.blood`. `Set<f64>`, `Map<f64, V>`
 and `Dict<str, V>`, an object with any keys, are types of its own too, and `R:` stands before the name of an object type. `lend` is around an argument that the `own`

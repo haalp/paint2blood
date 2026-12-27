@@ -1,5 +1,8 @@
 // Structs, pointers and methods in the trees. A pointer that surely points somewhere has the type `pointer T`, one that
 // may be nil `maybe T`. Blood has neither: the first is the value itself, the second an Option.
+//
+// Where a type is linked to itself, as in a list or a tree, sharing is what its pointers are for. There a pointer has the
+// type `link T`: it is a place in a list of all the T, and 0 for nil. Structs that hold those are `linked m.T`.
 package main
 
 import (
@@ -11,7 +14,7 @@ import (
 )
 
 // record is how a tree spells a struct of the project: `struct geo.Point`, or `struct* geo.Bag` when it holds slices or
-// maps, which copies of it share. It is "" when the struct has no kind.
+// maps, which copies of it share, and `struct^ geo.Bag` when it holds pointers. It is "" when the struct has no kind.
 func (c *checker) record(t *types.Named) string {
 	if t.Obj().Pkg() == nil || t.TypeArgs().Len() > 0 {
 		return ""
@@ -26,14 +29,112 @@ func (c *checker) record(t *types.Named) string {
 	if !strings.HasPrefix(kind, name+"{") {
 		return ""
 	}
-	if strings.Contains(kind, "Vec<") || strings.Contains(kind, "Map<") {
-		return "struct* " + name
+	what := "struct"
+	if strings.Contains(kind, "Option<Box<") {
+		what = "linked"
 	}
-	return "struct " + name
+	kind = unlinked(kind)
+	if pointed := pointersIn(kind); len(pointed) > 0 {
+		what += "^" + strings.Join(pointed, "|")
+	} else if strings.Contains(kind, "Vec<") || strings.Contains(kind, "Map<") || strings.Contains(kind, "Set<") {
+		what += "*"
+	}
+	return what + " " + name
+}
+
+// until is the end of a type that starts at the beginning of a text.
+func until(text string) int {
+	deep := 0
+	for i, c := range text {
+		switch c {
+		case '<', '{', '(':
+			deep++
+		case '>', '}', ')':
+			if deep == 0 {
+				return i
+			}
+			deep--
+		case ',':
+			if deep == 0 {
+				return i
+			}
+		}
+	}
+	return len(text)
+}
+
+// unlinked leaves out what is behind links.
+func unlinked(kind string) string {
+	const link = "Option<Box<"
+	for {
+		at := strings.Index(kind, link)
+		if at < 0 {
+			return kind
+		}
+		end := at + len(link) + until(kind[at+len(link):])
+		kind = kind[:at] + "u64" + kind[end+2:]
+	}
+}
+
+// pointersIn lists the types that the pointers in a kind point to.
+func pointersIn(kind string) []string {
+	out := []string{}
+	for from := 0; ; {
+		at := strings.Index(kind[from:], "Option<")
+		if at < 0 {
+			return out
+		}
+		from += at + len("Option<")
+		of := kind[from : from+until(kind[from:])]
+		name, _, _ := strings.Cut(of, "{")
+		if name = strings.ReplaceAll(name, " ", ""); !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+}
+
+// linkTo: pointers to this type are links.
+func (c *checker) linkTo(t types.Type) bool {
+	named, ok := types.Unalias(t).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil {
+		return false
+	}
+	k := c.p.imported(named.Obj().Pkg().Path())
+	if k == nil || k.types[named.Obj().Name()] == nil {
+		return false
+	}
+	return c.p.links(k, k.types[named.Obj().Name()].file, ast.NewIdent(named.Obj().Name()))
+}
+
+func isLink(t string) bool { return strings.HasPrefix(t, "link ") }
+
+// holdsLinks: values of this type lead into the lists of linked structs.
+func holdsLinks(t string) bool { return strings.Contains(t, "link ") || strings.Contains(t, "linked") }
+
+// inHeap: calling the function takes the lists of linked structs along.
+func (c *checker) inHeap(f *types.Func) bool {
+	s := f.Type().(*types.Signature)
+	if s.Recv() != nil && holdsLinks(c.blood(s.Recv().Type())) {
+		return true
+	}
+	for i := range s.Params().Len() {
+		if holdsLinks(c.blood(s.Params().At(i).Type())) {
+			return true
+		}
+	}
+	for i := range s.Results().Len() {
+		if holdsLinks(c.blood(s.Results().At(i).Type())) {
+			return true
+		}
+	}
+	return false
 }
 
 // refers: a value of this type leads to memory elsewhere.
 func refers(t types.Type) bool {
+	if t.String() == "error" {
+		return false
+	}
 	switch t := t.Underlying().(type) {
 	case *types.Basic:
 		return false
@@ -63,17 +164,31 @@ func (m *maker) solid(e ast.Expr) bool {
 	case *ast.UnaryExpr:
 		return e.Op == token.AND
 	case *ast.CallExpr:
-		id, ok := ast.Unparen(e.Fun).(*ast.Ident)
-		return ok && id.Name == "new" && m.c.info.Types[id].IsBuiltin()
+		if id, ok := ast.Unparen(e.Fun).(*ast.Ident); ok && id.Name == "new" && m.c.info.Types[id].IsBuiltin() {
+			return true
+		}
+		to, _ := (&leads{c: m.c}).called(e)
+		return to != nil && m.c.p.sure(m.c, to)
 	}
 	return false
 }
 
-// firmly finds the pointers that are made from something solid. None is ever set again: `target` refuses that.
+// firmly finds the pointers that are made from something solid and never set again.
 func (m *maker) firmly(d *ast.FuncDecl) {
+	again := map[types.Object]bool{}
+	ast.Inspect(d.Body, func(n ast.Node) bool {
+		if s, ok := n.(*ast.AssignStmt); ok {
+			for _, x := range s.Lhs {
+				if id, ok := x.(*ast.Ident); ok && m.c.info.Defs[id] == nil {
+					again[m.c.info.ObjectOf(id)] = true
+				}
+			}
+		}
+		return true
+	})
 	note := func(id ast.Expr, value ast.Expr) {
 		if x, ok := id.(*ast.Ident); ok {
-			if o := m.c.info.Defs[x]; o != nil && isPointerType(o.Type()) && m.solid(value) {
+			if o := m.c.info.Defs[x]; o != nil && !again[o] && isPointerType(o.Type()) && m.solid(value) {
 				m.firm[o] = true
 			}
 		}
@@ -82,7 +197,7 @@ func (m *maker) firmly(d *ast.FuncDecl) {
 		switch n := n.(type) {
 		case *ast.AssignStmt:
 			for i := range n.Lhs {
-				if len(n.Lhs) == len(n.Rhs) {
+				if len(n.Lhs) == len(n.Rhs) || i == 0 {
 					note(n.Lhs[i], n.Rhs[i])
 				}
 			}
@@ -97,13 +212,41 @@ func (m *maker) firmly(d *ast.FuncDecl) {
 	})
 }
 
+// pointTo is a pointer to a new value.
+func (m *maker) pointTo(n Node, t types.Type) Node {
+	if m.c.linkTo(t) {
+		name := n.T[strings.Index(n.T, " ")+1:]
+		return node("new of", name, "link "+name, n)
+	}
+	return pointer(n)
+}
+
+// value is an expression where something of a known type is wanted, which matters for pointers and nil.
+func (m *maker) value(e ast.Expr, t string) Node {
+	if m.c.info.Types[e].IsNil() {
+		return node("zero", "", t)
+	}
+	n := m.one(e)
+	if strings.HasPrefix(t, "maybe ") && strings.HasPrefix(n.T, "pointer ") {
+		return node("some", "", t, n)
+	}
+	return n
+}
+
 func pointer(n Node) Node {
 	n.T = "pointer " + n.T
 	return n
 }
 
-// deref is what a pointer points to. A nil one panics.
-func deref(n Node) Node {
+// deref is what a pointer to `to` points to. A nil one panics.
+func (m *maker) deref(n Node, to types.Type) Node {
+	if of, ok := strings.CutPrefix(n.T, "link "); ok {
+		t := m.c.blood(to)
+		if t == "" {
+			no("a value of type %s", to)
+		}
+		return node("deref", of, t, n)
+	}
 	if of, ok := strings.CutPrefix(n.T, "maybe "); ok {
 		return node("there", "", of, n)
 	}
@@ -114,7 +257,7 @@ func deref(n Node) Node {
 // address is &e outside a call: only of something new, as a variable would be known under two names.
 func (m *maker) address(e ast.Expr) Node {
 	if made, ok := ast.Unparen(e).(*ast.CompositeLit); ok {
-		return pointer(m.expr(made))
+		return m.pointTo(m.expr(made), m.typeOf(made))
 	}
 	no("the address of a variable")
 	return Node{}
@@ -125,7 +268,7 @@ func (m *maker) path(e ast.Expr, index []int) (Node, types.Type) {
 	n, t := m.expr(e), m.typeOf(e)
 	for _, i := range index {
 		if p, ok := types.Unalias(t).(*types.Pointer); ok {
-			n, t = deref(n), p.Elem()
+			n, t = m.deref(n, p.Elem()), p.Elem()
 		}
 		s, ok := t.Underlying().(*types.Struct)
 		if !ok {
@@ -145,7 +288,7 @@ func (m *maker) path(e ast.Expr, index []int) (Node, types.Type) {
 // isPlace: something in memory that can be handed on to be changed.
 func isPlace(n Node) bool {
 	switch n.K {
-	case "name":
+	case "name", "deref":
 		return true
 	case "field":
 		return isPlace(n.A[0])
@@ -179,13 +322,24 @@ func (m *maker) lent(n Node, addressed, changes bool) Node {
 	return n
 }
 
+// certain takes the nil out of a pointer for a function that would panic with it.
+func (m *maker) certain(n Node, d *ast.FuncDecl, at int) Node {
+	if of, ok := strings.CutPrefix(n.T, "maybe "); ok && m.c.p.strict(m.c, d, at) {
+		return node("there", "", "pointer "+of, n)
+	}
+	return n
+}
+
 // shared is an argument that isn't a pointer. A function may still change the inside of a slice or a map.
 func shared(n Node, changes bool) Node {
 	if !changes {
 		return n
 	}
+	if n.K == "slice" && isPlace(n.A[0]) && strings.HasPrefix(n.T, "Vec<") {
+		return node("lend", "part", n.T, n)
+	}
 	if !isPlace(n) {
-		no("a function that changes a value nobody keeps, or a part of one")
+		no("a function that changes a value nobody keeps")
 	}
 	return node("lend", "", n.T, n)
 }
@@ -213,9 +367,17 @@ func (m *maker) notOwn(e ast.Expr) {
 func (m *maker) arguments(e *ast.CallExpr, d *ast.FuncDecl) []Node {
 	changed := m.c.p.changed(d)
 	params, out := inputs(d), []Node{}
+	sort := m.c.info.Defs[d.Name].Type().(*types.Signature)
+	wanted := []string{}
+	if d.Recv != nil {
+		wanted = append(wanted, m.c.blood(sort.Recv().Type()))
+	}
+	for i := range sort.Params().Len() {
+		wanted = append(wanted, m.c.blood(sort.Params().At(i).Type()))
+	}
 	if d.Recv != nil {
 		s, ok := ast.Unparen(e.Fun).(*ast.SelectorExpr)
-		if ok && isPointer(params[0].kind) && slices.Contains(changed, 0) {
+		if ok && isPointer(params[0].kind) && !isLink(wanted[0]) && slices.Contains(changed, 0) {
 			m.notOwn(s.X)
 		}
 		if !ok || m.c.info.Selections[s] == nil || m.c.info.Selections[s].Kind() != types.MethodVal {
@@ -224,10 +386,15 @@ func (m *maker) arguments(e *ast.CallExpr, d *ast.FuncDecl) []Node {
 		index := m.c.info.Selections[s].Index()
 		n, t := m.path(s.X, index[:len(index)-1])
 		switch {
+		case isLink(wanted[0]):
+			if !isPointerType(t) {
+				no("the address of a variable")
+			}
 		case isPointer(params[0].kind):
+			n = m.certain(n, d, 0)
 			n = m.lent(n, !isPointerType(t), slices.Contains(changed, 0))
 		case isPointerType(t):
-			n = deref(n)
+			n = m.deref(n, types.Unalias(t).(*types.Pointer).Elem())
 			fallthrough
 		default:
 			n = shared(n, slices.Contains(changed, 0))
@@ -236,6 +403,10 @@ func (m *maker) arguments(e *ast.CallExpr, d *ast.FuncDecl) []Node {
 	}
 	for _, x := range e.Args {
 		i := len(out)
+		if i < len(wanted) && isLink(wanted[i]) {
+			out = append(out, m.value(x, wanted[i]))
+			continue
+		}
 		if i >= len(params) || !isPointer(params[i].kind) {
 			out = append(out, shared(m.one(x), slices.Contains(changed, i)))
 			continue
@@ -252,7 +423,7 @@ func (m *maker) arguments(e *ast.CallExpr, d *ast.FuncDecl) []Node {
 				continue
 			}
 		}
-		out = append(out, m.lent(m.expr(x), false, slices.Contains(changed, i)))
+		out = append(out, m.lent(m.certain(m.expr(x), d, i), false, slices.Contains(changed, i)))
 	}
 	return out
 }
@@ -272,7 +443,7 @@ func (m *maker) known(e ast.Expr) (value, ok bool) {
 			if m.c.info.Types[x].IsNil() {
 				x, y = y, x
 			}
-			if m.c.info.Types[y].IsNil() && isPointerType(m.typeOf(x)) && m.solid(x) {
+			if m.c.info.Types[y].IsNil() && isPointerType(m.typeOf(x)) && m.solid(x) && !isLink(m.c.blood(m.typeOf(x))) {
 				return e.Op == token.NEQ, true
 			}
 		case token.LAND, token.LOR:
@@ -290,7 +461,11 @@ func (m *maker) known(e ast.Expr) (value, ok bool) {
 
 // structure is a struct literal: a `part` for every field, those that were left out last.
 func (m *maker) structure(e *ast.CompositeLit, k string) Node {
-	of := m.typeOf(e).Underlying().(*types.Struct)
+	whole := m.typeOf(e)
+	if p, ok := types.Unalias(whole).(*types.Pointer); ok {
+		whole = p.Elem()
+	}
+	of := whole.Underlying().(*types.Struct)
 	parts, given := []Node{}, map[string]bool{}
 	add := func(f *types.Var, value ast.Expr) {
 		t := m.c.blood(f.Type())
@@ -302,7 +477,7 @@ func (m *maker) structure(e *ast.CompositeLit, k string) Node {
 			parts = append(parts, node("part", f.Name(), t, node("zero", "", t)))
 			return
 		}
-		parts = append(parts, node("part", f.Name(), t, m.one(value)))
+		parts = append(parts, node("part", f.Name(), t, m.value(value, t)))
 	}
 	for i, x := range e.Elts {
 		f, value := (*types.Var)(nil), x

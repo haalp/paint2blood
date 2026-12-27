@@ -16,8 +16,10 @@ struct Seen {
     params: Vec<str>,
     /// Pointers, and variables with one to them: setting a field of these shows through the others.
     pointers: Set<str>,
-    /// Those of them that something is set through.
-    reached: Set<str>,
+    /// Those of them that something is set through, with the types that this sets something in.
+    reached: Vec<(str, str)>,
+    /// Every type that a name has in the tree.
+    types: Map<str, str>,
     /// Where each variable was declared, as a position in `later`.
     declared: Map<str, u64>,
     /// What can still run, from the outermost block in.
@@ -25,32 +27,65 @@ struct Seen {
 }
 
 /// Whether a value of this type refers to memory elsewhere.
-fn refers(t: str) -> bool { t.contains("Vec<") || t.contains("Map<") || t.contains("struct* ") || t.contains("pointer ") || t.contains("maybe ") }
+fn refers(t: str) -> bool { t.contains("Vec<") || t.contains("Map<") || t.contains("Set<") || t.contains("* ") || t.contains("^") || t.contains("pointer ") || t.contains("maybe ") }
 
 /// The same for what is behind a pointer.
 fn holds(t: str) -> bool { refers(if t.starts_with("pointer ") { t[8..t.len()].clone() } else { t.clone() }) }
 
 fn root(n: draft_go.Node) -> str { draft_go.root(n) }
 
-/// Notes a change of memory that others may see too, and tells whether it is that, and not only the variable's own.
+/// Whether setting this changes memory that others may see too, and not only the variable's own.
+fn outside(to: draft_go.Node, s: Seen) -> bool {
+    if to.k == "index" { return true }
+    if to.k == "field" { return outside(to.a[0], s) }
+    // Another pointer in a variable leaves what the old one led to alone.
+    to.k == "name" && !to.t.starts_with("maybe ") && s.pointers.contains(to.v)
+}
+
+/// Notes such a change, and tells whether it is one.
 fn mark(to: draft_go.Node, mut s: Seen) -> bool {
-    if to.k == "index" {
-        s.written.insert(root(to))
-        s.reached.insert(root(to))
-        return true
+    if !outside(to, s) { return false }
+    if to.k == "index" { s.written.insert(root(to)) }
+    let at = to.clone()
+    while at.k == "field" {
+        at = at.a[0].clone()
+        if at.k == "index" { s.written.insert(root(to)) }
     }
-    if to.k == "field" { return mark(to.a[0], mut s) }
-    if to.k != "name" || !s.pointers.contains(to.v) { return false }
-    s.reached.insert(to.v.clone())
+    note_reached(to, mut s)
     true
 }
 
-fn note_pointers(n: draft_go.Node, mut out: Set<str>) {
-    if n.t.starts_with("pointer ") || n.t.starts_with("maybe ") {
-        let name = root(n)
-        if !name.is_empty() { out.insert(name) }
+fn note_reached(to: draft_go.Node, mut s: Seen) {
+    let at = to.clone()
+    while true {
+        s.reached.push((root(to), bare(at.t)))
+        if at.k == "name" || at.a.is_empty() { return }
+        at = at.a[0].clone()
     }
-    for x in n.a { note_pointers(x, mut out) }
+}
+
+/// Whether something of these types may point to a value of type `t`: the name of a struct, or another type.
+fn points(types: str, t: str) -> bool {
+    if t.contains(" ") || t.contains("<") || !t.contains(".") { return types.contains("pointer $t") || types.contains("maybe $t") || (types.contains("^") && types.contains(t)) }
+    types.contains(t)
+}
+
+/// The name of a struct, or another type as it is.
+fn bare(t: str) -> str {
+    if t.starts_with("pointer ") { return bare(t[8..t.len()].clone()) }
+    if t.starts_with("struct") || t.starts_with("linked") { t[(t.find(" ") ?? 0) + 1..t.len()].clone() } else { t.clone() }
+}
+
+fn note_pointers(n: draft_go.Node, mut s: Seen) {
+    let name = root(n)
+    if !name.is_empty() {
+        if n.t.contains("pointer ") || n.t.contains("maybe ") || n.t.contains("^") { s.pointers.insert(name.clone()) }
+        if n.k == "name" || n.k == "new" || n.k == "lend" || n.k == "addr" {
+            let known = s.types.lookup(name) ?? ""
+            if !known.contains("${n.t};") { s.types.insert(name, "$known${n.t};") }
+        }
+    }
+    for x in n.a { note_pointers(x, mut s) }
 }
 
 /// How often a list is only asked for its length.
@@ -62,11 +97,18 @@ fn lengths(n: draft_go.Node, name: str) -> u64 {
 
 fn adds(n: draft_go.Node) -> bool { n.k == "call" && (n.v == "append" || n.v == "append...") }
 
+/// Whether a call of the library gives a list of its own.
+fn copied(n: draft_go.Node) -> bool {
+    n.k == "call" && !refers(draft_go.element(n.t)) && (n.v == "slices.Clone" || n.v == "slices.Concat" || n.v == "slices.Repeat" || n.v == "bytes.Repeat" || n.v == "bytes.Clone" || n.v == "sorted keys")
+}
+/// Whether one changes the list it is given, as well as giving what it is then.
+fn reworks(n: draft_go.Node) -> bool { n.k == "call" && (n.v == "slices.Insert" || n.v == "slices.Delete" || n.v == "slices.Compact") }
+
 /// The variables whose memory a value may refer to.
 fn sources(n: draft_go.Node) -> Vec<str> {
-    if !refers(n.t) { return [] }
+    if !refers(n.t) || copied(n) { return [] }
     let out: Vec<str> = []
-    if n.k == "name" || n.k == "index" || n.k == "slice" || n.k == "field" || n.k == "there" || n.k == "lend" || n.k == "addr" {
+    if n.k == "name" || n.k == "index" || n.k == "slice" || n.k == "field" || n.k == "there" || n.k == "deref" || n.k == "lend" || n.k == "addr" {
         let name = root(n)
         if !name.is_empty() { return [name] }
     }
@@ -76,14 +118,16 @@ fn sources(n: draft_go.Node) -> Vec<str> {
         if adds(n) && n.v == "append..." && i == 1 && !refers(draft_go.element(n.t)) { continue }
         // A call can give a pointer back, but nothing else of what is behind it if that is all its own.
         if n.k.starts_with("own") && !holds(n.a[i].t) && !n.t.contains("maybe ") { continue }
+        if n.k.starts_with("own") && !n.s.contains(" $i ") { continue }
         for s in sources(n.a[i]) { out.push(s.clone()) }
     }
+    if n.k.starts_with("own") && n.s.contains("links") { out.push(draft_go.HEAP.clone()) }
     out
 }
 
 fn partial(n: draft_go.Node) -> bool {
     // A function may give back a part of what it was given.
-    if n.k == "slice" || (n.k.starts_with("own") && !sources(n).is_empty()) { return true }
+    if n.k == "slice" || reworks(n) || (n.k.starts_with("own") && !n.s.contains("whole") && !sources(n).is_empty()) { return true }
     adds(n) && partial(n.a[0])
 }
 
@@ -126,7 +170,7 @@ fn store(to: draft_go.Node, value: draft_go.Node, whole: draft_go.Node, mut s: S
         s.grown.insert(q.clone())
     }
     if partial(value) { s.parts.insert(q.clone()) }
-    share(q, value, whole, (to.k == "name" && !s.pointers.contains(q)) || draft_go.only_takes(value, to), mut s)
+    share(q, value, whole, (to.k == "name" && (!s.pointers.contains(q) || to.t.starts_with("maybe "))) || draft_go.only_takes(value, to), mut s)
 }
 
 fn unsliced(n: draft_go.Node) -> draft_go.Node { if n.k == "slice" { unsliced(n.a[0]) } else { n.clone() } }
@@ -134,18 +178,31 @@ fn unsliced(n: draft_go.Node) -> draft_go.Node { if n.k == "slice" { unsliced(n.
 /// Appends that aren't kept in a variable still write where their first argument ends, and so do
 /// functions that append to an argument. `last` is what a return works out: nothing runs after it.
 fn appends(n: draft_go.Node, kept: bool, last: Option<draft_go.Node>, mut s: Seen) fails { draft.Cannot } {
+    if n.k.starts_with("own") && draft_go.writes(last_of(n)) {
+        // It may put any slice that it is given behind a link, and set, cut and grow those there.
+        let r = draft_go.HEAP.clone()
+        s.written.insert(r.clone())
+        s.grown.insert(r.clone())
+        s.parts.insert(r.clone())
+        for j in 0..n.a.len() { let x = n.a[j].clone()
+            if holds(x.t) && !n.s.contains("-$j-") { for q in sources(x) { if q != r { s.pairs.push((r.clone(), q.clone())) } } } }
+    }
     for i in 0..n.a.len() {
         if n.a[i].k != "lend" { continue }
         // The function may set, cut and grow all of it, and keep the other arguments in it.
         let r = root(n.a[i])
-        s.reached.insert(r.clone())
+        note_reached(n.a[i], mut s)
         for j in 0..i { if n.a[j].k == "lend" && root(n.a[j]) == r { fail draft.Cannot { why: "$r, handed on twice to be changed" } } }
         if !holds(n.a[i].t) { continue }
         s.written.insert(r.clone())
         s.grown.insert(r.clone())
         s.parts.insert(r.clone())
-        for j in 0..n.a.len() { if j != i && holds(n.a[j].t) { for q in sources(n.a[j]) { s.pairs.push((r.clone(), q.clone())) } } }
+        for j in 0..n.a.len() { if j != i && holds(n.a[j].t) && !n.s.contains("-$j-") { for q in sources(n.a[j]) { s.pairs.push((r.clone(), q.clone())) } } }
     }
+    if reworks(n) { for r in sources(n.a[0]) {
+        s.written.insert(r.clone())
+        s.grown.insert(r.clone())
+    } }
     if (adds(n) && !kept) || n.k == "own!" {
         for i in 0..(if adds(n) { 1 } else { n.a.len() }) {
             for r in sources(n.a[i]) {
@@ -157,6 +214,8 @@ fn appends(n: draft_go.Node, kept: bool, last: Option<draft_go.Node>, mut s: See
     }
     for x in n.a { appends(x, false, last, mut s)? }
 }
+
+fn last_of(n: draft_go.Node) -> draft_go.Node { draft_go.Node { k: "list", v: "", t: "", a: if n.a.is_empty() { [] } else { [n.a[n.a.len() - 1].clone()] } } }
 
 /// What a statement works out itself, without the blocks inside it.
 fn worked_out(n: draft_go.Node) -> Vec<draft_go.Node> {
@@ -185,6 +244,7 @@ fn at_once(n: draft_go.Node) fails { draft.Cannot } {
     let all = draft_go.settled(draft_go.Node { k: "list", v: "", t: "", a: worked_out(n) })
     let lent: Vec<str> = []
     lends(all, mut lent)
+    if draft_go.writes(all) && draft_go.follows(all) { fail draft.Cannot { why: "a statement that calls what may change a list, and reads it" } }
     for r in lent {
         let count: u64 = 0
         for q in lent { if q == r { count += 1 } }
@@ -236,7 +296,7 @@ fn walk(n: draft_go.Node, mut s: Seen) fails { draft.Cannot } {
             let exchange = true
             for i in 0..half {
                 let found = false
-                for j in 0..half { if n.a[i].k == "name" && draft_go.same(n.a[i], n.a[half + j]) { found = true } }
+                for j in 0..half { if n.a[i].k != "new" && draft_go.same(n.a[i], n.a[half + j]) { found = true } }
                 if !found { exchange = false }
                 mark(n.a[i], mut s)
             }
@@ -255,6 +315,10 @@ fn walk(n: draft_go.Node, mut s: Seen) fails { draft.Cannot } {
             store(n.a[0], n.a[1], n.a[1], mut s)?
             appends(n.a[1], false, .None, mut s)?
             walk(n.a[2], mut s)?
+        },
+        "caught" => {
+            store(n.a[1], n.a[2], n.a[2], mut s)?
+            appends(n.a[2], false, .None, mut s)?
         },
         "lookup" => {
             for x in [n.a[0].clone(), n.a[1].clone()] { if x.k != "skip" && mark(x, mut s) { fail draft.Cannot { why: "a lookup kept in an element" } } }
@@ -329,10 +393,10 @@ fn group(name: str, pairs: Vec<(str, str)>) -> Vec<str> {
 /// `changes` are the parameters that the function gives back, so its caller sees what happens to them.
 pub fn check(tree: draft_go.Node, params: Vec<str>, changes: Vec<str>) fails { draft.Cannot } {
     let s = Seen {
-        pointers: Set.new(), reached: Set.new(),
+        pointers: Set.new(), reached: [], types: Map.new(),
         pairs: [], loops: [], moves: [], written: Set.new(), grown: Set.new(), parts: Set.new(), params: params.clone(), declared: Map.new(), later: [],
     }
-    note_pointers(tree, mut s.pointers)
+    note_pointers(tree, mut s)
     for name in changes { s.pointers.insert(name.clone()) }
     walk(tree, mut s)?
     // A move from something that is shared is no move, and a loop's variable that is kept outlives its loop.
@@ -361,9 +425,11 @@ pub fn check(tree: draft_go.Node, params: Vec<str>, changes: Vec<str>) fails { d
     for p in s.pairs {
         if p.0 == p.1 && (s.written.contains(p.0) || s.grown.contains(p.0)) { fail draft.Cannot { why: "parts of ${p.0} that share memory and change" } }
     }
-    for name in s.reached.items() {
-        let all = [x.clone() for x in group(name, s.pairs) if s.pointers.contains(x)]
-        if all.len() > 1 || (all.len() == 1 && all[0] != name) { fail draft.Cannot { why: "pointers to the same memory, which changes: ${std.text.join(all, ", ")}" } }
+    let done: Set<str> = Set.new()
+    for (name, t) in s.reached {
+        if !done.insert("$name $t") { continue }
+        let all = [x.clone() for x in group(name, s.pairs) if x == name || (s.pointers.contains(x) && points(s.types.lookup(x) ?? "", t))]
+        if all.len() > 1 { fail draft.Cannot { why: "pointers to the same memory, which changes: ${std.text.join(all, ", ")}" } }
     }
     let names: Vec<str> = []
     for x in s.written.items_view() { names.push(x.clone()) }

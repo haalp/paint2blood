@@ -14,7 +14,7 @@ fn written(params: Vec<rules.Param>, statements: Vec<Node>) -> str {
     let known: Map<str, rules.Function> = Map.new()
     known.insert("m.f", f.clone())
     let item = rules.Item { f, key: "m.f", reason: "", calls: [] }
-    try { body(item, Body { key: "m.f", problem: "", body: part("block", statements) }, known, Map.new())? } catch { draft.Cannot { why } => "cannot: $why" }
+    try { body(item, item.f, Body { key: "m.f", problem: "", body: part("block", statements) }, known, Map.new())? } catch { draft.Cannot { why } => "cannot: $why" }
 }
 
 fn param(name: str, kind: str) -> rules.Param { rules.Param { name: name.clone(), kind: kind.clone() } }
@@ -44,13 +44,14 @@ test "strings are bytes, and constants keep their text" {
     assert result(node("index", "", "u8", [name("s", "str"), int("0")])) == "    return s.byte(0)\n"
     assert result(node("const", "a\"$${b}\\\n", "str", [])) == "    return \"a\\\"$$$${b}\\\\\\n\"\n"
     assert result(binary("+", "str", name("s", "str"), node("const", "!", "str", []))) == "    return std.text.concat(s, \"!\")\n"
-    assert result(node("const", "\u{1}", "str", [])) == "cannot: a control character in a string"
+    assert result(node("const", "\u{1}", "str", [])) == "    return \"\\u{1}\"\n"
 }
 
 test "formats are read, or refused" {
     let format = fn_format("%d%%%04x|%s", [name("x", "i64"), name("n", "u64"), name("s", "str")])
     assert format == "    return \"$${x}%$${golang.unsigned_digits(n, false, 16, 4, true, false)}|$${s}\"\n"
-    assert fn_format("%5.2f", [name("x", "f64")]) == "cannot: a format of type f64"
+    assert fn_format("%5.2f", [name("x", "f64")]) == "    return \"$${golang.filled_up(golang.fixed(x, 2), 5, false, false)}\"\n"
+    assert fn_format("%5.2e", [name("x", "f64")]) == "cannot: the format %5.2e"
     assert fn_format("%d", []) == "cannot: a format with too few values"
     assert fn_format("%q", [name("x", "i64")]) == "cannot: the format %q"
 }
@@ -139,15 +140,15 @@ test "a function that changes what it is handed works in place, and gives it bac
     known.insert("geo.Point_Next", f.clone())
     let item = rules.Item { f, key: "geo.Point_Next", reason: "", calls: [] }
     let tree = Body { key: item.key.clone(), problem: "", body: part("block", [step, gives(node("field", "xPos", "i64", [on.clone()]))]), gives: "i64", changes: ["p"] }
-    let text = try { body(item, tree, known, Map.new())? } catch { draft.Cannot { why } => why.clone() }
+    let text = try { body(item, item.f, tree, known, Map.new())? } catch { draft.Cannot { why } => why.clone() }
     assert text.starts_with("    let p = p.clone()\n    let given = point_next_in_place(mut p)?\n    (given, p)\n}\n\n/// Part of point_next.\n@overflow(wrap)\n")
     assert text.contains("pub fn point_next_in_place(mut p: geo.Point) -> i64 fails { paint.Raise } {\n    p.x_pos += 1\n    return p.x_pos\n")
     // A call that changes something doesn't share a statement with what reads it.
     let next = node("own", "geo.Point_Next", "i64", [node("lend", "", "pointer struct geo.Point", [on.clone()])])
     tree.body = part("block", [gives(binary("+", "i64", next.clone(), next.clone()))])
-    assert (try { body(item, tree, known, Map.new())? } catch { draft.Cannot { why } => why.clone() }).contains("return geo.point_next_in_place(mut p)? + geo.point_next_in_place(mut p)?")
+    assert (try { body(item, item.f, tree, known, Map.new())? } catch { draft.Cannot { why } => why.clone() }).contains("return geo.point_next_in_place(mut p)? + geo.point_next_in_place(mut p)?")
     tree.body = part("block", [gives(binary("+", "i64", next, node("field", "xPos", "i64", [on])))])
-    assert (try { body(item, tree, known, Map.new())? } catch { draft.Cannot { why } => why.clone() }) == "p, which one statement reads and changes"
+    assert (try { body(item, item.f, tree, known, Map.new())? } catch { draft.Cannot { why } => why.clone() }) == "p, which one statement reads and changes"
 }
 
 test "the attribute goes in front of the function and away again" {
