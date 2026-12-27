@@ -1009,7 +1009,7 @@ impl Walk<'_> {
     }
 
     fn fields(&self, of: &str) -> Vec<(String, Type)> {
-        match self.scope.data.get(of) { Some(Item::Struct(s)) => s.fields.iter().enumerate().map(|(i, f)| (field_name(i, f), f.ty.clone())).collect(), _ => vec![] }
+        match self.scope.data.get(of) { Some(Item::Struct(s)) => s.fields.iter().enumerate().filter(|(_, f)| !hollow(f)).map(|(i, f)| (field_name(i, f), f.ty.clone())).collect(), _ => vec![] }
     }
 
     fn field(&mut self, of: &str, name: &str) -> Out<Ty> {
@@ -1043,6 +1043,7 @@ impl Walk<'_> {
         let mut a = vec![];
         for f in &s.fields {
             let name = member_name(&f.member);
+            if let Some(Item::Struct(s)) = self.scope.data.get(&of) { if s.fields.iter().enumerate().any(|(i, f)| field_name(i, f) == name && hollow(f)) && Self::quiet(&f.expr) { continue } }
             let t = self.field(&of, &name)?;
             a.push(node("with", name.to_string(), Unit, vec![self.typed(&f.expr, &t)?]));
         }

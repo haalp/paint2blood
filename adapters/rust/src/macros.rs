@@ -256,6 +256,12 @@ impl<'b> Macros<'b> {
 impl VisitMut for Macros<'_> {
     fn visit_item_mut(&mut self, i: &mut Item) { if !self.all.is_empty() { visit_mut::visit_item_mut(self, i) } }
     fn visit_expr_mut(&mut self, e: &mut Expr) {
+        // An argument that is a calculation gets brackets, as it may be printed.
+        while let Expr::Group(g) = e {
+            let one = matches!(&*g.expr, Expr::Path(_) | Expr::Lit(_) | Expr::Paren(_) | Expr::Call(_) | Expr::MethodCall(_) | Expr::Index(_) | Expr::Field(_) | Expr::Macro(_) | Expr::Group(_));
+            let inner = (*g.expr).clone();
+            *e = if one { inner } else { Expr::Paren(ExprParen { attrs: vec![], paren_token: Default::default(), expr: Box::new(inner) }) };
+        }
         if let Expr::Macro(m) = e {
             if self.depth < 16 { if let Some(new) = self.write_out(&m.mac, true).and_then(|t| parse2::<Expr>(t.clone()).or_else(|_| parse2::<Expr>(quote::quote!({ #t }))).ok()) {
                 *e = Expr::Paren(ExprParen { attrs: vec![], paren_token: Default::default(), expr: Box::new(new) });

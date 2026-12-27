@@ -15,11 +15,14 @@ pub struct Linked {
     pub own: usize,
 }
 
-pub struct Project { files: Vec<Source>, places: HashMap<Vec<String>, usize>, uses: Vec<Vec<(String, Vec<String>)>>, paths: Vec<Vec<String>>, defined: Vec<HashMap<String, usize>>, first: HashMap<String, usize> }
+pub struct Project { files: Vec<Source>, places: HashMap<Vec<String>, usize>, uses: Vec<Vec<(String, Vec<String>)>>, paths: Vec<Vec<String>>, defined: Vec<HashMap<String, usize>>, first: HashMap<String, usize>, given: HashMap<(usize, String), Vec<(usize, usize)>> }
+
+fn number(name: &str) -> bool { width(name).is_some() }
 
 fn defined(i: &Item) -> Option<String> {
     Some(match i {
         Item::Fn(f) => &f.sig.ident, Item::Struct(s) => &s.ident, Item::Enum(e) => &e.ident, Item::Type(t) => &t.ident, Item::Const(c) => &c.ident,
+        Item::Trait(t) => &t.ident,
         _ => return None,
     }.to_string())
 }
@@ -59,7 +62,18 @@ impl Project {
         }).collect::<Vec<_>>();
         let mut first = HashMap::new();
         for (n, d) in defined.iter().enumerate() { for name in d.keys() { first.entry(name.clone()).or_insert(n); } }
-        Project { files, places, uses, paths, defined, first }
+        let mut out = Project { files, places, uses, paths, defined, first, given: HashMap::new() };
+        let mut given: HashMap<(usize, String), Vec<(usize, usize)>> = HashMap::new();
+        for (n, f) in out.files.iter().enumerate() {
+            for (k, i) in f.file.items.iter().enumerate() {
+                let Item::Impl(ItemImpl { trait_: Some((_, t, _)), attrs, .. }) = i else { continue };
+                let parts: Vec<String> = t.segments.iter().map(|s| s.ident.to_string()).collect();
+                if is_test(attrs) { continue }
+                if let Some((from, name, used)) = out.find(n, &parts, 0) { if used == parts.len() { given.entry((from, name)).or_default().push((n, k)) } }
+            }
+        }
+        out.given = given;
+        out
     }
 
     pub fn names(&self) -> &[Source] { &self.files }
@@ -184,7 +198,7 @@ impl Project {
         loop {
             while let Some((n, name)) = left.pop() {
                 let own = self.called(m, n, &name);
-                if n == m || out.homes.contains_key(&own) || brought.len() > 200 { continue }
+                if n == m || out.homes.contains_key(&own) || brought.len() > 2000 { continue }
                 let Some(item) = self.defined[n].get(&name).map(|k| &self.files[n].file.items[*k]) else { continue };
                 let item = self.take(m, n, item.clone(), &mut left, &mut known);
                 self.library(m, n, &item, &mut file.items);
@@ -198,7 +212,7 @@ impl Project {
                 for (at, i) in self.files[n].file.items.iter().enumerate() {
                     let Item::Impl(i) = i else { continue };
                     let on = match &*i.self_ty { Type::Reference(r) => &*r.elem, t => t };
-                    if type_name(on) != name || !i.generics.params.iter().all(|g| matches!(g, GenericParam::Lifetime(_))) || is_test(&i.attrs) { continue }
+                    if type_name(on) != name || is_test(&i.attrs) { continue }
                     let operator = plain::is_operator(i);
                     let mut part = i.clone();
                     part.items.retain(|x| match x {
@@ -223,6 +237,23 @@ impl Project {
                         out.extras.push(one.to_token_stream().to_string());
                     } }
                     file.items.push(Item::Impl(part));
+                }
+            }
+            // What makes numbers and the types here have the project's own traits.
+            for (n, of) in brought.iter().cloned().chain(self.defined[m].keys().map(|k| (m, k.clone()))) {
+                let traits = || self.defined[n].get(&of).is_some_and(|k| matches!(self.files[n].file.items[*k], Item::Trait(_)));
+                if !traits() || !known.contains(&of) && n != m { continue }
+                for (from, at) in self.given.get(&(n, of.clone())).into_iter().flatten() {
+                    let Item::Impl(i) = &self.files[*from].file.items[*at] else { continue };
+                    let on = type_name(&i.self_ty);
+                    let here = number(&on) || i.generics.params.iter().any(|g| matches!(g, GenericParam::Type(t) if t.ident == on))
+                        || self.find(*from, std::slice::from_ref(&on), 0).is_some_and(|(k, name, _)| k == m || out.homes.contains_key(&self.called(m, k, &name)));
+                    if !here || !done.insert((*from, *at, "impl".into())) { continue }
+                    let whole = self.take(m, *from, Item::Impl(i.clone()), &mut left, &mut known);
+                    self.library(m, *from, &whole, &mut file.items);
+                    out.extras.push(whole.to_token_stream().to_string());
+                    // Those of the types here have come along already.
+                    if *from != m && (number(&on) || i.generics.params.iter().any(|g| matches!(g, GenericParam::Type(t) if t.ident == on))) { file.items.push(whole) }
                 }
             }
             if left.is_empty() { break }
@@ -252,7 +283,7 @@ impl Project {
         let mut short = Short { project: self, m: n, to: m, changed: false, found: vec![], locals: locals(|l| l.visit_item(&item)), opened: vec![] };
         short.visit_item_mut(&mut item);
         NoDocs.visit_item_mut(&mut item);
-        if let Item::Fn(ItemFn { sig: Signature { ident, .. }, .. }) | Item::Struct(ItemStruct { ident, .. }) | Item::Enum(ItemEnum { ident, .. }) | Item::Type(ItemType { ident, .. }) | Item::Const(ItemConst { ident, .. }) = &mut item {
+        if let Item::Fn(ItemFn { sig: Signature { ident, .. }, .. }) | Item::Struct(ItemStruct { ident, .. }) | Item::Enum(ItemEnum { ident, .. }) | Item::Type(ItemType { ident, .. }) | Item::Const(ItemConst { ident, .. }) | Item::Trait(ItemTrait { ident, .. }) = &mut item {
             *ident = Ident::new(&self.called(m, n, &ident.to_string()), ident.span());
         }
         left.append(&mut short.found);
@@ -306,6 +337,33 @@ impl Short<'_> {
         let (_, n, own, rest) = self.opened.iter().rev().find(|o| *name == o.0)?;
         let all = std::iter::once(&self.project.called(self.to, *n, own)).chain(rest).map(|p| Ident::new(p, name.span())).collect::<Vec<_>>();
         Some(parse_quote!(#(#all)::*))
+    }
+
+    /// The paths in what a macro of another form is given.
+    fn tokens(&mut self, all: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+        use proc_macro2::{Group, TokenTree};
+        let all: Vec<TokenTree> = all.into_iter().collect();
+        let is = |i: usize, c: char| matches!(all.get(i), Some(TokenTree::Punct(p)) if p.as_char() == c);
+        let mut out = proc_macro2::TokenStream::new();
+        let mut i = 0;
+        while i < all.len() {
+            match &all[i] {
+                TokenTree::Group(g) => { out.extend([TokenTree::Group(Group::new(g.delimiter(), self.tokens(g.stream())))]); i += 1 }
+                TokenTree::Ident(first) => {
+                    let mut parts = vec![first.clone()];
+                    while let (true, true, Some(TokenTree::Ident(next))) = (is(i + 1, ':'), is(i + 2, ':'), all.get(i + 3)) { parts.push(next.clone()); i += 3 }
+                    i += 1;
+                    let from = i - 1 - 3 * (parts.len() - 1);
+                    // A field, a method or something with a type.
+                    let other = from > 0 && (is(from - 1, '.') || is(from - 1, ':')) || parts.len() == 1 && is(i, ':');
+                    let whole = quote::quote!(#(#parts)::*);
+                    let path = if other { None } else { parse2::<Path0>(whole.clone()).ok() };
+                    out.extend(path.map_or(whole, |mut p| { self.visit_path_mut(&mut p); p.to_token_stream() }));
+                }
+                t => { out.extend([t.clone()]); i += 1 }
+            }
+        }
+        out
     }
 
     /// `Red` as `Color::Red`, when a `use` brought it.
@@ -370,6 +428,9 @@ impl VisitMut for Short<'_> {
         } else if let Ok(Expr::Repeat(mut r)) = parse2::<Expr>({ let all = &m.tokens; quote::quote!([#all]) }) {
             self.visit_expr_repeat_mut(&mut r);
             if self.changed { let (e, n) = (&r.expr, &r.len); m.tokens = quote::quote!(#e; #n) }
+        } else {
+            let new = self.tokens(m.tokens.clone());
+            if self.changed { m.tokens = new }
         }
         self.changed |= before;
     }

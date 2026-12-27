@@ -129,8 +129,8 @@ impl Place<'_> {
             }
             Item::Enum(e) => format!("str{{{}}}", e.variants.iter().map(|v| format!("{:?}", v.ident.to_string())).collect::<Vec<_>>().join(", ")),
             Item::Struct(s) => {
-                let fields: Vec<(String, String)> = s.fields.iter().enumerate().map(|(i, f)| (field_name(i, f), self.kind(&f.ty, &open))).collect();
-                if fields.iter().any(|(_, k)| k.is_empty()) {
+                let fields: Vec<(String, String)> = s.fields.iter().enumerate().filter(|(_, f)| !hollow(f)).map(|(i, f)| (field_name(i, f), self.kind(&f.ty, &open))).collect();
+                if fields.is_empty() || fields.iter().any(|(_, k)| k.is_empty()) {
                     return String::new();
                 }
                 format!("{}{{{}}}", self.scope.place(self.module, name), fields.iter().map(|(n, k)| format!("{n}: {k}")).collect::<Vec<_>>().join(", "))
@@ -190,6 +190,9 @@ fn ok_type(t: &Type) -> Option<&Type> {
         _ => None,
     }
 }
+
+/// A field that holds nothing, which a port leaves out.
+pub fn hollow(f: &Field) -> bool { is_unit(&f.ty) || type_name(&f.ty) == "PhantomData" }
 
 pub fn is_unit(t: &Type) -> bool { matches!(t, Type::Tuple(t) if t.elems.is_empty()) }
 
@@ -404,7 +407,7 @@ fn size_of(f: &Expr) -> Option<String> {
 }
 
 /// How many bytes a value of a plain type has.
-fn width(name: &str) -> Option<u64> {
+pub fn width(name: &str) -> Option<u64> {
     Some(match name { "u8" | "i8" | "bool" => 1, "u16" | "i16" => 2, "u32" | "i32" | "f32" | "char" => 4, "u64" | "i64" | "f64" | "usize" | "isize" => 8, "u128" | "i128" => 16, _ => return None })
 }
 
@@ -546,7 +549,8 @@ fn scope(m: &Module) -> Scope {
     s.data = data;
     for item in &file.items {
         let Item::Impl(i) = item else { continue };
-        if s.data.contains_key(&type_name(&i.self_ty)) {
+        // What is only there for some of a generic type is told apart when it is called.
+        if s.data.contains_key(&type_name(&i.self_ty)) && !i.generics.params.iter().any(|g| matches!(g, GenericParam::Type(_))) {
             s.methods.extend(i.items.iter().filter_map(|x| if let ImplItem::Fn(f) = x { Some(f.sig.ident.to_string()) } else { None }));
         }
     }
@@ -605,6 +609,10 @@ impl<'a> Visit<'a> for Uses<'_> {
         } else if self.data {
             let mut all: Vec<String> = self.scope.data.keys().map(|t| format!("{t}_{}", m.method)).filter(|n| self.scope.functions.contains(n)).collect();
             all.sort();
+            // `map` is mostly that of an Option, and not that of a type from another file.
+            const EVERYWHERE: [&str; 22] = ["map", "and_then", "unwrap", "expect", "unwrap_or", "unwrap_or_else", "ok", "or", "or_else", "and", "filter", "iter", "len", "is_empty", "get", "push", "insert", "contains", "take",
+                "next", "min", "max"];
+            all.retain(|n| !self.scope.homes.contains_key(n) || !EVERYWHERE.iter().any(|e| m.method == e));
             for name in all { self.function(&name) }
         }
         visit::visit_expr_method_call(self, m);
@@ -858,10 +866,11 @@ fn encoding(item: &Item, ns: &str, s: &Scope) -> String {
     let own = s.shown(&own);
     match item {
         Item::Struct(s) => {
-            let names: Vec<(String, String)> = s.fields.iter().enumerate().map(|(i, f)| (field_name(i, f), f.ident.as_ref().map_or_else(|| i.to_string(), |n| n.to_string()))).collect();
+            let nothing: String = s.fields.iter().enumerate().filter(|(_, f)| hollow(f)).map(|(i, f)| format!("{}: Default::default(), ", f.ident.as_ref().map_or_else(|| i.to_string(), |n| n.to_string()))).collect();
+            let names: Vec<(String, String)> = s.fields.iter().enumerate().filter(|(_, f)| !hollow(f)).map(|(i, f)| (field_name(i, f), f.ident.as_ref().map_or_else(|| i.to_string(), |n| n.to_string()))).collect();
             let read: String = names.iter().map(|(n, own)| format!("{own}: p2b::Arg::arg(v.get({n:?})), ")).collect();
             let write: String = names.iter().enumerate().map(|(i, (n, own))| format!("out.push_str({:?}); ok &= self.{own}.put(out); ", format!("{}\"{n}\":", if i > 0 { "," } else { "" }))).collect();
-            format!("impl p2b::Arg for {ns}::{0} {{ fn arg(v: &p2b::Json) -> Self {{ {ns}::{0} {{ {read}}} }} }}\nimpl p2b::Reply for {ns}::{0} {{ fn put(&self, out: &mut String) -> bool {{ let mut ok = true; out.push('{{'); {write}out.push('}}'); ok }} }}\n", own)
+            format!("impl p2b::Arg for {ns}::{0} {{ fn arg(v: &p2b::Json) -> Self {{ {ns}::{0} {{ {read}{nothing}}} }} }}\nimpl p2b::Reply for {ns}::{0} {{ fn put(&self, out: &mut String) -> bool {{ let mut ok = true; out.push('{{'); {write}out.push('}}'); ok }} }}\n", own)
         }
         Item::Enum(e) if carries(e) => {
             let (mut read, mut write) = (String::new(), String::new());
@@ -941,6 +950,7 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
                 Item::Struct(ItemStruct { ident, .. }) | Item::Enum(ItemEnum { ident, .. }) => {
                     if !s.data.contains_key(&ident.to_string()) { extras.push(copied(m.written(&ident.to_string(), item), false)) }
                 }
+                Item::Trait(t) if t.attrs.iter().all(|a| !is_test(std::slice::from_ref(a))) => extras.push(ItemTrait { attrs: vec![], vis: parse_quote!(pub), ..t.clone() }.to_token_stream().to_string()),
                 Item::Type(t) if !s.data.contains_key(&t.ident.to_string()) => extras.push(copied(item, false)),
                 _ => {}
             }
