@@ -1,5 +1,5 @@
 """End-to-end tests of `draft` on Rust: python3 -m unittest discover tests. They need blood and cargo on PATH."""
-import json, pathlib, re, shutil, subprocess, tempfile, unittest
+import json, os, pathlib, re, shutil, subprocess, tempfile, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -1067,6 +1067,30 @@ impl Dynamic {
 """,
 }
 
+CRASH = r"""pub trait Strange { fn strange(&self) -> i64; }
+#[derive(Clone, Debug)]
+pub enum Way { Left, Right(i64) }
+impl Strange for Way { fn strange(&self) -> i64 { 1 } }
+impl<const N: usize> From<[u8; N]> for Way { fn from(x: [u8; N]) -> Way { Way::Right(N as i64 + x[0] as i64) } }
+pub fn left(w: &Way) -> bool { matches!(w, Way::Left) }
+pub fn far(w: &Way) -> i64 { match w { Way::Left => -1, Way::Right(n) => n / 2 } }
+pub fn turned(w: Way) -> Way { match w { Way::Left => Way::Right(0), Way::Right(n) => if n > 3 { Way::Left } else { Way::Right(n) } } }
+pub fn plain(n: i64) -> i64 { n / 3 }
+"""
+
+# A compiler that crashes on one implementation, and says where or not.
+CRASHING = """#!/bin/sh
+for a in "$@"; do case "$a" in *original.rs)
+    n=$(grep -n "impl Strange for Way" "$a" | head -1 | cut -d: -f1)
+    if [ -n "$n" ]; then
+        echo crash >> "$CRASHES"
+        [ -z "$SAYS" ] || printf 'query stack during panic:\\n#0 [x] checking that `m0::<impl at %s:%s:1: %s:9>` is well-formed\\n' "$a" "$n" "$n" >&2
+        exit 101
+    fi;;
+esac; done
+exec RUSTC "$@"
+"""
+
 # Traits whose types only the methods know, and one that is implemented for a reference that can change.
 FROMS = r"""#[derive(Clone, Debug, PartialEq)]
 pub enum Value { Null, Number(i64), List(Vec<Value>) }
@@ -1405,6 +1429,29 @@ pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_al
         port, out = self.draft("froms", FROMS, "--seed", 5)
         self.assertIn("4 of 4 unwritten functions drafted and matching", out)
         self.assertIn("pub fn page_number(this: Page, n: u8) -> Page", (port / "src/froms.blood").read_text())
+
+    def test_a_compiler_that_crashes_on_a_copy(self):
+        self.assertIn("Wrote 5 stubs", self.primed_with(None)[0])
+        for says in ("", "1"):
+            with self.subTest(says=says):
+                out, crashes = self.primed_with(says)
+                self.assertIn("Wrote 5 stubs", out)
+                self.assertGreater(crashes, 0)
+                if says: self.assertEqual(crashes, 1)
+
+    def primed_with(self, says):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            (root / "crash.rs").write_text(CRASH)
+            (root / "bin").mkdir()
+            env = dict(os.environ)
+            if says is not None:
+                (root / "bin/rustc").write_text(CRASHING.replace("RUSTC", shutil.which("rustc")))
+                (root / "bin/rustc").chmod(0o755)
+                env |= {"PATH": f"{root}/bin:{env['PATH']}", "SAYS": says, "CRASHES": str(root / "crashes")}
+            done = subprocess.run([str(ROOT / "paint2blood"), "prime", str(root / "crash.rs"), str(root / "port")], capture_output=True, text=True, env=env)
+            crashes = (root / "crashes").read_text().count("crash") if (root / "crashes").exists() else 0
+            return done.stdout + done.stderr, crashes
 
     def test_going_down_a_tree_of_maps(self):
         port, out = self.draft("walks", WALKS, "--seed", 5)

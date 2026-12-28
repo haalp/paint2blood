@@ -411,13 +411,14 @@ impl Project {
     }
 }
 
-/// Takes out the type parameters that only the methods of `on` have, once those aren't a trait's: `T` of
+/// Takes out the parameters that only the methods of `on` have, once those aren't a trait's: `T` of
 /// `impl<T: Into<i64>> From<T> for Value`. The compiler refuses them there, or even crashes.
 pub fn methods_own(on: &Type, g: &mut Generics) -> Generics {
+    let own = |p: &GenericParam| match p { GenericParam::Type(t) => Some(t.ident.to_string()), GenericParam::Const(c) => Some(c.ident.to_string()), _ => None };
     let (mut out, mut names) = (Generics::default(), HashSet::new());
     words(on.to_token_stream(), &mut names);
-    let (keep, more): (Vec<_>, Vec<_>) = std::mem::take(&mut g.params).into_iter().partition(|p| !matches!(p, GenericParam::Type(t) if !names.contains(&t.ident.to_string())));
-    let moved: HashSet<String> = more.iter().filter_map(|p| if let GenericParam::Type(t) = p { Some(t.ident.to_string()) } else { None }).collect();
+    let (keep, more): (Vec<_>, Vec<_>) = std::mem::take(&mut g.params).into_iter().partition(|p| own(p).is_none_or(|n| names.contains(&n)));
+    let moved: HashSet<String> = more.iter().filter_map(own).collect();
     (g.params, out.params) = (keep.into_iter().collect(), more.into_iter().collect());
     if moved.is_empty() { return out }
     if let Some(w) = &mut g.where_clause {

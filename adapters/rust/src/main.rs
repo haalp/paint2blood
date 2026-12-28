@@ -1389,10 +1389,17 @@ fn rustc(file: &Path, out: &Path, src: &str, how: Build) -> std::result::Result<
             .flat_map(|c| c["spans"].as_array().into_iter().flatten()).filter(|s| s["is_primary"] == true).filter_map(|s| line_of(s, &own)).collect();
         errors.extend(lines.into_iter().map(|l| (l, message.clone(), asked.clone())));
     }
-    // A compiler that crashes doesn't say on what.
+    if done.status.code() == Some(101) { if let Some(l) = crashed_at(&said, &own) { errors.push((l, "the compiler crashes on it".into(), vec![])) } }
+    // Otherwise it doesn't say on what.
     if errors.is_empty() && done.status.code() == Some(101) { return Err(vec![(0, "the compiler crashes on it".into(), vec![])]) }
     if errors.is_empty() { fail(format!("rustc: {} {}", done.status, said.lines().last().unwrap_or(""))) }
     Err(errors)
+}
+
+/// The line of `file` that the compiler was at when it crashed: "checking that `m1::<impl at original.rs:3:1: 3:27>` is well-formed".
+fn crashed_at(said: &str, file: &str) -> Option<usize> {
+    let (_, stack) = said.split_once("query stack during panic")?;
+    stack.lines().find_map(|l| l.split_once(&format!("{file}:"))?.1.split(':').next()?.parse().ok())
 }
 
 /// The line of `file` that a place in an error is at. What a macro of the standard library wrote is at the macro's call.
@@ -1489,10 +1496,10 @@ fn prepare(src: &str, work: &str) {
             }
         }
         if (wanted.len(), dropped.len()) == before {
-            let builds = |some: &HashSet<String>| {
+            let builds = |some: &HashSet<String>, dropped: &HashSet<String>| {
                 let mut some = some.clone();
                 without_callers(&wanted_list, &mut some);
-                let (text, places) = assemble(&modules, &some, &dropped);
+                let (text, places) = assemble(&modules, &some, dropped);
                 std::fs::write(&file, &text).unwrap_or_else(|e| fail(e));
                 let built = if whole { rustc(&file, &Path::new(work).join("original"), src, Build::Checked) } else { rustc(&file, &look, src, Build::Look) };
                 // An error with a place is for the next round.
@@ -1500,7 +1507,24 @@ fn prepare(src: &str, work: &str) {
             };
             let mut keys: Vec<String> = wanted.iter().cloned().collect();
             keys.sort();
-            let good = sound(&keys, &HashSet::new(), &builds);
+            let good = sound(&keys, &HashSet::new(), &|some| builds(some, &dropped));
+            // One copy of an implementation can spoil many functions: then it goes, and they stay.
+            if keys.len() - good.len() > 1 {
+                let mut copies: Vec<String> = places.iter().map(|p| &p.0).filter(|k| k.starts_with('#') && (k.contains(".method ") || k.contains(".impl "))).map(|k| match k.split_once(".impl ") {
+                    Some((m, i)) => format!("{m}.impl {}", i.split('.').next().unwrap()),
+                    None => k.clone(),
+                }).collect();
+                copies.sort();
+                copies.dedup();
+                let without = |some: &HashSet<String>| builds(&wanted, &copies.iter().filter(|k| !some.contains(*k)).chain(&dropped).cloned().collect());
+                if without(&HashSet::new()) {
+                    let fine = sound(&copies, &HashSet::new(), &without);
+                    if copies.len() - fine.len() < keys.len() - good.len() {
+                        dropped.extend(copies.into_iter().filter(|k| !fine.contains(k)));
+                        continue;
+                    }
+                }
+            }
             for k in keys.iter().filter(|k| !good.contains(*k)) { problem(k, &errors[0].1) }
             // Nothing is left to leave out, so the fault isn't in the functions.
             if good.len() == wanted.len() || good.is_empty() { fail(format!("rustc: {}", errors[0].1)) }
