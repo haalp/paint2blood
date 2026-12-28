@@ -91,7 +91,7 @@ fn stub(item: rules.Item) -> str {
     // A record of the same module needs no prefix there.
     let own = "${module_namespace(item.f.module)}."
     let params = std.text.join(["${function_name(p.name)}: ${bare(type_text(p.kind), own)}" for p in item.f.params], ", ")
-    let out = "\n// ${item.key}, line ${item.f.line} of the original${if item.f.typed.is_empty() { "" } else { "; ${rules.typed(item.f)}" }}\n"
+    let out = "\n// ${item.key}, line ${item.f.line} of the original${if item.f.typed.is_empty() { "" } else { "; ${rules.typed(item.f)}" }}${if item.f.listed { "; a list of all that it yields" } else { "" }}\n"
     out.push("pub fn ${function_name(item.f.name)}($params) -> ${bare(type_text(item.f.returns), own)} fails { paint.Raise } {\n")
     out.push("    fail paint.Raise { kind: \"Unpainted\" }\n}\n")
     out

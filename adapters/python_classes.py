@@ -508,8 +508,100 @@ class Gathers(ast.NodeTransformer):
     visit_YieldFrom = visit_Lambda = visit_FunctionDef = visit_Yield
 
 
+def settled(body, last, is_list):
+    """Write `yield row` as `yield row[:]` where that is the same: nothing can change `row` afterwards, because it is the end, or because
+    `row` is something else from there on. `last` says that nothing runs after these statements."""
+    for i, n in enumerate(body):
+        after = body[i + 1] if i + 1 < len(body) else None
+        end = last and after is None or isinstance(after, ast.Return)
+        value = n.value.value if isinstance(n, ast.Expr) and isinstance(n.value, ast.Yield) else None
+        if isinstance(value, ast.Name) and is_list(value.id):
+            fresh = isinstance(after, ast.Assign) and [ast.unparse(x) for x in after.targets] == [value.id] and not any(isinstance(x, ast.Name) and x.id == value.id for x in ast.walk(after.value))
+            if end or fresh:
+                n.value.value = ast.copy_location(ast.Subscript(value, ast.Slice(None, None, None), ast.Load()), value)
+                ast.fix_missing_locations(n)
+        elif isinstance(n, ast.If):
+            settled(n.body, end, is_list)
+            settled(n.orelse, end, is_list)
+        elif isinstance(n, (ast.For, ast.While)):
+            settled(n.body, False, is_list)
+
+
 def yields(method):
     return any(isinstance(n, (ast.Yield, ast.YieldFrom)) for x in method.body for n in ast.walk(x))
+
+
+# What gives an iterator, by the module that has it.
+ITERATORS = {"": ("map", "filter", "zip", "iter", "enumerate", "reversed"),
+             "itertools": ("accumulate", "chain", "combinations", "combinations_with_replacement", "compress", "count", "cycle", "dropwhile", "filterfalse", "groupby", "islice",
+                           "pairwise", "permutations", "product", "repeat", "starmap", "takewhile", "zip_longest", "batched")}
+
+
+def is_iterator(types, module, n):
+    """Whether an expression always gives an iterator."""
+    if isinstance(n, ast.GeneratorExp):
+        return True
+    if not isinstance(n, ast.Call):
+        return False
+    if isinstance(n.func, ast.Name) and n.func.id in ITERATORS[""] and n.func.id not in types.functions[module] and n.func.id not in types.homes[module]:
+        return True
+    return any(types.comes_from(module, n.func, ("itertools",), x) for x in ITERATORS["itertools"]) or ast.unparse(n.func) == "chain.from_iterable" or ast.unparse(n.func) == "itertools.chain.from_iterable"
+
+
+def gather(types, module, node):
+    """Make a function that yields, or that returns an iterator, one that gives a list of all of it. Whether it did."""
+    if hasattr(node, "method") or getattr(node, "listed", False) or not isinstance(node, ast.FunctionDef) or node.decorator_list or node.args.vararg or node.args.kwarg or node.args.kwonlyargs:
+        return False
+    if "list" in types.functions[module] or "list" in types.homes[module] or any(isinstance(n, ast.arg) and n.arg == "list" for n in ast.walk(node)):
+        return False
+    key, text = f"{module}.{node.name}", node.returns
+    learned, source = types.observed.get(key, {}).get("return"), "paint2blood types"
+    if not learned:
+        learned, source = types.shown(module, node.name).get("yields"), "its doctests"
+    learned = types.kind(module, ast.Constant(learned)) if learned else ""
+    plain = isinstance(text, ast.Subscript) and any(types.comes_from(module, text.value, ("typing", "collections.abc"), x) for x in ("Iterator", "Iterable", "Generator"))
+    known = types.kind(module, text.slice.elts[0] if isinstance(text.slice, ast.Tuple) and not types.comes_from(module, text.value, ("typing", "collections.abc"), "Iterator") else text.slice) if plain else ""
+    own, found = list(node.body), []
+    while own:
+        n = own.pop()
+        if isinstance(n, (ast.Yield, ast.YieldFrom)):
+            found = None
+            break
+        if isinstance(n, ast.Return):
+            found.append(n)
+        if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            own += ast.iter_child_nodes(n)
+    if found is None:
+        if not known and learned.startswith("Vec<"):
+            node.returns = ast.Subscript(ast.Name("Iterator", ast.Load()), ast.Name("item", ast.Load()), ast.Load())
+            node.returns.stub = source
+            types.homes[module].setdefault("Iterator", ("typing", "Iterator"))
+            node.returns.slice.kind_text = learned[4:-1]
+        before = node.returns
+        types.enter(module, node)
+        node.listed = as_list(types, module, None, node)
+        if not node.listed:
+            node.returns = text
+        elif before is None:
+            node.returns.stub = "what it yields"
+        return node.listed
+    asked = plain and not types.comes_from(module, text.value, ("typing", "collections.abc"), "Iterable")
+    if not found or any(n.value is None for n in found) or not (asked or (text is None or plain) and all(is_iterator(types, module, n.value) for n in found)):
+        return False
+    source = getattr(text, "stub", "") if known else source if learned else "what it returns"
+    kind = whole("Vec", [known]) if known else learned
+    if not kind:
+        types.enter(module, node)
+        guess = Guess(types, module, node, node.name)
+        kinds = [guess.of(ast.Call(ast.Name("list", ast.Load()), [n.value], [])) for n in found]
+        kind = all_merged(kinds) if all(kinds) else ""
+        if not clear(kind):
+            return False
+    for n in found:
+        n.value = ast.copy_location(ast.Call(ast.copy_location(ast.Name("list", ast.Load()), n), [n.value], []), n)
+    node.returns = ast.Name("list", ast.Load())
+    node.returns.kind_text, node.returns.stub, node.listed = kind, source, True
+    return True
 
 
 def as_list(types, module, cls, made):
@@ -526,6 +618,8 @@ def as_list(types, module, cls, made):
         if not inner:
             guess = Guess(types, module, made, made.name)
             inner = all_merged(guess.of(n.value) for n in ast.walk(made) if isinstance(n, ast.Yield) and n.value)
+        own = Guess(types, module, made, made.name)
+        settled(made.body, True, lambda x: own.name(x).startswith("Vec<"))
         gathers = Gathers(out)
         body = [gathers.visit(x) for x in made.body]
         if not gathers.fine or not clear(inner):
@@ -536,9 +630,12 @@ def as_list(types, module, cls, made):
         made.body = [first, *body, ast.Return(ast.Name(out, ast.Load()))]
         for x in (first, made.body[-1]):
             ast.fix_missing_locations(ast.copy_location(x, made.body[1]))
+        kind.stub = getattr(text, "stub", "")
         made.returns = kind
         return True
     # return iter(xs)
+    if not hasattr(made, "method"):
+        return False
     ends = [n for n in ast.walk(made) if isinstance(n, ast.Return)]
     if made.method != "__iter__" or not ends or not all(isinstance(n.value, ast.Call) and ast.unparse(n.value.func) == "iter" and len(n.value.args) == 1 for n in ends):
         return made.method != "__iter__"
@@ -655,6 +752,9 @@ def add_methods(project, types, every=False):
                 types.enter(module, made)
                 if as_list(types, module, name, made):
                     functions[made.name] = made
+    # What one yields may come from another.
+    while any([gather(types, module, node) for module, _, functions, *_ in project for node in functions.values()]):
+        types.results.clear()
     for module, imports, functions, _, _, _, _, homes in project:
         for name, node in functions.items():
             types.enter(module, node)

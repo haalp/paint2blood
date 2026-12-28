@@ -29,6 +29,8 @@ pub struct Function {
     pub either: bool = false,
     /// Where its types come from when the source doesn't have them all, as in "its doctests".
     pub typed: str = "",
+    /// The original gives its values one by one. The port gives a list of all of them.
+    pub listed: bool = false,
     /// In the original it is in a class.
     pub method: bool = false,
     /// Only the class itself calls it: it is private, or the one that `super` calls.

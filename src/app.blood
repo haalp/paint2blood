@@ -600,7 +600,7 @@ fn compare(p: Project, o: Options, seed: u64, mut timings: str, mut speeds: Vec<
 
 /// What a line about a function ends with when the source doesn't have all of its types.
 fn also_typed(items: Vec<rules.Item>, key: str) -> str {
-    for i in items { if i.key == key && !i.f.typed.is_empty() { return "; ${rules.typed(i.f)}" } }
+    for i in items { if i.key == key { return "${if i.f.typed.is_empty() { "" } else { "; ${rules.typed(i.f)}" }}${if i.f.listed { "; as a list" } else { "" }}" } }
     ""
 }
 

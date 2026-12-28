@@ -1817,7 +1817,7 @@ def facts(src, observed=None):
             found.append({"module": module, "name": name, "line": node.lineno, "trouble": trouble,
                           "lines": node.end_lineno - node.lineno + 1, "params": params,
                           "changes": changes.names[key], "gives": changes.gives[key],
-                          "returns": combined(returns, key, changes), "either": types.either, "typed": " and ".join(sources), "method": hasattr(node, "method"),
+                          "returns": combined(returns, key, changes), "either": types.either, "typed": " and ".join(sources), "method": hasattr(node, "method"), "listed": getattr(node, "listed", False),
                           "uses": uses(node, {p["name"]: p["kind"] for p in params}, imports, variables, functions, module, types, changes)})
     json.dump({"root": str(root_of(src)), "functions": found, "skipped": skipped}, sys.stdout)
 
@@ -1864,7 +1864,7 @@ def prepare(root, work):
     os.dup2(2, 1)
     functions, problems = [json.loads(line) for line in sys.stdin], {}
     kinds = {f"{f['module']}.{f['name']}": {"params": [[p["name"], p["kind"]] for p in f["params"]], "returns": f["returns"],
-                                              "changes": f.get("changes", []), "gives": f.get("gives", ""), "either": f.get("either", False)} for f in functions}
+                                              "changes": f.get("changes", []), "gives": f.get("gives", ""), "either": f.get("either", False), "listed": f.get("listed", False)} for f in functions}
     pathlib.Path(work, "kinds.json").write_text(json.dumps(kinds))
     find_modules(root)
     for module in dict.fromkeys(f["module"] for f in functions):
@@ -1914,6 +1914,13 @@ def all_of(over):
     if len(out) > 100000:
         raise MemoryError  # perhaps it has no end
     return out
+
+
+def called(work, request):
+    """The original, with a list of everything for the iterator that some give."""
+    found = original(request)
+    listed = json.loads(pathlib.Path(work, "kinds.json").read_text())[f"{request['module']}.{request['name']}"]["listed"]
+    return functools.wraps(found)(lambda *args: all_of(found(*args))) if listed and not inspect.isgeneratorfunction(inspect.unwrap(found)) else found
 
 
 def original(request):
@@ -2035,7 +2042,7 @@ def run(root, work, wired=None):
         if params is None:  # all requests are for one function
             params, _ = signature(work, request)
             changed, gives, returns = handed_back(work, request)
-            call = original(request)
+            call = called(work, request)
             asked = 0
             either = json.loads(pathlib.Path(work, "kinds.json").read_text())[f"{request['module']}.{request['name']}"]["either"]
         args = [build(k, v) for (_, k), v in zip(params, request["args"])]
@@ -2118,7 +2125,7 @@ def same_text(k, v, sent):
 def clock(root, work, wired=None):
     find_modules(root)
     requests = [json.loads(line) for line in sys.stdin.buffer]
-    call = original(requests[0])
+    call = called(work, requests[0])
     if wired:
         spied, _ = caller(wired, requests[0], call)
         spied.__closure__[spied.__code__.co_freevars.index("p2b_original")].cell_contents = call
@@ -2235,6 +2242,8 @@ def keep(v, room, depth=0):
         if len(v) > ROOM:
             room.append("part")
         return v[:ROOM]
+    if made is range:
+        v, made = list(v[:ITEMS]), list
     if made is collections.deque:
         v, made = list(v), list
     if made.__module__ + "." + made.__qualname__ in CLASSES:
@@ -2321,6 +2330,7 @@ class Call:
 
     def __init__(self, args, whole):
         self.args, self.whole, self.returned, self.result = args, whole, False, None
+        self.yielded = []  # by a generator
 
 
 class Watch:
@@ -2333,8 +2343,9 @@ class Watch:
     def find(self, code):
         if id(code) not in self.seen:  # the code is kept too, so that no other gets its id
             place = os.path.realpath(code.co_filename), code.co_firstlineno, code.co_name
+            unseen = inspect.CO_GENERATOR if sys.version_info < (3, 12) else 0  # what a generator gives can't be told from its end there
             found, kept = self.wanted.get(place), self.classes.get(place)
-            self.seen[id(code)] = code, None if code.co_flags & (inspect.CO_GENERATOR | inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR) else found, kept
+            self.seen[id(code)] = code, None if code.co_flags & (unseen | inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR) else found, kept
         return self.seen[id(code)][1]
 
     def after(self, frame):
@@ -2359,11 +2370,20 @@ class Watch:
         call, f.ends = f.open.pop(id(frame), None), f.ends + 1
         if call:
             try:
-                call.result = keep(value, [ROOM])
+                call.result = call.yielded if frame.f_code.co_flags & inspect.CO_GENERATOR else keep(value, [ROOM])
             except Exception:
                 call.result = Odd("value that changed meanwhile")
             call.returned = True
         f.done = len(f.calls) >= CALLS and not f.open or f.ends > 10 * CALLS  # calls that raised stay open
+
+    def gives(self, f, frame, value):
+        """Look at what a generator yields."""
+        call = f.open.get(id(frame))
+        if call and len(call.yielded) < ITEMS:
+            try:
+                call.yielded.append(keep(value, [ROOM]))
+            except Exception:
+                call.yielded.append(Odd("value that changed meanwhile"))
 
     def __enter__(self):
         if sys.version_info < (3, 12):
@@ -2385,10 +2405,16 @@ class Watch:
                 self.end(f, sys._getframe(1), value)
             elif not more:
                 return off
+        def give(code, _, value):
+            f = self.find(code)
+            if not f or f.done:
+                return off
+            self.gives(f, sys._getframe(1), value)
         tool.use_tool_id(4, "paint2blood")
+        tool.register_callback(4, tool.events.PY_YIELD, give)
         tool.register_callback(4, tool.events.PY_START, start)
         tool.register_callback(4, tool.events.PY_RETURN, back)
-        tool.set_events(4, tool.events.PY_START | tool.events.PY_RETURN)
+        tool.set_events(4, tool.events.PY_START | tool.events.PY_RETURN | tool.events.PY_YIELD)
 
     def slowly(self, frame, event, value):
         """The same before Python 3.12, which tells about every call to the end."""

@@ -126,7 +126,7 @@ def value_of(n, known):
 
 
 def examples(node, odd):
-    """What the examples in a function's docstring give each argument, and "return": what they say that it returns. `odd` makes a value
+    """What the examples in a function's docstring give each argument, and "return": what they say that it returns, and "yields": what list() makes of that. `odd` makes a value
     that stands for one that isn't written out. {} when no example calls it as it can be called."""
     try:
         found = doctest.DocTestParser().get_examples(ast.get_docstring(node) or "")
@@ -134,7 +134,7 @@ def examples(node, odd):
         return {}
     names, defaults = [x.arg for x in arguments(node)], node.args.defaults
     given = dict(zip(names[len(names) - len(defaults):], defaults))
-    out, known, called = {x: [] for x in [*names, "return"]}, {}, False
+    out, known, called = {x: [] for x in [*names, "return", "yields"]}, {}, False
     def read(n):
         try:
             return value_of(n, known)
@@ -156,11 +156,13 @@ def examples(node, odd):
                 called = True
                 for x in names:
                     out[x].append(read(sent.get(x, given.get(x))))
-                if isinstance(n, ast.Expr) and n.value is call and not example.exc_msg:
+                over = isinstance(n, ast.Expr) and isinstance(n.value, ast.Call) and ast.unparse(n.value.func) == "list" and len(n.value.args) == 1 and n.value.args[0] is call
+                if isinstance(n, ast.Expr) and (n.value is call or over) and not example.exc_msg:
+                    back = out["yields" if over else "return"]
                     try:
-                        out["return"].append(value_of(ast.parse(example.want.strip(), mode="eval").body, {}) if example.want.strip() else None)
+                        back.append(value_of(ast.parse(example.want.strip(), mode="eval").body, {}) if example.want.strip() else None)
                     except (SyntaxError, Unread, ValueError):
-                        out["return"].append(odd("one that isn't written out"))
+                        back.append(odd("one that isn't written out"))
             # What a name stands for from here on.
             stored = {x.id for x in ast.walk(n) if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store)}
             value = read(n.value) if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name) else None
