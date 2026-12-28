@@ -9,9 +9,14 @@ pub struct Node { pub k: str, pub v: str, pub a: Vec<Node> }
 pub struct Body { pub key: str, pub problem: str, pub body: Node }
 
 /// What a draft may do with floats. `tolerant`: the last digits may differ. `powers`: this machine's powers, exponentials and
-/// logarithms are the ones in libm.blood. `carries`: this Python's sum() carries along what it rounds off.
+/// logarithms are the ones in libm.blood. `carries`: this Python's sum() carries along what it rounds off. `wide`: whole numbers that are
+/// worked out have 128 bits, which only a draft that needs them is given.
 @derive(std.Json)
-pub struct Digits { pub tolerant: bool, pub powers: bool, pub carries: bool }
+pub struct Digits { pub tolerant: bool, pub powers: bool, pub carries: bool, pub wide: bool = false }
+
+/// The kind of such a number while a draft is being written, and what it is called in the end.
+const WIDE: str = "i128"
+const WIDE_NAME: str = "wide.I128"
 
 pub struct Cannot { pub why: str }
 
@@ -432,7 +437,7 @@ fn constant(n: Node, size: u64) -> Option<u64> {
 }
 
 fn number(kind: str) -> bool { kind == "i64" || kind == "f64" }
-fn copies(kind: str) -> bool { number(kind) || is_link(kind) || kind == "bool" || (kind.starts_with("Option<") && copies(inside(kind, "Option"))) }
+fn copies(kind: str) -> bool { number(kind) || kind == WIDE || is_link(kind) || kind == "bool" || (kind.starts_with("Option<") && copies(inside(kind, "Option"))) }
 fn tight(c: Code) -> str { if c.loose { "(${c.t})" } else { c.t.clone() } }
 /// Whether `n` is a list of plain values that are written out, such as a constant table.
 fn table(n: Node) -> bool {
@@ -470,7 +475,12 @@ fn quoted(text: str) -> str {
 
 /// Convert to the wanted type, the way Python would treat the value.
 fn fit(c: Code, want: str) -> Code fails { Cannot } {
+    if c.kind == WIDE && want != WIDE {
+        if want == "f64" { return code("${tight(c)}.to_f64()", "f64") }
+        return fit(code("wides.narrow(${c.t})", "i64"), want)?
+    }
     if want.is_empty() || c.kind == want { return c.clone() }
+    if want == WIDE { return code("wide.I128.of_signed(${fit(c, "i64")?.t})", WIDE) }
     if is_link(want) && c.kind == "none" { return code("0", want) }
     if is_link(want) && c.kind == "Option<$want>" { return code("(${c.t} ?? 0)", want) }
     if want == "f64" && c.kind == "i64" && whole(c.t) { return Code { t: "${c.t}.0", kind: "f64", place: false, loose: c.loose } }
@@ -501,6 +511,7 @@ fn whole(text: str) -> bool {
 }
 
 fn truth(c: Code) -> Code fails { Cannot } {
+    if c.kind == WIDE { return code("!${tight(c)}.is_zero()", "bool") }
     if c.kind == "bool" { return c.clone() }
     if c.kind == "i64" && whole(c.t) { return code("${c.t != "0"}", "bool") }
     if c.kind == "i64" { return loose("${tight(c)} != 0", "bool") }
@@ -809,9 +820,14 @@ fn compare(n: Node, mut m: Maker) -> Code fails { Cannot } {
         let found = first_of(Node { k: "call", v: "in", a: [n.a[1].clone(), n.a[0].clone()] }, mut m)?
         return if n.v == "in" { found } else { code("!(${found.t})", "bool") }
     }
-    let a = expr(n.a[0], "", mut m)?
     let op = n.v.clone()
     let right = n.a[1].clone()
+    if m.digits.wide && op != "in" && op != "not in" && op != "is" && op != "is not" && right.k != "none" {
+        let (x, y) = (broad(n.a[0], "", mut m)?, broad(right, "", mut m)?)
+        let whole_ones = (x.kind == WIDE || x.kind == "i64") && (y.kind == WIDE || y.kind == "i64")
+        if whole_ones && (x.kind == WIDE || y.kind == WIDE) { return loose("${tight(fit(x, WIDE)?)} $op ${tight(fit(y, WIDE)?)}", "bool") }
+    }
+    let a = expr(n.a[0], "", mut m)?
     if op != "is" && op != "is not" && (without_equality(a.kind, m) || right.k != "none" && !m.tree.v.is_empty() && without_equality(try { expr(right, "", mut m)?.kind.clone() } catch { Cannot { .. } => "" }, m)) && !(a.kind.starts_with("Option<") && right.k == "none") {
         fail Cannot { why: "comparing values that may be records without equality" }
     }
@@ -941,8 +957,48 @@ fn several_links(m: Maker) -> bool {
     count > 1
 }
 
+fn wide_arithmetic(op: str, left: Code, right: Code) -> Code fails { Cannot } {
+    let a = fit(left, WIDE)?
+    if op == "**" || op == "<<" || op == ">>" {
+        let name = if op == "**" { "power" } else if op == "<<" { "shift_left" } else { "shift_right" }
+        return code("wides.$name(${a.t}, ${fit(right, "i64")?.t})${if op == "**" { "" } else { "?" }}", WIDE)
+    }
+    let b = fit(right, WIDE)?
+    let name = match op {
+        "+" => "add",
+        "-" => "sub",
+        "*" => "mul",
+        "&" => "and",
+        "|" => "or",
+        "^" => "xor",
+        "//" => "floor_div",
+        "%" => "floor_mod",
+        _ => fail Cannot { why: op.clone() },
+    }
+    if name.starts_with("floor") { return code("wides.$name(${a.t}, ${b.t})?", WIDE) }
+    code("${tight(a)}.$name(${b.t})", WIDE)
+}
+
+/// Whether a loop of this function multiplies, or adds up numbers that it makes itself, so that they may outgrow 64 bits.
+pub fn grows(n: Node) -> bool { growing(n, false) }
+fn growing(n: Node, looping: bool) -> bool {
+    if looping && (n.k == "bin" || n.k == "change") && (n.v == "*" || n.v == "**" || n.v == "<<") { return true }
+    if looping && n.k == "bin" && n.v == "+" && n.a[0].k == "name" && n.a[1].k == "name" { return true }
+    for x in n.a { if growing(x, looping || n.k == "for" || n.k == "while") { return true } }
+    false
+}
+
 /// `?` is the result of a function inside this one while its type is being found: it goes by what is next to it.
 fn arithmetic(op: str, left: Code, right: Code, power: str, digits: Digits) -> Code fails { Cannot } {
+    if digits.wide {
+        let whole_ones = (left.kind == WIDE || left.kind == "i64" || left.kind == "bool") && (right.kind == WIDE || right.kind == "i64" || right.kind == "bool")
+        let grows = left.kind == WIDE || right.kind == WIDE || op == "*" || op == "**" || op == "<<"
+        if whole_ones && grows && op != "/" { return wide_arithmetic(op, left, right)? }
+        if left.kind == WIDE || right.kind == WIDE {
+            let to = if op == "/" || left.kind == "f64" || right.kind == "f64" { if op == "/" { "i64" } else { "f64" } } else { "i64" }
+            return arithmetic(op, if left.kind == WIDE { fit(left, to)? } else { left }, if right.kind == WIDE { fit(right, to)? } else { right }, power, digits)?
+        }
+    }
     let a = sure(left)?
     let b = sure(right)?
     if a.kind == "?" { a.kind = b.kind.clone() }
@@ -1629,6 +1685,13 @@ fn expr(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
     fit(c, want)?
 }
 
+/// A value that may stay a number of 128 bits, for what can go on with one.
+fn broad(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
+    if !m.digits.wide { return expr(n, want, mut m)? }
+    let c = plain(n, want, mut m)?
+    if c.kind == WIDE { c } else { fit(c, want)? }
+}
+
 fn plain(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
     match n.k {
         "int" => {
@@ -1710,10 +1773,12 @@ fn plain(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
             }
             // What a list that is repeated holds may be clear only from where it goes, as for [None] * n.
             let hint = if n.v == "*" && n.a[0].k == "list" && want.starts_with("Vec<") && !want.contains("?") { want } else { "" }
-            arithmetic(n.v, expr(n.a[0], hint, mut m)?, expr(n.a[1], "", mut m)?, exact(n.a[1]), m.digits)?
+            arithmetic(n.v, broad(n.a[0], hint, mut m)?, broad(n.a[1], "", mut m)?, exact(n.a[1]), m.digits)?
         },
         "neg" => {
-            let c = fit_number(expr(n.a[0], "", mut m)?)?
+            let wide_one = broad(n.a[0], "", mut m)?
+            if wide_one.kind == WIDE { return code("${tight(wide_one)}.neg()", WIDE) }
+            let c = fit_number(wide_one)?
             loose("-${tight(c)}", c.kind)
         },
         "pos" => fit_number(expr(n.a[0], "", mut m)?)?,
@@ -2073,6 +2138,7 @@ fn walk(n: Node, mut m: Maker) -> (str, str) fails { Cannot } {
 fn empty(kind: str, records: Map<str, Vec<(str, str)>>) -> str fails { Cannot } {
     if kind == "i64" || is_link(kind) { return "0" }
     if kind == "f64" { return "0.0" }
+    if kind == WIDE { return "wide.I128.of(0)" }
     if kind == "bool" { return "false" }
     if kind == "str" { return "\"\"" }
     if kind.starts_with("Vec<") { return "[]" }
@@ -2111,7 +2177,8 @@ fn assign(name: str, value: Code, annotated: str, depth: u64, mut m: Maker) -> s
         if maybe(kind) != kind && value.kind == "none" { fail Cannot { why: "$name is sometimes None" } }
         return "${pad(depth)}${m.names.lookup(name) ?? name.clone()} = ${owned(fit(value, kind)?)}\n"
     }
-    let made = if annotated.is_empty() { value.clone() } else { fit(value, annotated)? }
+    let made = if annotated.is_empty() || value.kind == WIDE && annotated == "i64" { value.clone() } else { fit(value, annotated)? }
+    if m.digits.wide && made.kind == "i64" { made = fit(made, WIDE)? }
     if m.floats.contains(name) && made.kind == "i64" {
         if !whole(made.t) { fail Cannot { why: "$name is sometimes an int and sometimes a float" } }
         made = fit(made, "f64")?
@@ -2387,7 +2454,7 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
             let value = n.a[1].clone()
             // A tuple of one type is a row that can be gone over; any other keeps its parts apart.
             if value.k == "list" && value.v == "tuple" && !is_tuple(hint) && steady_row(value, mut m) { value = row(value) }
-            let c = expr(value, hint, mut m)?
+            let c = broad(value, hint, mut m)?
             if value.k == "list" && value.v.is_empty() && !c.kind.contains("?") { c = expr(value, c.kind, mut m)? }
             let made = value.k == "list" || value.k == "comp" || value.k == "comps" || value.k == "table" || value.k == "set of" || value.k == "record"
             if holds(c.kind) && !made && !roots(n.a[1]).is_empty() && mutated(m.tree, n.a[0].v, false) && !given_up(n.a[1], m) {
@@ -2439,7 +2506,7 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
             let moved = true
             for i in 0..half { if n.a[i].k != "name" || !names_from(n, half).contains(n.a[i].v) { moved = false } }
             for i in 0..half {
-                let c = expr(n.a[half + i], "", mut m)?
+                let c = broad(n.a[half + i], "", mut m)?
                 // Lists that only change places stay separate lists.
                 if !moved { alone(n.a[half + i], c.kind, m)? }
                 // The right sides are all worked out before any name changes.
@@ -2454,8 +2521,8 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
             out
         },
         "change" => {
-            let target = expr(n.a[0], "", mut m)?
-            let c = expr(n.a[1], "", mut m)?
+            let target = broad(n.a[0], "", mut m)?
+            let c = broad(n.a[1], "", mut m)?
             if n.v == "+" && target.kind == "str" { return "${gap}${target.t}.push(${fit(c, "str")?.t})\n" }
             if target.kind.starts_with("Vec<") && n.v != "+" { fail wrong("${n.v}=", target) }
             if n.v == "+" && target.kind.starts_with("Vec<") {
@@ -2826,6 +2893,10 @@ fn set_names(n: Node, mut out: Set<str>) {
 /// function next to it, which other drafts call without a copy, and gives them back itself.
 /// `linked` are the records that lead to more of their own, from `put_links`.
 pub fn body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, records: Map<str, Vec<(str, str)>>, digits: Digits, linked: Vec<str>) -> str fails { Cannot } {
+    if digits.wide {
+        if !linked.is_empty() && links_to(item.f) { fail Cannot { why: "numbers of 128 bits next to linked records" } }
+        return tidy(rough_body(item, tree, known, records, digits)?.replace(": $WIDE", ": $WIDE_NAME"))
+    }
     if linked.is_empty() { return tidy(rough_body(item, tree, known, records, digits)?) }
     let tree = tree_with_links(tree, linked)
     let made = rules.Item { f: function_with_links(item.f, linked), ..item.clone() }

@@ -768,6 +768,89 @@ fn draftable(f: rules.Function, language: str) -> str {
     ""
 }
 
+/// The first row in which each of these goes wrong, with `cases` inputs of a few kinds each.
+fn first_wrong(tried: Project, o: Options, seed: u64, keys: Vec<str>, cases: u64) -> Map<str, verdict.Row> needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, Stop } {
+    let out: Map<str, verdict.Row> = Map.new()
+    let timings = ""
+    let speeds: Vec<f64> = []
+    let more = Options { cases: std.num.max(o.cases, cases), ..o.clone() }
+    for round in 0..4 {
+        let items: Vec<rules.Item> = []
+        let small: Vec<str> = []
+        for i in tried.items {
+            if !keys.contains(i.key) || out.contains(i.key) { continue }
+            items.push(i.clone())
+            // Numbers grow slowly in some, so that few of the usual inputs come near 64 bits.
+            let given = tried.domains.get(i.key) ?? .Null
+            let domain = if round >= 2 && given.is_null() { narrow(i.f, if round == 2 { 100 } else { 1000 }) } else { "" }
+            if !domain.is_empty() { small.push("${std.json.encode(i.key)}: $domain") } else if !given.is_null() { small.push("${std.json.encode(i.key)}: ${given.encode()}") }
+        }
+        if items.is_empty() { return out }
+        let some = Project { items, domains: std.json.Value.parse("{${std.text.join(small, ", ")}}")?, ..tried.clone() }
+        for r in compare(some, more, seed + round + 1, mut timings, mut speeds)? { if r.status == .Wrong { out.insert(r.key.clone(), r.clone()) } }
+    }
+    out
+}
+
+/// Give drafts that stop because a number outgrows 64 bits, while the original goes on, the bodies in `larger`, and keep those that match.
+/// `growing` are the functions where that may happen with other inputs than those tried so far.
+fn widen(tried: Project, o: Options, seed: u64, mut rows: Vec<verdict.Row>, mut d: Drafts, larger: Map<str, str>, growing: Set<str>, helpers: Vec<(str, str)>)
+    needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, std.Malformed, Stop } {
+    let fine = [r.key.clone() for r in rows if r.status == .Painted && growing.contains(r.key)]
+    let late = first_wrong(tried, o, seed, fine, 300)?
+    // One without arguments has a single result, which may only take the original longer.
+    let single = [i.clone() for i in tried.items if i.f.params.is_empty() && growing.contains(i.key)]
+    if single.len() > 0 {
+        let (timings, speeds) = ("", Vec.new<f64>())
+        for r in compare(Project { items: single, ..tried.clone() }, Options { timeout: std.num.max(o.timeout, 30), ..o.clone() }, seed, mut timings, mut speeds)? { if r.status == .Wrong { late.insert(r.key.clone(), r.clone()) } }
+    }
+    for k in 0..rows.len() { if late.lookup(rows[k].key) is .Some(r) { rows[k] = r } }
+    let over = [r.key.clone() for r in rows if r.status == .Wrong && r.detail.contains("integer_overflow")]
+    let before: Map<str, str> = Map.new()
+    for key in over { if larger.lookup(key) is .Some(body) {
+        before.insert(key.clone(), d.bodies.lookup(key) ?? "")
+        d.bodies.insert(key.clone(), body)
+    } }
+    if before.len() == 0 { return }
+    for h in helpers { std.sys.write_text("${tried.port}/src/${h.0}.blood", h.1)? }
+    write_drafts(tried.port, tried.items, d, true)?
+    let problem = build(tried.port)?
+    while !problem.is_empty() && before.len() > 0 {
+        // The compiler names what it refuses. When it doesn't, none of them stays.
+        let named = [i.key.clone() for i in tried.items if before.contains(i.key) && problem.contains("${prime.module_namespace(i.f.module)}.${prime.function_name(i.f.name)})")]
+        for key in if named.is_empty() { [x.clone() for x in before.keys_view()] } else { named } {
+            d.bodies.insert(key.clone(), before.lookup(key) ?? "")
+            before.remove(key)
+        }
+        write_drafts(tried.port, tried.items, d, true)?
+        problem = build(tried.port)?
+    }
+    if !problem.is_empty() { fail Stop { message: "blood build failed\n$problem" } }
+    if before.len() == 0 { return }
+    let timings = ""
+    let speeds: Vec<f64> = []
+    let right: Map<str, verdict.Row> = Map.new()
+    let some = Project { items: [i.clone() for i in tried.items if over.contains(i.key)], ..tried.clone() }
+    for r in compare(some, o, seed, mut timings, mut speeds)? { if r.status == .Painted { right.insert(r.key.clone(), r.clone()) } }
+    for key in first_wrong(tried, o, seed, [x.clone() for x in right.keys_view()], 1000)?.keys() { right.remove(key) }
+    let back = false
+    for k in 0..rows.len() {
+        let key = rows[k].key.clone()
+        if right.lookup(key) is .Some(r) {
+            rows[k] = r
+            if before.contains(key) { rows[k].detail.push(", with 128 bits inside") }
+        } else if before.lookup(key) is .Some(body) {
+            d.bodies.insert(key.clone(), body)
+            back = true
+        }
+    }
+    if back {
+        write_drafts(tried.port, tried.items, d, true)?
+        problem = build(tried.port)?
+        if !problem.is_empty() { fail Stop { message: "blood build failed\n$problem" } }
+    }
+}
+
 /// Numbers no larger than this for every argument with whole numbers in it, as `paint.json` writes them, or "" when there is none.
 fn narrow(f: rules.Function, most: u64) -> str {
     let parts: Vec<str> = []
@@ -879,7 +962,10 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     // Python's itertools, only where a draft uses them.
     let lists = if helper == "py" { std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/pylists/src/pylists.blood")? } else { "" }
     let regexes = if helper == "py" { std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/pylists/src/pyre.blood")? } else { "" }
+    let wide_helper = if helper == "py" { std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/helpers/src/wide.blood")? } else { "" }
+    let wides_helper = if helper == "py" { std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/pylists/src/wides.blood")? } else { "" }
     let names: Vec<str> = [helper.clone()]
+    if helper == "py" { for name in ["wide", "wides"] { names.push(name.clone()) } }
     if with_libm { names.push("libm") }
     if !lists.is_empty() { names.push("pylists") }
     if !regexes.is_empty() { names.push("pyre") }
@@ -949,7 +1035,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
         say("Every function already has a body.")?
         return
     }
-    let digits = draft.Digits { tolerant: p.tolerance > 0.0, powers: false, carries: false }
+    let digits = draft.Digits { tolerant: p.tolerance > 0.0, powers: false, carries: false, wide: false }
     if with_libm {
         let asked = adapter(p.language)?
         asked.push("digits")
@@ -1049,6 +1135,19 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     let speeds: Vec<f64> = []
     let tried = Project { port: trial.clone(), items: [i.clone() for i in p.items if d.bodies.contains(i.key)], ..p }
     let rows = compare(tried, o, seed, mut timings, mut speeds)?
+    if helper == "py" {
+        // Those whose numbers outgrow 64 bits on the way get 128, when that is enough.
+        let larger: Map<str, str> = Map.new()
+        for i in tried.items {
+            let .Some(b) = trees.lookup(i.key) else { continue }
+            let .Some(now) = d.bodies.lookup(i.key) else { continue }
+            let body = try { draft.body(plainer(i), b.body, plain, records, draft.Digits { wide: true, ..digits.clone() }, boxed)? } catch { draft.Cannot { .. } => "" }
+            if body != now && body.contains("wide.I128") { larger.insert(i.key.clone(), body) }
+        }
+        let growing: Set<str> = Set.new()
+        for i in tried.items { if trees.lookup(i.key) is .Some(b) { if draft.grows(b.body) { let _new = growing.insert(i.key.clone()) } } }
+        widen(tried, o, seed, mut rows, mut d, larger, growing, [("wide", wide_helper.clone()), ("wides", wides_helper.clone())])?
+    }
     let narrowed: Map<str, str> = if tried.language == "python" || tried.language == "typescript" { narrow_down(tried, o, seed, mut rows)? } else { Map.new() }
     let checked: u64 = 0
     let unchecked: u64 = 0
@@ -1073,6 +1172,12 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
         let regex = false
         for key in d.bodies.keys_view() { if (d.bodies.lookup(key) ?? "").contains("pyre.") { regex = true } }
         if regex { std.sys.write_text("$port/src/pyre.blood", regexes)? }
+        let broad = false
+        for key in d.bodies.keys_view() { if helper == "py" && (d.bodies.lookup(key) ?? "").contains("wide.I128") { broad = true } }
+        if broad {
+            std.sys.write_text("$port/src/wide.blood", wide_helper)?
+            std.sys.write_text("$port/src/wides.blood", wides_helper)?
+        }
         for key in d.bodies.keys_view() {
             if go && (d.bodies.lookup(key) ?? "").contains("gomath.") { std.sys.write_text("$port/src/gomath.blood", gomath)? }
         }

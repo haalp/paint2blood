@@ -1,0 +1,43 @@
+// Written by paint2blood draft. Edits here are overwritten.
+/// Python's whole numbers in 128 bits, for drafts whose numbers outgrow 64 bits on the way to a result that doesn't. `draft` copies this
+/// and wide.blood next to py.blood where a draft uses it.
+namespace wides
+
+fn known(ok: bool) requires ok {}
+fn wide_of(x: i64) -> wide.I128 { wide.I128.of_signed(x) }
+
+/// Back to 64 bits. A number that needs more stops the program, as it does everywhere else.
+pub fn narrow(a: wide.I128) -> i64 {
+    let small = a.low.to_i64()
+    known(a.high == (if small < 0 { -1 } else { 0 }))
+    small
+}
+
+/// `//` and `%` round down.
+pub fn floor_div(a: wide.I128, b: wide.I128) -> wide.I128 fails { paint.Raise } {
+    if b.is_zero() { fail paint.Raise { kind: "ZeroDivisionError" } }
+    let whole = a.div(b)
+    if !a.rem(b).is_zero() && (a.high < 0) != (b.high < 0) { whole.sub(wide_of(1)) } else { whole }
+}
+pub fn floor_mod(a: wide.I128, b: wide.I128) -> wide.I128 fails { paint.Raise } {
+    if b.is_zero() { fail paint.Raise { kind: "ZeroDivisionError" } }
+    let rest = a.rem(b)
+    if !rest.is_zero() && (rest.high < 0) != (b.high < 0) { rest.add(b) } else { rest }
+}
+
+pub fn power(a: wide.I128, b: i64) -> wide.I128 {
+    known(b >= 0 && b < 4_294_967_296)  // below 0 it is a float
+    a.pow(b.to_u32())
+}
+
+pub fn shift_left(a: wide.I128, n: i64) -> wide.I128 fails { paint.Raise } {
+    if n < 0 { fail paint.Raise { kind: "ValueError" } }
+    if a.is_zero() { return a }
+    known(n < 127)
+    a.mul(wide_of(2).pow(n.to_u32()))
+}
+pub fn shift_right(a: wide.I128, n: i64) -> wide.I128 fails { paint.Raise } {
+    if n < 0 { fail paint.Raise { kind: "ValueError" } }
+    if n > 127 { return wide_of(if a.high < 0 { -1 } else { 0 }) }
+    a.shr(n.to_u64())
+}
