@@ -215,13 +215,36 @@ fn place(name: str) -> Option<f64> {
     if i >= 0.0 && std.f64.floor(i) == i && ecma.show(i) == name { .Some(i) } else { .None }
 }
 
-/// Names that a value has without its own: which one it gets isn't known here.
-const SHARED: [str; 12] = ["constructor", "toString", "valueOf", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable", "toLocaleString", "__proto__", "splice", "push", "map", "size"]
+/// Names that some of these have without their own: methods and the like. Which one a value gets isn't known here.
+const SHARED: [str; 185] = [
+    "constructor", "__defineGetter__", "__defineSetter__", "hasOwnProperty", "__lookupGetter__", "__lookupSetter__", "isPrototypeOf",
+    "propertyIsEnumerable", "toString", "valueOf", "__proto__", "toLocaleString", "at", "concat", "copyWithin", "fill", "find", "findIndex",
+    "findLast", "findLastIndex", "lastIndexOf", "pop", "push", "reverse", "shift", "unshift", "slice", "sort", "splice", "includes", "indexOf",
+    "join", "keys", "entries", "values", "forEach", "filter", "flat", "flatMap", "map", "every", "some", "reduce", "reduceRight", "toReversed",
+    "toSorted", "toSpliced", "with", "anchor", "big", "blink", "bold", "charAt", "charCodeAt", "codePointAt", "endsWith", "fontcolor", "fontsize",
+    "fixed", "isWellFormed", "italics", "link", "localeCompare", "match", "matchAll", "normalize", "padEnd", "padStart", "repeat", "replace",
+    "replaceAll", "search", "small", "split", "strike", "sub", "substr", "substring", "sup", "startsWith", "toWellFormed", "trim", "trimStart",
+    "trimLeft", "trimEnd", "trimRight", "toLocaleLowerCase", "toLocaleUpperCase", "toLowerCase", "toUpperCase", "toExponential", "toFixed",
+    "toPrecision", "name", "arguments", "caller", "apply", "bind", "call", "description", "get", "set", "has", "delete", "clear", "size", "add",
+    "union", "intersection", "difference", "symmetricDifference", "isSubsetOf", "isSupersetOf", "isDisjointFrom", "toDateString", "toTimeString",
+    "toISOString", "toUTCString", "toGMTString", "getDate", "setDate", "getDay", "getFullYear", "setFullYear", "getHours", "setHours",
+    "getMilliseconds", "setMilliseconds", "getMinutes", "setMinutes", "getMonth", "setMonth", "getSeconds", "setSeconds", "getTime", "setTime",
+    "getTimezoneOffset", "getUTCDate", "setUTCDate", "getUTCDay", "getUTCFullYear", "setUTCFullYear", "getUTCHours", "setUTCHours",
+    "getUTCMilliseconds", "setUTCMilliseconds", "getUTCMinutes", "setUTCMinutes", "getUTCMonth", "setUTCMonth", "getUTCSeconds", "setUTCSeconds",
+    "getYear", "setYear", "toJSON", "toLocaleDateString", "toLocaleTimeString", "exec", "dotAll", "flags", "global", "hasIndices", "ignoreCase",
+    "multiline", "source", "sticky", "unicode", "compile", "test", "unicodeSets", "message", "then", "catch", "finally", "byteLength",
+    "maxByteLength", "resizable", "resize", "transfer", "transferToFixedLength", "detached", "BYTES_PER_ELEMENT", "buffer", "byteOffset", "subarray",
+]
+fn is_shared(name: str) -> bool {
+    for x in SHARED { if x == name { return true } }
+    false
+}
+
 /// v[name]
 pub fn property(v: js.Value, name: str) -> js.Value fails { paint.Raise } {
     if is_nil(v) { fail paint.Raise { kind: "TypeError" } }
     if v is .Object { f0 } { if f0.lookup(name) is .Some(x) { return x.clone() } }
-    for x in SHARED { assert x != name }
+    assert !is_shared(name)
     let i = place(name)
     match v {
         .Text { f0 } => {
@@ -234,12 +257,11 @@ pub fn property(v: js.Value, name: str) -> js.Value fails { paint.Raise } {
         },
         .Other { f0 } => {
             if name == "length" && (f0 == "function" || f0 == "Uint8Array") { return of_number(0.0) }
-            assert name == "length" || name == "nodeType"
+            // A function has a name, and so on.
+            assert !has_own(v, name)?
         },
         _ => {},
     }
-    // Other names are a method's in some of these.
-    assert v is .Object { .. } || v is .Flag { .. } || v is .Number { .. } || name == "length" || name == "nodeType" || name == "message"
     js.Value.Undefined
 }
 /// xs[i], which is undefined where there is none.
@@ -269,4 +291,43 @@ pub fn own_keys(v: js.Value) -> Vec<str> fails { paint.Raise } {
         _ => fail paint.Raise { kind: "TypeError" },
     }
     out
+}
+/// for (const key in v), where nothing has a prototype with keys of its own.
+pub fn keys_in(v: js.Value) -> Vec<str> { if is_nil(v) { [] } else { keys(v) catch { _ => [] } } }
+/// Object(v), for what looks at its properties.
+pub fn opened(v: js.Value) -> js.Value { if is_nil(v) { js.Value.Object { f0: Map.new() } } else { v.clone() } }
+/// v.valueOf()
+pub fn value_of(v: js.Value) -> js.Value {
+    if v is .Object { f0 } { assert !f0.contains("valueOf") }
+    if v is .Other { f0 } { assert f0 != "Date" }
+    v.clone()
+}
+/// Object.hasOwn(v, name)
+pub fn has_own(v: js.Value, name: str) -> bool fails { paint.Raise } {
+    let i = place(name)
+    match v {
+        .Undefined | .Null => fail paint.Raise { kind: "TypeError" },
+        .Object { f0 } => f0.contains(name),
+        .Items { f0 } => name == "length" || (if i is .Some(at) { at < f0.len().to_f64() } else { false }),
+        .Text { f0 } => name == "length" || (if i is .Some(at) { at < ecma.length(f0) } else { false }),
+        .Other { f0 } => {
+            assert !is_unclear(v)
+            (f0 == "function" && (name == "length" || name == "name")) || (f0 == "RegExp" && name == "lastIndex") || (f0 == "Error" && name == "stack")
+        },
+        _ => false,
+    }
+}
+/// name in v
+pub fn has(v: js.Value, name: str) -> bool fails { paint.Raise } {
+    if !is_object(v) && !is_type(v, "function") { fail paint.Raise { kind: "TypeError" } }
+    if has_own(v, name)? { return true }
+    assert !is_shared(name)
+    false
+}
+/// name in Object(v)
+pub fn boxed_has(v: js.Value, name: str) -> bool fails { paint.Raise } {
+    if is_object(v) || is_type(v, "function") { return has(v, name)? }
+    if has_own(v, name)? { return true }
+    assert !is_shared(name)
+    false
 }

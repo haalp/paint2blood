@@ -592,6 +592,46 @@ export function call(f: ((x: number) => number) | number): boolean { return type
 export function loose(o: Record<string, number>, k: string | number): number { return at(o, k) }
 '''
 
+# Keys of objects, and constants of another file.
+KEYS = {
+    "consts.ts": r'''
+export const hasOwnProperty = Object.prototype.hasOwnProperty
+export const LIMIT = 4294967295
+export const HALF = LIMIT >>> 1
+export const wide = /[^\x00-\x7f]/
+export const names = ["a", "b"]
+export let loose = 1
+''',
+    "keys.ts": r'''
+import { hasOwnProperty as own, HALF, wide, names, loose } from "./consts"
+export function has(o: object, k: PropertyKey): boolean { return own.call(o, k) }
+export function hasAny(o: any, k: string): boolean { return o != null && Object.hasOwn(o, k) }
+export function half(n: number): number { return Math.min(n, HALF) + names.length }
+export function wides(s: string): boolean { return wide.test(s) }
+export function keysIn(o: unknown): string[] { const out: string[] = []; for (const k in o as object) if (k !== "constructor") out.push(k); return out }
+export function total(o: Record<string, number>): number { let n = 0; for (const k in o) n += o[k]; return n }
+export function drop(o: Record<string, number>): number { let n = 0; for (const k in o) { delete o[k]; n++ } return n } // changes while it loops
+export function toKey(x: unknown): string | symbol { if (typeof x === "string" || typeof x === "symbol") return x; if (Object.is((x as any)?.valueOf?.(), -0)) return "-0"; return String(x) }
+export function inside(o: any, k: string): boolean { return k in Object(o) }
+export function count(o: any): number { return Object.keys(Object(o)).length }
+export function bad(n: number): number { return n + loose } // not a constant
+''',
+}
+
+# What a group of a pattern took, and arguments of any type once they have a value.
+AGAIN = r'''
+export function quoted(s: string): boolean { return /^(["'])(?:(?!\1)[^\\]|\\.)*?\1$/.test(s) }
+export function deep(s: string): boolean { return /\.|(\[(?:[^[\]]*|(["'])(?:(?!\2)[^\\]|\\.)*?\2)\])/.test(s) }
+export function twice(s: string): string { return s.replace(/([a-zA-Z0-9])\1/g, "<$1>") }
+export function pairs(s: string): string[] { return s.match(/(.)(.)\2\1/g) ?? [] }
+export function stale(s: string): boolean { return /^(?:(a)|b\1)*$/.test(s) } // what a group took in an earlier round
+export function maybe1(s: string): boolean { return /^(a)?\1$/.test(s) } // a group that may take nothing
+export function bound(x: number, a: number, b?: number): number { if (b === undefined) { b = a; a = undefined as any } if (b !== undefined) x = Math.min(x, b); if (a !== undefined) x = Math.max(x, a); return x }
+export function letters(x: any): number { x = String(x); let n = 0; for (let i = 0; i < x.length; i++) if (x.charCodeAt(i) > 64 && x.slice(i, i + 1) !== "a") n++; return n }
+export function pick(o: unknown, k: unknown): unknown { return typeof k === "string" || typeof k === "number" ? (o as any)?.[k] : undefined }
+export function get(o: any, k: any): any { return o == null ? undefined : o[k] }
+'''
+
 # A class that extends one of another file gets its methods with what they need from there.
 FAR = {
     "shapes.ts": '''
@@ -992,6 +1032,37 @@ class DraftTypeScript(unittest.TestCase):
         text = (port / "src/un.blood").read_text()
         self.assertIn("pub fn is_nil(x: js.Value) -> bool", text)
         self.assertIn("pub fn either(x: js.Value) -> str", text)
+
+    def test_keys_of_objects(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, port = pathlib.Path(d, "keys"), pathlib.Path(d, "port")
+            root.mkdir()
+            for name, text in KEYS.items():
+                (root / name).write_text(text)
+            self.assertIn("keys.bad: depends on consts.ts", run("scan", root).stdout)
+            run("prime", root, port)
+            out = run("draft", port, "--seed", 5).stdout
+            for name in ["has", "hasAny", "half", "wides", "keysIn", "total", "toKey", "inside", "count"]:
+                with self.subTest(name):
+                    self.assertRegex(out, rf"[█▓] keys\.{name} +drafted")
+            self.assertRegex(out, r"░ keys\.drop +can't translate a loop over an object that it changes")
+            self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+
+    def test_groups_again_and_values_given_later(self):
+        port, out = self.draft("more", AGAIN, "--seed", 5)
+        for name in ["deep", "twice", "pairs", "bound", "letters", "get"]:
+            with self.subTest(name):
+                self.assertRegex(out, rf"[█▓] more\.{name} +drafted")
+        for name in ["stale", "maybe1"]:
+            with self.subTest(name):
+                self.assertRegex(out, rf"░ more\.{name} +can't translate a regular expression with \\1")
+        texts = [a + b + c + d for a in "\"'[a" for b in ["", "\\", "a", "b\"", "''"] for c in ["", "'", "\"", ".", "ab"] for d in ["", "]", "'", "\"", "a"]]
+        config = json.loads((port / "paint.json").read_text())
+        config["domains"].update({f"more.{name}": {"s": {"values": texts}} for name in ["quoted", "deep", "twice", "pairs"]})
+        (port / "paint.json").write_text(json.dumps(config))
+        out = run("check", port, "--seed", 6).stdout
+        self.assertIn(" 0 differ", out)
+        self.assertRegex(out, r"█ more\.quoted +painted")
 
     def test_unions_of_different_types(self):
         port, out = self.draft("mix", MIXED, "--seed", 5)

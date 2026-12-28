@@ -1040,7 +1040,7 @@ pub fn sorted_numbers(xs: Vec<f64>) -> Vec<f64> { sorted_by(xs) { a, b => order(
 /// each of the first 2048 characters when the set is a large one.
 struct Step { kind: StepKind, to: i64, other: i64, negated: bool, ranges: Vec<(u32, u32)>, low: u64, high: u64, table: Vec<u64> }
 @derive(Copy, std.Eq)
-enum StepKind { Set, Split, Jump, Save, Start, End, Edge, Inside, Ahead, NotAhead, Done }
+enum StepKind { Set, Split, Jump, Save, Start, End, Edge, Inside, Ahead, NotAhead, Back, Done }
 
 fn step(kind: StepKind, to: i64, other: i64) -> Step { Step { kind, to, other, negated: false, ranges: [], low: 0, high: 0, table: [] } }
 fn one_of(ranges: Vec<(u32, u32)>, negated: bool) -> Step { Step { kind: .Set, to: 0, other: 0, negated, ranges: ranges.clone(), low: 0, high: 0, table: [] } }
@@ -1180,6 +1180,11 @@ fn atom(mut r: Reader, c: u16) -> Vec<Step> {
     if c == '.' { return [one_of(if r.all { [] } else { [(10, 10), (13, 13), (0x2028, 0x2029)] }, true)] }
     if c == '[' { return [class(mut r)] }
     if c == 92 {
+        // What a group before it took.
+        if r.i < r.p.len() && r.p[r.i] >= '1' && r.p[r.i] <= '9' {
+            r.i += 1
+            return [step(.Back, (r.p[r.i - 1] - '0').to_i64(), 0)]
+        }
         // The opposites take every other character, also one of two units.
         if next_is(r, 'D') || next_is(r, 'S') || next_is(r, 'W') {
             r.i += 1
@@ -1304,7 +1309,7 @@ fn reached(steps: Vec<Step>, from: i64) -> First {
             out.high |= x.high
             if x.negated { out.other = true }
             for one in x.ranges { if one.1 > 127 { out.other = true } }
-        } else if x.kind == .Done { out = First { low: std.u64.MAX, high: std.u64.MAX, other: true, end: true } }
+        } else if x.kind == .Done || x.kind == .Back { out = First { low: std.u64.MAX, high: std.u64.MAX, other: true, end: true } }
         else if x.kind == .Jump || x.kind == .Ahead || x.kind == .NotAhead { next.push(pc + x.to) }
         else if x.kind == .Split {
             next.push(pc + x.to)
@@ -1395,7 +1400,16 @@ fn matches_from(p: Program, start: i64, size: u64, from: u64, mut slots: Vec<u64
                 pc = one
             }
         } else if kind == .Jump { pc += p.steps[k].to }
-        else if kind == .Save {
+        else if kind == .Back {
+            let first = slots[p.steps[k].to.to_u64() * 2]
+            let last = slots[p.steps[k].to.to_u64() * 2 + 1]
+            if first != UNSET && last != UNSET {
+                fine = i + (last - first) <= size
+                if fine { for n in first..last { if unit(n) != unit(i + n - first) { fine = false } } }
+                i += last - first
+            }
+            pc += 1
+        } else if kind == .Save {
             slots[p.steps[k].to.to_u64()] = i
             pc += 1
         } else if kind == .Done {

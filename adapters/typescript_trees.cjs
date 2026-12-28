@@ -124,6 +124,7 @@ function readRegex(source, flags) {
   if (points && flags.includes("i")) no("both the flags i and u")
   if (flags.includes("i") && /[^\x00-\x7f]/.test(source)) no("the i flag and other letters than ASCII")
   let i = 0, groups = 0, repeats = false, whole = true
+  let sure = [] // the groups before this place that surely took something, which \1 can ask for again
   const escape = () => { // after the backslash
     const c = source[i++]
     if (points && (c === "p" || c === "P")) {
@@ -146,14 +147,24 @@ function readRegex(source, flags) {
     return c
   }
   /** Each of these gives the shortest length it can match. */
-  const choice = () => { let least = sequence(); while (source[i] === "|") { i++; least = Math.min(least, sequence()) } return least }
+  const choice = () => {
+    const before = sure, one = () => { sure = [...before]; return sequence() }
+    let least = one()
+    while (source[i] === "|") { i++; least = Math.min(least, one()) }
+    sure = before
+    return least
+  }
   const sequence = () => {
     let total = 0
     while (i < source.length && source[i] !== "|" && source[i] !== ")") {
       const before = groups
-      let c = source[i++], least = 1
+      let c = source[i++], least = 1, took = 0
       if (c === "^" || c === "$") { if (/[*+?{]/.test(source[i] ?? "")) no("a repeated edge"); continue }
-      if (c === "\\") { c = escape(); if (c === "b" || c === "B") continue }
+      if (c === "\\" && /[1-9]/.test(source[i] ?? "")) {
+        if (!sure.includes(Number(source[i])) || /\d/.test(source[i + 1] ?? "") || flags.includes("i")) no(`\\${source[i]}`)
+        i++
+        least = 0
+      } else if (c === "\\") { c = escape(); if (c === "b" || c === "B") continue }
       else if (c === "[") {
         const member = () => {
           if (source[i++] !== "\\") { if (source[i - 1] > "\ud7ff") whole = false; return "" }
@@ -169,7 +180,7 @@ function readRegex(source, flags) {
         i++
       } else if (c === "(") {
         const ahead = /^\?[=!]/.test(source.slice(i))
-        if (source[i] === "?") { if (source[i + 1] !== ":" && !ahead) no("(?" + source[i + 1]); i += 2 } else groups++
+        if (source[i] === "?") { if (source[i + 1] !== ":" && !ahead) no("(?" + source[i + 1]); i += 2 } else took = ++groups
         least = choice()
         i++
         if (ahead) {
@@ -187,6 +198,7 @@ function readRegex(source, flags) {
         if (groups > before) repeats = true
         least *= times[1] !== undefined ? Number(times[1]) : times[0][0] === "+" ? 1 : 0
       } else if (source[i] === "{") no("a bare {")
+      else if (took) sure.push(took)
       total += least
     }
     return total
@@ -231,6 +243,8 @@ function lower(p, f, tools, linked = false) {
   }
   // A value of any type is only one where it is declared. Elsewhere it is what was found to be in it.
   const settledKind = t => (/\bAny\b/.test(t) ? "" : t)
+  /** What a value of any type is by the type it has here. A key of an object can be a number too. */
+  const foundIn = t => (t.isUnion() && t.types.some(x => x.flags & F.ESSymbolLike) ? "" : resultKind(p, t))
   const kindAt = e => settledKind(resultKind(p, checker.getTypeAtLocation(e)))
   const parts = e => { const t = checker.getTypeAtLocation(e); return t.isUnion() ? t.types : [t] }
   const has = (e, flag) => parts(e).some(t => t.flags & flag)
@@ -360,7 +374,7 @@ function lower(p, f, tools, linked = false) {
     }
     if (on.t === "Any") {
       const key = ex(e.argumentExpression)
-      return isString(key.t) ? any("property?", "Any", on, fit(key, "str")) : key.t === "f64" ? any("at?", "Any", on, key) : cannot("an element of any value")
+      return isString(key.t) || key.t === "Any" ? any("property?", "Any", on, fit(shown(key), "str")) : key.t === "f64" ? any("at?", "Any", on, key) : cannot("an element of any value")
     }
     const at = num(e.argumentExpression)
     if (on.t === "Vec<Any>") return any("item", "Any", on, at)
@@ -385,6 +399,22 @@ function lower(p, f, tools, linked = false) {
   }
 
   /** The key of an object: a number is written out. */
+  /** A function of the language, also under the name of a constant. */
+  const builtIn = e => {
+    const d = ts.isIdentifier(e) && !variables.has(symbolOf(e)) && symbolOf(e)?.valueDeclaration
+    return (d && ts.isVariableDeclaration(d) && d.initializer && d.parent.flags & ts.NodeFlags.Const ? strip(d.initializer) : e).getText()
+  }
+  /** Whether an object has a property of its own. */
+  const hasKey = (n, key) => {
+    if (n.t === "Any") return any("has_own?", "bool", n, propertyName(key))
+    if (n.t === "Vec<f64>") return node("call", "array.has", "bool", [n, num(key)])
+    return isDict(n.t) ? node("call", "dict.has", "bool", [n, propertyName(key)]) : cannot("hasOwnProperty")
+  }
+  /** `Object(x)`, which is x where only its properties are looked at. */
+  const unboxed = e => {
+    const s = strip(e)
+    return ts.isCallExpression(s) && s.expression.getText() === "Object" && s.arguments.length === 1 ? any("opened", "Any", fit(maybe(s.arguments[0]), "Any")) : maybe(e)
+  }
   const propertyName = e => fit(shown(sure(ex(e))), "str")
   /** What a set or a map goes over. */
   const itemsOf = (n, what = "") => {
@@ -695,6 +725,20 @@ function lower(p, f, tools, linked = false) {
       seen.add(x)
     }
   }
+  /** What an argument of any type is once a statement of the function itself gave it a value: `x = String(x)`. */
+  const settledIn = (s, e) => {
+    if (e.parent && ts.isBinaryExpression(e.parent) && e.parent.left === e && e.parent.operatorToken.kind === K.EqualsToken || !ts.isBlock(f.node.body)) return ""
+    let count = 0
+    const look = n => { if (ts.isBinaryExpression(n) && n.operatorToken.kind >= K.FirstAssignment && n.operatorToken.kind <= K.LastAssignment && ts.isIdentifier(n.left) && symbolOf(n.left) === s) count++; ts.forEachChild(n, look) }
+    look(f.node.body)
+    const given = count === 1 && f.node.body.statements.find(x => ts.isExpressionStatement(x) && ts.isBinaryExpression(x.expression) && x.expression.operatorToken.kind === K.EqualsToken && ts.isIdentifier(x.expression.left) && symbolOf(x.expression.left) === s)
+    const known = given && e.pos >= given.end && kindAt(given.expression.right)
+    return known && ["f64", "str"].includes(known) ? known : ""
+  }
+  const givenNull = s => {
+    const look = n => ts.isBinaryExpression(n) && n.operatorToken.kind === K.EqualsToken && ts.isIdentifier(n.left) && symbolOf(n.left) === s && NOTHING(n.right) !== "undefined" && nullable(n.right) || !!ts.forEachChild(n, look)
+    return look(f.node)
+  }
   const NOTHING = e => { e = strip(e); return e.kind === K.NullKeyword ? "null" : ts.isIdentifier(e) && e.text === "undefined" ? "undefined" : "" }
   const equality = (e, strict) => {
     const l = strip(e.left), r = strip(e.right)
@@ -711,7 +755,9 @@ function lower(p, f, tools, linked = false) {
         const all = declared.isUnion() ? declared.types : [declared]
         const nulls = all.some(t => t.flags & F.Null), undefs = all.some(t => t.flags & F.Undefined) ||
           (ts.isIdentifier(x) && !!symbolOf(x).valueDeclaration?.questionToken)
-        if (nulls === undefs || (what === "null") !== nulls) cannot("null told apart from undefined")
+        // `x = undefined as any`, where its type has neither
+        const only = !nulls && !undefs && what === "undefined" && ts.isIdentifier(x) && !givenNull(symbolOf(x))
+        if (!only && nulls === undefs || (what === "null") !== nulls) cannot("null told apart from undefined")
       } else if (strict && what === "null") cannot("null told apart from undefined")
       return node("isnone", "", "bool", [n])
     }
@@ -922,6 +968,8 @@ function lower(p, f, tools, linked = false) {
       if (name === "get") return found
       if (name === "has") return node("not", "", "bool", [node("isnone", "", "bool", [found])])
     }
+    // x?.valueOf?.() is x, as long as it has none of its own.
+    if (name === "valueOf" && !args.length) { const n = maybe(on); if (n.t === "Any") return any("value_of", "Any", n) }
     if (e.questionDotToken || f.questionDotToken) {
       const n = maybe(on)
       if (isOption(n.t)) cannot("?. on something that may be missing")
@@ -936,7 +984,9 @@ function lower(p, f, tools, linked = false) {
       const n = maybe(args[0])
       if (n.t === "Any") return name === "isView" ? any("instance", "bool", n, node("str", "Uint8Array", "str")) : any("own_keys?", "Vec<str>", n)
     }
-    if (f.getText() === "Object.prototype.toString.call" && args.length === 1) { const n = maybe(args[0]); return n.t === "Any" ? any("tag", "str", n) : cannot("the property toString") }
+    const known = name === "call" && builtIn(on)
+    if (known === "Object.prototype.hasOwnProperty" && args.length === 2) return hasKey(maybe(args[0]), args[1])
+    if (known === "Object.prototype.toString" && args.length === 1) { const n = maybe(args[0]); return n.t === "Any" ? any("tag", "str", n) : cannot("the property toString") }
     const it = receiver(f.expression)
     if (it.t === "Any" && name === "toString" && !args.length) return any("told?", "str", it)
     if (isString(it.t)) return stringMethod(it, name, args)
@@ -1073,10 +1123,12 @@ function lower(p, f, tools, linked = false) {
     }
     if (on === "Object" && name === "is" && args.length === 2) {
       const all = args.map(x => sure(ex(x)))
+      // Only a number is a number.
+      if (all[0].t === "Any" && all[1].t === "f64") all[0] = any("own_number", "f64", all[0]), all[1].k !== "num" && cannot("Object.is")
       return all.every(n => n.t === "f64") ? node("call", "Object.is", "bool", all) : cannot("Object.is")
     }
     if (on === "Object" && args.length === 1 && ["keys", "getPrototypeOf"].includes(name)) {
-      const n = maybe(args[0])
+      const n = unboxed(args[0])
       if (n.t === "Any") return name === "keys" ? any("keys?", "Vec<str>", n) : any("proto?", "Proto", n)
       if (n.t === "Proto" && name !== "keys") return any("proto_of_proto", "Proto", n)
     }
@@ -1118,10 +1170,9 @@ function lower(p, f, tools, linked = false) {
       }
     }
     if (on === "Object" && args.length) {
-      const n = ex(args[0])
-      if (n.t === "Vec<f64>" && name === "hasOwn" && args.length === 2) return node("call", "array.has", "bool", [n, num(args[1])])
+      const n = maybe(args[0])
+      if (name === "hasOwn" && args.length === 2) return hasKey(n, args[1])
       if (isDict(n.t) && ["keys", "values"].includes(name) && args.length === 1) return itemsOf(n, name)
-      if (isDict(n.t) && name === "hasOwn" && args.length === 2) return node("call", "dict.has", "bool", [n, propertyName(args[1])])
     }
     cannot(`${on}.${name}`)
   }
@@ -1389,7 +1440,7 @@ function lower(p, f, tools, linked = false) {
     const n = worked(e, mode)
     if (n.t !== "Any" || strip(e) === e) return n
     // `x as string`
-    const known = resultKind(p, checker.getTypeAtLocation(e))
+    const known = foundIn(checker.getTypeAtLocation(e))
     return UNWRAPPED[known] ? fit(n, known) : n
   }
   const worked = (e, mode = "") => {
@@ -1411,7 +1462,7 @@ function lower(p, f, tools, linked = false) {
         if (isOption(v.type) && isObject(inner(v.type))) return n
         // What the type says after a look at it.
         if (v.type === "Any") {
-          const known = resultKind(p, t)
+          const known = settledIn(s, e) || foundIn(t)
           return mode !== "whole" && UNWRAPPED[known] ? fit(n, known) : n
         }
         return isOption(v.type) && mode !== "maybe" && !nullable(e) && !(t.flags & (F.Any | F.Never)) ? node("must", "", inner(v.type), [n]) : n
@@ -1491,7 +1542,8 @@ function lower(p, f, tools, linked = false) {
         return any("instance", "bool", n, node("str", of.text, "str"))
       }
       if (op === K.InKeyword) {
-        const on = ex(e.right)
+        const on = unboxed(e.right)
+        if (on.t === "Any") return any(on.v === "any opened" ? "boxed_has?" : "has?", "bool", on, propertyName(e.left))
         // Every object also has a few properties of its own; the helper stops at those.
         return isDict(on.t) ? node("call", "dict.in", "bool", [on, propertyName(e.left)]) : cannot("in")
       }
@@ -1836,6 +1888,23 @@ function lower(p, f, tools, linked = false) {
       const first = !s.initializer ? [] : ts.isVariableDeclarationList(s.initializer) ? declarations(s.initializer) : effects(s.initializer)
       const inside = loop(s.condition, s.incrementor ? effects(s.incrementor) : [], () => block(s.statement))
       return [node("block", "scope", "", [...first, inside])]
+    }
+    if (ts.isForInStatement(s)) {
+      const name = ts.isVariableDeclarationList(s.initializer) && s.initializer.declarations[0].name
+      if (!name || !ts.isIdentifier(name)) cannot("such a for loop")
+      // Which keys come while the object changes isn't said here.
+      const over = strip(s.expression).getText(), touches = n => (ts.isDeleteExpression(n) || ts.isBinaryExpression(n) && n.operatorToken.kind === K.EqualsToken) && strip(n.expression ?? n.left).getText().startsWith(over + "[") || !!ts.forEachChild(n, touches)
+      if (touches(s.statement)) cannot("a loop over an object that it changes")
+      return simple(() => {
+        const n = unboxed(s.expression), xs = n.t === "Any" ? any("keys_in", "Vec<str>", n) : isDict(n.t) ? itemsOf(n, "keys") : cannot("for .. in")
+        const x = declare(name, "str"), outer = pre
+        pre = undefined
+        loops.push({ next: [] })
+        const does = body(s.statement)
+        loops.pop()
+        pre = outer
+        return [node("for", "", "", [xs, node("name", x.name, x.type), node("skip"), does])]
+      })
     }
     if (ts.isForOfStatement(s)) {
       if (s.awaitModifier || !ts.isVariableDeclarationList(s.initializer)) cannot("such a for loop")

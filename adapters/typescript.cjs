@@ -685,6 +685,9 @@ function uses(p, f, all = false) {
     }
     const target = p.functions.find(g => g.sf === file && (g.whole === d || g.node === d.initializer || g.node === d))
     if (target) return note("function", target.name, target.sf === f.sf ? "" : target.module)
+    const fixed = ts.isVariableDeclaration(d) && d.parent.flags & ts.NodeFlags.Const && d.parent.parent.parent.kind === ts.SyntaxKind.SourceFile && d.initializer
+    // One of another file is data too, when all of it is written there.
+    if (file !== f.sf && p.own.has(path.resolve(file.fileName)) && fixed && frozen(fixed)) return note("constant", id.text)
     if (file !== f.sf) return note("module", id.text, p.own.has(path.resolve(file.fileName)) ? path.relative(p.root, file.fileName) : packageOf(file.fileName))
     // A pattern with the g flag keeps a position, but these start at 0 and leave it there.
     const pattern = ts.isVariableDeclaration(d) && d.parent.flags & ts.NodeFlags.Const && d.initializer && ts.isRegularExpressionLiteral(d.initializer) && !/y[a-z]*$/.test(d.initializer.text)
@@ -701,6 +704,12 @@ function uses(p, f, all = false) {
     if (ts.isBinaryExpression(e)) return frozen(e.left) && frozen(e.right)
     if (ts.isNewExpression(e)) return ["Set", "Map"].includes(e.expression.getText()) && (e.arguments ?? []).every(frozen)
     if (ts.isRegularExpressionLiteral(e)) return !/[gy][a-z]*$/.test(e.text) // those keep a position
+    if (ts.isIdentifier(e)) {
+      const d = symbolOf(e)?.valueDeclaration
+      return !!d && ts.isVariableDeclaration(d) && !!(d.parent.flags & ts.NodeFlags.Const) && !!d.initializer && !ts.isIdentifier(d.initializer) && p.own.has(path.resolve(d.getSourceFile().fileName)) && d.parent.parent.parent.kind === ts.SyntaxKind.SourceFile && frozen(d.initializer)
+    }
+    // A function of the language under another name.
+    if (/^Object\.prototype\.(hasOwnProperty|toString)$|^(Number|Math)\.[A-Z_0-9]+$/.test(e.getText())) return true
     return ts.isLiteralExpression(e) || [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword].includes(e.kind)
   }
   f.node.parameters.forEach(visit)
