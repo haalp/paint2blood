@@ -139,6 +139,13 @@ function withTypes(ts, sf, version, parsed, taken) {
     for (const x of [...f.parameters.map(x => x.type), f.type]) if (x) count(x)
     const free = t => !t.constraint || ts.isTypeLiteralNode(t.constraint) && !t.constraint.members.length
     for (const t of f.typeParameters) if (free(t) && spots.get(t.name.text) === 1 && [...f.parameters.map(x => x.type), f.type && ts.isParenthesizedTypeNode(f.type) ? f.type.type : f.type].some(x => x && named(x, t.name.text))) chosen.set(t.name.text, "unknown")
+    // The same goes for one that is asked what it is.
+    const asked = n => {
+      const x = ts.isTypeOfExpression(n) ? n.expression : ts.isCallExpression(n) && n.arguments.length === 1 && /^((Array\.)?isArray|isPlainObject)$/.test(n.expression.getText(sf)) ? n.arguments[0] : undefined
+      const type = x && ts.isIdentifier(x) && f.parameters.find(y => y.name.getText(sf) === x.text)?.type
+      return !!type && f.typeParameters.some(t => free(t) && named(type, t.name.text) && chosen.set(t.name.text, "unknown")) || !!ts.forEachChild(n, asked)
+    }
+    if (f.body) asked(f.body)
     // What is in a list with lists in it can be a list too.
     const nested = n => { if (named(n, /./) && n.typeArguments && isNested(n.typeName.text)) n.typeArguments.forEach(a => { if (chosen.has(a.typeName?.text)) chosen.set(a.typeName.text, "unknown") }); ts.forEachChild(n, nested) }
     f.parameters.forEach(x => x.type && nested(x.type))

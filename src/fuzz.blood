@@ -584,16 +584,19 @@ fn way(mut rng: std.rand.Rng, value: std.json.Value) -> Vec<std.json.Value> {
 }
 
 /// A way as an argument of a type: a list, or one text with dots in it. "" for a type that can't be one.
-fn way_text(mut rng: std.rand.Rng, k: kinds.Kind, listed: bool, steps: Vec<std.json.Value>) -> str {
+fn way_text(mut rng: std.rand.Rng, k: kinds.Kind, kind: str, steps: Vec<std.json.Value>) -> str {
     let names = [if s.as_str() is .Some(name) { name.clone() } else { "${s.as_f64() ?? 0.0}".replace(".0", "") } for s in steps]
-    let any = ["{${if s is .Str(_) { "\"Text\"" } else { "\"Number\"" }}: {\"f0\": ${s.encode()}}}" for s in steps]
-    match kinds.blood(k) {
+    // A place is a number where the type has those.
+    let numbers = kind.contains("Number{")
+    let any = ["{${if numbers && !(steps[i] is .Str(_)) { "\"Number\"" } else { "\"Text\"" }}: {\"f0\": ${if numbers { steps[i].encode() } else { std.json.encode(names[i]) }}}}" for i in 0..steps.len()]
+    let out = match kinds.blood(k) {
         "str" => std.json.encode(std.text.join(names, ".")),
         "Vec<str>" => std.json.encode(names),
         "Vec<js.Value>" => "[${std.text.join(any, ", ")}]",
-        "js.Value" => if steps.len() == 1 && rng.below(2) == 0 { any[0].clone() } else if listed && rng.below(2) == 0 { "{\"Items\": {\"f0\": [${std.text.join(any, ", ")}]}}" } else { "{\"Text\": {\"f0\": ${std.json.encode(std.text.join(names, "."))}}}" },
+        "js.Value" => if steps.len() == 1 && rng.below(2) == 0 { any[0].clone() } else if kind.contains("Items{") && rng.below(2) == 0 { "{\"Items\": {\"f0\": [${std.text.join(any, ", ")}]}}" } else { "{\"Text\": {\"f0\": ${std.json.encode(std.text.join(names, "."))}}}" },
         _ => "",
     }
+    if out.is_empty() || !verdict.fits_kind(k, std.json.Value.parse(out) ?? .Null) { "" } else { out }
 }
 
 /// Up to `count` distinct argument lists. `most` is above 0 for an original that takes too long or stops on ordinary
@@ -628,7 +631,7 @@ pub fn cases(item: rules.Item, domains: std.json.Value, count: u64, seed: u64, m
             let key = item.f.params[1 - on].clone()
             if types[on].name == "js.Value" && ordinary(domains.get(key.name) ?? .Null) {
                 let steps = way(mut ways, std.json.Value.parse(args[on]) ?? .Null)
-                let text = way_text(mut ways, types[1 - on], key.kind.contains("Items{"), steps)
+                let text = way_text(mut ways, types[1 - on], key.kind, steps)
                 if !steps.is_empty() && !text.is_empty() { args[1 - on] = text }
             }
         }

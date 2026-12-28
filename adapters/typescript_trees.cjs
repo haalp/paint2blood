@@ -56,7 +56,7 @@ function kind(c, type) {
   const indexes = checker.getIndexInfosOfType(type)
   if (indexes.length === 1 && indexes[0].keyType.flags & F.String && !checker.getPropertiesOfType(type).length) {
     const of = kind(c, indexes[0].type)
-    return held(of) ? `Dict<str, ${of}>` : ""
+    return held(of) || of === "Any" ? `Dict<str, ${of}>` : ""
   }
   return kindOfObject?.(type) ?? ""
 }
@@ -84,6 +84,8 @@ const isSet = t => t.startsWith("Set<"), isMap = t => t.startsWith("Map<"), isDi
 /** The types of the keys and values. */
 const pair = t => inner(t).split(", ")
 const partsOf = t => t.slice(1, -1).split(", ")
+/** An object with any names, and anything under them. */
+const ANYTHING = "Dict<str, Any>"
 const isString = t => t === "str" || t === "text"
 const number = x => node("num", Object.is(x, -0) ? "-0" : String(x), "f64")
 
@@ -109,7 +111,7 @@ const times = (n, name) => n.a.reduce((sum, x) => sum + times(x, name), n.k === 
 const FOLDED = new Set(["floor", "ceil", "round", "trunc", "sqrt", "abs", "pow", "min", "max", "sign", "log", "log2", "log10", "exp", "sin", "cos", "tan", "cbrt"])
 const CONSTANTS = { Math, Number }
 /** How a value becomes one of any type, and what it is taken for again: helpers in anys.blood. */
-const WRAPPED = { f64: "of_number", str: "of_text", text: "of_text", bool: "of_flag", "Vec<Any>": "of_items", "Vec<f64>": "of_numbers", "Vec<str>": "of_texts", "Dict<str, Any>": "of_object", "Dict<str, f64>": "of_number_object", "Dict<str, str>": "of_text_object" }
+const WRAPPED = { f64: "of_number", str: "of_text", text: "of_text", bool: "of_flag", "Vec<Any>": "of_items", "Vec<f64>": "of_numbers", "Vec<str>": "of_texts", "Dict<str, Any>": "of_object", "Dict<str, f64>": "of_number_object", "Dict<str, str>": "of_text_object", Proto: "of_proto" }
 const UNWRAPPED = { f64: "number", str: "text", text: "text", bool: "flag", "Vec<Any>": "items", "Vec<f64>": "numbers", "Vec<str>": "texts", "Dict<str, Any>": "object", "Dict<str, f64>": "number_object", "Dict<str, str>": "text_object" }
 const RESERVED = ["ecma", "anys", "js", "runes", "std", "paint", "self"]
 const same = name => name.toLowerCase().replaceAll("_", "")
@@ -380,12 +382,11 @@ function lower(p, f, tools, linked = false) {
     }
     const on = receiver(e.expression)
     if (isDict(on.t)) {
-      const found = node("call", "dict.get", `Option<${pair(on.t)[1]}>`, [on, propertyName(e.argumentExpression)])
-      return mode === "maybe" ? found : must(found)
+      return entry(on, propertyName(e.argumentExpression), mode)
     }
     if (on.t === "Any") {
-      // Nothing of the language itself has this one.
-      if (e.argumentExpression.getText() === "Symbol.isConcatSpreadable") return any("symbol_of?", "Any", on)
+      const named = /^Symbol\.(isConcatSpreadable|iterator|toStringTag)$/.exec(e.argumentExpression.getText())
+      if (named) return any("symbol_of?", "Any", on, node("str", named[1], "str"))
       const key = ex(e.argumentExpression)
       if (key.t === "Any") return any("property?", "Any", on, any("key", "str", key))
       return isString(key.t) ? any("property?", "Any", on, fit(key, "str")) : key.t === "f64" ? any("at?", "Any", on, key) : cannot("an element of any value")
@@ -417,6 +418,11 @@ function lower(p, f, tools, linked = false) {
   const builtIn = e => {
     const d = ts.isIdentifier(e) && !variables.has(symbolOf(e)) && symbolOf(e)?.valueDeclaration
     return (d && ts.isVariableDeclaration(d) && d.initializer && d.parent.flags & ts.NodeFlags.Const ? strip(d.initializer) : e).getText()
+  }
+  /** What an object has under a name. A value of any type can say itself that there is none. */
+  const entry = (on, name, mode) => {
+    const found = node("call", "dict.get", `Option<${pair(on.t)[1]}>`, [on, name])
+    return pair(on.t)[1] === "Any" ? any("or_nothing", "Any", found) : mode === "maybe" ? found : must(found)
   }
   /** A key to look for, which is no property's name when it is a symbol. */
   const keyOf = e => { const n = ex(e); return n.t === "Any" ? any("key", "str", n) : fit(shown(sure(n)), "str") }
@@ -782,7 +788,8 @@ function lower(p, f, tools, linked = false) {
   const apartFrom = all => {
     const seen = new Set()
     const names = (n, out) => { if (n.k === "name" && n.t === "Any") out.add(n.v); n.a.forEach(x => names(x, out)); return out }
-    const sides = all.map(n => names(n, new Set())).filter(x => x.size)
+    // A text or a number isn't an object, whatever it was made of.
+    const sides = all.filter(n => /\bAny\b/.test(n.t)).map(n => names(n, new Set())).filter(x => x.size)
     if (sides.length < 2) return
     for (const side of sides) for (const x of side) {
       const s = [...variables].find(([, v]) => v.name === x)?.[0], d = s?.valueDeclaration
@@ -951,6 +958,11 @@ function lower(p, f, tools, linked = false) {
         return [node("do", "dict.set", "", [on, propertyName(l.argumentExpression), fit(sure(value), pair(on.t)[1])])]
       }
       if (isTuple(on.t)) cannot("a change to a tuple")
+    }
+    // o.name = v
+    if (ts.isPropertyAccessExpression(l) && ts.isIdentifier(strip(l.expression)) && isDict(variables.get(symbolOf(strip(l.expression)))?.type ?? "")) {
+      const on = ex(l.expression)
+      return [node("do", "dict.set", "", [on, node("str", l.name.text, "str"), fit(sure(value), pair(on.t)[1])])]
     }
     store(target, value.t)
     const to = place(target)
@@ -1143,6 +1155,14 @@ function lower(p, f, tools, linked = false) {
     if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && CHANGERS.has(n.expression.name.text) && root(n.expression.expression)) return true
     return !!ts.forEachChild(n, c => writtenIn(c, s))
   }
+  /** Whether the first statement after `let x` that has to do with it gives it a value, whichever way it goes. */
+  const setNext = (d, s) => {
+    const at = d.parent.parent, list = at.parent.statements, uses = n => ts.isIdentifier(n) && symbolOf(n) === s || !!ts.forEachChild(n, uses)
+    const first = all => { const n = all?.find(uses); return !!n && sets(n) }
+    const sets = n => ts.isBlock(n) ? first(n.statements) : ts.isIfStatement(n) ? !!n.elseStatement && !uses(n.expression) && sets(n.thenStatement) && sets(n.elseStatement)
+      : ts.isExpressionStatement(n) && ts.isBinaryExpression(n.expression) && n.expression.operatorToken.kind === K.EqualsToken && ts.isIdentifier(n.expression.left) && symbolOf(n.expression.left) === s && !uses(n.expression.right)
+    return first(list?.slice(list.indexOf(at) + 1))
+  }
   const CHANGERS = new Set(["push", "pop", "shift", "unshift", "splice", "fill", "sort", "reverse", "copyWithin"])
   const resultOf = up => { // `const x = new Array(n)`, whose type any[] says nothing, by what is put in it or returned
     if (!ts.isVariableDeclaration(up) || !ts.isIdentifier(up.name)) return ""
@@ -1196,6 +1216,8 @@ function lower(p, f, tools, linked = false) {
       if (all[0].t === "Any" && all[1].t === "f64") all[0] = any("own_number", "f64", all[0]), all[1].k !== "num" && cannot("Object.is")
       return all.every(n => n.t === "f64") ? node("call", "Object.is", "bool", all) : cannot("Object.is")
     }
+    // Only the language itself has properties with a symbol for a name here.
+    if (on === "Object" && name === "getOwnPropertyDescriptor" && args.length === 2 && /^Symbol\.\w+$/.test(args[1].getText()) && unboxed(args[0]).t === "Any") return any("described?", "Any", unboxed(args[0]))
     if (on === "Object" && args.length === 1 && ["keys", "getPrototypeOf", "getOwnPropertySymbols"].includes(name)) {
       const n = unboxed(args[0])
       if (name === "getOwnPropertySymbols") return n.t === "Any" ? any("symbols?", "Vec<Any>", n) : cannot("getOwnPropertySymbols")
@@ -1607,6 +1629,10 @@ function lower(p, f, tools, linked = false) {
         let a = maybe(e.left)
         if (a.k === "cond" && pre) a = temporary("kept", a)
         const b = apart(() => (nullable(e.right) ? maybe(e.right) : ex(e.right)))
+        if (a.t === "Any") {
+          if (!plain(a)) a = pre ? temporary("kept", a) : cannot("?? after a value of any type")
+          return node("cond", "", "Any", [any("is_nil", "bool", a), fit(sure(b), "Any"), a])
+        }
         if (!isOption(a.t)) return a.t === "none" ? b : a
         const t = join(inner(a.t), b.t)
         if (isOption(b.t) || b.t === "none") {
@@ -1667,6 +1693,8 @@ function lower(p, f, tools, linked = false) {
         if (isVec(n.t) || isString(n.t)) return node("length", "", "f64", [n])
       }
       if (e.getText() === "Object.prototype") return node("str", "Object", "Proto")
+      // What is asked of a property that isn't there.
+      if (e.questionDotToken && ts.isCallExpression(on) && on.expression.getText() === "Object.getOwnPropertyDescriptor") return ex(on)
       const n = ts.isIdentifier(on) && variables.has(symbolOf(on)) || e.name.text === "size" ? receiver(on) : node("none")
       if (n.t === "Any") return e.questionDotToken || !["length", "nodeType", "message", "name"].includes(e.name.text) ? cannot(`the property ${e.name.text} of any value`) : any("property?", "Any", n, node("str", e.name.text, "str"))
       if (e.name.text === "size" && (isSet(n.t) || isMap(n.t))) return node("call", "size", "f64", [n])
@@ -1675,8 +1703,7 @@ function lower(p, f, tools, linked = false) {
       const field = fields.get(n.t)?.get(e.name.text)
       if (field) return node("field", e.name.text, field, [n])
       if (isDict(n.t)) {
-        const found = node("call", "dict.get", `Option<${pair(n.t)[1]}>`, [n, node("str", e.name.text, "str")])
-        return mode === "maybe" ? found : must(found)
+        return entry(n, node("str", e.name.text, "str"), mode)
       }
       cannot(`the property ${e.name.text}`)
     }
@@ -1686,6 +1713,17 @@ function lower(p, f, tools, linked = false) {
       const like = linked && alike(checker.getTypeAtLocation(e))
       if (like) return make(e, like)
       if (isDict(of) && !e.properties.length) return node("call", "map.new", of)
+      // One of anything, by its names.
+      const up = e.parent && ts.isPropertyAssignment(e.parent) && e.parent.parent
+      if (["Any", ANYTHING].includes(of || (t ? kind(p, t) : up && anythings.has(up) && "Any"))) {
+        anythings.add(e)
+        const [on, ...more] = e.properties, from = on && ts.isSpreadAssignment(on) ? any("spread", ANYTHING, fit(sure(maybe(on.expression)), "Any")) : undefined
+        const parts = from ? more : [...e.properties]
+        if (!parts.length) return from ?? node("call", "map.new", ANYTHING)
+        const names = parts.map(x => ts.isShorthandPropertyAssignment(x) || ts.isPropertyAssignment(x) && !ts.isComputedPropertyName(x.name) ? node("str", x.name.text, "str") : ts.isPropertyAssignment(x) ? propertyName(x.name.expression) : cannot("an object"))
+        const values = parts.map(x => (ts.isShorthandPropertyAssignment(x) ? shorthand(x.name) : nullable(x.initializer) ? maybe(x.initializer) : ex(x.initializer))).map(n => fit(sure(n), "Any"))
+        return any("made", ANYTHING, from ?? node("call", "map.new", ANYTHING), node("list", "", "Vec<str>", names), node("list", "", "Vec<Any>", values))
+      }
       if ((isDict(of) || !of || !t) && e.properties.length === 1 && ts.isSpreadAssignment(e.properties[0])) {
         const x = ex(e.properties[0].expression)
         if (isDict(x.t) && (!isDict(of) || x.t === of)) return node("call", "map.copied", x.t, [x])
@@ -1802,9 +1840,11 @@ function lower(p, f, tools, linked = false) {
     if (d.initializer && ts.isFunctionLike(strip(d.initializer))) return innerFunction(checker.getSymbolAtLocation(d.name))
     const known = kindAt(d.name)
     const v = declare(d.name, d.type || !d.initializer ? known : "")
+    if (!d.initializer && v.type === "Any") return [node("let", v.name, "Any", [any("nothing", "Any")])]
     if (!d.initializer && checker.getTypeAtLocation(d.name).flags & (F.Unknown | F.Any)) {
       // `let x`, when the compiler knows that it has a value wherever it is read
       const s = checker.getSymbolAtLocation(d.name), unset = n => ts.isIdentifier(n) && n !== d.name && symbolOf(n) === s && !(ts.isBinaryExpression(n.parent) && n.parent.left === n && n.parent.operatorToken.kind === K.EqualsToken) && has(n, F.Undefined | F.Any) || !!ts.forEachChild(n, unset)
+      if (isVec(v.type) && setNext(d, s)) return [node("let", v.name, v.type, [])]
       if (["bool", "str"].includes(v.type) && !unset(f.node.body)) return [node("let", v.name, v.type, [])]
       if (!["?", "f64"].includes(v.type)) cannot("a variable without a value or a type")
       if (!v.hole) { v.hole = true; changed = true }
@@ -1838,6 +1878,7 @@ function lower(p, f, tools, linked = false) {
       return fit(sure(ts.isShorthandPropertyAssignment(x.parent) ? shorthand(x) : isOption(t) ? maybe(x) : ex(x)), t)
     }))
   }
+  const anythings = new Set() // objects written in place that can have anything in them
   const shorthand = id => {
     const v = variables.get(checker.getShorthandAssignmentValueSymbol(id.parent))
     if (!v) cannot(`the name ${id.text}`)
@@ -2041,6 +2082,11 @@ function lower(p, f, tools, linked = false) {
     if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(strip(e.expression)) && p.methodOf(p, strip(e.expression))) return simple(() => [node("run", "", "", [methodCall(e, true)])])
     if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression)) {
       const name = e.expression.name.text
+      if (e.expression.getText() === "Object.assign" && e.arguments.length > 1 && !e.arguments.some(ts.isSpreadElement)) return simple(() => {
+        const to = receiver(e.arguments[0])
+        if (to.t !== ANYTHING || to.k !== "name") cannot("Object.assign")
+        return e.arguments.slice(1).map(x => node("do", "dict.merge", "", [to, any("spread", ANYTHING, fit(sure(maybe(x)), "Any"))]))
+      })
       const on = kindAt(e.expression.expression) || (ts.isIdentifier(strip(e.expression.expression)) && variables.get(symbolOf(strip(e.expression.expression)))?.type) || ""
       if (isSet(on) || isMap(on)) return simple(() => keyedChange(receiver(e.expression.expression), name, [...e.arguments]))
       if (isVec(on) || !on) {
@@ -2077,6 +2123,10 @@ function lower(p, f, tools, linked = false) {
       const at = strip(e.expression), on = receiver(at.expression)
       if (on.t === "Vec<f64>") return simple(() => { rooted(on); return [node("do", "drop", "", [on, num(at.argumentExpression)])] })
       if (isDict(on.t)) return simple(() => keyedChange(on, "delete", [at.argumentExpression]))
+    }
+    if (ts.isDeleteExpression(e) && ts.isPropertyAccessExpression(strip(e.expression))) {
+      const at = strip(e.expression), on = receiver(at.expression)
+      if (isDict(on.t) && on.k === "name") return [node("do", "dict.delete", "", [on, node("str", at.name.text, "str")])]
     }
     cannot("an expression whose value isn't used")
   }

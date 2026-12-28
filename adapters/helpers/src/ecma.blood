@@ -247,6 +247,10 @@ pub fn give_own<V>(mut o: Map<str, V>, move k: str, move v: V) {
     assert k != "__proto__"
     o.insert(k, v)
 }
+/// Object.assign(o, from)
+pub fn merge_own<V: Clone>(mut o: Map<str, V>, from: Map<str, V>) {
+    for k in object_keys(from) { if from.lookup(k) is .Some(v) { put_own(mut o, k, v.clone()) } }
+}
 /// o[k].push(v)
 pub fn push_own<T>(mut o: Map<str, Vec<T>>, k: str, move v: T) fails { paint.Raise } {
     if !o.contains(k) {

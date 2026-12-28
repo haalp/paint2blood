@@ -221,6 +221,7 @@ pub fn shown(t: str) -> str {
     if t == "Proto" { return "str" }
     if t.starts_with("Vec<") { return "Vec<${shown(inside(t))}>" }
     if t.starts_with("Option<") { return "Option<${shown(inside(t))}>" }
+    if t.ends_with(", Any>") { return shown("${t[0..t.len() - 4]}js.Value>") }
     if numeric(t) { return t.replace("<f64", "<u64") }
     if t.starts_with("Dict<") { return "Map<${t[5..t.len()]}" }
     if t.starts_with("L:") { return "u64" }
@@ -617,6 +618,7 @@ fn keyed_change(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
     let on = place(n.a[0], mut m)?
     let of = n.a[0].t.clone()
     if n.v.ends_with(".clear") { return "$on.clear()\n" }
+    if n.v == "dict.merge" { return "ecma.merge_own(mut $on, ${expr(n.a[1], mut m)?.t})\n" }
     let out = ""
     let given: Vec<str> = []
     for i in 1..n.a.len() {

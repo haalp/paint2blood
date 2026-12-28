@@ -701,6 +701,24 @@ export function counted(xs: number[]): number { let n = 0; total(xs, x => { n++;
 ''',
 }
 
+# Objects with any names and values, and names that the language gives with its symbols.
+ANYTHING = r'''
+export function renamed(o: Record<string, any>, from: string, to: string): Record<string, any> { const out: Record<string, any> = {}; for (const k of Object.keys(o)) out[k === from ? to : k] = o[k]; return out }
+export function put(o: any, k: string, v: unknown): unknown { return { ...o, [k]: v, last: k } }
+export function flatten(o: any, before: string): Record<string, unknown> { const out: Record<string, unknown> = {}; for (const k of Object.keys(o)) { const v = o[k], name = before ? `${before}.${k}` : k; if (typeof v === "object" && v !== null && !Array.isArray(v)) Object.assign(out, flatten(v, name)); else out[name] = v } return out }
+export function first(o: Record<string, any>): any { return o.a ?? o["b"] }
+export function named(x: unknown, n: number): Record<string, any> { const out: Record<string, any> = { x }; out.size = n; out.x2 = [n, x]; if (n > 5) delete out.x; return out }
+export function wrapped(x: unknown): any { return { x, kind: typeof x, nested: { list: [x, 1] } } }
+export function counted(o: Record<string, unknown>): number { let n = 0; for (const k in o) if (o[k] !== undefined) n++; return n }
+export function listed(x: unknown): boolean { return x != null && typeof (x as any)[Symbol.iterator] === "function" }
+export function tagged(x: any): string { return String(x[Symbol.toStringTag]) }
+export function plainly(x: any): boolean { let top = x; while (Object.getPrototypeOf(top) !== null) top = Object.getPrototypeOf(top); return Object.getPrototypeOf(x) === top }
+function part(o: any, k: string): any { return o == null ? undefined : o[k] }
+export function half(s: string, i: number): string { const x = part(s, String(Math.abs(Math.trunc(i)) % 9)); return x === undefined ? "none" : String(typeof x === "string") + part(x, "length") + (part(x, "1") === undefined) + (x === "a") } // half a character is a text too
+export function reached(o: any, path: string | string[]): boolean { let way; if (Array.isArray(path)) { way = path } else { way = [path] } for (const k of way) { if (o == null || !Object.hasOwn(o, k)) return false; o = o[k] } return way.length > 0 }
+export function recased<T>(o: T): T { if (Array.isArray(o)) return o.map(x => recased(x)) as T; if (typeof o === "object" && o !== null && Object.getPrototypeOf(o) === Object.prototype) { const out: any = {} as T; for (const k of Object.keys(o)) out[k.toUpperCase()] = recased((o as any)[k]); return out } return o }
+'''
+
 # Functions that take an iterator.
 ITERATORS = r'''
 export function count<T>(source: Iterator<T>): number { let total = 0; let next = source.next(); while (!next.done) { total++; next = source.next() } return total }
@@ -1268,6 +1286,13 @@ export function twice(n: number): number { return n * 2 }
             text = (port / "src/copy.blood").read_text()
             self.assertIn("/// Part of longest.\nfn longest_total(xs: Vec<str>, least_for_of: f64) -> f64", text)
             self.assertIn("return copy.longest_total(words, least)?", text)
+
+    def test_objects_with_anything_in_them(self):
+        port, out = self.draft("things", ANYTHING, "--seed", 5)
+        self.assertIn("0 left as stubs", out)
+        self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+        text = (port / "src/things.blood").read_text()
+        self.assertIn("pub fn renamed(o: Map<str, js.Value>, from: str, to: str) -> Map<str, js.Value>", text)
 
     def test_iterators_as_arguments(self):
         port, out = self.draft("iters", ITERATORS, "--seed", 5)
