@@ -1,5 +1,5 @@
 """Calls to Python's library in words that `draft` knows: operator, itertools and functions with a name of their own, for python.py."""
-import ast, copy
+import ast, builtins, copy
 
 BINARY = {"add": ast.Add, "sub": ast.Sub, "mul": ast.Mult, "truediv": ast.Div, "floordiv": ast.FloorDiv, "mod": ast.Mod, "pow": ast.Pow,
           "xor": ast.BitXor, "and_": ast.BitAnd, "or_": ast.BitOr, "lshift": ast.LShift, "rshift": ast.RShift, "concat": ast.Add}
@@ -33,6 +33,9 @@ class Plain(ast.NodeTransformer):
         self.parents = {id(child): n for n in ast.walk(node) for child in ast.iter_child_nodes(n)}
         self.over = {id(n.iter) for n in ast.walk(node) if isinstance(n, (ast.For, ast.comprehension))}
         self.bound = {name: found[0].value for name, found in self.stored.items() if self.is_bound(node, name, found)}
+        # error = TypeError("..."), for one place or several that raise it
+        self.errors = {name: found[0].value for name, found in self.stored.items() if len(found) == 1 and isinstance(found[0].value, ast.Call) and self.only_raised(node, name)
+                       and all(isinstance(x, (ast.Constant, ast.Name)) for x in found[0].value.args) and not found[0].value.keywords}
         self.iterators = {name for name, found in self.stored.items() if any(isinstance(x.value, ast.Call) and getattr(x.value.func, "id", "") == "iter" for x in found)}
 
     def is_bound(self, node, name, found):
@@ -44,6 +47,12 @@ class Plain(ast.NodeTransformer):
         times = sum(x.id == on for x in names_in(node, (ast.Store, ast.Del))) + (on in self.args)
         used = names_in(node, ast.Load)
         return on in self.local and times == 1 and all(isinstance(self.parents[id(x)], ast.Call) and self.parents[id(x)].func is x for x in used if x.id == name)
+
+    def only_raised(self, node, name):
+        """Whether a name stands for one of Python's own exceptions and is only raised."""
+        made = self.stored[name][0].value.func
+        kind = getattr(builtins, made.id, None) if isinstance(made, ast.Name) and not (made.id in self.local or made.id in self.others or made.id in self.homes) else None
+        return isinstance(kind, type) and issubclass(kind, Exception) and all(isinstance(self.parents[id(x)], ast.Raise) for x in names_in(node, ast.Load) if x.id == name)
 
     def member(self, n, module):
         """The name in one of Python's modules that this is, or ""."""
@@ -124,6 +133,12 @@ class Plain(ast.NodeTransformer):
         first = ast.Call(ast.Name("next", ast.Load()), [places, ast.Call(ast.Name("len", ast.Load()), [copy.deepcopy(over)], [])], [])
         return ast.Subscript(copy.deepcopy(over), ast.Slice(None, first) if how == "takewhile" else ast.Slice(first, None), ast.Load())
 
+    def visit_Raise(self, n):
+        n = self.generic_visit(n)
+        if isinstance(n.exc, ast.Name) and n.exc.id in self.errors:
+            n.exc = self.like(copy.deepcopy(self.errors[n.exc.id]), n)
+        return n
+
     def visit_AnnAssign(self, n):
         n = self.generic_visit(n)
         name = n.target.id if isinstance(n.target, ast.Name) else ""
@@ -134,7 +149,7 @@ class Plain(ast.NodeTransformer):
     def visit_Assign(self, n):
         n = self.generic_visit(n)
         name = n.targets[0].id if len(n.targets) == 1 and isinstance(n.targets[0], ast.Name) else ""
-        if name in self.bound:
+        if name in self.bound or name in self.errors:
             return self.like(ast.Pass(), n)
         value = n.value
         if name in self.stored and isinstance(value, ast.GeneratorExp) and self.once(name) and self.calm(value):

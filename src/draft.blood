@@ -1039,6 +1039,13 @@ fn arithmetic(op: str, left: Code, right: Code, power: str, digits: Digits) -> C
         if op == "^" { return loose("${tight(a)} != ${tight(b)}", "bool") }
         return if risky(b.t) { loose("if ${tight(b)} { ${if op == "|" { "true" } else { a.t }} } else { ${if op == "|" { a.t } else { "false" }} }", "bool") } else { loose("${tight(a)} ${if op == "|" { "||" } else { "&&" }} ${tight(b)}", "bool") }
     }
+    if op == "+" && is_tuple(a.kind) && is_tuple(b.kind) {
+        let (first, second) = (parts_of(a.kind, "("), parts_of(b.kind, "("))
+        if holds(a.kind) || holds(b.kind) { fail wrong(op, a) }
+        let all = ["left_one.$i.clone()" for i in 0..first.len()]
+        for i in 0..second.len() { all.push("right_one.$i.clone()") }
+        return code("{\nlet left_one = ${a.t}\nlet right_one = ${b.t}\n(${std.text.join(all, ", ")})\n}", "(${std.text.join(first, ", ")}, ${std.text.join(second, ", ")})")
+    }
     if op == "+" && a.kind == "str" && b.kind == "str" {
         if glued([a.clone(), b.clone()]) is .Some(t) { return code(t, "str") }
         return code("\"${piece(a)}${piece(b)}\"", "str")

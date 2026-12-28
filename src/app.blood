@@ -806,7 +806,8 @@ fn first_wrong(tried: Project, o: Options, seed: u64, keys: Vec<str>, cases: u64
 /// `growing` are the functions where that may happen with other inputs than those tried so far.
 fn widen(tried: Project, o: Options, seed: u64, mut rows: Vec<verdict.Row>, mut d: Drafts, mut larger: Map<str, str>, growing: Set<str>, helpers: Vec<(str, str)>)
     needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, std.Malformed, Stop } {
-    let fine = [r.key.clone() for r in rows if r.status == .Painted && growing.contains(r.key)]
+    // Those that already need small inputs to end in time would only take long.
+    let fine = [r.key.clone() for r in rows if r.status == .Painted && growing.contains(r.key) && !r.detail.contains("with small numbers")]
     let late = first_wrong(tried, o, seed, fine, 300)?
     // One without arguments has a single result, which may only take the original longer.
     let unsure = [r.key.clone() for r in rows if r.status == .Weak]

@@ -55,6 +55,21 @@ def checked(x: int) -> int:
     return 0
 
 
+def shapes(a: list[int], b: list[int]) -> bool:
+    both = (len(a), 1) + (2, len(b))
+    return both[0] == both[3]
+
+
+class Row:
+    def __init__(self, items: list[int]) -> None:
+        error = TypeError("a row needs items")
+        if not items:
+            raise error
+        if items[0] < 0:
+            raise error
+        self.items = items
+
+
 def lasting(xs: list[bool], i: int) -> bool:
     out = True
     out |= xs[i]
@@ -71,7 +86,7 @@ class Parts(unittest.TestCase):
             run = lambda *args: subprocess.run([str(ROOT / "paint2blood"), *map(str, args)], capture_output=True, text=True).stdout
             run("prime", root / "lib", root / "port")
             out = run("draft", root / "port", "--seed", 3, "--cases", 200)
-            for name in "sieve stepped either found pair checked lasting History_new History_push".split():
+            for name in "sieve stepped either found pair checked lasting shapes Row_new History_new History_push".split():
                 self.assertRegex(out, rf"█ parts.{name} ")
             self.assertIn(" 0 differ", run("check", root / "port", "--seed", 101, "--cases", 300))
 

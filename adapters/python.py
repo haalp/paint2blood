@@ -1839,6 +1839,11 @@ def modules(src, skipped, paths=None):
                 skipped.append(f"{path.with_suffix('.pyi').name}: {error}")
         for name, node in functions.items():
             careful(module, name, node, lambda: (level(node), simplify(node, homes, {*functions, *classes, *variables})))
+        for made in classes.values():
+            for node in made.body:
+                if isinstance(node, ast.FunctionDef):
+                    with contextlib.suppress(Exception):
+                        simplify(node, homes, {*functions, *classes, *variables})
         yield module, imports, functions, variables, constants, names, classes, homes
 
 
