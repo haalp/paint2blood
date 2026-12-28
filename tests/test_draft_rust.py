@@ -1071,8 +1071,9 @@ impl Dynamic {
 ZONES = {
     "lib.rs": r"""pub mod zone; pub mod time;
 """,
-    "zone.rs": r"""pub trait Shift: Sized + Clone { fn seconds(&self) -> i32; }
-pub trait Zone: Sized + Clone { type Shift: Shift; fn at(&self, local: i64) -> Self::Shift; fn from_shift(s: &Self::Shift) -> Self; }
+    "zone.rs": r"""use crate::time::{Found, Moment};
+pub trait Shift: Sized + Clone { fn seconds(&self) -> i32; fn fixed(&self) -> Fixed { Fixed { east: self.seconds() } } }
+pub trait Zone: Sized + Clone { type Shift: Shift; fn at(&self, local: i64) -> Self::Shift; fn from_shift(s: &Self::Shift) -> Self; fn at_local(&self, n: i64) -> Found<Moment<Self>> { if n > 0 { Found::One(Moment::new(n, self.at(n))) } else { Found::Nothing } } }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fixed { pub east: i32 }
 impl Shift for Fixed { fn seconds(&self) -> i32 { self.east } }
@@ -1116,8 +1117,18 @@ impl<Z: Zone> Moment<Z> {
 pub struct Days<Z: Zone> { at: Moment<Z>, left: u8 }
 impl<Z: Zone> Iterator for Days<Z> { type Item = i64; fn next(&mut self) -> Option<Self::Item> { if self.left == 0 { return None } self.left -= 1; self.at.seconds = self.at.seconds.wrapping_add(86400); Some(self.at.seconds) } }
 impl<Z: Zone> DoubleEndedIterator for Days<Z> { fn next_back(&mut self) -> Option<Self::Item> { if self.left == 0 { return None } self.left -= 1; let n: Self::Item = self.at.seconds.wrapping_add(86400 * self.left as i64); Some(n) } }
-fn mapped<Z: Zone, F: Fn(i64) -> i64>(m: &Moment<Z>, f: F) -> Option<Moment<Z>> { let to = f(m.seconds); (if to > 5 { Answer::One(Moment { seconds: to, shift: m.shift.clone() }) } else { Answer::Nothing }).single() }
+fn mapped<Z: Zone, F: Fn(i64) -> i64>(m: &Moment<Z>, f: F) -> Option<Moment<Z>> { let to = f(m.seconds); let found: Answer<Moment<Z>> = if to > 5 { Answer::One(Moment { seconds: to, shift: m.shift.clone() }) } else { Answer::Nothing }; found.single() }
 impl<Z: Zone> Moment<Z> { pub fn halved(&self) -> Option<Moment<Z>> { mapped(self, |x| x / 2) } }
+impl<Z: Zone> Moment<Z> {
+    pub fn place(&self) -> Z { Zone::from_shift(&self.shift) }
+    pub fn moved(&self, n: i64) -> Option<Moment<Z>> { changed(self, |x| self.place().at_local(n).single().filter(|y| y.earlier(&x))) }
+    pub fn clock(&self) -> Clock { Clock { s: 5 } + self.shift.fixed() }
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clock { pub s: u32 }
+impl std::ops::Add<Fixed> for Clock { type Output = Clock; fn add(self, by: Fixed) -> Clock { Clock { s: (self.s as i64 + by.east as i64).rem_euclid(86400) as u32 } } }
+impl<Z: Zone> Moment<Z> { pub fn found(&self, n: i64) -> Found<Moment<Z>> { self.place().at_local(n) } }
+pub fn firsts(f: Found<Moment<Utc>>) -> Option<Moment<Utc>> { f.single() }
 """,
 }
 
@@ -1500,10 +1511,10 @@ pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_al
             crate.mkdir()
             for name, text in ZONES.items():
                 (crate / name).write_text(text)
-            self.assertIn("Wrote 26 stubs", run("prime", crate, port).stdout)
+            self.assertIn("Wrote 32 stubs", run("prime", crate, port).stdout)
             out = run("draft", port, "--seed", 5).stdout
-            self.assertIn("16 of 26 unwritten functions drafted and matching the original, 6 drafted but not checked", out)
-            self.assertRegex(out, r"█ time\.Moment_with_minute ")
+            self.assertIn("20 of 32 unwritten functions drafted and matching the original, 8 drafted but not checked", out)
+            for name in ("with_minute", "moved", "place", "clock"): self.assertRegex(out, rf"█ time\.Moment_{name} |▒ time\.Moment_{name} ")
             # What a helper needs besides its arguments still counts.
             self.assertRegex(run("scan", crate).stdout, r"· time\.late: calls clocked, which can't be painted")
 

@@ -1155,9 +1155,12 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
     there.sort();
     let scopes: HashMap<usize, Scope> = there.iter().map(|n| {
         let mut s = scope(&modules[*n]);
-        // The types in `Heap::<Job>` are looked for from outside of the module.
-        let made = modules[*n].made.iter().map(|(name, x)| (name.clone(), format!("{}::<{}{}>", x.of, always(&modules[*n], &x.of), x.args.iter().map(|t| owned(t, &s, &format!("m{n}"))).collect::<Vec<_>>().join(", ")))).chain(lasting(&modules[*n])).collect();
-        s.made = made;
+        // The types in `Heap::<Job>` are looked for from outside of the module, also those in `Heap::<Pair<Job>>`.
+        for _ in 0..8 {
+            let made: HashMap<String, String> = modules[*n].made.iter().map(|(name, x)| (name.clone(), format!("{}::<{}{}>", x.of, always(&modules[*n], &x.of), x.args.iter().map(|t| owned(t, &s, &format!("m{n}"))).collect::<Vec<_>>().join(", ")))).chain(lasting(&modules[*n])).collect();
+            if made == s.made { break }
+            s.made = made;
+        }
         (*n, s)
     }).collect();
     // The types that functions are handed or give, whose compile errors belong to all of those functions.

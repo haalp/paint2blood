@@ -346,6 +346,7 @@ impl Walk<'_> {
     }
 
     fn pattern(&mut self, p: &Pat, t: &Ty) -> Out<Node> {
+        if let Some(new) = self.of_form(p, t) { return self.pattern(&new, t) }
         let t = &self.see(t);
         let parts = |w: &mut Self, all: &punctuated::Punctuated<Pat, Token![,]>, of: &[Ty]| -> Out<Vec<Node>> {
             if all.len() != of.len() { return no("a pattern with ..") }
@@ -537,6 +538,11 @@ impl Walk<'_> {
             return Ok(node("lambda", "", t.clone(), vec![f]));
         }
         if let Some(n) = self.form_call(e, t)? { return self.fitting(n, t) }
+        if matches!(e, Expr::Call(_) | Expr::Path(_) | Expr::Struct(_)) { if let Some(of) = self.written(t) {
+            let mut new = e.clone();
+            self.as_wanted(&mut new, &of);
+            if new != *e { let n = self.expr(&new)?; return self.fitting(n, t) }
+        } }
         let n = self.expr(e)?;
         self.fitting(n, t)
     }
@@ -1861,6 +1867,8 @@ impl Walk<'_> {
         let (vars, used, places, constants) = (self.vars.clone(), self.used.clone(), self.places.clone(), self.constants.clone());
         let why = match self.written_out(name, whole, args, why) { Ok(n) => return Ok(n), Err(why) => why };
         (self.vars, self.used, self.places, self.constants) = (vars, used, places, constants);
+        // There is no other way for one that is handed a closure.
+        if args.iter().any(|a| matches!(a, Expr::Closure(_))) { return Err(why) }
         self.generic_call(name, whole, args, None).map_err(|e| if e.contains("a call to") { why } else { e })
     }
 

@@ -383,7 +383,7 @@ impl<'b> Walk<'b> {
     }
 
     /// The type of a value as it is written, when a part can be made for it.
-    fn written(&self, t: &Ty) -> Option<Type> {
+    pub fn written(&self, t: &Ty) -> Option<Type> {
         let name = match self.see(t) {
             Num(n) => n.to_string(), Bool => "bool".into(), Char => "char".into(), Str => "String".into(),
             Record(n) | Union(n) | Choice(n) => n,
@@ -526,6 +526,66 @@ impl<'b> Walk<'b> {
         self.generic_call(&name, f, &c.args.iter().collect::<Vec<_>>(), Some(&form)).map(Some)
     }
 
+    /// `TimeZone::from_offset(&x)`, which only what it has to give tells the type of, as `Utc::from_offset(&x)`.
+    pub fn wanted_call(&self, e: &Expr, t: &Type) -> Option<Expr> {
+        let (Expr::Call(c), Type::Path(t)) = (e, t) else { return None };
+        let (Expr::Path(p), Some(t)) = (&*c.func, t.path.get_ident()) else { return None };
+        if p.qself.is_some() || p.path.segments.len() != 2 || p.path.segments[0].arguments != PathArguments::None { return None }
+        let (of, name) = (&p.path.segments[0].ident, &p.path.segments[1].ident);
+        let own = |s: &Signature| s.receiver().is_none() && matches!(&s.output, ReturnType::Type(_, t) if matches!(&**t, Type::Path(p) if p.path.is_ident("Self")));
+        let is = self.file.items.iter().any(|i| matches!(i, Item::Trait(x) if x.ident == *of && x.items.iter().any(|m| matches!(m, TraitItem::Fn(f) if f.sig.ident == *name && own(&f.sig)))));
+        let args = &c.args;
+        is.then(|| parse_quote!(#t::#name(#args)))
+    }
+
+    /// `Found::One(x)` as `FoundMoment::One(x)`, where that is what is taken apart.
+    pub fn of_form(&self, p: &Pat, t: &Ty) -> Option<Pat> {
+        let Union(form) = self.see(t) else { return None };
+        let of = self.made.get(&form).map(|m| &m.of).filter(|of| **of != form)?;
+        let mut new = p.clone();
+        let path = match &mut new { Pat::TupleStruct(p) => &mut p.path, Pat::Struct(p) => &mut p.path, Pat::Path(p) => &mut p.path, _ => return None };
+        if path.segments.len() != 2 || path.segments[0].ident != *of { return None }
+        path.segments[0] = PathSegment::from(Ident::new(&form, Span::call_site()));
+        Some(new)
+    }
+
+    /// Writes what `e` gives with the type that it has to be: `Found::One(x)` of a `Found<Moment>` is `FoundMoment::One(x)`.
+    pub fn as_wanted(&self, e: &mut Expr, t: &Type) {
+        if let Some(new) = self.wanted_call(e, t) { *e = new; return }
+        let form = |p: &mut syn::Path| {
+            let Type::Path(t) = t else { return };
+            let Some((name, m)) = t.path.get_ident().and_then(|i| self.made.get_key_value(&i.to_string())) else { return };
+            if m.of != *name && p.segments.len() == 2 && p.segments[0].ident == m.of && matches!(m.item, Item::Enum(_)) { p.segments[0] = PathSegment::from(Ident::new(name, Span::call_site())) }
+        };
+        match e {
+            Expr::Paren(p) => self.as_wanted(&mut p.expr, t),
+            Expr::Group(g) => self.as_wanted(&mut g.expr, t),
+            Expr::Block(b) => self.last_as_wanted(&mut b.block, t),
+            Expr::If(i) => { self.last_as_wanted(&mut i.then_branch, t); if let Some((_, e)) = &mut i.else_branch { self.as_wanted(e, t) } }
+            Expr::Match(m) => m.arms.iter_mut().for_each(|a| self.as_wanted(&mut a.body, t)),
+            Expr::Path(p) if p.qself.is_none() => form(&mut p.path),
+            Expr::Struct(s) => form(&mut s.path),
+            Expr::Call(c) => {
+                let Expr::Path(p) = &mut *c.func else { return };
+                if (p.path.is_ident("Some") && type_name(t) == "Option" || p.path.is_ident("Ok") && ok_type(t).is_some()) && c.args.len() == 1 { self.as_wanted(&mut c.args[0], ok_or_some(t)) }
+                else if p.qself.is_none() { form(&mut p.path) }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn last_as_wanted(&self, b: &mut Block, t: &Type) {
+        struct Returns<'a, 'b>(&'a Walk<'b>, &'a Type);
+        impl VisitMut for Returns<'_, '_> {
+            fn visit_expr_return_mut(&mut self, r: &mut ExprReturn) { visit_mut::visit_expr_return_mut(self, r); if let Some(e) = &mut r.expr { self.0.as_wanted(e, self.1) } }
+            // What a closure returns is its own.
+            fn visit_expr_closure_mut(&mut self, _: &mut ExprClosure) {}
+            fn visit_item_mut(&mut self, _: &mut Item) {}
+        }
+        Returns(self, t).visit_block_mut(b);
+        if let Some(Stmt::Expr(e, None)) = b.stmts.last_mut() { self.as_wanted(e, t) }
+    }
+
     /// A call to a generic function, with the types that its arguments have.
     /// `gives`: what it has to give, when that is known.
     pub fn generic_call(&mut self, name: &str, f: &ItemFn, args: &[&Expr], gives: Option<&str>) -> Out<Node> {
@@ -546,6 +606,7 @@ impl<'b> Walk<'b> {
     /// `Buffer { .. }` without its arguments is what the function gives.
     pub fn form_given(&self, f: &mut ItemFn, output: Option<&Type>) {
         let Some(t) = output.cloned().or(match &f.sig.output { ReturnType::Type(_, t) => Some((**t).clone()), _ => None }) else { return };
+        self.last_as_wanted(&mut f.block, &t);
         let form = type_name(ok_or_some(&t));
         let of = self.base(&form);
         if of != form { Literal(of, form).visit_item_fn_mut(f) }
@@ -559,7 +620,7 @@ impl<'b> Walk<'b> {
             let t = match &*p.ty { Type::Reference(r) => &*r.elem, t => t };
             let Type::Path(t) = t else { continue };
             // `FpResult<T>`, which something made for `FpResult<f32>` is handed to.
-            if let (Record(have), PathArguments::AngleBracketed(a)) = (self.see(&x.t), &t.path.segments.last().unwrap().arguments) {
+            if let (Record(have) | Union(have), PathArguments::AngleBracketed(a)) = (self.see(&x.t), &t.path.segments.last().unwrap().arguments) {
                 let given = self.special.borrow().iter().find(|s| s.name == have).map(|s| s.args.clone()).or_else(|| self.made.get(&have).map(|m| m.args.clone()));
                 for (n, t) in a.args.iter().filter(|a| !matches!(a, GenericArgument::Lifetime(_))).zip(given.into_iter().flatten()) { names.entry(n.to_token_stream().to_string()).or_insert(t); }
             }
