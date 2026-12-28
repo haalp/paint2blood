@@ -45,7 +45,7 @@ function kind(c, type) {
   }
   if (!(type.flags & F.Object)) return ""
   const library = type.symbol?.declarations?.every(d => d.getSourceFile().hasNoDefaultLib || /[\\/]lib\.[^\\/]*\.d\.ts$/.test(d.getSourceFile().fileName))
-  if (library && type.symbol.name === "ArrayLike") {
+  if (library && /^(ArrayLike|Iterable)$/.test(type.symbol.name)) {
     const inner = kind(c, checker.getTypeArguments(type)[0])
     return inner && `Vec<${inner}>`
   }
@@ -1724,6 +1724,9 @@ function lower(p, f, tools, linked = false) {
     const known = kindAt(d.name)
     const v = declare(d.name, d.type || !d.initializer ? known : "")
     if (!d.initializer && checker.getTypeAtLocation(d.name).flags & (F.Unknown | F.Any)) {
+      // `let x`, when the compiler knows that it has a value wherever it is read
+      const s = checker.getSymbolAtLocation(d.name), unset = n => ts.isIdentifier(n) && n !== d.name && symbolOf(n) === s && !(ts.isBinaryExpression(n.parent) && n.parent.left === n && n.parent.operatorToken.kind === K.EqualsToken) && has(n, F.Undefined | F.Any) || !!ts.forEachChild(n, unset)
+      if (["bool", "str"].includes(v.type) && !unset(f.node.body)) return [node("let", v.name, v.type, [])]
       if (!["?", "f64"].includes(v.type)) cannot("a variable without a value or a type")
       if (!v.hole) { v.hole = true; changed = true }
       return [node("let", v.name, v.type, [node("call", "hole", v.type)])]

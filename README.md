@@ -222,6 +222,7 @@ every object has a place in a list in the generated `src/linked.blood`, so two n
 What it changes in an array, `Map` or `Set` that it was handed is given back after its result, as in Python.
 A generic function is taken for `number`, for `string` where it makes keys, and for `Record<string, number>` where it asks for any object.
 `unknown`, `any` and unions such as `string | string[]` are a `js.Value`, an enum of what JavaScript has. What it does with one of those is in the port's `src/anys.blood`, and anything that isn't sure traps, such as the text of a `Date`.
+An `Iterable` argument is a list, and so is an `Iterator` that is only read with `next()` or handed on once; one that is given back isn't taken yet.
 The key of an object, `string | number | symbol`, is a string, except in a function that asks for its type.
 Arguments that change must be of another type than the others, as both could be one array, unless only its own file can call the function.
 One that gives back a function, `add = a => b => a + b`, takes the arguments of both in its port, `add(a, b)`, when nothing is kept from one call of

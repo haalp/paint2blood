@@ -618,6 +618,22 @@ export function bad(n: number): number { return n + loose } // not a constant
 ''',
 }
 
+# Functions that take an iterator.
+ITERATORS = r'''
+export function count<T>(source: Iterator<T>): number { let total = 0; let next = source.next(); while (!next.done) { total++; next = source.next() } return total }
+export function head<T>(source: Iterator<T>): T | undefined { const first = source.next(); if (first.done) return undefined; source.return?.(); return first.value }
+export function halves<T>(source: Iterator<T>, test: (x: T, i: number) => boolean): [T[], T[]] { const a: T[] = [], b: T[] = []; let i = 0; let next = source.next(); while (!next.done) { let is; try { is = test(next.value, i++) } catch (e) { source.return?.(); throw e } if (is) a.push(next.value); else b.push(next.value); next = source.next() } return [a, b] }
+export function every<T>(test: (x: T, i: number) => unknown): (source: Iterator<T>) => boolean { return function (source: Iterator<T>): boolean { return Iterator.from(source).every(test) } }
+export function sum(source: Iterator<number>): number { return Iterator.from(source).reduce((a, b) => a + b, 0) }
+export function all<T>(): (source: Iterator<T>) => T[] { return source => Iterator.from(source).toArray() }
+export function both(source: Iterator<number>): number { return count(source) * 2 }
+export function pairs(source: Iterator<number>): number { let n = 0; let a = source.next(); let b = source.next(); while (!a.done && !b.done) { n += a.value * b.value; a = source.next(); b = source.next() } return n }
+export function total(xs: Iterable<number>): number { let n = 0; for (const x of xs) n += x; return n + Array.from(xs).length }
+export function again(source: Iterator<number>): number { return count(source) + count(source) } // nothing is left the second time
+export function kept(source: Iterator<number>): boolean { const s = source; return !s.next().done } // under another name
+export function gaps(source: Iterator<number | undefined>): number { let n = 0; let next = source.next(); while (!next.done) { n++; next = source.next() } return n } // undefined isn't the end
+'''
+
 # What a group of a pattern took, and arguments of any type once they have a value.
 AGAIN = r'''
 export function quoted(s: string): boolean { return /^(["'])(?:(?!\1)[^\\]|\\.)*?\1$/.test(s) }
@@ -1063,6 +1079,17 @@ class DraftTypeScript(unittest.TestCase):
         out = run("check", port, "--seed", 6).stdout
         self.assertIn(" 0 differ", out)
         self.assertRegex(out, r"█ more\.quoted +painted")
+
+    def test_iterators_as_arguments(self):
+        port, out = self.draft("iters", ITERATORS, "--seed", 5)
+        self.assertIn("9 of 9 unwritten functions drafted and matching the original", out)
+        done = run("check", port, "--all", "--seed", 6)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        text = (port / "src/iters.blood").read_text()
+        self.assertIn("pub fn head(source: Vec<f64>) -> Option<f64>", text)
+        for name in ["again", "kept", "gaps"]:
+            with self.subTest(name):
+                self.assertRegex(done.stdout, rf"· iters\.{name} +can't be painted")
 
     def test_unions_of_different_types(self):
         port, out = self.draft("mix", MIXED, "--seed", 5)

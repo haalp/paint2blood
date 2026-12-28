@@ -6,7 +6,7 @@
 const fs = require("node:fs"), path = require("node:path"), os = require("node:os")
 const { execFileSync } = require("node:child_process")
 const Module = require("node:module")
-const { uncurry } = require("./typescript_curried.cjs"), { unclass, namesOf } = require("./typescript_classes.cjs")
+const { uncurry } = require("./typescript_curried.cjs"), { uniter } = require("./typescript_iterators.cjs"), { unclass, namesOf } = require("./typescript_classes.cjs")
 
 const SKIP = new Set(["node_modules", "dist", "build", "coverage", "test", "tests", "__tests__", "vendor"])
 const GLOBALS_BY_MEMBER = new Set(["Math", "Object", "Array", "Number", "String", "JSON", "Symbol", "Reflect"])
@@ -141,7 +141,7 @@ function load(src) {
     target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.Preserve, moduleResolution: ts.ModuleResolutionKind.Bundler,
     allowImportingTsExtensions: true, composite: false, incremental: false, declaration: false }
   const host = ts.createCompilerHost(options, true), read = host.readFile, given = new Set(files.map(f => path.resolve(f)))
-  const written = new Map(), split = new Map(), classes = new Map()
+  const written = new Map(), split = new Map(), iterators = new Map(), classes = new Map()
   /** A file of the project as it is written, also for its path without the ending. */
   const parsed = name => {
     const file = [name, name + ".ts", name + ".tsx", name + ".mts", name + ".cts", path.join(name, "index.ts")].find(f => given.has(f))
@@ -163,7 +163,9 @@ function load(src) {
     // Not methods: a function that one gives back sees what happens to its object later.
     const one = uncurry(ts, free, (ts, s) => declaredIn(ts, s).filter(([x]) => !loose.methods.has(x)), parsed), flat = one.split.size ? changed(free, one.text) : free
     split.set(path.resolve(name), flat === free ? new Map() : one.split)
-    return withTypes(ts, flat, version)
+    const plain = uniter(ts, flat, declaredIn), last = plain.found.size ? changed(flat, plain.text) : flat
+    iterators.set(path.resolve(name), last === flat ? new Map() : plain.found)
+    return withTypes(ts, last, version)
   }
   const program = ts.createProgram(files, options, host)
   const checker = program.getTypeChecker()
@@ -174,7 +176,7 @@ function load(src) {
     const module = moduleOf(root, file)
     left.push(...classes.get(path.resolve(file)).left.map(x => ({ module, ...x })))
     for (const s of sf.statements) {
-      for (const [name, node] of declaredIn(ts, s)) functions.push({ module, name, node, whole: s, sf, split: split.get(path.resolve(file)).get(name), method: classes.get(path.resolve(file)).methods.get(name) })
+      for (const [name, node] of declaredIn(ts, s)) functions.push({ module, name, node, whole: s, sf, split: split.get(path.resolve(file)).get(name), iterators: iterators.get(path.resolve(file)).get(name), method: classes.get(path.resolve(file)).methods.get(name) })
     }
   }
   const p = { ts, root, files, program, checker, functions, left, own, classes, objects: new Map(), named: new Map(), shapes: {} }
@@ -334,7 +336,7 @@ function describeType(c, type, name) {
     return inner && { kind: `Map<str, ${inner.kind}>`, shape: { is, of: inner.shape } }
   }
   const declared = s => s?.declarations?.some(d => c.p.own.has(path.resolve(d.getSourceFile().fileName)))
-  if (type.symbol?.name === "ArrayLike" && !declared(type.symbol)) {
+  if (/^(ArrayLike|Iterable)$/.test(type.symbol?.name) && !declared(type.symbol) && !(c.result && type.symbol.name === "Iterable")) {
     const inner = describeType(c, checker.getTypeArguments(type)[0], name + "Item")
     return inner && { kind: `Vec<${inner.kind}>`, shape: { is: "list", of: inner.shape } }
   }
@@ -441,6 +443,8 @@ function readSignature(p, f) {
     const found = sortsKeys(p, f, x) ? { ...ANY, kind: 'js.Value{Number{f0: f64}, Text{f0: str}, Other{f0: str{"symbol"}}}' } : describeType(c, checker.getTypeAtLocation(x), capital(f.name) + capital(names[i]))
     // An argument with a default or a question mark is left out, not null.
     if (found && x.questionToken && found.shape.is === "maybe") found.shape.undefined = true
+    // The original gets an iterator over the list.
+    if (found?.shape.is === "list" && f.iterators?.has(names[i])) found.shape = { is: "iterator", of: found.shape.of }
     return { name: names[i], ...found }
   })
   const type = checker.getSignatureFromDeclaration(f.node).getReturnType()
@@ -792,6 +796,7 @@ function build(shape, v) {
     }
     case "maybe": return v !== null ? build(shape.of, v) : shape.undefined ? undefined : null
     case "list": return v.map(x => build(shape.of, x))
+    case "iterator": return v.map(x => build(shape.of, x)).values()
     case "tuple": return v.map((x, i) => build(shape.parts[i], x))
     case "dict": return Object.fromEntries(v.map(([key, x]) => [key, build(shape.of, x)]))
     case "set": return new Set(v)
@@ -817,7 +822,7 @@ function flat(shape, v) {
   const every = list => (list.includes(undefined) ? undefined : list)
   const pairs = (entries, of = shape.of) => every(entries.map(([key, x]) => every([flat({ is: "leaf" }, key), flat(of, x)])))
   const object = v => typeof v === "object" && v !== null && (shape.type ? [classOf(shape).prototype] : [Object.prototype, null]).includes(Object.getPrototypeOf(v))
-  if (shape.is === "nothing") return []
+  if (shape.is === "nothing" || shape.is === "iterator") return []
   if (shape.is === "any") {
     const as = (is, f0) => (f0 === undefined ? undefined : { [is]: { f0 } })
     if (v === undefined || v === null) return { [v === null ? "Null" : "Undefined"]: {} }
