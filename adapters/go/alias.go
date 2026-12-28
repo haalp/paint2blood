@@ -275,6 +275,36 @@ func (l *leads) anywhere(e ast.Expr) lead {
 	}
 }
 
+// structs are those whose memory a place is in, up to the pointer that leads there. "any" when it is in something else.
+func (l *leads) structs(e ast.Expr, other bool) []string {
+	out := []string{}
+	for !other {
+		s, ok := ast.Unparen(e).(*ast.SelectorExpr)
+		if !ok {
+			break
+		}
+		t := l.c.info.TypeOf(s.X)
+		if t == nil {
+			return []string{"any"}
+		}
+		p, pointer := types.Unalias(t).(*types.Pointer)
+		if pointer {
+			t = p.Elem()
+		}
+		named, ok := types.Unalias(t).(*types.Named)
+		if !ok || l.c.record(named) == "" {
+			return []string{"any"}
+		}
+		of := l.c.record(named)
+		out = append(out, of[strings.LastIndex(of, " ")+1:])
+		if pointer {
+			return out
+		}
+		e = s.X
+	}
+	return []string{"any"}
+}
+
 func (l *leads) links(e ast.Expr) lead {
 	if l.crosses(e) {
 		return lead{behind, behind}

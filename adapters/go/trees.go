@@ -9,6 +9,7 @@ import (
 	"go/importer"
 	"go/token"
 	"go/types"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -833,6 +834,11 @@ func (m *maker) call(e *ast.CallExpr) Node {
 		for _, i := range m.c.p.changed(d) {
 			if !m.c.p.effectsOf(d).deep[i] {
 				made.S += fmt.Sprintf("~%d~", i) // it only sets plain fields of it
+			}
+		}
+		for _, i := range m.c.p.changed(d) {
+			if all := m.c.p.effectsOf(d).sets[i]; len(all) > 0 && !all["any"] {
+				made.S += fmt.Sprintf("=%d:%s=", i, strings.Join(slices.Sorted(maps.Keys(all)), "|")) // it only sets fields of these
 			}
 		}
 		if m.c.p.gives[d].all()&behind != 0 {

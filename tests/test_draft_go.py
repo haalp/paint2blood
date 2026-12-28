@@ -2011,6 +2011,12 @@ type link[T comparable] struct {
 	next  *link[T]
 }
 
+func NewChain[T comparable](values ...T) *Chain[T] {
+	c := &Chain[T]{}
+	c.Append(values...)
+	return c
+}
+
 func (c *Chain[T]) Append(values ...T) {
 	for _, v := range values {
 		one := &link[T]{value: v}
@@ -2033,6 +2039,34 @@ func (c *Chain[T]) At(i int) (T, bool) {
 	}
 	var none T
 	return none, false
+}
+
+// Turn goes over a chain, which stays as it is.
+type Turn[T comparable] struct {
+	chain *Chain[T]
+	at    *link[T]
+	begun bool
+}
+
+func (c *Chain[T]) Turn() *Turn[T] { return &Turn[T]{chain: c} }
+
+func (t *Turn[T]) Next() bool {
+	if t.begun && t.at != nil {
+		t.at = t.at.next
+	} else if !t.begun {
+		t.begun, t.at = true, t.chain.first
+	}
+	return t.at != nil
+}
+
+func (t *Turn[T]) Value() T { return t.at.value }
+
+func (c *Chain[T]) Map(change func(T) T) *Chain[T] {
+	out := &Chain[T]{}
+	for t := c.Turn(); t.Next(); {
+		out.Append(change(t.Value()))
+	}
+	return out
 }
 '''
 NEAR = r'''package near
@@ -2190,6 +2224,15 @@ func (k *Kept) PutAll(keys ...int) {
 }
 
 func (k *Kept) First() (int, bool) { return k.order.At(0) }
+
+func Shifted(xs []int, by, i int) (int, bool) {
+	c := store.NewChain(xs...)
+	out := &store.Chain[int]{}
+	for t := c.Turn(); t.Next(); {
+		out.Append(t.Value() + by)
+	}
+	return out.At(i)
+}
 
 // Walk goes over a list that it doesn't change.
 type Walk struct {

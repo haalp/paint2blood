@@ -198,9 +198,17 @@ fn appends(n: draft_go.Node, kept: bool, last: Option<draft_go.Node>, mut s: See
         for j in 0..i { if n.a[j].k == "lend" && root(n.a[j]) == r { fail draft.Cannot { why: "$r, handed on twice to be changed" } } }
         // One that only sets plain fields leaves the memory that others may see alone.
         if !holds(n.a[i].t) || n.s.contains("~$i~") { continue }
-        s.written.insert(r.clone())
-        s.grown.insert(r.clone())
-        s.parts.insert(r.clone())
+        // One that only sets fields of some structs shows where something else leads to one of those.
+        let at = n.s.find("=$i:") ?? n.s.len()
+        if at < n.s.len() {
+            let rest = n.s[at + "=$i:".len()..n.s.len()].clone()
+            let all = rest[0..rest.find("=") ?? 0].clone()
+            for t in all.split("|") { s.reached.push((r.clone(), t.clone())) }
+        } else {
+            s.written.insert(r.clone())
+            s.grown.insert(r.clone())
+            s.parts.insert(r.clone())
+        }
         for j in 0..n.a.len() { if j != i && holds(n.a[j].t) && !n.s.contains("-$j-") { for q in sources(n.a[j]) { s.pairs.push((r.clone(), q.clone())) } } }
     }
     if reworks(n) { for r in sources(n.a[0]) {

@@ -712,7 +712,7 @@ func nested(dir string) bool {
 
 // look lists what a body touches outside itself, in reading order, and what it changes through pointers.
 func (p *project) look(c *checker, k *pkg, f *ast.File, d *ast.FuncDecl, gives map[*ast.FuncDecl]lead) *effects {
-	found := &effects{uses: []Use{}, through: map[int]bool{}, deep: map[int]bool{}, nils: asksNil(c, d)}
+	found := &effects{uses: []Use{}, through: map[int]bool{}, deep: map[int]bool{}, sets: map[int]map[string]bool{}, nils: asksNil(c, d)}
 	imports := importsOf(f)
 	local, given := map[string]bool{}, inputs(d)
 	texts := map[string]bool{} // builders of text made here: printing into one touches nothing else
@@ -788,6 +788,12 @@ func (p *project) look(c *checker, k *pkg, f *ast.File, d *ast.FuncDecl, gives m
 				if t != nil && isPointerType(t) {
 					p = types.Unalias(t).(*types.Pointer).Elem()
 					link = c.linkTo(p)
+				}
+				if found.sets[i] == nil {
+					found.sets[i] = map[string]bool{}
+				}
+				for _, name := range at.structs(e, t == nil || refers(t) && !link) {
+					found.sets[i][name] = true
 				}
 				if o != objects[i] || outside != 1 || t == nil || refers(t) && !link {
 					found.deep[i] = true

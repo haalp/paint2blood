@@ -90,6 +90,8 @@ type effects struct {
 	nils map[int]bool
 	// Those of `through` where it doesn't only set fields that lead nowhere else.
 	deep map[int]bool
+	// By input, the structs that it sets fields of, by name; "any" when it changes something else.
+	sets map[int]map[string]bool
 	// It sets something behind a link or makes something that is linked, or calls a function that does.
 	linked bool
 	calls  []*ast.FuncDecl
@@ -129,6 +131,16 @@ func (p *project) effectsOf(d *ast.FuncDecl) *effects {
 				for _, h := range e.handed {
 					if to := p.done[h.to]; to != nil && to.through[h.as] && !e.through[h.from] {
 						e.through[h.from], more = true, true
+					}
+					if to := p.done[h.to]; to != nil {
+						for name := range to.sets[h.as] {
+							if !e.sets[h.from][name] {
+								if e.sets[h.from] == nil {
+									e.sets[h.from] = map[string]bool{}
+								}
+								e.sets[h.from][name], more = true, true
+							}
+						}
 					}
 					if to := p.done[h.to]; to != nil && (to.deep[h.as] || to.through[h.as] && !h.whole) && !e.deep[h.from] {
 						e.deep[h.from], more = true, true
