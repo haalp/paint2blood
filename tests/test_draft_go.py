@@ -1977,7 +1977,7 @@ class DraftGo(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         text = (port / "src/kit.blood").read_text()
         for line in ["pub fn stack_push(this: Vec<i64>, x: i64) -> Vec<i64>", "pub fn stack_pop(this: Vec<i64>) -> (i64, Vec<i64>)",
-                     "pub fn box_twice(this: Box) -> Box", "pub fn box_same(this: Box) -> Option<Box>", "kit.stack_push_in_place(mut this, a)?"]:
+                     "pub fn box_twice(this: Box_) -> Box_", "pub fn box_same(this: Box_) -> Option<Box_>", "kit.stack_push_in_place(mut this, a)?"]:
             self.assertIn(line, text)
         done = run("bench", port)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
