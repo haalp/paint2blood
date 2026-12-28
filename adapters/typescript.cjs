@@ -102,11 +102,12 @@ function withTypes(ts, sf, version) {
     for (let i = 0; i < f.typeParameters.length; i++) // one may ask for another that comes later
       for (const t of f.typeParameters) if (!chosen.get(t.name.text)) chosen.set(t.name.text, choose(t.constraint, chosen))
     if ([...chosen.values()].includes(undefined)) continue
-    // An argument that is all of its type, and nothing else, can be anything.
+    // An argument or a result that is all of its type, and nothing else, can be anything.
     const spots = new Map()
     const count = n => { if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName)) spots.set(n.typeName.text, (spots.get(n.typeName.text) ?? 0) + 1); ts.forEachChild(n, count) }
     for (const x of [...f.parameters.map(x => x.type), f.type]) if (x) count(x)
-    for (const t of f.typeParameters) if (!t.constraint && spots.get(t.name.text) === 1 && f.parameters.some(x => x.type && named(x.type, t.name.text))) chosen.set(t.name.text, "unknown")
+    const free = t => !t.constraint || ts.isTypeLiteralNode(t.constraint) && !t.constraint.members.length
+    for (const t of f.typeParameters) if (free(t) && spots.get(t.name.text) === 1 && [...f.parameters.map(x => x.type), f.type && ts.isParenthesizedTypeNode(f.type) ? f.type.type : f.type].some(x => x && named(x, t.name.text))) chosen.set(t.name.text, "unknown")
     const end = sf.text.indexOf(">", f.typeParameters.end) + 1, start = f.typeParameters.pos - 1
     edits.push([start, end, sf.text.slice(start, end).replace(/[^\n]/g, "")])
     const isObject = n => chosen.get(n?.typeName?.text) === OBJECT

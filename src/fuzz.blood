@@ -363,6 +363,9 @@ fn small(hints: Vec<str>, most: u64, only: bool) -> std.json.Value {
 /// Whether only small whole numbers are wanted, which are places in what a constructor made.
 fn near(domain: std.json.Value) -> bool { (domain.get("near") ?? .Null).as_bool() ?? false }
 
+/// Whether a domain asks for nothing but plain data.
+fn ordinary(domain: std.json.Value) -> bool { domain.is_null() || (domain.len() == 1 && (domain.get("plain") ?? .Null).as_bool() == .Some(true)) }
+
 /// A narrower domain for a function that takes JavaScript's numbers, as `paint.json` writes it, and what it says: whole numbers up to `most`,
 /// or for 0 small ones and lists that they are places in, or objects made with them. "" when there is nothing to narrow.
 pub fn whole_domain(item: rules.Item, items: Vec<rules.Item>, most: u64) -> (str, str) {
@@ -554,12 +557,49 @@ pub fn reached(item: rules.Item, made: Map<str, Lived>, domains: std.json.Value,
     out
 }
 
+/// A way into a value of any type: names and places, one inside the other.
+fn way(mut rng: std.rand.Rng, value: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let v = value.clone()
+    while out.len() < 4 && (out.is_empty() || rng.below(4) > 0) {
+        let items = (v.get("Items") ?? .Null).get("f0") ?? .Null
+        if items.len() > 0 {
+            let i = rng.below(items.len())
+            out.push(std.json.Value.parse(float(i.to_f64())) ?? .Null)
+            v = items.at(i) ?? .Null
+            continue
+        }
+        if ((v.get("Object") ?? .Null).get("f0") ?? .Null) is .Object { keys, values } {
+            if keys.len() == 0 { break }
+            let i = rng.below(keys.len())
+            out.push(.Str(keys[i].clone()))
+            v = values[i].clone()
+        } else { break }
+    }
+    out
+}
+
+/// A way as an argument of a type: a list, or one text with dots in it. "" for a type that can't be one.
+fn way_text(mut rng: std.rand.Rng, k: kinds.Kind, listed: bool, steps: Vec<std.json.Value>) -> str {
+    let names = [if s.as_str() is .Some(name) { name.clone() } else { "${s.as_f64() ?? 0.0}".replace(".0", "") } for s in steps]
+    let any = ["{${if s is .Str(_) { "\"Text\"" } else { "\"Number\"" }}: {\"f0\": ${s.encode()}}}" for s in steps]
+    match kinds.blood(k) {
+        "str" => std.json.encode(std.text.join(names, ".")),
+        "Vec<str>" => std.json.encode(names),
+        "Vec<js.Value>" => "[${std.text.join(any, ", ")}]",
+        "js.Value" => if steps.len() == 1 && rng.below(2) == 0 { any[0].clone() } else if listed && rng.below(2) == 0 { "{\"Items\": {\"f0\": [${std.text.join(any, ", ")}]}}" } else { "{\"Text\": {\"f0\": ${std.json.encode(std.text.join(names, "."))}}}" },
+        _ => "",
+    }
+}
+
 /// Up to `count` distinct argument lists. `most` is above 0 for an original that takes too long or stops on ordinary
 /// inputs: no number is larger, and lists are short.
 pub fn cases(item: rules.Item, domains: std.json.Value, count: u64, seed: u64, most: u64 = 0) -> Vec<Vec<str>> {
     let own = seed
     for b in std.bytes.of_str(item.key) { own = std.rand.splitmix_mix(own ^ b.to_u64()) }
     let rng = std.rand.seeded(own)
+    // Its own, so that all other inputs of a seed stay what they are.
+    let ways = std.rand.seeded(own ^ 1)
     let seen: Set<str> = Set.new()
     let chosen: Vec<Vec<str>> = []
     let types = [kinds.read(p.kind) for p in item.f.params]
@@ -577,6 +617,16 @@ pub fn cases(item: rules.Item, domains: std.json.Value, count: u64, seed: u64, m
             let at = if i == 0 { n } else { (n * (i + 2) + i) % (count + 1) }
             let domain = domains.get(item.f.params[i].name) ?? together
             args.push(sample(types[i], mut rng, if near(domain) { places } else { domain }, at))
+        }
+        // What is looked for in a value of any type is hardly ever there by chance.
+        if n > 40 && n % 5 == 0 && args.len() > 1 {
+            let on: u64 = if types[0].name == "js.Value" && item.f.params[0].kind.contains("Object{") { 0 } else { 1 }
+            let key = item.f.params[1 - on].clone()
+            if types[on].name == "js.Value" && ordinary(domains.get(key.name) ?? .Null) {
+                let steps = way(mut ways, std.json.Value.parse(args[on]) ?? .Null)
+                let text = way_text(mut ways, types[1 - on], key.kind.contains("Items{"), steps)
+                if !steps.is_empty() && !text.is_empty() { args[1 - on] = text }
+            }
         }
         if seen.insert(std.text.join(args, ", ")) { chosen.push(args) }
     }

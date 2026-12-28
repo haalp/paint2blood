@@ -264,7 +264,8 @@ function lower(p, f, tools, linked = false) {
     return v
   }
   const widen = (v, type) => {
-    const wide = join(v.type, type)
+    // What another function changes, or this one for its caller, stays a list of whole texts.
+    const wide = v.strings ? join(v.type, type).replace(/\btext\b/g, "str") : join(v.type, type)
     if (wide !== v.type) { v.type = wide; changed = true }
   }
   const temporary = (what, value) => {
@@ -375,7 +376,8 @@ function lower(p, f, tools, linked = false) {
     }
     if (on.t === "Any") {
       const key = ex(e.argumentExpression)
-      return isString(key.t) || key.t === "Any" ? any("property?", "Any", on, fit(shown(key), "str")) : key.t === "f64" ? any("at?", "Any", on, key) : cannot("an element of any value")
+      if (key.t === "Any") return any("property?", "Any", on, any("key", "str", key))
+      return isString(key.t) ? any("property?", "Any", on, fit(key, "str")) : key.t === "f64" ? any("at?", "Any", on, key) : cannot("an element of any value")
     }
     const at = num(e.argumentExpression)
     if (on.t === "Vec<Any>") return any("item", "Any", on, at)
@@ -405,9 +407,11 @@ function lower(p, f, tools, linked = false) {
     const d = ts.isIdentifier(e) && !variables.has(symbolOf(e)) && symbolOf(e)?.valueDeclaration
     return (d && ts.isVariableDeclaration(d) && d.initializer && d.parent.flags & ts.NodeFlags.Const ? strip(d.initializer) : e).getText()
   }
+  /** A key to look for, which is no property's name when it is a symbol. */
+  const keyOf = e => { const n = ex(e); return n.t === "Any" ? any("key", "str", n) : fit(shown(sure(n)), "str") }
   /** Whether an object has a property of its own. */
   const hasKey = (n, key) => {
-    if (n.t === "Any") return any("has_own?", "bool", n, propertyName(key))
+    if (n.t === "Any") return any("has_own?", "bool", n, keyOf(key))
     if (n.t === "Vec<f64>") return node("call", "array.has", "bool", [n, num(key)])
     return isDict(n.t) ? node("call", "dict.has", "bool", [n, propertyName(key)]) : cannot("hasOwnProperty")
   }
@@ -526,6 +530,19 @@ function lower(p, f, tools, linked = false) {
     if (args.length < types.length || !args.slice(types.length).every(plain)) cannot("a call to a function with other arguments than it takes")
     return node("call", "given", gives, [v.k ? v : node("name", v.name, v.type), ...types.map((t, i) => fit(args[i], t))])
   }
+  /** What a function of one expression gives, worked out here: a character that is handed over may be half of one, which no string of a port can be. */
+  const inPlace = (target, args) => {
+    const b = target.node.body, e = !ts.isBlock(b) ? b : b.statements.length === 1 && ts.isReturnStatement(b.statements[0]) ? b.statements[0].expression : undefined
+    if (!e || expanding.has(target) || args.length !== target.node.parameters.length || !args.every(plain) || !target.node.parameters.every(x => ts.isIdentifier(x.name) && !x.initializer)) return
+    const symbols = target.node.parameters.map(x => checker.getSymbolAtLocation(x.name))
+    expanding.add(target)
+    symbols.forEach((s, i) => stands.set(s, args[i]))
+    const n = apart(() => ex(e))
+    symbols.forEach(s => stands.delete(s))
+    expanding.delete(target)
+    return n
+  }
+  const expanding = new Set()
   /** `e`: whether it is called for what it does. */
   const own = (target, args, e = false) => {
     // It works on the lists of objects too, or it takes and gives objects by their fields.
@@ -544,6 +561,8 @@ function lower(p, f, tools, linked = false) {
       args = [...args.slice(0, first), node("list", "", t, args.slice(first).map(n => (n.k === "spread" ? node("spread", "", t, [fit(n.a[0], t)]) : fit(sure(n), inner(t)))))]
     }
     if (args.length > params.length) cannot("a call with too many arguments")
+    const here = args.some((x, i) => x?.t === "text" && kind(p, checker.getTypeAtLocation(params[i])) === "str") && inPlace(target, args)
+    if (here) return here
     const all = params.map((x, i) => {
       const whole = !linked && args[i]?.t.startsWith("R:") && args[i].t === `R:${p.objects.get(checker.getTypeAtLocation(x))?.name}` ? args[i].t : ""
       const t = whole || (p.sortsKeys(p, target, x) ? "Any" : kind(p, checker.getTypeAtLocation(x))) || handed(p.signatureOf(p, target).params[i].kind)
@@ -551,8 +570,14 @@ function lower(p, f, tools, linked = false) {
       let given = args[i]
       if (given && x.initializer && (given.k === "none" || isOption(given.t))) cannot("undefined given for a default")
       if (!given && x.initializer) given = apart(() => ex(x.initializer))
+      const item = checker.isArrayType(checker.getTypeAtLocation(x)) && checker.getTypeArguments(checker.getTypeAtLocation(x))[0]
+      if (given && t === "Vec<str>" && ["Vec<Any>", "Any"].includes(given.t) && item && !(item.flags & F.StringLike)) given = any("keys_of", "Vec<str>", fit(given, "Vec<Any>"))
       // The key of an object is a string here.
       if (given && t === "str" && ["f64", "Any"].includes(given.t) && !(checker.getTypeAtLocation(x).flags & F.StringLike)) given = shown(sure(given))
+      if (given?.t === "Vec<text>" && given.k === "name" && t === "Vec<str>" && p.changesOf(p).get(target).names.includes(x.name.text)) {
+        const v = [...variables.values()].find(v => v.name === given.v)
+        if (v) { v.strings = changed = true; v.type = t; given = { ...given, t } }
+      }
       if (given?.t === "Vec<text>" && /^(Option<)?Vec<str>/.test(t)) cannot("characters handed over, which may be halves of one")
       let n = fit(given ? sure(given) : node("none", "", "none"), t)
       if (isObject(n.t) && !shares) {
@@ -1567,7 +1592,7 @@ function lower(p, f, tools, linked = false) {
       }
       if (op === K.InKeyword) {
         const on = unboxed(e.right)
-        if (on.t === "Any") return any(on.v === "any opened" ? "boxed_has?" : "has?", "bool", on, propertyName(e.left))
+        if (on.t === "Any") return any(on.v === "any opened" ? "boxed_has?" : "has?", "bool", on, keyOf(e.left))
         // Every object also has a few properties of its own; the helper stops at those.
         return isDict(on.t) ? node("call", "dict.in", "bool", [on, propertyName(e.left)]) : cannot("in")
       }
@@ -2127,7 +2152,11 @@ function lower(p, f, tools, linked = false) {
       variables.set(checker.getSymbolAtLocation(x.name), v)
       return { v, t }
     }
-    if (ts.isIdentifier(x.name)) return { v: declare(x.name, t), t }
+    if (ts.isIdentifier(x.name)) {
+      const v = declare(x.name, t)
+      if (mine.names.includes(x.name.text) && t === "Vec<str>") v.strings = true
+      return { v, t }
+    }
     if (!ts.isObjectBindingPattern(x.name) || !fields.has(t) && !isObject(t)) cannot("a destructured parameter")
     const v = { name: claim(`arg${i}`), type: t }
     if (v.name !== `arg${i}`) cannot("a destructured parameter")

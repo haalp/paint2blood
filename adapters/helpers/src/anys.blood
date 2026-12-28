@@ -240,6 +240,12 @@ fn is_shared(name: str) -> bool {
     false
 }
 
+/// No property has this name: it stands for a symbol where one is looked for.
+const SYMBOL: str = "\u{10FFFF}\u{10FFFE}symbol\u{10FFFF}"
+/// What to look for in an object.
+pub fn key(v: js.Value) -> str { if is_type(v, "symbol") { SYMBOL } else { to_text(v) } }
+pub fn keys_of(xs: Vec<js.Value>) -> Vec<str> { [to_text(x) for x in xs] }
+
 /// v[name]
 pub fn property(v: js.Value, name: str) -> js.Value fails { paint.Raise } {
     if is_nil(v) { fail paint.Raise { kind: "TypeError" } }

@@ -636,6 +636,18 @@ export function label(n: number, name?: (i: number) => string): string[] { const
 export function around(xs: number[], k: number): number[] { return times(xs.length, i => i * k) } // uses what is around it
 '''
 
+# Ways into an object.
+PATHS = r'''
+export function split(path: string): string[] { const out: string[] = []; let from = 0; for (let i = 0; i <= path.length; i++) if (i === path.length || ends(path[i])) { add(out, path.slice(from, i)); from = i + 1 } return out }
+function ends(c: string): boolean { return c === "." || c === "[" || c === "]" } // half a character is none of these
+function add(out: string[], part: string): void { if (part.length) out.push(part) }
+export function walk(o: any, path: readonly PropertyKey[]): any { let v = o; for (let i = 0; i < path.length; i++) { if (v == null) return undefined; v = v[path[i]] } return v }
+export function look(o: any, path: string | number | symbol | readonly PropertyKey[]): any { if (o == null) return undefined; return Array.isArray(path) ? walk(o, path) : typeof path === "string" ? walk(o, split(path)) : o[path as any] }
+export function has(o: any, k: PropertyKey): boolean { return o != null && Object.hasOwn(o, k) }
+export function from<R>(path: string): (o: unknown) => R { return function (o: unknown) { return look(o, path) } }
+export function into<T extends {}>(o: T): (path: string) => any { return function (path: string) { return look(o, path) } }
+'''
+
 # Functions that take an iterator.
 ITERATORS = r'''
 export function count<T>(source: Iterator<T>): number { let total = 0; let next = source.next(); while (!next.done) { total++; next = source.next() } return total }
@@ -1109,6 +1121,15 @@ class DraftTypeScript(unittest.TestCase):
         self.assertIn("pub fn mapped(xs: Vec<f64>, f: Option<fn(f64) -> f64>) -> Vec<f64>", text)
         self.assertIn("fn written_given_1(i: f64) -> f64 {\n    i * 2.0\n}", text)
 
+    def test_ways_into_an_object(self):
+        port, out = self.draft("paths", PATHS, "--seed", 5)
+        for name in ["split", "ends", "add", "walk", "look", "has", "from", "into"]:
+            with self.subTest(name):
+                self.assertRegex(out, rf"[█▓] paths\.{name} +drafted")
+        self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+        text = (port / "src/paths.blood").read_text()
+        self.assertIn("pub fn from(path: str, o: js.Value) -> js.Value", text)
+
     def test_iterators_as_arguments(self):
         port, out = self.draft("iters", ITERATORS, "--seed", 5)
         self.assertIn("9 of 9 unwritten functions drafted and matching the original", out)
@@ -1209,7 +1230,7 @@ export function numeric(s: string): string { return s.match(/^[0-9]+$/) ? "digit
 
     def test_a_difference_is_put_back(self):
         """Half of a surrogate pair can't be a Blood str, and passing one on stops the port."""
-        port, out = self.draft("cut", "function size(s: string): number { return s.length }\n"
+        port, out = self.draft("cut", "function size(s: string): number { const n = s.length; return n }\n"
                                       "export function first(s: string): number { return s === '' ? 0 : size(s[0]) + s.length }\n")
         self.assertRegex(out, r"░ cut\.first +translated, but it differs: first\(")
         self.assertIn('kind: "Unpainted"', (port / "src/cut.blood").read_text())
