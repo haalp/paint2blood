@@ -21,6 +21,7 @@ reason) and `functions`. Each function has:
 | `hints` | texts and numbers that are written in the body, each as JSON. Inputs are made from them too. It can be left out |
 | `changes` | arguments that the function changes and a port gives back. They come after its own result in `returns`, as a tuple when there are several values. Leave it out when there are none |
 | `gives` | the one of `changes` that is the result itself, which is then in `returns` only once |
+| `typed` | where the types come from when the source doesn't have them all, such as `its doctests`; shown after the function's name |
 | `either` | true when some float of the signature may be a whole number too, as in Python's `int \| float`. `run` then checks that it makes no difference |
 | `method` | true for a method of a class, as Python's `wire` only replaces functions |
 | `inside` | true for a method that only its class calls, such as a private one |

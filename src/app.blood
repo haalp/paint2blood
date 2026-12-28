@@ -169,7 +169,7 @@ fn scan(src: str, language: str, types: str, scratch: str) needs { std.sys.Env, 
     for i in items {
         if i.reason.is_empty() {
             let types = std.text.join([kinds.blood(kinds.read(p.kind)) for p in i.f.params], ", ")
-            say("░ ${i.key}($types) -> ${kinds.blood(kinds.read(i.f.returns))}")?
+            say("░ ${i.key}($types) -> ${kinds.blood(kinds.read(i.f.returns))}${if i.f.typed.is_empty() { "" } else { "  (${rules.typed(i.f)})" }}")?
         } else {
             say("· ${i.key}: ${i.reason}")?
         }
@@ -598,6 +598,12 @@ fn compare(p: Project, o: Options, seed: u64, mut timings: str, mut speeds: Vec<
     rows
 }
 
+/// What a line about a function ends with when the source doesn't have all of its types.
+fn also_typed(items: Vec<rules.Item>, key: str) -> str {
+    for i in items { if i.key == key && !i.f.typed.is_empty() { return "; ${rules.typed(i.f)}" } }
+    ""
+}
+
 /// What the project is called: its folder or file, or the folder above one that is only named after its place.
 fn project_name(origin: str) -> str {
     let parts = [x.clone() for x in origin.split("/") if !x.is_empty() && x != ".."]
@@ -633,7 +639,7 @@ fn check(port: str, o: Options) -> u8 needs { std.sys.Host }
         let at: u64 = match r.status { .Painted => 0, .Wrong => 1, .Weak => 2, .Bare => 3, .No => 4 }
         let mark = match r.status { .Painted => "█", .Wrong => "✗", .Weak => "▒", .Bare => "░", .No => "·" }
         counts[at] += 1
-        say("$mark ${pad(r.key, 32)} ${pad(verdict.label(r.status), 17)} ${r.detail}")?
+        say("$mark ${pad(r.key, 32)} ${pad(verdict.label(r.status), 17)} ${r.detail}${if r.status == .No { "" } else { also_typed(p.items, r.key) }}")?
     }
     std.sys.write_text("$port/map.svg", wall.draw(rows))?
     std.sys.Fs.write("$port/card.png", card.draw(project_name(p.origin), language, rows, speeds))?
@@ -1042,7 +1048,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     for i in p.items {
         if d.notes.lookup(i.key) is .Some(note) {
             let mark = if note.starts_with("drafted, only") { "▓" } else if note.starts_with("drafted, not") { "▒" } else if note.starts_with("drafted,") { "█" } else { "░" }
-            say("$mark ${pad(i.key, 32)} $note")?
+            say("$mark ${pad(i.key, 32)} $note${if note.starts_with("drafted,") { also_typed(p.items, i.key) } else { "" }}")?
         }
     }
     let took = ""

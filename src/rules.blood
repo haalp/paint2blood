@@ -27,6 +27,8 @@ pub struct Function {
     pub gives: str = "",
     /// Some of its floats may be whole numbers too, as in `int | float`. Running it shows whether it treats them the same.
     pub either: bool = false,
+    /// Where its types come from when the source doesn't have them all, as in "its doctests".
+    pub typed: str = "",
     /// In the original it is in a class.
     pub method: bool = false,
     /// Only the class itself calls it: it is private, or the one that `super` calls.
@@ -43,6 +45,9 @@ pub struct Facts { pub root: str, pub functions: Vec<Function>, pub skipped: Vec
 /// A function with its verdict: `reason` is empty when it can be painted.
 /// `calls` holds the keys of the project's own functions it calls.
 pub struct Item { pub f: Function, pub key: str, pub reason: str, pub calls: Vec<str> }
+
+/// What to say about a port that is only claimed for types that its source doesn't have.
+pub fn typed(f: Function) -> str { if f.typed.is_empty() { "" } else { "types from ${f.typed}" } }
 
 /// What a language's library offers that never touches the outside world.
 struct Library { modules: Vec<str>, members: Vec<str>, impure: Vec<str> }

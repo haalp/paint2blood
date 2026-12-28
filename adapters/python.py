@@ -14,7 +14,8 @@ profile SRC SCRIPT ARG...   run a script, and print how long the functions under
 observe SRC [SCRIPT ARG...]   run a script, or else the doctests under SRC, and print the types that functions without annotations were used with
 """
 import ast, builtins, collections, contextlib, copy, dis, functools, importlib, importlib.util, inspect, itertools, json, math, os, pathlib, re, signal, string, sys, textwrap, time
-from python_classes import Fields, Guess, add_methods, clear, is_static, with_parent
+from python_classes import Fields, Guess, add_methods, all_merged, clear, is_static, with_parent
+from python_typed import add_stubs, examples, names_of, results
 from python_changes import MUTATORS, Changes, direct, given_to, is_new, owner
 
 SCALARS = {"int": "i64", "float": "f64", "str": "str", "bool": "bool"}
@@ -31,6 +32,7 @@ TYPING = ("typing", "typing_extensions")
 # A protocol that asks for nothing else is one that int has.
 COMPARING = {"__lt__", "__le__", "__gt__", "__ge__", "__eq__", "__ne__", "__hash__"}
 
+COMPARABLE = ("SupportsDunderLT", "SupportsDunderGT", "SupportsDunderLE", "SupportsDunderGE", "SupportsAllComparisons", "SupportsRichComparison")
 
 # What digits() gets with glibc's functions, on a processor with fused multiplications.
 POWERS = "7b563025aca98ebd26cb6f73987f7a11b291cc975676fd4197e1d8a8e75ecd9f"
@@ -41,6 +43,8 @@ class Types:
 
     def __init__(self, project, observed=None):
         self.observed = observed or {}
+        self.sources = []  # where the types of the function being described come from, when its source doesn't have them
+        self.examples, self.results = {}, {}  # what docstrings show, and the kinds of what is returned
         self.homes = {module: homes for module, *_, homes in project}
         self.classes = {module: classes for module, *_, classes, _ in project}
         self.functions = {module: functions for module, _, functions, *_ in project}
@@ -148,6 +152,8 @@ class Types:
         if self.is_either(module, node):
             self.either = True
             return "f64"
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr) and self.kind(module, node.left) == self.kind(module, node.right) != "":
+            return self.kind(module, node.left)  # T | U
         if isinstance(node, ast.Subscript) and self.named(module, node.value, "Literal"):
             items = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
             texts = [x.value for x in items if isinstance(x, ast.Constant) and type(x.value) is str]
@@ -209,7 +215,7 @@ class Types:
 
     def enter(self, module, node):
         """Know the type variables of a function, as in `def f[T: Comparable](xs: list[T])`, until the next one."""
-        self.variables, self.either = self.parameters(module, node), False
+        self.variables, self.either, self.sources = self.parameters(module, node), False, []
 
     def parameters(self, module, node):
         """The type variables that a function or class names itself, and why one can't be an int, or ""."""
@@ -258,7 +264,8 @@ class Types:
         if isinstance(node, ast.BinOp):
             return self.above_int(module, node.left) or self.above_int(module, node.right)
         return isinstance(node, ast.Name) and node.id in ("int", "float", "object") \
-            or any(self.comes_from(module, node, (*TYPING, "collections.abc"), n) for n in ("Any", "Hashable"))
+            or any(self.comes_from(module, node, (*TYPING, "collections.abc"), n) for n in ("Any", "Hashable")) \
+            or any(self.comes_from(module, node, ("_typeshed",), n) for n in COMPARABLE)
 
     def anything(self, module, node):
         return self.comes_from(module, node, TYPING, "Any")
@@ -299,8 +306,51 @@ class Types:
 
     def place(self, module, function, name, node):
         """The kind of an argument, or of the result when `name` is "return": as annotated, and as observed for what that leaves out."""
-        text = self.observed.get(f"{module}.{function}", {}).get(name)
-        return self.filled(module, node, text and ast.Constant(text))
+        source, text = "paint2blood types", self.observed.get(f"{module}.{function}", {}).get(name)
+        known = self.kind(module, node)
+        if text is None and not known:
+            source, text = "its doctests", self.shown(module, function).get(name)
+        kind = known or self.filled(module, node, text and ast.Constant(text))
+        if not kind and node is None and name == "return":
+            source, kind = "what it returns", self.returned(module, function)
+        if kind and getattr(node, "stub", ""):
+            self.note(node.stub)
+        if kind and not known:
+            self.note(source)
+        return kind
+
+    def note(self, source):
+        if source not in self.sources:
+            self.sources.append(source)
+
+    def shown(self, module, function):
+        """The types in the examples of a function's docstring, by argument. All of them have to agree."""
+        key, node = (module, function), self.functions[module].get(function)
+        if key not in self.examples:
+            self.examples[key] = found = {}
+            for x, values in (examples(node, Odd) if node and not hasattr(node, "method") else {}).items():
+                mixed = []
+                with contextlib.suppress(Unclear):
+                    text = meet(values, mixed)
+                    if not mixed:
+                        found[x] = text
+        return self.examples[key]
+
+    def returned(self, module, function):
+        """The kind of everything that a function returns, when the source tells for all of it."""
+        key, node = (module, function), self.functions[module].get(function)
+        if key not in self.results:
+            self.results[key] = ""  # while it is looked at, for one that calls itself
+            values = results(node) if isinstance(node, ast.FunctionDef) else []
+            if any(v is not None and not (isinstance(v, ast.Constant) and v.value is None) for v in values):
+                before, noted = (self.variables, self.either), list(self.sources)
+                self.enter(module, node)
+                guess = Guess(self, module, node, function)
+                kinds = ["none" if v is None else guess.of(v) for v in values]
+                found = all_merged(kinds) if all(kinds) else ""
+                (self.variables, self.either), self.sources = before, noted
+                self.results[key] = found if clear(found) else ""
+        return self.results[key]
 
     def maybe(self, inner):
         if linked(inner) or inner and self.open and ".".join(self.open[-1]) == inner:
@@ -1634,16 +1684,14 @@ def modules(src, skipped, paths=None):
         module = ".".join(parts[:-1] if parts[-1] == "__init__" else parts) or "__init__"
         if paths is not None:
             paths[module] = path
-        imports, variables, functions, constants, names = {}, set(), {}, {}, {}
+        imports, variables, functions, constants, names = {}, set(), {}, {}, names_of(parsed)
         steady = steady_names(parsed)
         for n in parsed.body:
             if isinstance(n, ast.Import):
                 imports.update({(x.asname or x.name).split(".")[0]: x.name.split(".")[0] for x in n.names})
-                names.update({x.asname or x.name: (x.name, "") for x in n.names})
             elif isinstance(n, ast.ImportFrom):
                 origin = "." * n.level + (n.module or "")
                 imports.update({x.asname or x.name: origin.split(".")[0] or origin for x in n.names})
-                names.update({x.asname or x.name: (origin, x.name) for x in n.names})
             elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 n.first = min([n.lineno, *(d.lineno for d in n.decorator_list)])  # where Python says it starts
                 # The mark of `wire` isn't part of the original.
@@ -1669,19 +1717,32 @@ def modules(src, skipped, paths=None):
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in MUTATORS or isinstance(n, ast.Subscript) and isinstance(n.ctx, (ast.Store, ast.Del)):
                 constants.pop(owner(n.func.value if isinstance(n, ast.Call) else n), None)
         package = module.split(".") if parts[-1] == "__init__" and len(parts) > 1 else list(parts[:-1])
-        homes, whole = Homes(), package_of(root)[1]
-        for name, (origin, own) in names.items():
-            # A module of the project may say its full name, which starts above ROOT.
-            if whole and origin.startswith(whole):
-                origin = origin[len(whole):]
-            elif whole and origin + "." == whole and own:
-                origin, own = own, ""  # a module of ROOT itself
-            elif whole and origin.partition(".")[0] in sys.stdlib_module_names:
-                homes.outside.add(name)
-            level = len(origin) - len(origin.lstrip("."))
-            above = package[:len(package) - level + 1] if level else []
-            homes[name] = (".".join([*above, *filter(None, [origin[level:]])]), own)
-        yield module, imports, functions, variables, constants, names, {n.name: n for n in parsed.body if isinstance(n, ast.ClassDef)}, homes
+        homes = homes_of(names, package, package_of(root)[1])
+        classes = {n.name: n for n in parsed.body if isinstance(n, ast.ClassDef)}
+        if path.with_suffix(".pyi").is_file():
+            try:
+                add_stubs(path.with_suffix(".pyi"), lambda names: homes_of(names, package, package_of(root)[1]), functions, classes, constants, homes,
+                          {*variables, *functions, *classes})
+            except (SyntaxError, UnicodeDecodeError) as error:
+                skipped.append(f"{path.with_suffix('.pyi').name}: {error}")
+        yield module, imports, functions, variables, constants, names, classes, homes
+
+
+def homes_of(names, package, whole):
+    """Where imported names come from, with relative imports resolved."""
+    homes = Homes()
+    for name, (origin, own) in names.items():
+        # A module of the project may say its full name, which starts above ROOT.
+        if whole and origin.startswith(whole):
+            origin = origin[len(whole):]
+        elif whole and origin + "." == whole and own:
+            origin, own = own, ""  # a module of ROOT itself
+        elif whole and origin.partition(".")[0] in sys.stdlib_module_names:
+            homes.outside.add(name)
+        level = len(origin) - len(origin.lstrip("."))
+        above = package[:len(package) - level + 1] if level else []
+        homes[name] = (".".join([*above, *filter(None, [origin[level:]])]), own)
+    return homes
 
 
 def root_of(src):
@@ -1720,12 +1781,13 @@ def facts(src, observed=None):
                 trouble = types.refused(module, node) or changes.problems[key]
             params = [{"name": x.arg, "kind": types.place(module, name, x.arg, x.annotation)} for x in a.posonlyargs + a.args]
             returns = types.place(module, name, "return", node.returns)
+            sources = list(types.sources)
             if types.either and not trouble and not any("f64" in p["kind"] for p in params):
                 trouble = "its result is an int or a float, and it takes no float that would show whether that matters"
             found.append({"module": module, "name": name, "line": node.lineno, "trouble": trouble,
                           "lines": node.end_lineno - node.lineno + 1, "params": params,
                           "changes": changes.names[key], "gives": changes.gives[key],
-                          "returns": combined(returns, key, changes), "either": types.either, "method": hasattr(node, "method"),
+                          "returns": combined(returns, key, changes), "either": types.either, "typed": " and ".join(sources), "method": hasattr(node, "method"),
                           "uses": uses(node, {p["name"]: p["kind"] for p in params}, imports, variables, functions, module, types, changes)})
     json.dump({"root": str(root_of(src)), "functions": found, "skipped": skipped}, sys.stdout)
 

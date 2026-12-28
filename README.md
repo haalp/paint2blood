@@ -115,8 +115,17 @@ processes or threads isn't counted reliably. The profiler slows down short calls
 
 ### Python without type annotations
 
-A function needs types before it can be ported. When the source doesn't write them, `types` learns them from calls: it runs a script of
-yours once, or the doctests, and notes what each function was given and what it returned.
+A function needs types before it can be ported. An annotation in the source always wins. Where there is none, `scan`, `prime` and `draft` read,
+without running anything:
+
+1. the `.pyi` file next to the module. A type variable such as the `T` in `Iterable[T]` is taken as an `int`, as in the source itself.
+2. the examples in the function's docstring, `>>> count([1, 2, 1], 1)`. All of them have to agree on a type.
+3. for the result only, what the function returns, when the source tells for each `return`.
+
+The port is then only for those types, and says so: `scan`, `draft`, `check` and the stub end with "types from more.pyi" or "types from its doctests".
+
+When that isn't enough, `types` learns them from calls: it runs a script of yours once, or the doctests, and notes what each function was given and
+what it returned.
 
 ```text
 $ paint2blood types TheAlgorithms/other --doctests
@@ -132,7 +141,7 @@ paint2blood types src/mylib -- app.py                        # or --doctests; wr
 paint2blood prime src/mylib blood/ --types types.json        # scan takes --types too; the port remembers them
 ```
 
-Your files stay as they are, and an annotation in the source always wins. A type counts only when every value that was seen fits it. When whole
+Your files stay as they are. A type counts only when every value that was seen fits it. When whole
 numbers and floats both came in, the function is called again with floats only, and has to give equal results. An empty list says
 nothing about its items. The fields of a class are learned the same way, and in a class, what was seen with an `int` as well as with a `str` or an object is taken as a place for an `int`. It looks at the first 200 calls of a function and at 100 items of a long list, so a rarer type can be missed; `types.json` is
 plain text, and you can correct it. A bare `list`, `dict[str, Any]` and the like count as missing too, and what is learned has to go with them.
