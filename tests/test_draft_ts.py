@@ -576,6 +576,22 @@ export interface Row { id: number; what: unknown; next: Row | null }
 export function tail(r: Row): Row { while (r.next) r = r.next; r.id++; return r }
 '''
 
+# Unions, and keys of an object that may be a number or a symbol.
+MIXED = r'''
+export function deep(k: PropertyKey): boolean { switch (typeof k) { case "string": return k.includes("."); case "number": return k > 2; default: return false } }
+export function at(o: Record<string, number>, k: PropertyKey): number { return o[k as string] ?? 0 }
+export function strip(s: string, chars: string | string[]): string { let end = s.length; while (end > 0 && (typeof chars === "string" ? s[end - 1] === chars : chars.includes(s[end - 1]))) end--; return s.slice(0, end) }
+export function size(x: ArrayLike<any> | Record<any, any> | null | undefined): number { return x == null ? 0 : Array.isArray(x) ? x.length : Object.keys(x).length }
+export function sum(a: number | string, b: number | string): number | string { return typeof a === "string" || typeof b === "string" ? `${a}${b}` : a + b }
+export function flat(xs: number[] | number[][]): number { let n = 0; for (const x of xs as any[]) n += Array.isArray(x) ? x.length : 1; return n }
+export function each(x: number | number[]): number[] { return Array.isArray(x) ? x : [x] }
+export function named(x: string | { name: string }): string { return typeof x === "object" && x !== null ? "object" : x }
+export function key(x: string | symbol | number | undefined): string { return x === undefined ? "none" : typeof x === "symbol" ? "symbol" : String(x) }
+export function list(x: any): any[] { return typeof x === "string" ? Array.from(x) : [] }
+export function call(f: ((x: number) => number) | number): boolean { return typeof f === "function" }
+export function loose(o: Record<string, number>, k: string | number): number { return at(o, k) }
+'''
+
 # A class that extends one of another file gets its methods with what they need from there.
 FAR = {
     "shapes.ts": '''
@@ -976,6 +992,15 @@ class DraftTypeScript(unittest.TestCase):
         text = (port / "src/un.blood").read_text()
         self.assertIn("pub fn is_nil(x: js.Value) -> bool", text)
         self.assertIn("pub fn either(x: js.Value) -> str", text)
+
+    def test_unions_of_different_types(self):
+        port, out = self.draft("mix", MIXED, "--seed", 5)
+        self.assertIn("12 of 12 unwritten functions drafted and matching the original", out)
+        done = run("check", port, "--all", "--seed", 6)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        text = (port / "src/mix.blood").read_text()
+        for line in ["pub fn deep(k: js.Value) -> bool", "pub fn at(o: Map<str, f64>, k: str) -> f64", "pub fn sum(a: js.Value, b: js.Value) -> js.Value"]:
+            self.assertIn(line, text)
 
     def test_whole_numbers_and_places(self):
         port, out = self.draft("whole", WHOLE, "--seed", 5)

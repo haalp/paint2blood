@@ -243,22 +243,50 @@ const OTHERS = { function: () => () => {}, symbol: () => Symbol(), Map: () => ne
 /** `unknown` and `any`, as a union in the port. */
 const ANY = { shape: { is: "any" }, kind: `js.Value{Undefined{}, Null{}, Flag{f0: bool}, Number{f0: f64}, Text{f0: str}, Items{f0: Vec<js.Value>}, Object{f0: Map<str, js.Value>}, Other{f0: str{${Object.keys(OTHERS).map(x => JSON.stringify(x)).join(", ")}}}}` }
 
-const VARIANTS = ANY.kind.slice(9, -1).split(/, (?=[A-Z][a-z]+\{)/).slice(0, 7)
-/** What a union of different types can be, such as `string | string[]`, by the names above. Nothing for any other type. */
+/** What a union of different types can be, such as `string | string[]`: a value of any type that is one of these. Nothing for any other type. */
 function mixed(p, type) {
-  const { ts, checker } = p, F = ts.TypeFlags, out = new Set()
+  const { ts, checker } = p, F = ts.TypeFlags
   // `object`, with or without null: what is in it can be anything.
-  if ([type, ...(type.types ?? [])].some(t => t.flags & F.NonPrimitive)) return new Set(VARIANTS.map(x => x.split("{")[0]))
+  if ([type, ...(type.types ?? [])].some(t => t.flags & F.NonPrimitive)) return ANY
   if (!type.isUnion() || isKey(ts, type)) return
+  const kinds = new Set(type.types.filter(t => !(t.flags & (F.Null | F.Undefined))).map(t => (t.flags & F.BooleanLike ? "b" : t.flags & F.NumberLike ? "n" : t.flags & F.StringLike ? "s" : t.flags & F.ESSymbolLike ? "y" : t)))
+  const kind = kinds.size > 1 && someOf(p, [type])
+  return kind ? { ...ANY, kind } : undefined
+}
+const SIMPLEST = { Undefined: "Undefined{}", Null: "Null{}", Flag: "Flag{f0: bool}", Number: "Number{f0: f64}", Text: "Text{f0: str}" }
+/** The kind of a value that is of one of these types, or "". */
+function someOf(p, types) {
+  const { ts, checker } = p, F = ts.TypeFlags, found = new Set(), others = new Set(), items = [], values = []
+  const lib = t => t.symbol?.declarations?.some(d => p.program.isSourceFileDefaultLibrary(d.getSourceFile()) && ts.isInterfaceDeclaration(d))
   const add = t => {
     if (t.isUnion()) return t.types.every(add)
-    const table = t.flags & F.Object && checker.getIndexInfosOfType(t)
-    const is = t.flags & F.Undefined ? "Undefined" : t.flags & F.Null ? "Null" : t.flags & F.BooleanLike ? "Flag" : t.flags & F.NumberLike ? "Number" : t.flags & F.StringLike ? "Text"
-      : checker.isArrayType(t) && add(checker.getTypeArguments(t)[0]) ? "Items" : table?.length === 1 && !checker.getPropertiesOfType(t).length && add(table[0].type) ? "Object" : undefined
-    return is && !!out.add(is)
+    if (t.flags & (F.Any | F.Unknown | F.NonPrimitive)) { found.add("everything"); return t.intrinsicName !== "error" }
+    const is = t.flags & F.Undefined ? "Undefined" : t.flags & F.Null ? "Null" : t.flags & F.BooleanLike ? "Flag" : t.flags & F.NumberLike ? "Number" : t.flags & F.StringLike ? "Text" : ""
+    if (is) return !!found.add(is)
+    if (t.flags & F.ESSymbolLike) return !!others.add("symbol")
+    if (!(t.flags & F.Object)) return false
+    if (t.getCallSignatures().length) return !checker.getPropertiesOfType(t).length && !!others.add("function")
+    if (checker.isArrayType(t) || t.symbol?.name === "ArrayLike" && lib(t)) return items.push(checker.getTypeArguments(t)[0]) > 0
+    if (checker.isTupleType(t)) return items.push(...checker.getTypeArguments(t)) > 0
+    const table = checker.getIndexInfosOfType(t)
+    if (table.length && !checker.getPropertiesOfType(t).length) return values.push(...table.map(x => x.type)) > 0
+    // Any other object: what is in it is left open.
+    return !lib(t) && values.push(undefined) > 0
   }
-  const kinds = new Set(type.types.filter(t => !(t.flags & (F.Null | F.Undefined))).map(t => (t.flags & F.BooleanLike ? "b" : t.flags & F.NumberLike ? "n" : t.flags & F.StringLike ? "s" : t)))
-  return kinds.size > 1 && add(type) ? out : undefined
+  if (!types.every(t => t && add(t))) return types.includes(undefined) ? ANY.kind : ""
+  if (found.has("everything")) return ANY.kind
+  const [item, value] = [items, values].map(all => (all.length ? someOf(p, all) : "-"))
+  if (!item || !value) return ""
+  return `js.Value{${[...Object.keys(SIMPLEST).filter(x => found.has(x)).map(x => SIMPLEST[x]), ...(items.length ? [`Items{f0: Vec<${item}>}`] : []), ...(values.length ? [`Object{f0: Map<str, ${value}>}`] : []),
+    ...(others.size ? [`Other{f0: str{${[...others].sort().map(x => JSON.stringify(x)).join(", ")}}}`] : [])].join(", ")}}`
+}
+/** Whether an argument is a key of an object and the function asks which type it has. Any other key is a string in a port. */
+function sortsKeys({ ts, checker }, f, x) {
+  const type = checker.getTypeAtLocation(x)
+  let asks = false
+  const look = n => { if (ts.isTypeOfExpression(n) && n.expression.getText() === x.name.getText()) asks = true; ts.forEachChild(n, look) }
+  if (type.isUnion() && isKey(ts, type)) look(f.node.body)
+  return asks
 }
 
 const PLAIN = /^[\w./$-]+$/
@@ -275,7 +303,7 @@ function describeType(c, type, name) {
   // Not a type that couldn't be found.
   if (type.flags & (F.Any | F.Unknown)) return type.intrinsicName === "error" ? undefined : ANY
   const several = mixed(c.p, type)
-  if (several) return { ...ANY, kind: `js.Value{${VARIANTS.filter(x => several.has(x.split("{")[0])).join(", ")}}` }
+  if (several) return several
   const all = type.isUnion() ? type.types : [type], parts = all.filter(t => !(t.flags & (F.Null | F.Undefined)))
   if (!parts.length) return
   if (parts.length < all.length) {
@@ -410,7 +438,7 @@ function readSignature(p, f) {
   const { checker } = p, c = { p, module: f.module, node: f.node, open: [], result: false }
   const names = f.node.parameters.map((x, i) => (p.ts.isIdentifier(x.name) ? x.name.text : `arg${i}`))
   const params = f.node.parameters.map((x, i) => {
-    const found = describeType(c, checker.getTypeAtLocation(x), capital(f.name) + capital(names[i]))
+    const found = sortsKeys(p, f, x) ? { ...ANY, kind: 'js.Value{Number{f0: f64}, Text{f0: str}, Other{f0: str{"symbol"}}}' } : describeType(c, checker.getTypeAtLocation(x), capital(f.name) + capital(names[i]))
     // An argument with a default or a question mark is left out, not null.
     if (found && x.questionToken && found.shape.is === "maybe") found.shape.undefined = true
     return { name: names[i], ...found }
@@ -932,7 +960,7 @@ function time(src, work) {
   fs.writeSync(1, JSON.stringify({ ns: best }) + "\n")
 }
 
-const trees = src => require("./typescript_trees.cjs").trees({ ...load(src), signatureOf, changesOf, declarationOf, fieldsOf, rebinds, methodOf, describeFunction, fieldType, mixed })
+const trees = src => require("./typescript_trees.cjs").trees({ ...load(src), signatureOf, changesOf, declarationOf, fieldsOf, rebinds, methodOf, describeFunction, fieldType, mixed, sortsKeys })
 
 const commands = { facts, prepare, run, lives, time, trees }
 const [command, ...args] = process.argv.slice(2)

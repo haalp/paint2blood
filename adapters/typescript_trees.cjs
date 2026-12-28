@@ -95,6 +95,7 @@ function join(a, b) {
   if (isString(a) && isString(b)) return "text"
   if (isOption(a) || isOption(b)) return `Option<${join(isOption(a) ? inner(a) : a, isOption(b) ? inner(b) : b)}>`
   if (isVec(a) && isVec(b)) return `Vec<${join(inner(a), inner(b))}>`
+  if (SIMPLE.includes(a) && SIMPLE.includes(b)) return "Any"
   cannot(`a value that is ${a} or ${b}`)
 }
 
@@ -105,6 +106,9 @@ const times = (n, name) => n.a.reduce((sum, x) => sum + times(x, name), n.k === 
 
 const FOLDED = new Set(["floor", "ceil", "round", "trunc", "sqrt", "abs", "pow", "min", "max", "sign", "log", "log2", "log10", "exp", "sin", "cos", "tan", "cbrt"])
 const CONSTANTS = { Math, Number }
+/** How a value becomes one of any type, and what it is taken for again: helpers in anys.blood. */
+const WRAPPED = { f64: "of_number", str: "of_text", text: "of_text", bool: "of_flag", "Vec<Any>": "of_items", "Vec<f64>": "of_numbers", "Vec<str>": "of_texts", "Dict<str, Any>": "of_object", "Dict<str, f64>": "of_number_object", "Dict<str, str>": "of_text_object" }
+const UNWRAPPED = { f64: "number", str: "text", text: "text", bool: "flag", "Vec<Any>": "items", "Vec<f64>": "numbers", "Vec<str>": "texts", "Dict<str, Any>": "object", "Dict<str, f64>": "number_object", "Dict<str, str>": "text_object" }
 const RESERVED = ["ecma", "anys", "js", "runes", "std", "paint", "self"]
 const same = name => name.toLowerCase().replaceAll("_", "")
 
@@ -265,7 +269,14 @@ function lower(p, f, tools, linked = false) {
       return node("cond", "", "Any", [node("isnone", "", "bool", [n]), any("unclear", "Any"), wrapped(node("must", "", inner(n.t), [n]))])
     }
     if (t === "Any") return wrapped(n)
-    if (n.t === "Any") return any(...({ f64: ["number"], str: ["text"], text: ["text"], bool: ["flag"], "Vec<Any>": ["items"] }[t] ?? cannot(`a value of any type used as ${t}`)), t === "text" ? "str" : t, n)
+    if (n.t === "Any" && isOption(t)) {
+      if (!plain(n)) cannot("a value of any type used as one that may be missing")
+      return node("cond", "", t, [any("is_nil", "bool", n), node("none", "", t), fit(fit(n, inner(t)), t)])
+    }
+    if (n.t === "Any") return any(UNWRAPPED[t] ?? cannot(`a value of any type used as ${t}`), t === "text" ? "str" : t, n)
+    if (["Vec<Any>", "Dict<str, Any>"].includes(n.t) && isOption(t) && UNWRAPPED[inner(t)] && inner(t) !== n.t) return fit(fit(n, inner(t)), t)
+    // Lists and objects one by one.
+    if (/<(str, )?Any>$/.test(n.t) !== /<(str, )?Any>$/.test(t) && !isOption(n.t) && WRAPPED[n.t] && UNWRAPPED[t] && inner(n.t) !== "?") return fit(wrapped(n), t)
     if (n.t === "f64" && t === "Option<f64>" && maybeHole(n)) return node("call", "solid", t, [node("fit", "", t, [n])])
     if (n.t === "f64" && isOption(t)) n = sure(n)
     if (n.k === "list" && isVec(t)) return node("list", "", t, n.a.map(x => (x.k === "spread" ? node("spread", "", t, [fit(x.a[0], t)]) : fit(x, inner(t)))))
@@ -283,7 +294,8 @@ function lower(p, f, tools, linked = false) {
     if (n.k === "none") return any(n.v === "null" ? "null" : "nothing", "Any")
     if (n.k === "cond") return node("cond", "", "Any", [n.a[0], wrapped(n.a[1]), wrapped(n.a[2])])
     if (n.k === "list" && n.a.every(x => x.k !== "spread")) return any("of_items", "Any", node("list", "", "Vec<Any>", n.a.map(x => fit(sure(x), "Any"))))
-    const how = { f64: "of_number", str: "of_text", text: "of_text", bool: "of_flag", "Vec<Any>": "of_items", "Vec<f64>": "of_numbers", "Vec<str>": "of_texts", "Dict<str, Any>": "of_object" }[n.t] ?? cannot(`${n.t || n.k} as a value of any type`)
+    if (n.t === "Vec<text>") n = node("fit", "", "Vec<str>", [n])
+    const how = WRAPPED[n.t] ?? cannot(`${n.t || n.k} as a value of any type`)
     return any(how, "Any", n.t === "text" ? fit(n, "str") : sure(n))
   }
   // A variable that holds `xs[i]` may hold undefined, although its type says number. It is kept as a NaN of
@@ -497,11 +509,14 @@ function lower(p, f, tools, linked = false) {
     if (args.length > params.length) cannot("a call with too many arguments")
     const all = params.map((x, i) => {
       const whole = !linked && args[i]?.t.startsWith("R:") && args[i].t === `R:${p.objects.get(checker.getTypeAtLocation(x))?.name}` ? args[i].t : ""
-      const t = whole || kind(p, checker.getTypeAtLocation(x)) || handed(p.signatureOf(p, target).params[i].kind)
+      const t = whole || (p.sortsKeys(p, target, x) ? "Any" : kind(p, checker.getTypeAtLocation(x))) || handed(p.signatureOf(p, target).params[i].kind)
       if (!t) cannot(`a call to ${target.name}`)
       let given = args[i]
       if (given && x.initializer && (given.k === "none" || isOption(given.t))) cannot("undefined given for a default")
       if (!given && x.initializer) given = apart(() => ex(x.initializer))
+      // The key of an object is a string here.
+      if (given && t === "str" && ["f64", "Any"].includes(given.t) && !(checker.getTypeAtLocation(x).flags & F.StringLike)) given = shown(sure(given))
+      if (given?.t === "Vec<text>" && /^(Option<)?Vec<str>/.test(t)) cannot("characters handed over, which may be halves of one")
       let n = fit(given ? sure(given) : node("none", "", "none"), t)
       if (isObject(n.t) && !shares) {
         // The next time it is read as one that works on the lists as well.
@@ -630,9 +645,22 @@ function lower(p, f, tools, linked = false) {
     return pattern && node("call", "regex.test", "bool", [...pattern.nodes, units(receiver(e.expression.expression))])
   }
   const isLogic = e => ts.isBinaryExpression(e) && [K.AmpersandAmpersandToken, K.BarBarToken].includes(e.operatorToken.kind)
+  const objectHere = s => {
+    const [l, r] = [strip(s.left), strip(s.right)], is = (e, kinds) => ts.isBinaryExpression(e) && kinds.includes(e.operatorToken.kind)
+    for (const [a, b] of [[l, r], [r, l]]) {
+      if (!is(a, [K.EqualsEqualsEqualsToken, K.EqualsEqualsToken]) || !ts.isTypeOfExpression(strip(a.left)) || strip(a.right).text !== "object") continue
+      const x = strip(strip(a.left).expression)
+      if (!ts.isIdentifier(x) || !is(b, [K.ExclamationEqualsEqualsToken, K.ExclamationEqualsToken]) || NOTHING(strip(b.right)) !== "null" || strip(b.left).text !== x.text) continue
+      const n = maybe(x)
+      if (n.t === "Any") return any("is_object", "bool", n)
+    }
+  }
   /** An expression as a condition. */
   const condition = e => {
     const s = strip(e)
+    // typeof x === "object" && x !== null: both of null and undefined are no.
+    const whole = isLogic(s) && s.operatorToken.kind === K.AmpersandAmpersandToken && objectHere(s)
+    if (whole) return whole
     if (isLogic(s)) return node(s.operatorToken.kind === K.BarBarToken ? "or" : "and", "", "bool", [condition(s.left), apart(() => condition(s.right))])
     if (ts.isPrefixUnaryExpression(s) && s.operator === K.ExclamationToken) return node("not", "", "bool", [condition(s.operand)])
     const match = matching(s)
@@ -749,6 +777,7 @@ function lower(p, f, tools, linked = false) {
   const binary = (op, a, b) => (a.k === "num" && b.k === "num" ? number(folded[op](Number(a.v), Number(b.v))) : node("bin", op, "f64", [a, b]))
   const added = (a, b) => {
     if (isString(a.t) || isString(b.t)) return a.k === "str" && b.k === "str" ? node("str", a.v + b.v, "str") : concat([a, b])
+    if (a.t === "Any" || b.t === "Any") return any("sum", "Any", fit(a, "Any"), fit(b, "Any"))
     if (a.t !== "f64" || b.t !== "f64") cannot(`${a.t || a.k} + ${b.t || b.k}`)
     return binary("+", a, b)
   }
@@ -1081,6 +1110,7 @@ function lower(p, f, tools, linked = false) {
         xs = ex(from)
         if (isString(xs.t)) xs = node("call", "chars", "Vec<str>", [fit(xs, "str")])
         if (isSet(xs.t)) xs = itemsOf(xs)
+        if (xs.t === "Any") xs = any("listed", "Vec<Any>", xs)
         if (!isVec(xs.t)) cannot(`Array.from of ${xs.t || "an object"}`)
         if (args.length === 1) return node("call", "copy", xs.t, [xs])
         const g = callback(args[1], [inner(xs.t), "f64"])
@@ -1360,7 +1390,7 @@ function lower(p, f, tools, linked = false) {
     if (n.t !== "Any" || strip(e) === e) return n
     // `x as string`
     const known = resultKind(p, checker.getTypeAtLocation(e))
-    return ["f64", "str", "bool", "Vec<Any>"].includes(known) ? fit(n, known) : n
+    return UNWRAPPED[known] ? fit(n, known) : n
   }
   const worked = (e, mode = "") => {
     e = strip(e)
@@ -1382,7 +1412,7 @@ function lower(p, f, tools, linked = false) {
         // What the type says after a look at it.
         if (v.type === "Any") {
           const known = resultKind(p, t)
-          return mode !== "whole" && ["f64", "str", "bool", "Vec<Any>"].includes(known) ? fit(n, known) : n
+          return mode !== "whole" && UNWRAPPED[known] ? fit(n, known) : n
         }
         return isOption(v.type) && mode !== "maybe" && !nullable(e) && !(t.flags & (F.Any | F.Never)) ? node("must", "", inner(v.type), [n]) : n
       }
@@ -1825,6 +1855,7 @@ function lower(p, f, tools, linked = false) {
         let xs = receiver(over)
         if (isString(xs.t) && !pair) xs = node("call", "chars", "Vec<str>", [fit(xs, "str")])
         if (isSet(xs.t) && !pair) xs = itemsOf(xs)
+        if (xs.t === "Any" && !pair) xs = any("listed", "Vec<Any>", xs)
         if (!isVec(xs.t)) cannot(`a loop over ${xs.t || "an object"}`)
         const ids = pair ? name.elements.map(x => (ts.isOmittedExpression(x) ? undefined : ts.isIdentifier(x.name) && !x.initializer ? x.name : cannot("a destructuring loop"))) : [undefined, name]
         const at = ids[0] ? declare(ids[0], "f64") : undefined, x = ids[1] ? declare(ids[1], inner(xs.t)) : undefined
@@ -1994,7 +2025,7 @@ function lower(p, f, tools, linked = false) {
   gives = result
   const opened = [] // what { a, b = 1 } takes out of an argument
   const params = f.node.parameters.map((x, i) => {
-    const type = checker.getTypeAtLocation(x), t = kind(p, type) || handed(signature.params[i].kind) || i >= p.fieldsOf(f).length && objectType(type, signature.params[i].kind, t => plainField(t) || /^(Option<)?(Vec|Set|Map|Dict)</.test(t))
+    const type = checker.getTypeAtLocation(x), t = (p.sortsKeys(p, f, x) ? "Any" : kind(p, type)) || handed(signature.params[i].kind) || i >= p.fieldsOf(f).length && objectType(type, signature.params[i].kind, t => plainField(t) || /^(Option<)?(Vec|Set|Map|Dict)</.test(t))
     if (!t) cannot("a parameter of another type")
     if (x.name.text === "this_self") {
       const v = { name: "this", type: t }

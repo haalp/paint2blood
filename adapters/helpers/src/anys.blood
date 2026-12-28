@@ -15,6 +15,17 @@ pub fn of_numbers(xs: Vec<f64>) -> js.Value { js.Value.Items { f0: [of_number(ec
 pub fn of_texts(xs: Vec<str>) -> js.Value { js.Value.Items { f0: [of_text(x) for x in xs] } }
 pub fn of_object(x: Map<str, js.Value>) -> js.Value { js.Value.Object { f0: x.clone() } }
 
+pub fn of_number_object(x: Map<str, f64>) -> js.Value {
+    let out: Map<str, js.Value> = Map.new()
+    for k in x.keys() { if x.lookup(k) is .Some(v) { out.insert(k.clone(), of_number(v)) } }
+    js.Value.Object { f0: out }
+}
+pub fn of_text_object(x: Map<str, str>) -> js.Value {
+    let out: Map<str, js.Value> = Map.new()
+    for k in x.keys() { if x.lookup(k) is .Some(v) { out.insert(k.clone(), of_text(v)) } }
+    js.Value.Object { f0: out }
+}
+
 /// A value where the types say what it is.
 pub fn number(v: js.Value) -> f64 {
     if v is .Number { f0 } { return f0 }
@@ -35,6 +46,26 @@ pub fn items(v: js.Value) -> Vec<js.Value> {
     if v is .Items { f0 } { return f0.clone() }
     assert false
     []
+}
+
+pub fn numbers(v: js.Value) -> Vec<f64> { [number(x) for x in items(v)] }
+pub fn texts(v: js.Value) -> Vec<str> { [text(x) for x in items(v)] }
+pub fn object(v: js.Value) -> Map<str, js.Value> {
+    if v is .Object { f0 } { return f0.clone() }
+    assert false
+    Map.new()
+}
+pub fn number_object(v: js.Value) -> Map<str, f64> {
+    let out: Map<str, f64> = Map.new()
+    let all = object(v)
+    for k in all.keys() { if all.lookup(k) is .Some(x) { out.insert(k.clone(), number(x)) } }
+    out
+}
+pub fn text_object(v: js.Value) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    let all = object(v)
+    for k in all.keys() { if all.lookup(k) is .Some(x) { out.insert(k.clone(), text(x)) } }
+    out
 }
 
 pub fn type_of(v: js.Value) -> str {
@@ -62,6 +93,8 @@ pub fn is_null(v: js.Value) -> bool {
     v is .Null
 }
 pub fn is_nil(v: js.Value) -> bool { v is .Undefined || v is .Null || is_unclear(v) }
+/// typeof v === "object" && v !== null
+pub fn is_object(v: js.Value) -> bool { !is_nil(v) && type_of(v) == "object" }
 pub fn is_array(v: js.Value) -> bool { v is .Items { .. } }
 pub fn is_nan(v: js.Value) -> bool { if v is .Number { f0 } { f0 != f0 } else { false } }
 /// A number for Number.isInteger() and the like, which take nothing else for one.
@@ -163,6 +196,25 @@ pub fn order(a: js.Value, b: js.Value) -> f64 {
     if n < m { -1.0 } else if n > m { 1.0 } else if n == m { 0.0 } else { std.f64.NAN }
 }
 
+/// a + b
+pub fn sum(a: js.Value, b: js.Value) -> js.Value {
+    let x = plain(a)
+    let y = plain(b)
+    if x is .Text { .. } || y is .Text { .. } { return of_text("${to_text(x)}${to_text(y)}") }
+    of_number(to_number(x) + to_number(y))
+}
+/// Array.from(v)
+pub fn listed(v: js.Value) -> Vec<js.Value> {
+    if v is .Text { f0 } { return [of_text(c) for c in ecma.chars(f0)] }
+    items(v)
+}
+
+/// Which place in a list a name is.
+fn place(name: str) -> Option<f64> {
+    let i = ecma.number(name)
+    if i >= 0.0 && std.f64.floor(i) == i && ecma.show(i) == name { .Some(i) } else { .None }
+}
+
 /// Names that a value has without its own: which one it gets isn't known here.
 const SHARED: [str; 12] = ["constructor", "toString", "valueOf", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable", "toLocaleString", "__proto__", "splice", "push", "map", "size"]
 /// v[name]
@@ -170,9 +222,16 @@ pub fn property(v: js.Value, name: str) -> js.Value fails { paint.Raise } {
     if is_nil(v) { fail paint.Raise { kind: "TypeError" } }
     if v is .Object { f0 } { if f0.lookup(name) is .Some(x) { return x.clone() } }
     for x in SHARED { assert x != name }
+    let i = place(name)
     match v {
-        .Text { f0 } => if name == "length" { return of_number(ecma.length(f0)) },
-        .Items { f0 } => if name == "length" { return of_number(f0.len().to_f64()) },
+        .Text { f0 } => {
+            if name == "length" { return of_number(ecma.length(f0)) }
+            if i is .Some(at) { return if ecma.maybe_char_str(f0, at) is .Some(c) { of_text(c) } else { js.Value.Undefined } }
+        },
+        .Items { f0 } => {
+            if name == "length" { return of_number(f0.len().to_f64()) }
+            if i is .Some(at) { return item(f0, at) }
+        },
         .Other { f0 } => {
             if name == "length" && (f0 == "function" || f0 == "Uint8Array") { return of_number(0.0) }
             assert name == "length" || name == "nodeType"
@@ -188,7 +247,6 @@ pub fn item(xs: Vec<js.Value>, i: f64) -> js.Value { ecma.maybe(xs, i) ?? js.Val
 /// v[i]
 pub fn at(v: js.Value, i: f64) -> js.Value fails { paint.Raise } {
     if v is .Items { f0 } { return item(f0, i) }
-    assert !(v is .Text { .. })
     property(v, ecma.show(i))?
 }
 /// Object.keys(v)
