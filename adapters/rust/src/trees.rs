@@ -1866,15 +1866,29 @@ impl Walk<'_> {
 
     /// A generic function as a closure that is written out where it is called.
     fn written_out(&mut self, name: &str, whole: &ItemFn, args: &[&Expr], why: String) -> Out<Node> {
-        let Some(c) = crate::plain::as_closure(whole) else { return Err(why) };
+        let Some(mut c) = crate::plain::as_closure(whole) else { return Err(why) };
         let mut a = vec![];
-        for (e, p) in args.iter().zip(&c.inputs) {
-            let Pat::Type(p) = p else { return Err(why) };
+        // A closure that it is handed is written out in turn, wherever it is called.
+        let mut handed = HashMap::new();
+        for (e, p) in args.iter().zip(std::mem::take(&mut c.inputs)) {
+            let known = match e { Expr::Path(x) => x.path.get_ident().and_then(|i| self.local(&i.to_string())).and_then(|l| l.closure.clone()), _ => None };
+            let kept = match e {
+                Expr::Closure(x) => Some(std::rc::Rc::new(Kept { code: x.clone(), takes: x.inputs.iter().map(|_| self.var(Hint::Any)).collect(), locals: self.locals.clone() })),
+                _ => known,
+            };
+            if let (Some(kept), Pat::Type(PatType { pat, .. })) = (kept, &p) {
+                let Pat::Ident(name) = &**pat else { return Err(why) };
+                let name = name.ident.to_string();
+                handed.insert(name.clone(), Local { name, t: Fault, fixed: true, alias: None, closure: Some(kept) });
+                continue;
+            }
+            c.inputs.push(p);
+            let Some(Pat::Type(p)) = c.inputs.last() else { return Err(why) };
             let t = self.ty(&p.ty)?;
             a.push(self.typed(e, &t)?);
         }
         let takes: Vec<Ty> = a.iter().map(|x| x.t.clone()).collect();
-        let locals = std::mem::replace(&mut self.locals, vec![HashMap::new()]);
+        let locals = std::mem::replace(&mut self.locals, vec![handed]);
         self.writing.push(name.into());
         let f = self.closure(&Expr::Closure(c), &takes, None);
         self.writing.pop();

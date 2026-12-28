@@ -48,8 +48,9 @@ pub struct Function {
 pub struct Facts { pub root: str, pub functions: Vec<Function>, pub skipped: Vec<str> }
 
 /// A function with its verdict: `reason` is empty when it can be painted.
-/// `calls` holds the keys of the project's own functions it calls.
-pub struct Item { pub f: Function, pub key: str, pub reason: str, pub calls: Vec<str> }
+/// `calls` holds the keys of the project's own functions it calls. `aside`: only its own signature is in the way, so
+/// those that call it can be painted all the same.
+pub struct Item { pub f: Function, pub key: str, pub reason: str, pub calls: Vec<str>, pub aside: bool = false }
 
 /// What to say about a port that is only claimed for types that its source doesn't have.
 pub fn typed(f: Function) -> str { if f.typed.is_empty() { "" } else { "types from ${f.typed}" } }
@@ -175,6 +176,8 @@ pub fn judge(facts: Facts, language: str) -> Vec<Item> {
     let named: Map<str, str> = Map.new()
     for f in facts.functions {
         let reason = signature_problem(f)
+        // The original is built with it, and what it is handed there is known.
+        let aside = language == "rust" && !reason.is_empty() && (f.trouble.is_empty() || f.trouble == "is generic" || f.trouble == "changes its arguments") && body_problem(f, lib).is_empty()
         if reason.is_empty() { reason = record_problem(f, mut named) }
         if reason.is_empty() { reason = body_problem(f, lib) }
         let key = "${f.module}.${f.name}"
@@ -187,7 +190,7 @@ pub fn judge(facts: Facts, language: str) -> Vec<Item> {
         }
         calls.sort()
         at.insert(key.clone(), items.len())
-        items.push(Item { key, f: f.clone(), reason, calls })
+        items.push(Item { key, f: f.clone(), reason, calls, aside })
     }
     spread(mut items, at)
     let order: Vec<u64> = []
@@ -231,11 +234,11 @@ fn spread(mut items: Vec<Item>, at: Map<str, u64>) {
     while changed {
         changed = false
         for i in 0..items.len() {
-            if !items[i].reason.is_empty() { continue }
+            if !items[i].reason.is_empty() && !items[i].aside { continue }
             let reason = ""
             for callee in items[i].calls {
                 if at.lookup(callee) is .Some(j) {
-                    if !items[j].reason.is_empty() {
+                    if !items[j].reason.is_empty() && !items[j].aside {
                         let shown = if items[j].f.module == items[i].f.module { items[j].f.name.clone() } else { callee.clone() }
                         reason = "calls $shown, which can't be painted"
                     }
@@ -243,7 +246,7 @@ fn spread(mut items: Vec<Item>, at: Map<str, u64>) {
                 if !reason.is_empty() { break }
             }
             if !reason.is_empty() {
-                items[i].reason = reason
+                if items[i].aside { items[i].aside = false } else { items[i].reason = reason }
                 changed = true
             }
         }
@@ -255,7 +258,10 @@ pub fn refuse(mut items: Vec<Item>, problems: Map<str, str>) {
     let at: Map<str, u64> = Map.new()
     for i in 0..items.len() {
         at.insert(items[i].key.clone(), i)
-        if problems.lookup(items[i].key) is .Some(why) { items[i].reason = why }
+        if problems.lookup(items[i].key) is .Some(why) {
+            items[i].reason = why
+            items[i].aside = false
+        }
     }
     spread(mut items, at)
 }

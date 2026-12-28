@@ -1103,6 +1103,16 @@ pub enum Found<T> { One(T), Two { first: T, last: T }, Nothing }
 pub type Answer<T> = Found<T>;
 impl<T> Answer<T> { pub fn single(self) -> Option<T> { match self { Answer::One(x) => Some(x), Answer::Two { .. } => None, Answer::Nothing => None } } }
 pub fn two(a: u8, b: u8) -> Found<u8> { if a > b { Answer::Two { first: b, last: a } } else if a == b { Found::Nothing } else { Answer::One(a) } }
+fn changed<Z: Zone, F>(m: &Moment<Z>, mut f: F) -> Option<Moment<Z>> where F: FnMut(Moment<Z>) -> Option<Moment<Z>> { f(m.clone()).filter(|x| x.seconds != 3) }
+impl<Z: Zone> Moment<Z> { pub fn with_minute(&self, n: u8) -> Option<Moment<Z>> { changed(self, |x| if n < 60 { Some(Moment { seconds: x.seconds / 3600 + n as i64, shift: x.shift }) } else { None }) } }
+fn clocked<F: Fn(Utc) -> i64>(f: F) -> i64 { std::time::Instant::now().elapsed().as_secs() as i64 + f(Utc) }
+pub fn late(n: i64) -> i64 { clocked(|_| n) }
+fn over<Z: Zone, F: Fn(i64) -> Option<i64>>(m: &Moment<Z>, f: F) -> Option<i64> { if m.seconds == 9 { return None } let a = f(m.seconds)?; f(a.wrapping_mul(3)) }
+fn passed<Z: Zone, G: Fn(i64) -> Option<i64>>(m: &Moment<Z>, g: G) -> i64 { over(m, g).unwrap_or(-1) }
+impl<Z: Zone> Moment<Z> {
+    pub fn plainly(&self, k: i64) -> Option<i64> { over(self, |x| if x > k { None } else { Some(x / 2) }) }
+    pub fn onward(&self, k: i64) -> i64 { let by = k / 2; passed(self, |x| x.checked_sub(by)) }
+}
 """,
 }
 
@@ -1479,9 +1489,12 @@ pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_al
             crate.mkdir()
             for name, text in ZONES.items():
                 (crate / name).write_text(text)
-            self.assertIn("Wrote 18 stubs", run("prime", crate, port).stdout)
+            self.assertIn("Wrote 21 stubs", run("prime", crate, port).stdout)
             out = run("draft", port, "--seed", 5).stdout
-            self.assertIn("12 of 18 unwritten functions drafted and matching the original, 6 drafted but not checked", out)
+            self.assertIn("13 of 21 unwritten functions drafted and matching the original, 6 drafted but not checked", out)
+            self.assertRegex(out, r"█ time\.Moment_with_minute ")
+            # What a helper needs besides its arguments still counts.
+            self.assertRegex(run("scan", crate).stdout, r"· time\.late: calls clocked, which can't be painted")
 
     def test_a_compiler_that_crashes_on_a_copy(self):
         self.assertIn("Wrote 5 stubs", self.primed_with(None)[0])

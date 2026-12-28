@@ -1444,10 +1444,13 @@ fn edition(src: &str) -> String {
 
 /// Leaves out of `wanted` whatever calls a removed function; the Blood side works out the same.
 fn without_callers(all: &[Value], wanted: &mut HashSet<String>) {
+    // One that was never asked for only helps, and is built as it is.
+    let asked: HashSet<String> = all.iter().map(key).collect();
     loop {
         let gone: Vec<String> = all.iter().filter(|f| wanted.contains(&key(f)) && f["uses"].as_array().unwrap().iter().any(|u| {
             let home = u["origin"].as_str().filter(|o| !o.is_empty()).or(f["module"].as_str()).unwrap();
-            u["what"] == "function" && !wanted.contains(&format!("{home}.{}", u["name"].as_str().unwrap()))
+            let callee = format!("{home}.{}", u["name"].as_str().unwrap());
+            u["what"] == "function" && asked.contains(&callee) && !wanted.contains(&callee)
         })).map(key).collect();
         if gone.is_empty() { break }
         for g in &gone { wanted.remove(g); }
