@@ -830,7 +830,8 @@ fn free_methods(file: &mut File, linked: &mut link::Linked, whole: &HashMap<usiz
                     let (m, by) = (&r.mutability, r.reference.is_some());
                     sig.inputs[0] = match (by, m) { (true, Some(_)) => parse_quote!(this: &mut #on), (true, None) => parse_quote!(this: &#on), (false, m) => parse_quote!(#m this: #on) };
                 }
-                sig.generics = i.generics.clone();
+                let own = std::mem::replace(&mut sig.generics, i.generics.clone());
+                link::add(&mut sig.generics, &own);
                 sig.ident = Ident::new(&free, f.sig.ident.span());
                 let block = &f.block;
                 let mut g = syn::parse2::<ItemFn>(plainly(quote::quote!(#sig #block), Some(&Ident::new("Self", f.sig.ident.span())), &HashMap::new())).ok()?;

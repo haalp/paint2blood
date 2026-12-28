@@ -1126,9 +1126,17 @@ impl<Z: Zone> Moment<Z> {
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Clock { pub s: u32 }
+impl std::ops::Add<u32> for Clock { type Output = Clock; fn add(self, by: u32) -> Clock { Clock { s: self.s.wrapping_add(by) % 86400 } } }
 impl std::ops::Add<Fixed> for Clock { type Output = Clock; fn add(self, by: Fixed) -> Clock { Clock { s: (self.s as i64 + by.east as i64).rem_euclid(86400) as u32 } } }
 impl<Z: Zone> Moment<Z> { pub fn found(&self, n: i64) -> Found<Moment<Z>> { self.place().at_local(n) } }
 pub fn firsts(f: Found<Moment<Utc>>) -> Option<Moment<Utc>> { f.single() }
+impl<T> Answer<T> {
+    pub fn turned<U, F: FnMut(T) -> U>(self, mut f: F) -> Answer<U> { match self { Answer::Nothing => Answer::Nothing, Answer::One(x) => Answer::One(f(x)), Answer::Two { first, last } => Answer::Two { first: f(first), last: f(last) } } }
+}
+pub fn later(c: &Clock, n: u32) -> Clock { *c + n + Fixed { east: 7 } }
+fn numbers(n: i64) -> Answer<i64> { if n % 3 == 0 { Answer::Nothing } else if n % 3 == 1 { Answer::One(n) } else { Answer::Two { first: n, last: n / 2 } } }
+pub fn moments(n: i64) -> Answer<Moment<Utc>> { numbers(n).turned(|x| Moment { seconds: x / 5, shift: Utc }) }
+pub fn alone(n: i64) -> Option<Moment<Utc>> { let all: Answer<Moment<Utc>> = numbers(n).turned(|x| Moment { seconds: x / 7, shift: Utc }); all.single() }
 """,
 }
 
@@ -1511,9 +1519,9 @@ pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_al
             crate.mkdir()
             for name, text in ZONES.items():
                 (crate / name).write_text(text)
-            self.assertIn("Wrote 32 stubs", run("prime", crate, port).stdout)
+            self.assertIn("Wrote 37 stubs", run("prime", crate, port).stdout)
             out = run("draft", port, "--seed", 5).stdout
-            self.assertIn("20 of 32 unwritten functions drafted and matching the original, 8 drafted but not checked", out)
+            self.assertIn("25 of 37 unwritten functions drafted and matching the original, 8 drafted but not checked", out)
             for name in ("with_minute", "moved", "place", "clock"): self.assertRegex(out, rf"█ time\.Moment_{name} |▒ time\.Moment_{name} ")
             # What a helper needs besides its arguments still counts.
             self.assertRegex(run("scan", crate).stdout, r"· time\.late: calls clocked, which can't be painted")

@@ -502,7 +502,7 @@ impl<'b> Walk<'b> {
         Ok(node("record", "", Record(of), a))
     }
 
-    fn part_for(&mut self, t: &Type, name: &str, names: HashMap<String, Type>, f: ItemFn, a: Vec<Node>) -> Out<Node> {
+    pub fn part_for(&mut self, t: &Type, name: &str, names: HashMap<String, Type>, f: ItemFn, a: Vec<Node>) -> Out<Node> {
         let of: String = t.to_token_stream().to_string().chars().filter(|c| c.is_alphanumeric() || *c == '_').collect();
         let mut f = f;
         if let Some(FnArg::Receiver(r)) = f.sig.inputs.first() {
@@ -570,9 +570,38 @@ impl<'b> Walk<'b> {
                 if (p.path.is_ident("Some") && type_name(t) == "Option" || p.path.is_ident("Ok") && ok_type(t).is_some()) && c.args.len() == 1 { self.as_wanted(&mut c.args[0], ok_or_some(t)) }
                 else if p.qself.is_none() { form(&mut p.path) }
             }
+            // Its type is told where it is walked.
+            Expr::MethodCall(_) if self.is_form(t) => *e = parse_quote!({ let given_here: #t = #e; given_here }),
             _ => {}
         }
     }
+
+    /// The function behind `+` for `t` that isn't there under its own name, as another one is: with `by` on the right, or any.
+    pub fn operator(&self, t: &Type, verb: &str, by: Option<&Type>) -> Option<ItemFn> {
+        self.file.items.iter().find_map(|i| {
+            let Item::Impl(ItemImpl { trait_: Some((_, path, _)), self_ty, items, generics, .. }) = i else { return None };
+            let last = path.segments.last()?;
+            if last.ident.to_string().to_lowercase() != verb || **self_ty != *t || !generics.params.is_empty() { return None }
+            let PathArguments::AngleBracketed(a) = &last.arguments else { return None };
+            if by.is_some_and(|by| !matches!(a.args.first(), Some(GenericArgument::Type(x)) if x == by)) { return None }
+            let ty = items.iter().find_map(|x| if let ImplItem::Type(t) = x { Some(t.ty.clone()) } else { None })?;
+            let f = items.iter().find_map(|x| if let ImplItem::Fn(f) = x { Some(f) } else { None })?;
+            let mut f = ItemFn { attrs: vec![], vis: Visibility::Inherited, sig: f.sig.clone(), block: Box::new(f.block.clone()) };
+            Named(&HashMap::from([("Self::Output".to_string(), ty)])).visit_item_fn_mut(&mut f);
+            Some(f)
+        })
+    }
+
+    /// Whether a type of the project has `_` for one of its parameters.
+    pub fn is_open(&self, t: &Type) -> bool {
+        match t {
+            Type::Reference(r) => self.is_open(&r.elem),
+            t => self.made.contains_key(&type_name(t)) && arguments(t).iter().any(|a| matches!(a, Type::Infer(_))),
+        }
+    }
+
+    /// Whether it is an enum with parameters under the name for some of them.
+    pub fn is_form(&self, t: &Type) -> bool { self.made.get(&type_name(t)).is_some_and(|m| m.of != type_name(t) && matches!(m.item, Item::Enum(_))) }
 
     pub fn last_as_wanted(&self, b: &mut Block, t: &Type) {
         struct Returns<'a, 'b>(&'a Walk<'b>, &'a Type);

@@ -83,6 +83,8 @@ struct Local { name: String, t: Ty, fixed: bool, alias: Option<Node>, closure: O
 struct Kept { code: ExprClosure, takes: Vec<Ty>, locals: Vec<HashMap<String, Local>> }
 
 struct Walk<'a> {
+    /// What the call with these arguments has to give, where only that tells the form of a generic type.
+    wanted: Option<(String, Type)>,
     changes: &'a HashMap<String, crate::plain::Changes>,
     methods: &'a HashMap<String, crate::plain::Method>,
     generic: &'a HashMap<String, ItemFn>,
@@ -538,10 +540,18 @@ impl Walk<'_> {
             return Ok(node("lambda", "", t.clone(), vec![f]));
         }
         if let Some(n) = self.form_call(e, t)? { return self.fitting(n, t) }
-        if matches!(e, Expr::Call(_) | Expr::Path(_) | Expr::Struct(_)) { if let Some(of) = self.written(t) {
+        if matches!(e, Expr::Call(_) | Expr::Path(_) | Expr::Struct(_) | Expr::If(_) | Expr::Match(_) | Expr::Block(_)) { if let Some(of) = self.written(t) {
             let mut new = e.clone();
             self.as_wanted(&mut new, &of);
             if new != *e { let n = self.expr(&new)?; return self.fitting(n, t) }
+        } }
+        // `found.map(|x| ..)` gives another form of the type than it has.
+        if let (Expr::MethodCall(m), Union(_)) = (e, self.see(t)) { if let Some(of) = self.written(t).filter(|t| self.is_form(t)) {
+            let args: Vec<&Expr> = std::iter::once(&*m.receiver).chain(&m.args).collect();
+            let before = self.wanted.replace((written_args(&args), of));
+            let n = self.expr(e);
+            self.wanted = before;
+            return self.fitting(n?, t);
         } }
         let n = self.expr(e)?;
         self.fitting(n, t)
@@ -716,7 +726,7 @@ impl Walk<'_> {
             }
         }
         let value = match (&l.init, &said) {
-            (Some(i), Some(t)) if matches!(t, Func(..)) => Some(self.typed(&i.expr, t)?),
+            (Some(i), Some(t)) if matches!(t, Func(..)) || self.written(t).is_some_and(|t| self.is_form(&t)) => Some(self.typed(&i.expr, t)?),
             (i, _) => i.as_ref().map(|i| self.expr(&i.expr)).transpose()?,
         };
         if let (Some(v), Pat::Wild(_)) = (&value, pat) { if v.k == "written" { return Ok(node("method", "push_str", Unit, v.a.clone())) } }
@@ -1308,6 +1318,13 @@ impl Walk<'_> {
         if let Record(of) | Union(of) = self.see(&x.t) {
             let verb = match op.trim_end_matches('=') { "+" => "add", "-" => "sub", "*" => "mul", "/" => "div", "%" => "rem", "" | "!" => "eq", _ => "" };
             let method = format!("{of}_{verb}{}", if change { "_assign" } else { "" });
+            // One that is there for more than one type on the right is told by that.
+            if let (false, Some(t), false) = (verb.is_empty() || verb == "eq" || change, self.written(&x.t), matches!(&*b.right, Expr::Lit(_))) {
+                if self.operator(&t, verb, None).is_some() {
+                    let y = self.expr(&b.right)?;
+                    if let Some((by, f)) = self.written(&y.t).and_then(|by| self.operator(&t, verb, Some(&by)).map(|f| (by, f))) { return self.part_for(&t, &format!("{verb}_{}", type_name(&by)), HashMap::new(), f, vec![x, y]) }
+                }
+            }
             if self.scope.functions.contains(&method) {
                 let n = self.own(&method, &[&b.left, &b.right])?;
                 return Ok(if op == "!=" { node("not", "", Bool, vec![n]) } else { n });
@@ -1875,6 +1892,7 @@ impl Walk<'_> {
     /// A generic function as a closure that is written out where it is called.
     fn written_out(&mut self, name: &str, whole: &ItemFn, args: &[&Expr], why: String) -> Out<Node> {
         let Some(mut c) = crate::plain::as_closure(whole) else { return Err(why) };
+        if let (Some((of, t)), Expr::Block(b)) = (&self.wanted, &mut *c.body) { if *of == written_args(args) { let t = t.clone(); self.last_as_wanted(&mut b.block, &t); c.output = ReturnType::Default } }
         let mut a = vec![];
         // A closure that it is handed is written out in turn, wherever it is called.
         let mut handed = HashMap::new();
@@ -1892,9 +1910,12 @@ impl Walk<'_> {
             }
             c.inputs.push(p);
             let Some(Pat::Type(p)) = c.inputs.last() else { return Err(why) };
-            let t = self.ty(&p.ty)?;
+            // `Found<_>` can be any of its forms.
+            let t = if self.is_open(&p.ty) { self.var(Hint::Any) } else { self.ty(&p.ty)? };
             a.push(self.typed(e, &t)?);
         }
+        if matches!(&c.output, ReturnType::Type(_, t) if self.is_open(t)) { c.output = ReturnType::Default }
+        for p in &mut c.inputs { if let Pat::Type(t) = p { if self.is_open(&t.ty) { *p = (*t.pat).clone() } } }
         let takes: Vec<Ty> = a.iter().map(|x| x.t.clone()).collect();
         let locals = std::mem::replace(&mut self.locals, vec![handed]);
         self.writing.push(name.into());
@@ -2834,7 +2855,7 @@ fn names_a_value(p: &Pat) -> bool {
 /// The tree of a function, and of the parts that it needs.
 fn body(m: &Module, s: &Scope, f: &ItemFn) -> Out<(Value, Vec<Value>)> {
     let name = f.sig.ident.to_string();
-    let mut w = Walk { changes: &m.changes, methods: &m.methods, generic: &m.generic, scope: s, file: &m.file, module: &m.name, vars: vec![], locals: vec![HashMap::new()], used: HashSet::new(), returns: Unit, closures: 0, loops: vec![], results: vec![], constants: vec![], opened: vec![], once: HashSet::new(),
+    let mut w = Walk { wanted: None, changes: &m.changes, methods: &m.methods, generic: &m.generic, scope: s, file: &m.file, module: &m.name, vars: vec![], locals: vec![HashMap::new()], used: HashSet::new(), returns: Unit, closures: 0, loops: vec![], results: vec![], constants: vec![], opened: vec![], once: HashSet::new(),
         held: HashSet::new(), places: HashSet::new(), handed: m.changes.get(&name).map(|c| c.names.clone()).unwrap_or_default(), writing: vec![], fault: None, root: name.clone(), parts: Default::default(), made: &m.made, special: Default::default(), later: vec![] };
     for i in &m.file.items {
         let Item::Use(u) = i else { continue };
@@ -2965,6 +2986,8 @@ fn walks(all: &[Stmt]) -> Option<(&Ident, Expr, &ExprForLoop, &[Stmt], Member, &
     Some((name, from, l, before, map.member.clone(), &entry.args[0], new))
 }
 
+fn written_args(all: &[&Expr]) -> String { all.iter().map(|e| e.to_token_stream().to_string()).collect::<Vec<_>>().join(", ") }
+
 /// `let x = match place { None => return, Some(ref mut x) => x };` as a check, and then `let x = place.as_mut().unwrap();`.
 fn opened_first(all: &[Stmt]) -> Option<Vec<Stmt>> {
     let (at, x, m) = all.iter().enumerate().find_map(|(i, s)| match s {
@@ -3017,7 +3040,7 @@ fn named_once(f: &ItemFn) -> HashSet<String> {
 impl<'b> Walk<'b> {
     /// One like this for another function.
     fn another(&self) -> Walk<'b> {
-        Walk { changes: self.changes, methods: self.methods, generic: self.generic, scope: self.scope, file: self.file, module: self.module, vars: vec![], locals: vec![HashMap::new()], used: HashSet::new(), returns: Unit, closures: 0, loops: vec![], results: vec![], constants: vec![],
+        Walk { wanted: None, changes: self.changes, methods: self.methods, generic: self.generic, scope: self.scope, file: self.file, module: self.module, vars: vec![], locals: vec![HashMap::new()], used: HashSet::new(), returns: Unit, closures: 0, loops: vec![], results: vec![], constants: vec![],
             opened: self.opened.clone(), once: HashSet::new(), held: HashSet::new(), places: HashSet::new(), handed: vec![], writing: vec![], fault: None, root: self.root.clone(), parts: self.parts.clone(), made: self.made, special: self.special.clone(), later: vec![] }
     }
 
