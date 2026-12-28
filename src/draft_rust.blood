@@ -81,7 +81,9 @@ pub fn inside(t: str) -> Vec<str> {
             start = i + 1
         }
         if c == '<' || c == '(' { depth += 1 }
-        if (c == '>' || c == ')') && !ends { depth -= 1 }
+        // The arrow of `fn(i64) -> bool` closes nothing.
+        let arrow = c == '>' && i > 0 && t.byte(i - 1) == '-'
+        if (c == '>' || c == ')') && !arrow && depth > 0 && !ends { depth -= 1 }
     }
     out
 }
