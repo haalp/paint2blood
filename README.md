@@ -235,7 +235,7 @@ The key of an object, `string | number | symbol`, is a string, except in a funct
 Arguments that change must be of another type than the others, as both could be one array, unless only its own file can call the function.
 One that gives back a function, `add = a => b => a + b`, takes the arguments of both in its port, `add(a, b)`, when nothing is kept from one call of
 the second to the next. Properties that are put on the function given back aren't compared.
-Regular expressions may have the flags `g`, `i`, `m`, `s` and `u`, `\p{...}` for letters, numbers, punctuation, symbols and emoji, look ahead, but not back, and ask with `\1` for what a group took, when that surely took something.
+Regular expressions, also those that `new RegExp` makes of fixed text, may have the flags `g`, `i`, `m`, `s` and `u`, `\p{...}` for letters, numbers, punctuation, symbols and emoji, look ahead, but not back, and ask with `\1` for what a group took, when that surely took something.
 A method of a class is a function `Stack_push(this, x)` that gives `this` back when it changes it, and `new Stack(n)` is `Stack_new(n)`. A class that extends another one of
 the project also gets the methods of that one which it uses. When they are from another file, what they name there has to be exported. `private` fields are filled in
 like any others, but half of the objects are ones that the class made ([how](#how-it-checks)). Classes with `#` names are left out, and so are `try`, `normalize` and

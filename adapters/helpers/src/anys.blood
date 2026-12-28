@@ -245,6 +245,11 @@ const SYMBOL: str = "\u{10FFFF}\u{10FFFE}symbol\u{10FFFF}"
 /// What to look for in an object.
 pub fn key(v: js.Value) -> str { if is_type(v, "symbol") { SYMBOL } else { to_text(v) } }
 pub fn keys_of(xs: Vec<js.Value>) -> Vec<str> { [to_text(x) for x in xs] }
+/// v[Symbol.isConcatSpreadable] and the like, which no value of a port has.
+pub fn symbol_of(v: js.Value) -> js.Value fails { paint.Raise } {
+    if is_nil(v) { fail paint.Raise { kind: "TypeError" } }
+    js.Value.Undefined
+}
 
 /// v[name]
 pub fn property(v: js.Value, name: str) -> js.Value fails { paint.Raise } {
@@ -322,6 +327,13 @@ pub fn has_own(v: js.Value, name: str) -> bool fails { paint.Raise } {
         },
         _ => false,
     }
+}
+/// Object.prototype.propertyIsEnumerable.call(v, name)
+pub fn enumerable(v: js.Value, name: str) -> bool fails { paint.Raise } { has_own(v, name)? && (v is .Object { .. } || place(name) is .Some(_)) }
+/// Object.getOwnPropertySymbols(v). No value of a port has any.
+pub fn symbols(v: js.Value) -> Vec<js.Value> fails { paint.Raise } {
+    if is_nil(v) { fail paint.Raise { kind: "TypeError" } }
+    []
 }
 /// name in v
 pub fn has(v: js.Value, name: str) -> bool fails { paint.Raise } {

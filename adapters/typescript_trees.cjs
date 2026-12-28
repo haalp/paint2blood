@@ -25,6 +25,7 @@ function kind(c, type) {
   if (type.flags & (F.Any | F.Unknown | F.NonPrimitive)) return type.intrinsicName === "error" ? "" : "Any"
   if (type.flags & F.String) return "str"
   if (type.flags & F.Boolean) return "bool"
+  if (type.flags & F.ESSymbolLike) return "Any"
   if (type.isUnion() && type.types.length === 3 && [F.String, F.Number, F.ESSymbol].every(flag => type.types.some(t => t.flags & flag))) return "str"
   if (type.isUnion()) {
     if (c.mixed(c, type)) return "Any"
@@ -44,6 +45,7 @@ function kind(c, type) {
     return parts.length > 1 && parts.every(held) && type.target.elementFlags.every(f => f === ts.ElementFlags.Required) ? `(${parts.join(", ")})` : ""
   }
   if (!(type.flags & F.Object)) return ""
+  if (c.mixed(c, type)) return "Any"
   const library = type.symbol?.declarations?.every(d => d.getSourceFile().hasNoDefaultLib || /[\\/]lib\.[^\\/]*\.d\.ts$/.test(d.getSourceFile().fileName))
   if (library && /^(ArrayLike|Iterable)$/.test(type.symbol.name)) {
     const inner = kind(c, checker.getTypeArguments(type)[0])
@@ -241,6 +243,13 @@ function lower(p, f, tools, linked = false) {
     if (s && s.flags & ts.SymbolFlags.Alias) s = checker.getAliasedSymbol(s)
     return s
   }
+  /** `Buffer` of the global object, which node has. No value of a port is one. */
+  const isBuffer = e => {
+    e = strip(e)
+    if (!ts.isPropertyAccessExpression(e) || e.name.text !== "Buffer") return false
+    const d = ts.isIdentifier(strip(e.expression)) && symbolOf(strip(e.expression))?.valueDeclaration
+    return !!d && ts.isVariableDeclaration(d) && !!(d.parent.flags & ts.NodeFlags.Const) && d.initializer?.getText() === "globalThis"
+  }
   // A value of any type is only one where it is declared. Elsewhere it is what was found to be in it.
   const settledKind = t => (/\bAny\b/.test(t) ? "" : t)
   /** What a value of any type is by the type it has here. A key of an object can be a number too. */
@@ -375,6 +384,8 @@ function lower(p, f, tools, linked = false) {
       return mode === "maybe" ? found : must(found)
     }
     if (on.t === "Any") {
+      // Nothing of the language itself has this one.
+      if (e.argumentExpression.getText() === "Symbol.isConcatSpreadable") return any("symbol_of?", "Any", on)
       const key = ex(e.argumentExpression)
       if (key.t === "Any") return any("property?", "Any", on, any("key", "str", key))
       return isString(key.t) ? any("property?", "Any", on, fit(key, "str")) : key.t === "f64" ? any("at?", "Any", on, key) : cannot("an element of any value")
@@ -817,6 +828,7 @@ function lower(p, f, tools, linked = false) {
     }
     for (const [a, b] of [[l, r], [r, l]]) {
       if (ts.isTypeOfExpression(a) && ts.isStringLiteralLike(b)) {
+        if (isBuffer(a.expression)) return node("bool", String(b.text === "function"), "bool")
         const n = sure(maybe(a.expression)), t = isOption(n.t) ? inner(n.t) : n.t
         if (t === "Any") return any("is_type", "bool", n, node("str", b.text, "str"))
         const name = t === "f64" ? "number" : isString(t) ? "string" : t === "bool" ? "boolean" : isVec(t) ? "object" : isFunction(t) ? "function" : cannot("typeof")
@@ -1038,7 +1050,9 @@ function lower(p, f, tools, linked = false) {
       const n = maybe(args[0])
       if (n.t === "Any") return name === "isView" ? any("instance", "bool", n, node("str", "Uint8Array", "str")) : any("own_keys?", "Vec<str>", n)
     }
+    if (name === "isBuffer" && args.length === 1 && isBuffer(on)) return maybe(args[0]).k === "name" ? node("bool", "false", "bool") : cannot("isBuffer")
     const known = name === "call" && builtIn(on)
+    if (known === "Object.prototype.propertyIsEnumerable" && args.length === 2) { const n = maybe(args[0]); return n.t === "Any" ? any("enumerable?", "bool", n, keyOf(args[1])) : cannot("propertyIsEnumerable") }
     if (known === "Object.prototype.hasOwnProperty" && args.length === 2) return hasKey(maybe(args[0]), args[1])
     if (known === "Object.prototype.toString" && args.length === 1) { const n = maybe(args[0]); return n.t === "Any" ? any("tag", "str", n) : cannot("the property toString") }
     const it = receiver(f.expression)
@@ -1181,8 +1195,9 @@ function lower(p, f, tools, linked = false) {
       if (all[0].t === "Any" && all[1].t === "f64") all[0] = any("own_number", "f64", all[0]), all[1].k !== "num" && cannot("Object.is")
       return all.every(n => n.t === "f64") ? node("call", "Object.is", "bool", all) : cannot("Object.is")
     }
-    if (on === "Object" && args.length === 1 && ["keys", "getPrototypeOf"].includes(name)) {
+    if (on === "Object" && args.length === 1 && ["keys", "getPrototypeOf", "getOwnPropertySymbols"].includes(name)) {
       const n = unboxed(args[0])
+      if (name === "getOwnPropertySymbols") return n.t === "Any" ? any("symbols?", "Vec<Any>", n) : cannot("getOwnPropertySymbols")
       if (n.t === "Any") return name === "keys" ? any("keys?", "Vec<str>", n) : any("proto?", "Proto", n)
       if (n.t === "Proto" && name !== "keys") return any("proto_of_proto", "Proto", n)
     }
@@ -1868,7 +1883,7 @@ function lower(p, f, tools, linked = false) {
     const type = checker.getSignatureFromDeclaration(g.node).getReturnType()
     g.t = type.flags & (F.Void | F.Undefined | F.Never) ? "none" : kindOf(type) || cannot("the type of a function inside")
     g.params = g.node.parameters.map(x => {
-      const t = settledKind(kind(p, checker.getTypeAtLocation(x)))
+      const all = kind(p, checker.getTypeAtLocation(x)), t = x.type ? all : settledKind(all)
       if (!t || !ts.isIdentifier(x.name) || x.dotDotDotToken || x.initializer && isOption(t)) cannot("an argument of a function inside")
       return { id: x.name, t, other: x.initializer }
     })

@@ -656,6 +656,22 @@ export function from<R>(path: string): (o: unknown) => R { return function (o: u
 export function into<T extends {}>(o: T): (path: string) => any { return function (path: string) { return look(o, path) } }
 '''
 
+# What the language and node have under other names, and lists with lists in them.
+NAMED = r'''
+declare let window: any
+const root: any = (typeof globalThis === "object" && globalThis) || (typeof window === "object" && window)
+const ODD = new RegExp("[\\da-f/]", "i")
+interface Deep<T> extends Array<T | Deep<T>> {}
+interface Lists<T> extends ArrayLike<T | Deep<T>> {}
+export function odd(s: string): boolean { return ODD.test(s) || new RegExp("^a/b").test(s) }
+export function isBuffer(x: unknown): boolean { return typeof root.Buffer !== "undefined" && root.Buffer.isBuffer(x) }
+export function size(x: unknown): number { return isBuffer(x) ? 1 : Array.isArray(x) ? x.length : 0 }
+export function symbols(o: any) { return Object.getOwnPropertySymbols(o).filter(k => Object.prototype.propertyIsEnumerable.call(o, k)) }
+export function shown(o: any, k: string): boolean { return Object.prototype.propertyIsEnumerable.call(o, k) }
+export function spreads(x: unknown): boolean { return Array.isArray(x) || Boolean(x && (x as any)[Symbol.isConcatSpreadable]) }
+export function flat<T>(xs: Lists<T>, depth = 1): T[] { const out: T[] = []; const go = (ys: readonly T[], n: number) => { for (const y of ys) if (spreads(y) && n < depth) go(y as T[], n + 1); else out.push(y) }; go(Array.from(xs) as T[], 0); return out }
+'''
+
 # Functions that take an iterator.
 ITERATORS = r'''
 export function count<T>(source: Iterator<T>): number { let total = 0; let next = source.next(); while (!next.done) { total++; next = source.next() } return total }
@@ -1162,6 +1178,16 @@ class DraftTypeScript(unittest.TestCase):
         self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
         text = (port / "src/paths.blood").read_text()
         self.assertIn("pub fn from(path: str, o: js.Value) -> js.Value", text)
+
+    def test_names_of_the_language_and_lists_in_lists(self):
+        port, out = self.draft("named", NAMED, "--seed", 5)
+        for name in ["odd", "size", "shown", "spreads", "flat"]:
+            with self.subTest(name):
+                self.assertRegex(out, rf"[█▓] named\.{name} +drafted")
+        for name in ["isBuffer", "symbols"]:
+            self.assertRegex(out, rf"[█▒] named\.{name} +drafted")
+        self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+        self.assertIn("pub fn flat(xs: js.Value, depth: f64) -> Vec<js.Value>", (port / "src/named.blood").read_text())
 
     def test_iterators_as_arguments(self):
         port, out = self.draft("iters", ITERATORS, "--seed", 5)

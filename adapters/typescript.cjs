@@ -48,6 +48,28 @@ function sources(src) {
   return out
 }
 
+/** The file with a pattern for what `new RegExp` makes of fixed text, and the global object by its name where a constant looks for it in several places. */
+function withConstants(ts, sf, version) {
+  const edits = [], bare = e => (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) ? bare(e.expression) : e)
+  const isGlobal = e => ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.BarBarToken
+    ? isGlobal(bare(e.left)) : /^typeof globalThis === (['"])object\1 && globalThis$/.test(e.getText(sf))
+  const visit = n => {
+    let by
+    if (ts.isNewExpression(n) && n.expression.getText(sf) === "RegExp" && [1, 2].includes(n.arguments?.length) && n.arguments.every(ts.isStringLiteralLike)) {
+      try { by = String(new RegExp(...n.arguments.map(x => x.text))) } catch {}
+    }
+    if (ts.isVariableDeclaration(n) && n.initializer && ts.isBinaryExpression(bare(n.initializer)) && isGlobal(bare(n.initializer))) by = "globalThis"
+    if (!by) return ts.forEachChild(n, visit)
+    const at = n.initializer ?? n, start = at.getStart(sf)
+    edits.push([start, at.end, by + sf.text.slice(start, at.end).replace(/[^\n]/g, "")])
+  }
+  visit(sf)
+  if (!edits.length) return sf
+  let text = sf.text
+  for (const [from, to, by] of edits.reverse()) text = text.slice(0, from) + by + text.slice(to)
+  return ts.createSourceFile(sf.fileName, text, version, true)
+}
+
 /** The function that a top-level statement declares, or each one that a `const` holds: [name, node]. */
 function declaredIn(ts, s) {
   if (ts.isFunctionDeclaration(s) && s.name && s.body) return [[s.name.text, s]]
@@ -61,7 +83,17 @@ function declaredIn(ts, s) {
  * `string` for what a Set or Map has as its key, as numbers can't be one in a port.
  * The project's file stays as it is, and so does the code that runs.
  */
-function withTypes(ts, sf, version) {
+function withTypes(ts, sf, version, parsed) {
+  // An interface of the project that is a list with lists like itself in it.
+  const isNested = (name, from = sf) => {
+    for (const s of from.statements) {
+      if (ts.isInterfaceDeclaration(s) && s.name.text === name) return !s.members.length && !!s.heritageClauses?.some(h => /^extends (Array|ArrayLike)</.test(h.getText(from)))
+      const x = ts.isImportDeclaration(s) && s.moduleSpecifier.text.startsWith(".") && s.importClause?.namedBindings?.elements?.find(x => x.name.text === name)
+      const next = x && parsed(path.resolve(path.dirname(from.fileName), s.moduleSpecifier.text.replace(/\.[cm]?js$/, "")))
+      if (next) return isNested((x.propertyName ?? x.name).text, next)
+    }
+    return false
+  }
   const edits = [], K = ts.SyntaxKind, OBJECT = "Record<string, number>"
   const named = (n, name) => ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && (name instanceof RegExp ? name.test(n.typeName.text) : n.typeName.text === name)
   const isKey = n => ts.isTypeOperatorNode(n) && n.operator === K.KeyOfKeyword || named(n, "ObjectKeys")
@@ -108,6 +140,9 @@ function withTypes(ts, sf, version) {
     for (const x of [...f.parameters.map(x => x.type), f.type]) if (x) count(x)
     const free = t => !t.constraint || ts.isTypeLiteralNode(t.constraint) && !t.constraint.members.length
     for (const t of f.typeParameters) if (free(t) && spots.get(t.name.text) === 1 && [...f.parameters.map(x => x.type), f.type && ts.isParenthesizedTypeNode(f.type) ? f.type.type : f.type].some(x => x && named(x, t.name.text))) chosen.set(t.name.text, "unknown")
+    // What is in a list with lists in it can be a list too.
+    const nested = n => { if (named(n, /./) && n.typeArguments && isNested(n.typeName.text)) n.typeArguments.forEach(a => { if (chosen.has(a.typeName?.text)) chosen.set(a.typeName.text, "unknown") }); ts.forEachChild(n, nested) }
+    f.parameters.forEach(x => x.type && nested(x.type))
     const end = sf.text.indexOf(">", f.typeParameters.end) + 1, start = f.typeParameters.pos - 1
     edits.push([start, end, sf.text.slice(start, end).replace(/[^\n]/g, "")])
     const isObject = n => chosen.get(n?.typeName?.text) === OBJECT
@@ -155,7 +190,7 @@ function load(src) {
   host.getSourceFile = (name, version) => {
     const text = read(name)
     if (text === undefined) return
-    const sf = ts.createSourceFile(name, text, version, true)
+    const first = ts.createSourceFile(name, text, version, true), sf = given.has(path.resolve(name)) && /\bRegExp\(|\bglobalThis\b/.test(text) ? withConstants(ts, first, version) : first
     if (!given.has(path.resolve(name))) return sf
     // As it stands when it can't be read any more after a change.
     const changed = (from, to) => { const next = ts.createSourceFile(name, to, version, true); return next.parseDiagnostics.length ? from : next }
@@ -168,7 +203,7 @@ function load(src) {
     listed.set(path.resolve(name), full === flat ? new Set() : whole.found)
     const plain = uniter(ts, full, declaredIn), last = plain.found.size ? changed(full, plain.text) : full
     iterators.set(path.resolve(name), last === full ? new Map() : plain.found)
-    return withTypes(ts, last, version)
+    return withTypes(ts, last, version, parsed)
   }
   const program = ts.createProgram(files, options, host)
   const checker = program.getTypeChecker()
@@ -253,6 +288,11 @@ function mixed(p, type) {
   const { ts, checker } = p, F = ts.TypeFlags
   // `object`, with or without null: what is in it can be anything.
   if ([type, ...(type.types ?? [])].some(t => t.flags & F.NonPrimitive)) return ANY
+  // A list with lists like itself in it, as lodash writes one: an interface with nothing but a length and places.
+  const nested = t => t.flags & F.Object && t.symbol?.flags & ts.SymbolFlags.Interface && p.own.has(path.resolve(t.symbol.declarations[0].getSourceFile().fileName)) &&
+    checker.getIndexInfosOfType(t).some(x => x.keyType.flags & F.Number) && checker.getPropertiesOfType(t).every(x => x.name === "length")
+  const all = type.types ?? [type]
+  if (all.some(nested)) return { ...ANY, kind: `js.Value{${[...(all.some(t => t.flags & F.Undefined) ? ["Undefined{}"] : []), ...(all.some(t => t.flags & F.Null) ? ["Null{}"] : []), "Items{f0: Vec<js.Value>}"].join(", ")}}` }
   if (!type.isUnion() || isKey(ts, type)) return
   const kinds = new Set(type.types.filter(t => !(t.flags & (F.Null | F.Undefined))).map(t => (t.flags & F.BooleanLike ? "b" : t.flags & F.NumberLike ? "n" : t.flags & F.StringLike ? "s" : t.flags & F.ESSymbolLike ? "y" : t)))
   const kind = kinds.size > 1 && someOf(p, [type])
@@ -322,6 +362,7 @@ function describeType(c, type, name) {
   if (type.flags & F.Number) return leaf("f64")
   if (type.flags & F.String) return leaf("str")
   if (type.flags & F.Boolean) return leaf("bool")
+  if (type.flags & F.ESSymbolLike) return { ...ANY, kind: someOf(c.p, [type]) }
   if (!(type.flags & F.Object)) return
   if (c.open.includes(type)) { const known = c.p.objects.get(type); return known && { kind: known.name, shape: { is: "again", name: known.name } } }
   c = { ...c, open: [...c.open, type] }
@@ -704,6 +745,7 @@ function uses(p, f, all = false) {
   }
   // A constant whose initializer is data. Nothing in the function writes to it, or `written` says so.
   const frozen = e => {
+    if (ts.isIdentifier(e) && e.text === "globalThis") return true
     if (ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isParenthesizedExpression(e)) return frozen(e.expression)
     if (ts.isArrayLiteralExpression(e)) return e.elements.every(frozen)
     if (ts.isObjectLiteralExpression(e)) return e.properties.every(x => ts.isPropertyAssignment(x) && frozen(x.initializer))
