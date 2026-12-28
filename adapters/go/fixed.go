@@ -148,6 +148,45 @@ func (c *checker) reads(e ast.Expr, above []ast.Node) bool {
 	return false
 }
 
+// inserts: all that this method does is to set the keys that it is given to one fixed value, so that the order of such
+// calls makes no difference.
+func (c *checker) inserts(d *ast.FuncDecl) bool {
+	if d.Recv == nil || d.Type.Results != nil || d.Body == nil || len(d.Body.List) != 1 {
+		return false
+	}
+	list, s := d.Body.List, ast.Stmt(nil)
+	given := c.given(d)
+	key := types.Object(nil)
+	if r, ok := list[0].(*ast.RangeStmt); ok {
+		over, value := asIdent(r.X), asIdent(r.Value)
+		if over == nil || value == nil || len(r.Body.List) != 1 || c.info.ObjectOf(over) != given[len(given)-1] {
+			return false
+		}
+		s, key = r.Body.List[0], c.info.ObjectOf(value)
+	} else {
+		s, key = list[0], given[len(given)-1]
+	}
+	set, ok := s.(*ast.AssignStmt)
+	if !ok || len(set.Lhs) != 1 || set.Tok != token.ASSIGN || key == nil {
+		return false
+	}
+	at, ok := set.Lhs[0].(*ast.IndexExpr)
+	if !ok || asIdent(at.Index) == nil || c.info.ObjectOf(asIdent(at.Index)) != key {
+		return false
+	}
+	f, ok := at.X.(*ast.SelectorExpr)
+	if !ok || asIdent(f.X) == nil || c.info.ObjectOf(asIdent(f.X)) != given[0] {
+		return false
+	}
+	if t := c.info.TypeOf(at.X); t == nil {
+		return false
+	} else if _, ok := t.Underlying().(*types.Map); !ok {
+		return false
+	}
+	id := asIdent(set.Rhs[0])
+	return c.written(set.Rhs[0]) || id != nil && c.info.ObjectOf(id) != nil && c.p.steady(c)[c.info.ObjectOf(id)] != nil
+}
+
 // table is the variable of a package that nothing changes: a value of its own, or a name that stands for it from the start.
 func (m *maker) table(e ast.Expr, v *types.Var) Node {
 	value := m.c.p.steady(m.c)[v]

@@ -844,6 +844,9 @@ func (m *maker) call(e *ast.CallExpr) Node {
 		if m.c.p.gives[d].all()&behind != 0 {
 			made.S += "links"
 		}
+		if m.c.inserts(d) {
+			made.S += "inserts"
+		}
 		if !m.c.p.replaces(d) {
 			made.S += "inplace"
 		}

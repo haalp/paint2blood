@@ -1887,6 +1887,16 @@ func Risky(m map[string]int) bool         { for _, v := range m { if 10/v == 2 {
 func Mixed(m map[string]int) (n int)      { for _, v := range m { n += v; n *= 2 }; return } // that changes n in two ways
 func Reads(m map[string]int) (n, k int)   { for _, v := range m { n += v; k += n }; return } // that reads n, which it changes
 func Grow(m map[int]int)                  { for k := range m { m[k+1] = 1 } } // that changes the map
+func Marks(m map[int]int) marks           { s := marks{map[int]bool{}}; for k, v := range m { s.on(k); s.off(v) }; return s } // that changes s in two ways
+func Fresh(m map[int]int) marks           { s := marks{map[int]bool{}}; for k, v := range m { s.on(k); s.seen[v] = false }; return s } // that changes s in two ways
+func More(m map[int]int) marks            { s := marks{map[int]bool{}}; for k := range m { s.on(k); s.on(len(s.seen)) }; return s } // that reads s, which it changes
+func Turned(m map[int]int) marks          { s := marks{map[int]bool{}}; for k := range m { s.turn(k) }; return s } // with a call inside
+
+type marks struct{ seen map[int]bool }
+
+func (s *marks) on(k int)   { s.seen[k] = true }
+func (s *marks) off(k int)  { s.seen[k] = false }
+func (s *marks) turn(k int) { s.seen[k] = !s.seen[k] }
 '''
 
 # A package that keeps its fields to itself, orders as values, and variables that nothing changes.
@@ -2039,6 +2049,46 @@ func (c *Chain[T]) At(i int) (T, bool) {
 	}
 	var none T
 	return none, false
+}
+
+// Set holds each value once.
+type Set[T comparable] struct{ items map[T]struct{} }
+
+var there = struct{}{}
+
+func NewSet[T comparable](values ...T) *Set[T] {
+	s := &Set[T]{items: make(map[T]struct{})}
+	s.Add(values...)
+	return s
+}
+
+func (s *Set[T]) Add(values ...T) {
+	for _, v := range values {
+		s.items[v] = there
+	}
+}
+
+func (s *Set[T]) Has(v T) bool { _, ok := s.items[v]; return ok }
+
+func (s *Set[T]) Both(other *Set[T]) *Set[T] {
+	out := NewSet[T]()
+	for v := range s.items {
+		if _, ok := other.items[v]; ok {
+			out.Add(v)
+		}
+	}
+	return out
+}
+
+func (s *Set[T]) Either(other *Set[T]) *Set[T] {
+	out := NewSet[T]()
+	for v := range s.items {
+		out.Add(v)
+	}
+	for v := range other.items {
+		out.Add(v)
+	}
+	return out
 }
 
 // Turn goes over a chain, which stays as it is.
@@ -2224,6 +2274,11 @@ func (k *Kept) PutAll(keys ...int) {
 }
 
 func (k *Kept) First() (int, bool) { return k.order.At(0) }
+
+func Common(a, b []int, x int) (bool, bool) {
+	s, t := store.NewSet(a...), store.NewSet(b...)
+	return s.Both(t).Has(x), s.Either(t).Has(x)
+}
 
 func Shifted(xs []int, by, i int) (int, bool) {
 	c := store.NewChain(xs...)

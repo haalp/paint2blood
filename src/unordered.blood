@@ -15,6 +15,7 @@ fn calm(n: draft_go.Node) -> bool {
         "const" | "name" | "field" | "cmp" | "and" | "or" | "not" | "neg" | "pos" | "flip" | "zero" | "addr" => true,
         "bin" => n.v != "/" && n.v != "%" && n.v != "<<" && n.v != ">>",
         "index" => n.a[0].t.starts_with("Map<"),
+        "list" => true,
         "call" => n.v == "len" || n.v == "min" || n.v == "max",
         "convert" => whole(n.t) && whole(n.a[0].t),
         _ => false,
@@ -156,6 +157,15 @@ fn step(n: draft_go.Node, mut s: Seen, mut values: Vec<draft_go.Node>) fails { d
                 step(n.a[i].a[1], mut s, mut values)?
             }
         },
+        // result.Add(k), when all that does is to put k into a set or map with a fixed value.
+        "run" => {
+            let call = n.a[0].clone()
+            if call.k != "own" || !call.s.contains("inserts") || call.a[0].k != "lend" { fail cannot("with a call inside") }
+            for i in 1..call.a.len() { look(call.a[i], mut s, mut values)? }
+            let name = id(call.a[0])
+            if name.is_empty() { fail cannot("that changes this place") }
+            if !s.inside.contains(draft_go.root(call.a[0])) { note(name, "inserts by ${call.v}", mut s)? }
+        },
         "continue" => {},
         "break" => leave("break", mut s)?,
         "return" => {
@@ -239,6 +249,7 @@ pub fn check(n: draft_go.Node, after: Option<draft_go.Node>) fails { draft.Canno
     for name in s.how.keys() {
         let how = s.how.lookup(name) ?? ""
         if overlap(name, over) { fail cannot("that changes the map") }
+        for other in s.how.keys() { if other != name && overlap(name, other) { fail cannot("that changes $name in two ways") } }
         if how == "append" {
             let sorted = after is .Some(next) && next.k == "do" && next.v.starts_with("sort") && !next.v.contains(" by ") && id(next.a[0]) == name && next.a[0].k != "index" && next.a[0].k != "slice"
             if !sorted { fail cannot("that puts its keys in a list without sorting it") }
