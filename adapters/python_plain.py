@@ -1,0 +1,197 @@
+"""Calls to Python's library in words that `draft` knows: operator, itertools and functions with a name of their own, for python.py."""
+import ast, copy
+
+BINARY = {"add": ast.Add, "sub": ast.Sub, "mul": ast.Mult, "truediv": ast.Div, "floordiv": ast.FloorDiv, "mod": ast.Mod, "pow": ast.Pow,
+          "xor": ast.BitXor, "and_": ast.BitAnd, "or_": ast.BitOr, "lshift": ast.LShift, "rshift": ast.RShift, "concat": ast.Add}
+COMPARE = {"lt": ast.Lt, "le": ast.LtE, "gt": ast.Gt, "ge": ast.GtE, "eq": ast.Eq, "ne": ast.NotEq, "is_": ast.Is, "is_not": ast.IsNot}
+UNARY = {"neg": ast.USub, "not_": ast.Not, "inv": ast.Invert, "invert": ast.Invert, "pos": ast.UAdd}
+# Functions that only go over what they are given, or count it.
+READS = {"len", "sum", "min", "max", "sorted", "list", "set", "enumerate", "reversed", "any", "all", "zip", "map", "filter"}
+
+
+def names_in(node, kind):
+    return [n for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, kind)]
+
+
+class Plain(ast.NodeTransformer):
+    """Rewrites one function of a module. `homes` says where the module's imported names come from, and `others` are its own names."""
+
+    def __init__(self, node, homes, others):
+        self.homes, self.others, self.count = homes, others, 0
+        self.args = {x.arg for x in ast.walk(node) if isinstance(x, ast.arg)}
+        self.local = self.args | {n.id for n in names_in(node, (ast.Store, ast.Del))}
+        self.taken = self.local | {n.id for n in names_in(node, ast.Load)} | set(homes) | set(others)
+        self.stored = {}
+        for n in ast.walk(node):
+            if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+                self.stored.setdefault(n.targets[0].id, []).append(n)
+        for name in list(self.stored):
+            if name in self.args or len(self.stored[name]) != sum(x.id == name for x in names_in(node, (ast.Store, ast.Del))):
+                del self.stored[name]
+        self.parents = {id(child): n for n in ast.walk(node) for child in ast.iter_child_nodes(n)}
+        self.over = {id(n.iter) for n in ast.walk(node) if isinstance(n, (ast.For, ast.comprehension))}
+        self.bound = {name: found[0].value for name, found in self.stored.items() if self.is_bound(node, name, found)}
+        self.iterators = {name for name, found in self.stored.items() if any(isinstance(x.value, ast.Call) and getattr(x.value.func, "id", "") == "iter" for x in found)}
+
+    def is_bound(self, node, name, found):
+        """Whether a name only stands for a method, as in `add = seen.add`, of something that keeps its name, and is only called."""
+        value = found[0].value
+        if len(found) != 1 or not isinstance(value, ast.Attribute) or not isinstance(value.value, ast.Name):
+            return False
+        on = value.value.id
+        times = sum(x.id == on for x in names_in(node, (ast.Store, ast.Del))) + (on in self.args)
+        used = names_in(node, ast.Load)
+        return on in self.local and times == 1 and all(isinstance(self.parents[id(x)], ast.Call) and self.parents[id(x)].func is x for x in used if x.id == name)
+
+    def member(self, n, module):
+        """The name in one of Python's modules that this is, or ""."""
+        if isinstance(n, ast.Name) and n.id not in self.local and n.id not in self.others:
+            home, own = self.homes.get(n.id, ("", ""))
+            return own if home == module else ""
+        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id not in self.local and self.homes.get(n.value.id) == (module, ""):
+            return n.attr
+        return ""
+
+    def builtin(self, n, name):
+        return isinstance(n, ast.Name) and n.id == name and not (name in self.local or name in self.others or name in self.homes)
+
+    def reads(self, f):
+        return any(self.builtin(f, x) for x in READS)
+
+    def fresh(self, name):
+        while name in self.taken:
+            self.count += 1
+            name = f"{name.rstrip('0123456789')}{self.count}"
+        self.taken.add(name)
+        return name
+
+    def like(self, new, n):
+        return ast.fix_missing_locations(ast.copy_location(new, n))
+
+    def applied(self, f, args):
+        """f(*args), for a function of operator or a lambda too."""
+        name = self.member(f, "operator")
+        if name in BINARY and len(args) == 2:
+            return ast.BinOp(args[0], BINARY[name](), args[1])
+        if name in COMPARE and len(args) == 2:
+            return ast.Compare(args[0], [COMPARE[name]()], [args[1]])
+        if name in UNARY and len(args) == 1:
+            return ast.UnaryOp(UNARY[name](), args[0])
+        if name == "getitem" and len(args) == 2:
+            return ast.Subscript(args[0], args[1], ast.Load())
+        if isinstance(f, (ast.Name, ast.Attribute)) and not name:
+            return ast.Call(copy.deepcopy(f), args, [])
+        if isinstance(f, ast.Lambda) and len(f.args.args) == len(args) and not (f.args.defaults or f.args.vararg or f.args.kwarg or f.args.kwonlyargs or f.args.posonlyargs) \
+                and all(isinstance(x, ast.Name) for x in args) and not {x.arg for x in ast.walk(f.body) if isinstance(x, ast.arg)} & {x.id for x in args}:
+            to = {x.arg: y.id for x, y in zip(f.args.args, args)}
+            body = copy.deepcopy(f.body)
+            for x in ast.walk(body):
+                if isinstance(x, ast.Name) and x.id in to:
+                    x.id = to[x.id]
+            return body
+        return None
+
+    def generator(self, item, targets, over, *conditions):
+        target = ast.Name(targets[0], ast.Store()) if len(targets) == 1 else ast.Tuple([ast.Name(x, ast.Store()) for x in targets], ast.Store())
+        return ast.GeneratorExp(item, [ast.comprehension(target, over, list(conditions), 0)])
+
+    def each(self, f, over, how):
+        """map(f, *over), or one of the functions that ask `f` about each value."""
+        if how == "map":
+            # map(f, xs, repeat(y))
+            same = {i: x.args[0] for i, x in enumerate(over) if isinstance(x, ast.Call) and self.member(x.func, "itertools") == "repeat" and len(x.args) == 1 and isinstance(x.args[0], (ast.Name, ast.Constant))}
+            rest = [x for i, x in enumerate(over) if i not in same]
+            if not rest:
+                return None
+            names = [self.fresh("each") for _ in rest]
+            left = [ast.Name(x, ast.Load()) for x in names]
+            body = self.applied(f, [copy.deepcopy(same[i]) if i in same else left.pop(0) for i in range(len(over))])
+            return body and self.generator(body, names, rest[0] if len(rest) == 1 else ast.Call(ast.Name("zip", ast.Load()), rest, []))
+        name = self.fresh("each")
+        value = ast.Name(name, ast.Load())
+        asked = value if isinstance(f, ast.Constant) and f.value is None or self.builtin(f, "bool") else self.applied(f, [value])
+        if asked is None:
+            return None
+        if how == "filterfalse":
+            return self.generator(ast.Name(name, ast.Load()), [name], over, ast.UnaryOp(ast.Not(), asked))
+        if not isinstance(over, ast.Name) or over.id in self.iterators:
+            return None  # it is looked at twice
+        # The place of the first that ends it, or that isn't left out.
+        at = self.fresh("at")
+        places = self.generator(ast.Name(at, ast.Load()), [at, name], ast.Call(ast.Name("enumerate", ast.Load()), [over], []), ast.UnaryOp(ast.Not(), asked))
+        first = ast.Call(ast.Name("next", ast.Load()), [places, ast.Call(ast.Name("len", ast.Load()), [copy.deepcopy(over)], [])], [])
+        return ast.Subscript(copy.deepcopy(over), ast.Slice(None, first) if how == "takewhile" else ast.Slice(first, None), ast.Load())
+
+    def visit_Assign(self, n):
+        n = self.generic_visit(n)
+        name = n.targets[0].id if len(n.targets) == 1 and isinstance(n.targets[0], ast.Name) else ""
+        if name in self.bound:
+            return self.like(ast.Pass(), n)
+        value = n.value
+        if name in self.stored and isinstance(value, ast.Call) and len(value.args) == 1 and not value.keywords:
+            if self.builtin(value.func, "tuple") and self.only_read(name) or self.builtin(value.func, "iter") and self.once(name):
+                value.func.id = "list"
+        return n
+
+    def loads(self, name):
+        return [x for x in self.all_loads if x.id == name]
+
+    def only_read(self, name):
+        """Whether it makes no difference that a tuple is a list: it is only gone over, counted, or looked into."""
+        def fine(x):
+            above = self.parents[id(x)]
+            if isinstance(above, ast.Call):
+                return above.func is not x and (self.reads(above.func) or self.member(above.func, "itertools") != "")
+            return isinstance(above, ast.Subscript) and above.value is x and not isinstance(above.slice, ast.Slice) or id(x) in self.over
+        return all(fine(x) for x in self.loads(name))
+
+    def once(self, name):
+        """Whether an iterator is only gone over in one place, which runs once."""
+        used = self.loads(name)
+        if len(used) != 1 or len(self.stored[name]) != 1:
+            return False
+        x, home = used[0], self.parents[id(self.stored[name][0])]
+        above = self.parents[id(x)]
+        if not (id(x) in self.over and isinstance(above, ast.For) or isinstance(above, ast.Call) and self.reads(above.func) and above.func.id not in ("len", "map", "filter", "zip", "enumerate")):
+            return False
+        while id(above) in self.parents and above is not home:
+            before, above = above, self.parents[id(above)]
+            if above is not home and isinstance(above, (ast.For, ast.While, ast.comprehension, ast.Lambda, ast.FunctionDef, ast.ListComp, ast.GeneratorExp)):
+                return False
+        return above is home
+
+    def visit_Call(self, n):
+        n = self.generic_visit(n)
+        if isinstance(n.func, ast.Name) and n.func.id in self.bound:
+            n.func = self.like(copy.deepcopy(self.bound[n.func.id]), n.func)
+            return n
+        if n.keywords or any(isinstance(x, ast.Starred) for x in n.args):
+            return n
+        made, how = None, self.member(n.func, "itertools")
+        if self.member(n.func, "operator") and self.member(n.func, "operator") not in ("itemgetter", "attrgetter", "methodcaller"):
+            made = self.applied(n.func, n.args)
+        elif self.builtin(n.func, "map") and (len(n.args) > 2 or len(n.args) == 2 and self.member(n.args[0], "operator") in (*UNARY,)):
+            made = self.each(n.args[0], n.args[1:], "map")
+        elif how == "starmap" and len(n.args) == 2 and isinstance(n.args[1], ast.Call) and self.builtin(n.args[1].func, "zip") and len(n.args[1].args) > 1 and not n.args[1].keywords:
+            made = self.each(n.args[0], n.args[1].args, "map")
+        elif how in ("filterfalse", "takewhile", "dropwhile") and len(n.args) == 2:
+            made = self.each(n.args[0], n.args[1], how)
+        elif how == "islice" and len(n.args) in (2, 3) and isinstance(n.args[0], ast.Name) and n.args[0].id not in self.iterators:
+            ends = [self.place(x) for x in n.args[1:]]
+            made = ast.Subscript(n.args[0], ast.Slice(*(ends if len(ends) == 2 else [None, *ends])), ast.Load())
+        return self.like(made, n) if made else n
+
+    def place(self, x):
+        """A place that islice() takes: none below 0."""
+        if isinstance(x, ast.Constant) and (x.value is None or type(x.value) is int and x.value >= 0):
+            return None if x.value is None else x
+        made = ast.Call(ast.Name("p2b_place", ast.Load()), [x], [])
+        made.place = True
+        return made
+
+
+def simplify(node, homes, others):
+    """Rewrite a function, before anything else looks at it."""
+    made = Plain(node, homes, others)
+    made.all_loads = names_in(node, ast.Load)
+    node.body = [made.visit(x) for x in node.body]

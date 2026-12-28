@@ -17,6 +17,7 @@ import ast, builtins, collections, contextlib, copy, dis, functools, importlib, 
 from python_classes import Fields, Guess, add_methods, all_merged, clear, is_static, with_parent
 from python_typed import add_stubs, examples, names_of, results
 from python_given import FUNCTIONS, kind_of
+from python_plain import simplify
 from python_regex import Regexes, filled
 from python_changes import MUTATORS, Changes, defaults_of, direct, level, given_to, is_new, owner
 
@@ -759,6 +760,8 @@ def uses(node, params, imports, variables, functions, module, types, changes):
         for kept in (getattr(n, "annotation", None), getattr(n, "returns", None), *getattr(n, "type_params", [])):
             seen |= {id(x) for x in ast.walk(kept)} if kept else set()
     for n in ast.walk(node):
+        if getattr(n, "place", False):
+            seen.add(id(n.func))
         if id(n) in seen:
             continue
         if isinstance(n, ast.Global):
@@ -1115,6 +1118,9 @@ class Trees:
             body = ast.Call(ast.Attribute(ast.Name(name, ast.Load()), f.attr, ast.Load()), [], [])
         elif isinstance(f, (ast.Name, ast.Attribute)):
             body = ast.Call(f, [ast.Name(name, ast.Load())], [])
+            if keep and isinstance(f, ast.Name) and self.guess.name(f.id).startswith("Option<fn("):
+                # filter(None, xs) keeps what counts as true.
+                body = ast.IfExp(ast.Compare(ast.Name(f.id, ast.Load()), [ast.Is()], [ast.Constant(None)]), ast.Name(name, ast.Load()), body)
         else:
             return None
         return ast.GeneratorExp(ast.Name(name, ast.Load()) if keep else body, [ast.comprehension(ast.Name(name, ast.Store()), over, [body] if keep else [], 0)])
@@ -1301,6 +1307,8 @@ class Trees:
             made = self.regexes.call(n)
             if made:
                 return made
+            if getattr(n, "place", False):
+                return tree("call", "itertools.place", self.expr(n.args[0]))
             if isinstance(n.func, ast.Attribute) and n.func.attr == "format" and isinstance(n.func.value, ast.Constant) and isinstance(n.func.value.value, str):
                 made = filled(n, self.guess.of)
                 return self.expr(made) if made else self.no(n, "this use of format()")
@@ -1783,6 +1791,7 @@ def modules(src, skipped, paths=None):
                 skipped.append(f"{path.with_suffix('.pyi').name}: {error}")
         for node in functions.values():
             level(node)
+            simplify(node, homes, {*functions, *classes, *variables})
         yield module, imports, functions, variables, constants, names, classes, homes
 
 

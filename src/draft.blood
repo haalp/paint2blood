@@ -1178,7 +1178,8 @@ fn first_of(n: Node, mut m: Maker) -> Code fails { Cannot } {
         if x.kind.contains("?") || x.kind == "none" { fail Cannot { why: "next() of values without a clear type" } }
         kind = x.kind.clone()
         let given = n.a.len() > 1 && n.a[1].k != "none"
-        if given && !plain_value(n.a[1]) && n.a[1].k != "name" { fail Cannot { why: "a default of next() that is worked out" } }
+        let size = n.a.len() > 1 && n.a[1].k == "call" && n.a[1].v == "len" && n.a[1].a.len() == 1 && n.a[1].a[0].k == "name"
+        if given && !plain_value(n.a[1]) && n.a[1].k != "name" && !size { fail Cannot { why: "a default of next() that is worked out" } }
         let maybe = if kind.starts_with("Option<") { kind.clone() } else { "Option<$kind>" }
         body = "$found = ${fit(x, maybe)?.t}\n${found}_set = true\nbreak\n"
         start.push("let ${found}_set = false\n")
@@ -1219,6 +1220,7 @@ fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
     }
     let whole_of: Vec<str> = ["sum", "max", "min", "sorted", "list", "set", "dict", "len", "Counter", "max_length", "min_length", "itertools.columns", "itertools.combinations", "itertools.permutations", "itertools.power", "itertools.joined"]
     let a = many([if x.k == "lazy" && (whole_of.contains(name) || name.ends_with(" by")) { x.a[0].clone() } else { row(x) } for x in n.a], "", mut m)?
+    if name == "itertools.place" && count == 1 { return code("pylists.place(${fit(sure(a[0])?, "i64")?.t})?", "i64") }
     if name.starts_with("re.") { return regex(name[3..name.len()].clone(), a)? }
     if name == "repr" && count == 1 && is_shown(a[0].kind) { return code("pylists.Shown.shown(${if whole(a[0].t) { "${a[0].t}i64" } else { a[0].t.clone() }})", "str") }
     if name == "str" && count == 1 && a[0].kind.starts_with("Option<") && !a[0].kind.contains("?") {
@@ -1366,6 +1368,7 @@ fn maths(name: str, a: Vec<Code>, digits: Digits) -> Code fails { Cannot } {
         if count == 1 && (name == "factorial" || name == "isqrt") { return code("py.$name(${a[0].t})?", "i64") }
         if count == 2 && name == "gcd" { return code("py.gcd(${a[0].t}, ${a[1].t})", "i64") }
     }
+    if count == 2 && (name == "comb" || name == "perm") && a[0].kind == "i64" && a[1].kind == "i64" { return code("pylists.$name(${a[0].t}, ${a[1].t})?", "i64") }
     let x = fit(a[0], "f64")?
     if count == 1 && (name == "isfinite" || name == "isnan" || name == "isinf") { return code("std.f64.is_${if name == "isinf" { "infinite" } else { name[2..name.len()].clone() }}(${x.t})", "bool") }
     if count == 1 {

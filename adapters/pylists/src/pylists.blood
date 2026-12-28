@@ -467,3 +467,30 @@ pub fn title(text: str) -> str {
     }
     out
 }
+
+/// Where islice() starts or stops.
+pub fn place(n: i64) -> i64 fails { paint.Raise } {
+    if n < 0 { fail paint.Raise { kind: "ValueError" } }
+    n
+}
+
+/// math.comb(n, k) and math.perm(n, k)
+pub fn comb(n: i64, k: i64) -> i64 fails { paint.Raise } {
+    if n < 0 || k < 0 { fail paint.Raise { kind: "ValueError" } }
+    if k > n { return 0 }
+    let out: i64 = 1
+    // Divided on the way, where it has no rest, to stay as small as it can.
+    for i in 0..std.num.min(k, n - k) {
+        let by = i + 1
+        let common = py.gcd(out, by)
+        out = out / common * ((n - i) / (by / common))
+    }
+    out
+}
+pub fn perm(n: i64, k: i64) -> i64 fails { paint.Raise } {
+    if n < 0 || k < 0 { fail paint.Raise { kind: "ValueError" } }
+    if k > n { return 0 }
+    let out: i64 = 1
+    for i in 0..k { out *= n - i }
+    out
+}
