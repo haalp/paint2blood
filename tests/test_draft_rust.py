@@ -1481,8 +1481,8 @@ pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_al
             crate.mkdir()
             for name, text in PICS.items():
                 (crate / name).write_text(text)
-            self.assertIn("Wrote 10 stubs", run("prime", crate, port).stdout)
-            self.assertIn("10 of 10 unwritten functions drafted and matching", run("draft", port, "--seed", 5).stdout)
+            self.assertIn("Wrote 11 stubs", run("prime", crate, port).stdout)
+            self.assertIn("11 of 11 unwritten functions drafted and matching", run("draft", port, "--seed", 5).stdout)
 
     def test_types_that_only_methods_have(self):
         port, out = self.draft("froms", FROMS, "--seed", 5)
