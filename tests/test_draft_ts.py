@@ -634,6 +634,7 @@ export function sure(x: number, f?: (x: number) => number): number { return f!(x
 export function texts(n: number): string[] { return label(n % 5, i => `#${i}`) }
 export function label(n: number, name?: (i: number) => string): string[] { const out: string[] = []; for (let i = 0; i < n; i++) out.push(name ? name(i) : String(i)); return out }
 export function around(xs: number[], k: number): number[] { return times(xs.length, i => i * k) } // uses what is around it
+export function tallied(xs: number[]): number { let n = 0; times(xs.length, i => { n += i; return i }); return n } // and sets it
 '''
 
 # Changes behind && and ||.
@@ -671,6 +672,34 @@ export function shown(o: any, k: string): boolean { return Object.prototype.prop
 export function spreads(x: unknown): boolean { return Array.isArray(x) || Boolean(x && (x as any)[Symbol.isConcatSpreadable]) }
 export function flat<T>(xs: Lists<T>, depth = 1): T[] { const out: T[] = []; const go = (ys: readonly T[], n: number) => { for (const y of ys) if (spreads(y) && n < depth) go(y as T[], n + 1); else out.push(y) }; go(Array.from(xs) as T[], 0); return out }
 '''
+
+# Calls with other types, and with functions that use what is around them.
+COPIES = {
+    "tools.ts": r'''
+export function uniq<T, U>(xs: readonly T[], key: (x: T, i: number, all: readonly T[]) => U): T[] { const seen = new Map<U, T>(); for (let i = 0; i < xs.length; i++) { const k = key(xs[i], i, xs); if (!seen.has(k)) seen.set(k, xs[i]) } return Array.from(seen.values()) }
+export function times<R = number>(n: number, get?: (i: number) => R): R[] { n = clean(n); const out = new Array(n); for (let i = 0; i < n; i++) out[i] = typeof get === "function" ? get(i) : i; return out }
+function clean(n: number): number { return Math.max(0, Math.min(LIMIT, Math.floor(n) || 0)) }
+const LIMIT = 20
+export function total<T>(xs: readonly T[], of: (x: T, i: number) => number): number { let n = 0; for (let i = 0; i < xs.length; i++) n += of(xs[i], i); return n }
+export function split<T>(xs: readonly T[], test: (x: T, i: number, all: readonly T[]) => unknown): [T[], T[]] { const a: T[] = [], b: T[] = []; for (let i = 0; i < xs.length; i++) if (test(xs[i], i, xs)) a.push(xs[i]); else b.push(xs[i]); return [a, b] }
+export function same<T>(x: T): T { return x }
+export function through<T, U>(xs: readonly T[], f: (x: T) => U): U[] { return passed(xs, f) }
+export function passed<T, U>(xs: readonly T[], f: (x: T) => U): U[] { const out: U[] = []; for (const x of xs) out.push(f(x)); return out }
+''',
+    "copy.ts": r'''
+import { uniq, times, total, split, same, through } from "./tools"
+export function union(a: number[], b: number[], key: (x: number) => number): number[] { return uniq(a.concat(b), key) }
+export function mean(xs: number[], of: (x: number) => number): number { return total(xs, x => of(x)) / xs.length }
+export function labels(xs: number[]): string[] { return times(xs.length, i => `#${i}`) }
+export function scaled(xs: number[], k: number): number[] { return times(xs.length, i => xs[i] * k) }
+export function longest(words: string[], least: number): number { return total(words, w => w.length > least ? w.length : 0) }
+export function parted(words: string[], sep: string): [string[], string[]] { return split(words, w => w.includes(sep)) }
+export function firsts(words: string[]): string[] { return uniq(words, w => w.length).map(same) }
+export function added(xs: number[], k: number): number[] { return through(xs, x => { const y = x + k; return y > 3 ? y : 3 }) }
+export function kept(words: string[], xs: number[]): string[] { const long: string[] = []; const n = total(words, w => { if (w.length > 2) long.push(w); return 1 }); return n > 0 ? long : words }
+export function counted(xs: number[]): number { let n = 0; total(xs, x => { n++; return x }); return n } // changes what is around it
+''',
+}
 
 # Functions that take an iterator.
 ITERATORS = r'''
@@ -1169,10 +1198,10 @@ export function twice(n: number): number { return n * 2 }
 
     def test_functions_that_may_be_left_out(self):
         port, out = self.draft("opt", OPTIONAL, "--seed", 5)
-        for name in ["times", "uniq", "keys", "mapped", "filtered", "passed", "given", "without", "written", "sure", "texts", "label"]:
+        for name in ["times", "uniq", "keys", "mapped", "filtered", "passed", "given", "without", "written", "sure", "texts", "label", "around"]:
             with self.subTest(name):
                 self.assertRegex(out, rf"█ opt\.{name} +drafted")
-        self.assertRegex(out, r"░ opt\.around +can't translate a function that uses what is around it")
+        self.assertRegex(out, r"░ opt\.tallied +can't translate a function that uses what is around it")
         self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
         text = (port / "src/opt.blood").read_text()
         self.assertIn("pub fn mapped(xs: Vec<f64>, f: Option<fn(f64) -> f64>) -> Vec<f64>", text)
@@ -1222,6 +1251,23 @@ export function twice(n: number): number { return n * 2 }
             run("prime", src, port)
             # TypeScript may not get to the end of the long file either.
             self.assertRegex(run("draft", port, "--seed", 5).stdout, r"█ fine\.next +drafted")
+
+    def test_copies_for_other_types_and_functions(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in COPIES.items():
+                (pathlib.Path(d) / "copies").mkdir(exist_ok=True)
+                (pathlib.Path(d) / "copies" / name).write_text(text)
+            port = pathlib.Path(d) / "port"
+            run("prime", pathlib.Path(d) / "copies", port)
+            out = run("draft", port, "--seed", 5).stdout
+            for name in ["union", "mean", "labels", "scaled", "longest", "parted", "firsts", "added", "kept"]:
+                with self.subTest(name):
+                    self.assertRegex(out, rf"█ copy\.{name} +drafted")
+            self.assertRegex(out, r"░ copy\.counted +can't translate a function that uses what is around it")
+            self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+            text = (port / "src/copy.blood").read_text()
+            self.assertIn("/// Part of longest.\nfn longest_total(xs: Vec<str>, least_for_of: f64) -> f64", text)
+            self.assertIn("return copy.longest_total(words, least)?", text)
 
     def test_iterators_as_arguments(self):
         port, out = self.draft("iters", ITERATORS, "--seed", 5)

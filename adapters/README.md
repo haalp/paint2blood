@@ -70,6 +70,7 @@ Its name has only letters, digits, `_`, `$`, `.`, `/` and `-`. What each adapter
   `typescript_classes.cjs` shows the compiler each method as a function that takes the fields first, `Stack_push(this_items, x)`.
   `typescript_iterators.cjs` shows it one that takes an iterator as one that takes a list and keeps its place there, and
   `typescript_lists.cjs` one that gives its values one by one as one that gives a list of all.
+  `typescript_copies.cjs` adds copies of what a function calls, for its types and for the functions that it hands over; `copy` nodes at the end of its tree have them.
   `typescript_curried.cjs` shows the compiler a function that gives back a function as one with the arguments of both; `run` calls the original twice.
 - Rust: structs, enums, and `type` names. A generic one is taken for one type, mostly `i64`. An enum is a union when any of its variants has values, and those can't
   be references. A field without a name is `f0`. An iterator that goes in is a list, `I: Iterator` one of whole numbers, and

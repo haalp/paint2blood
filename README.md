@@ -226,9 +226,9 @@ In TypeScript:
 A `Set`, a `Map` and an object used as one keep JavaScript's order and its rules for `NaN` and -0. Other objects are read when they are
 arguments and written when they are the result. Where a function changes one, keeps one in an array or follows links from one to the next, as in lists and trees,
 every object has a place in a list in the generated `src/linked.blood`, so two names for one object stay that. One that has no objects inside and only one name, such as a stack's `this`, is changed without that list. Inputs are trees: no object is in one twice. A function that takes a function is handed a few simple ones, the same on both sides, or none where it may be left out.
-A function that is written where it is handed over stands by itself in the port, so it can't use what is around it.
+A function that is written where it is handed over stands by itself in the port. When it uses what is around it, what it is handed to gets a copy next to the caller, with that function called in it; it may not set a variable outside.
 What it changes in an array, `Map` or `Set` that it was handed is given back after its result, as in Python.
-A generic function is taken for `number`, for `string` where it makes keys, and for `Record<string, number>` where it asks for any object.
+A generic function is taken for `number`, for `string` where it makes keys, and for `Record<string, number>` where it asks for any object. A function that calls one with other types gets its own copy of it.
 `unknown`, `any` and unions such as `string | string[]` are a `js.Value`, an enum of what JavaScript has. What it does with one of those is in the port's `src/anys.blood`, and anything that isn't sure traps, such as the text of a `Date`.
 An `Iterable` argument is a list, and so is an `Iterator` that is only read with `next()` or handed on once; one of a function's own is a list too, with everything that it gives, whether the function is a generator, returns an object with `next()` or
 passes on what `Iterator.from(..).map(..)` or another function makes. Its stub says so, and one that may never end stays out.

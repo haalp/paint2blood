@@ -1339,10 +1339,33 @@ fn indented(text: str) -> str {
 /// The body of a Blood function, indented, without its braces. One that changes arguments works on them in place in a
 /// function next to it, which other drafts call without a copy, and gives them back itself.
 pub fn body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, tolerant: bool) -> str fails { draft.Cannot } {
+    let made = [x.clone() for x in tree.a if x.k == "copy"]
+    if !made.is_empty() { return with_copies(item, Node { a: [x.clone() for x in tree.a if x.k != "copy"], ..tree.clone() }, made, known, tolerant)? }
     if !tree.a.is_empty() && tree.a[0].k == "heap" { return with_objects(item, tree, known, tolerant)? }
     if !tree.a.is_empty() && tree.a[0].k == "fields" { return method(item, tree, known, tolerant)? }
     if item.f.changes.is_empty() { return whole_body(item, tree, known, tolerant, false)? }
     in_place(item, tree, known, tolerant, item.f.name)?
+}
+
+/// A function with its own copies of what it calls next to it, for the types and the functions that it calls them with.
+fn with_copies(item: rules.Item, tree: Node, made: Vec<Node>, known: Map<str, rules.Function>, tolerant: bool) -> str fails { draft.Cannot } {
+    let all = known.clone()
+    let copies: Vec<rules.Function> = []
+    for n in made {
+        let params = [rules.Param { name: x.v.clone(), kind: x.t.clone() } for x in n.a if x.k == "param"]
+        let f = rules.Function { name: n.v.clone(), params, changes: [x.v.clone() for x in n.a if x.k == "param" && !x.a.is_empty()], returns: shown(n.t), hints: [], uses: [], local: true, ..item.f.clone() }
+        all.insert("${f.module}.${f.name}", f.clone())
+        copies.push(f)
+    }
+    let out = body(item, tree, all, tolerant)?
+    for i in 0..made.len() {
+        let f = copies[i].clone()
+        let name = prime.function_name(f.name)
+        let takes = ["${if f.changes.contains(p.name) { "mut " } else { "" }}${prime.function_name(p.name)}: ${kinds.blood(kinds.read(p.kind))}" for p in f.params]
+        out.push("}\n\n/// Part of ${prime.function_name(item.f.name)}.\nfn $name${if f.changes.is_empty() { "" } else { "_in_place" }}(${std.text.join(takes, ", ")})${if made[i].t == "none" { "" } else { " -> ${shown(made[i].t)}" }} fails { paint.Raise } {\n")
+        out.push(whole_body(rules.Item { f, ..item.clone() }, made[i].a[0], all, tolerant, false)?)
+    }
+    out
 }
 
 /// Whether other drafts are all that calls it. In those, two arrays that may be the same one are never handed over where one changes.

@@ -83,7 +83,7 @@ function declaredIn(ts, s) {
  * `string` for what a Set or Map has as its key, as numbers can't be one in a port.
  * The project's file stays as it is, and so does the code that runs.
  */
-function withTypes(ts, sf, version, parsed) {
+function withTypes(ts, sf, version, parsed, taken) {
   // An interface of the project that is a list with lists like itself in it.
   const isNested = (name, from = sf) => {
     for (const s of from.statements) {
@@ -121,7 +121,7 @@ function withTypes(ts, sf, version, parsed) {
       return chosen.get(name)
     }
   }
-  const settle = f => {
+  const settle = (name, f) => {
     const chosen = new Map(), keys = new Set()
     const look = n => {
       if (ts.isTypeReferenceNode(n) && /^(Readonly)?(Set|Map)$/.test(n.typeName.getText(sf)) && n.typeArguments?.[0]) keys.add(n.typeArguments[0].getText(sf))
@@ -142,6 +142,7 @@ function withTypes(ts, sf, version, parsed) {
     // What is in a list with lists in it can be a list too.
     const nested = n => { if (named(n, /./) && n.typeArguments && isNested(n.typeName.text)) n.typeArguments.forEach(a => { if (chosen.has(a.typeName?.text)) chosen.set(a.typeName.text, "unknown") }); ts.forEachChild(n, nested) }
     f.parameters.forEach(x => x.type && nested(x.type))
+    taken.set(`${path.resolve(sf.fileName)} ${name}`, chosen)
     const end = sf.text.indexOf(">", f.typeParameters.end) + 1, start = f.typeParameters.pos - 1
     edits.push([start, end, sf.text.slice(start, end).replace(/[^\n]/g, "")])
     const isObject = n => chosen.get(n?.typeName?.text) === OBJECT
@@ -157,9 +158,9 @@ function withTypes(ts, sf, version, parsed) {
     }
     visit(f)
   }
-  for (const [, f] of sf.statements.flatMap(s => declaredIn(ts, s))) {
+  for (const [name, f] of sf.statements.flatMap(s => declaredIn(ts, s))) {
     const before = edits.length
-    if (f.typeParameters) attempt(() => settle(f), () => { edits.length = before })
+    if (f.typeParameters) attempt(() => settle(name, f), () => { edits.length = before })
   }
   if (!edits.length) return sf
   let text = sf.text
@@ -172,8 +173,8 @@ function attempt(make, other) {
   try { return make() } catch { return other() }
 }
 
-/** The compiled project, with every top-level function in it. */
-function load(src) {
+/** The compiled project, with every top-level function in it. `again`: the same project with other texts, as `copies` makes them. */
+function load(src, again) {
   src = path.resolve(src)
   const ts = loadCompiler(fs.statSync(src).isFile() ? path.dirname(src) : src)
   const root = fs.statSync(src).isFile() ? path.dirname(src) : src
@@ -185,7 +186,7 @@ function load(src) {
     target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.Preserve, moduleResolution: ts.ModuleResolutionKind.Bundler,
     allowImportingTsExtensions: true, composite: false, incremental: false, declaration: false }
   const host = ts.createCompilerHost(options, true), read = host.readFile, given = new Set(files.map(f => path.resolve(f)))
-  const unread = new Set()
+  const unread = new Set(again?.unread)
   const parse = (name, text, version) => attempt(() => ts.createSourceFile(name, text, version, true), () => { unread.add(path.resolve(name)); return ts.createSourceFile(name, "", version, true) })
   const written = new Map(), split = new Map(), iterators = new Map(), listed = new Map(), classes = new Map()
   /** A file of the project as it is written, also for its path without the ending. */
@@ -197,7 +198,13 @@ function load(src) {
   // The classes that a type or a `new` names. Their objects are handed around, so their methods take them whole.
   const used = new Map()
   if (files.some(f => /\bclass\s/.test(read(f) ?? ""))) for (const f of files) attempt(() => namesOf(ts, parsed(path.resolve(f)), used), () => {})
+  const generic = new Map(), chosen = new Map()
+  if (again) for (const [all, before] of [[split, again.split], [iterators, again.iterators], [listed, again.listed], [classes, again.classes], [generic, again.generic], [chosen, again.chosen]]) before.forEach((v, k) => all.set(k, v))
   host.getSourceFile = (name, version) => {
+    if (again) {
+      const old = again.program.getSourceFile(name), text = again.texts.get(path.resolve(name))
+      return text === undefined || text === old?.text ? old ?? ts.createSourceFile(name, read(name) ?? "", version, true) : ts.createSourceFile(name, text, version, true)
+    }
     const text = read(name)
     if (text === undefined) return
     const first = parse(name, text, version), sf = given.has(path.resolve(name)) && /\bRegExp\(|\bglobalThis\b/.test(text) ? attempt(() => withConstants(ts, first, version), () => first) : first
@@ -213,9 +220,10 @@ function load(src) {
     listed.set(path.resolve(name), full === flat ? new Set() : whole.found)
     const plain = attempt(() => uniter(ts, full, declaredIn), () => ({ found: new Map() })), last = plain.found.size ? changed(full, plain.text) : full
     iterators.set(path.resolve(name), last === full ? new Map() : plain.found)
-    return withTypes(ts, last, version, parsed)
+    generic.set(path.resolve(name), last)
+    return withTypes(ts, last, version, parsed, chosen)
   }
-  const program = ts.createProgram(files, options, host)
+  const program = ts.createProgram(files, options, host, again?.program)
   const checker = program.getTypeChecker()
   const functions = [], left = []
   const own = new Set(files.map(f => path.resolve(f)))
@@ -227,7 +235,7 @@ function load(src) {
       for (const [name, node] of declaredIn(ts, s)) functions.push({ module, name, node, whole: s, sf, split: split.get(path.resolve(file)).get(name), iterators: iterators.get(path.resolve(file)).get(name), listed: listed.get(path.resolve(file)).has(name), method: classes.get(path.resolve(file)).methods.get(name) })
     }
   }
-  const p = { ts, root, files, program, checker, functions, left, own, classes, unread, objects: new Map(), named: new Map(), shapes: {} }
+  const p = { ts, root, files, program, checker, functions, left, own, classes, unread, split, iterators, listed, generic, chosen, declaredIn, texts: again?.texts ?? new Map(), born: again?.born ?? new Map(), shared: again?.shared ?? new Set(), objects: new Map(), named: new Map(), shapes: {} }
   // Types get their names in the same order each time.
   functions.forEach(f => signatureOf(p, f))
   return p
@@ -1067,7 +1075,10 @@ function time(src, work) {
   fs.writeSync(1, JSON.stringify({ ns: best }) + "\n")
 }
 
-const trees = src => require("./typescript_trees.cjs").trees({ ...load(src), signatureOf, changesOf, declarationOf, fieldsOf, rebinds, methodOf, describeFunction, fieldType, mixed, sortsKeys })
+const trees = src => {
+  const whole = again => ({ ...load(src, again), signatureOf, changesOf, declarationOf, fieldsOf, rebinds, methodOf, describeFunction, fieldType, mixed, sortsKeys })
+  require("./typescript_trees.cjs").trees(whole(), whole)
+}
 
 const commands = { facts, prepare, run, lives, time, trees }
 const [command, ...args] = process.argv.slice(2)

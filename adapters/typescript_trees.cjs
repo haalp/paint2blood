@@ -3,7 +3,7 @@
 // Types are those of the port. Beside them there is `text`, a string that may hold half of a surrogate
 // pair, `none`, the type of null and undefined, and `?`, one that isn't known yet.
 "use strict"
-const { counters } = require("./typescript_whole.cjs")
+const { counters } = require("./typescript_whole.cjs"), { copies } = require("./typescript_copies.cjs")
 
 class Cannot extends Error {}
 const cannot = why => { throw new Cannot(why) }
@@ -1124,12 +1124,13 @@ function lower(p, f, tools, linked = false) {
     const sized = symbolOf(root)?.valueDeclaration
     const steady = sized && ((ts.isVariableDeclaration(sized) && sized.parent.flags & ts.NodeFlags.Const) || !writtenIn(loop, symbolOf(root)))
     if (!steady || !next || !(ts.isPrefixUnaryExpression(next) || ts.isPostfixUnaryExpression(next)) || next.operator !== K.PlusPlusToken || !is(next.operand, index)) return false
-    if (!ts.isBlock(loop.statement) || writtenIn(loop.statement, index)) return false
+    const does = ts.isBlock(loop.statement) ? [...loop.statement.statements] : [loop.statement]
+    if (writtenIn(loop.statement, index)) return false
     const leaves = n => ts.isBreakStatement(n) || ts.isContinueStatement(n) || (!ts.isFunctionLike(n) && !!ts.forEachChild(n, leaves))
     if (leaves(loop.statement)) return false
     const element = e => ts.isElementAccessExpression(e) && is(e.expression, x) && is(e.argumentExpression, index)
     const sets = s => ts.isExpressionStatement(s) && ts.isBinaryExpression(s.expression) && s.expression.operatorToken.kind === K.EqualsToken && element(s.expression.left)
-    const first = loop.statement.statements.find(s => uses(s, x))
+    const first = does.find(s => uses(s, x))
     if (!first || !sets(first) || uses(first, x) !== 1) return false
     const only = n => element(n) ? !uses(n.argumentExpression, x) : !(ts.isIdentifier(n) && symbolOf(n) === x) && !ts.forEachChild(n, c => !only(c))
     return only(loop.statement) && uses(loop.condition, x) + uses(loop.incrementor, x) === 0
@@ -1579,6 +1580,9 @@ function lower(p, f, tools, linked = false) {
       return node(e.operator === K.MinusToken ? "neg" : "flip", "", "f64", [x])
     }
     if (ts.isConditionalExpression(e)) {
+      // One that is clear from the types, as in a copy for one caller.
+      const sure = strip(e.condition).kind
+      if (sure === K.TrueKeyword || sure === K.FalseKeyword) { const x = sure === K.TrueKeyword ? e.whenTrue : e.whenFalse; return nullable(x) ? maybe(x) : ex(x) }
       const c = condition(e.condition), [a, b] = apart(() => [e.whenTrue, e.whenFalse].map(x => (nullable(x) ? maybe(x) : ex(x)))), t = join(a.t, b.t)
       return node("cond", "", t, [c, fit(a, t), fit(b, t)])
     }
@@ -2247,15 +2251,15 @@ function touched(tree) {
   return { writes, arrays }
 }
 
-exports.trees = p => {
-  const tools = {}
+/** What came of each function, by its key. `only`: of these, where `tools` has what is known of all others. */
+const lowered = (p, tools = {}, only) => {
   // The functions that may give back undefined where a number is expected.
-  tools.holey = new Set()
+  tools.holey ??= new Set()
   // Those that work on lists of objects: which fields they change, and whose arrays they read.
-  tools.heap = new Map()
+  tools.heap ??= new Map()
   // Those that only read objects, and are written both ways: on an object as it is, and on the lists for others that work there.
-  tools.both = new Set()
-  tools.single = new Set()
+  tools.both ??= new Set()
+  tools.single ??= new Set()
   // Those that change an object they are given.
   tools.changing = new Set()
   for (const f of p.functions) {
@@ -2264,7 +2268,7 @@ exports.trees = p => {
     // It can when it is the only object there.
     const leads = x => /Box</.test(x) || /[^<("]\{[\w$]+: /.test(x) && !/^[^<("{]+\{[^{]*\}$/.test(x.replace(/(fn\([^)]*\) -> \w+|str)\{[^}]*\}/g, "$1"))
     if (kinds.some(x => /[^<("]\{[\w$]+: /.test(x))) tools.changing.add(f)
-    if (kinds.some(leads)) tools.heap.set(`${f.module}.${f.name}`, { writes: new Set(), arrays: new Set() })
+    if (kinds.some(leads)) tools.heap.set(`${f.module}.${f.name}`, tools.heap.get(`${f.module}.${f.name}`) ?? { writes: new Set(), arrays: new Set() })
   }
   const attempt = (f, linked) => {
     if (f.failed) return { problem: f.failed }
@@ -2277,7 +2281,7 @@ exports.trees = p => {
   let lines, known
   do {
     known = state()
-    lines = p.functions.map(f => {
+    lines = (only ?? p.functions).map(f => {
       const key = `${f.module}.${f.name}`
       const direct = tools.both.has(key) ? attempt(f, false) : undefined
       let made = direct || tools.heap.has(key) ? { problem: "objects" } : attempt(f, false)
@@ -2294,8 +2298,46 @@ exports.trees = p => {
       }
       if (direct?.body && made.body && made !== direct) made.body.a[0].a.push(node("direct", "", direct.body.t, direct.body.a))
       const clean = n => ({ k: n.k, v: n.v, t: n.t, a: n.a.map(clean) })
-      return JSON.stringify({ key, problem: made.problem, body: made.problem ? node("block") : clean(made.body) }) + "\n"
+      return [key, { problem: made.problem, body: made.problem ? node("block") : clean(made.body) }]
     })
   } while (state() !== known)
-  process.stdout.write(lines.join(""))
+  return new Map(lines)
+}
+
+/** `whole` loads the project again, with the changes that it is given. */
+exports.trees = (first, whole) => {
+  const tools = {}, done = lowered(first, tools), keyOf = f => `${f.module}.${f.name}`
+  let p = first, now = done
+  // Those with a call that doesn't fit get copies of what they call, and these copies again.
+  const leads = (key, seen = new Set()) => {
+    if (seen.has(key)) return seen
+    seen.add(key)
+    const look = n => { if (n.k === "own" && p.born.has(n.v)) leads(n.v, seen); n.a.forEach(look) }
+    look(now.get(key).body)
+    return seen
+  }
+  const whyNot = key => { for (const x of leads(key)) if (now.get(x).problem) return now.get(x).problem; return "" }
+  const left = first.functions.filter(f => done.get(keyOf(f)).problem && !f.method).map(keyOf)
+  for (let round = 0; left.length && round < 8; round++) {
+    const open = left.filter(whyNot), wanted = new Set(open.flatMap(key => [...leads(key)].filter(x => now.get(x).problem)))
+    let next
+    try {
+      next = copies({ ...p, shared: p.shared }, p.functions.filter(f => wanted.has(keyOf(f))), round === 0)
+      if (next) next = whole({ ...p, ...next })
+    } catch { break } // then they stay as they were
+    if (!next) { if (round === 0) continue; break }
+    p = next
+    now = lowered(p, tools, p.functions.filter(f => left.includes(keyOf(f)) || p.born.has(keyOf(f))))
+  }
+  const names = new Map(p.functions.map(f => [keyOf(f), f]))
+  for (const key of left) if (now !== done && !whyNot(key)) {
+    const all = [...leads(key)].slice(1).map(x => {
+      const f = names.get(x), s = p.signatureOf(p, f), c = p.changesOf(p).get(f), { body } = now.get(x)
+      return node("copy", f.name, body.t, [body, ...s.params.map(x => node("param", x.name, x.kind, c.names.includes(x.name) ? [node("skip")] : []))])
+    })
+    if (all.some(n => n.a[0].a[0]?.k === "heap" || n.a.slice(1).some(x => !x.t))) continue
+    const { body } = now.get(key)
+    done.set(key, { problem: "", body: { ...body, a: [...body.a, ...all] } })
+  }
+  process.stdout.write([...done].map(([key, x]) => JSON.stringify({ key, ...x }) + "\n").join(""))
 }
