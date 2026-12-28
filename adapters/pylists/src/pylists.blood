@@ -448,3 +448,22 @@ impl<A: Shown, B: Shown, C: Shown> Shown for (A, B, C) { fn shown(x: (A, B, C)) 
 impl<K: Shown + Clone + std.Eq + std.Hash, V: Shown + Clone> Shown for Map<K, V> {
     fn shown(x: Map<K, V>) -> str { "{${std.text.join(["${e.0.shown()}: ${e.1.shown()}" for e in x.entries()], ", ")}}" }
 }
+
+/// title(): a capital where a run of letters begins, and small letters after it.
+pub fn title(text: str) -> str {
+    let out = ""
+    let inside = false
+    for c in text.chars() {
+        let one = std.text.from_scalar(c)
+        // Accents of their own have no case, but one.
+        if c.to_i64() >= 0x300 && c.to_i64() < 0x370 && c.to_i64() != 0x345 {
+            out.push(one)
+            inside = false
+            continue
+        }
+        let letter = py.isupper(one) || py.islower(one)
+        out.push(if inside { py.lower(one) } else { py.capitalize(one) })
+        inside = letter
+    }
+    out
+}

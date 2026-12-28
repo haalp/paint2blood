@@ -16,6 +16,7 @@ observe SRC [SCRIPT ARG...]   run a script, or else the doctests under SRC, and 
 import ast, builtins, collections, contextlib, copy, dis, functools, importlib, importlib.util, inspect, itertools, json, math, os, pathlib, re, signal, string, sys, textwrap, time
 from python_classes import Fields, Guess, add_methods, all_merged, clear, is_static, with_parent
 from python_typed import add_stubs, examples, names_of, results
+from python_regex import Regexes, filled
 from python_changes import MUTATORS, Changes, direct, given_to, is_new, owner
 
 SCALARS = {"int": "i64", "float": "f64", "str": "str", "bool": "bool"}
@@ -824,6 +825,7 @@ class Trees:
         reads = [n for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)]
         self.messages = {n.id for n in reads if id(n) in messages} - {n.id for n in reads if id(n) not in messages}
         self.defaults = self.with_defaults(node)
+        self.regexes = Regexes(self, tree)
         self.inner = self.inner_functions(node)
         self.counters = {t.id for n in ast.walk(node) if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call) and self.member(n.value.func, "collections") == "Counter"
                          for t in n.targets if isinstance(t, ast.Name)}
@@ -1190,6 +1192,9 @@ class Trees:
                     out = tree("bin", "+", out, x)
                 return out
             return tree("list", "tuple" if isinstance(n, ast.Tuple) else "", *map(self.expr, n.elts))
+        if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Mod) and isinstance(n.left, ast.Constant) and isinstance(n.left.value, str):
+            made = filled(n, self.guess.of)
+            return self.expr(made) if made else self.no(n, "a text with %")
         if isinstance(n, ast.BinOp) and type(n.op) in BINARY:
             return tree("bin", BINARY[type(n.op)], self.expr(n.left), self.expr(n.right))
         if isinstance(n, ast.UnaryOp):
@@ -1226,6 +1231,8 @@ class Trees:
                     parts.append(self.expr(x))
             return tree("concat", "", *parts)
         if isinstance(n, ast.Subscript):
+            if isinstance(n.value, ast.Name) and n.value.id in self.regexes.matches:
+                return self.regexes.of_match(n, n.value, "__getitem__", [n.slice])
             if not isinstance(n.slice, ast.Slice):
                 default = self.default_of(n.value)
                 if default is not None:
@@ -1267,6 +1274,12 @@ class Trees:
             first = ast.GeneratorExp(ast.Name("each", ast.Load()), [ast.comprehension(ast.Name("each", ast.Store()), n.args[0].args[0], [], 0)])
             return self.expr(ast.copy_location(ast.Call(n.func, [first, *n.args[1:]], []), n))
         if isinstance(n, ast.Call):
+            made = self.regexes.call(n)
+            if made:
+                return made
+            if isinstance(n.func, ast.Attribute) and n.func.attr == "format" and isinstance(n.func.value, ast.Constant) and isinstance(n.func.value.value, str):
+                made = filled(n, self.guess.of)
+                return self.expr(made) if made else self.no(n, "this use of format()")
             named = {k.arg: k.value for k in n.keywords}
             if owner(n.func) not in self.local and self.types.new_type(self.module, n.func) and len(n.args) == 1 and not named:
                 return self.expr(n.args[0])
@@ -1399,6 +1412,12 @@ class Trees:
     def stmt(self, n):
         if isinstance(n, ast.FunctionDef):
             return self.definition(n)
+        if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and n.targets[0].id in self.regexes.patterns:
+            return None  # a compiled pattern is read where it is used
+        if isinstance(n, ast.If) and isinstance(n.test, ast.NamedExpr):
+            to = ast.copy_location(ast.Name(n.test.target.id, ast.Store()), n)
+            seen = ast.copy_location(ast.If(ast.copy_location(ast.Name(to.id, ast.Load()), n), n.body, n.orelse), n)
+            return tree("block", "", self.stmt(ast.copy_location(ast.Assign([to], n.test.value), n)), self.stmt(seen))
         if isinstance(n, ast.Nonlocal):
             return None
         if isinstance(n, ast.Pass) or isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant):
@@ -1716,6 +1735,17 @@ def modules(src, skipped, paths=None):
         for n in direct([n for n in parsed.body if not isinstance(n, ast.ClassDef)]):
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in MUTATORS or isinstance(n, ast.Subscript) and isinstance(n.ctx, (ast.Store, ast.Del)):
                 constants.pop(owner(n.func.value if isinstance(n, ast.Call) else n), None)
+        # Nor is one that a function changes: the module may call it while it is loaded.
+        for f in [n for n in ast.walk(parsed) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]:
+            own = {n.id for n in ast.walk(f) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)} | {n.arg for n in ast.walk(f) if isinstance(n, ast.arg)}
+            for n in ast.walk(f):
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in MUTATORS or isinstance(n, ast.Subscript) and isinstance(n.ctx, (ast.Store, ast.Del)):
+                    name = owner(n.func.value if isinstance(n, ast.Call) else n)
+                    if name not in own:
+                        constants.pop(name, None)
+                elif isinstance(n, ast.Global):
+                    for name in n.names:
+                        constants.pop(name, None)
         package = module.split(".") if parts[-1] == "__init__" and len(parts) > 1 else list(parts[:-1])
         homes = homes_of(names, package, package_of(root)[1])
         classes = {n.name: n for n in parsed.body if isinstance(n, ast.ClassDef)}
@@ -1873,6 +1903,11 @@ def inside(v):
     return [v, *(y for x in vars(v).values() for y in inside(x))] if hasattr(v, "__dict__") else []
 
 
+def failure(error):
+    """The name of an exception. What re raises is called PatternError since Python 3.13."""
+    return "error" if isinstance(error, re.error) else type(error).__name__
+
+
 def all_of(over):
     """What a generator gives, as a list."""
     out = list(itertools.islice(over, 100001))
@@ -1940,7 +1975,7 @@ def cross(root, work, wired):
             try:
                 value = call(*sent)
             except Exception as error:
-                return None, {"error": type(error).__name__}
+                return None, {"error": failure(error)}
             try:
                 json.dumps(flat(returns, value), allow_nan=False)
                 return value, {"ok": flat(returns, value)}
@@ -2021,7 +2056,7 @@ def run(root, work, wired=None):
         except MemoryError:
             reply = json.dumps({"skip": "no memory"})  # that says more about this machine than about the function
         except Exception as error:
-            reply = json.dumps({"error": type(error).__name__})
+            reply = json.dumps({"error": failure(error)})
         else:
             of = {id(x) for x in inside(value)} if changed and returns else ()
             for (name, _), v in zip(params, args):
@@ -2064,7 +2099,7 @@ def told_apart(call, params, sent):
         try:
             return shown, "", [call(*args), args]
         except Exception as error:
-            return shown, type(error).__name__, None
+            return shown, failure(error), None
     try:
         with limited(1):
             (shown, *ints), (_, *floats) = outcome(int), outcome(lambda x: float(int(x)))

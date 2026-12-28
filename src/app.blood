@@ -858,9 +858,11 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     let libm = if with_libm { std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/helpers/src/libm.blood")? } else { "" }
     // Python's itertools, only where a draft uses them.
     let lists = if helper == "py" { std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/pylists/src/pylists.blood")? } else { "" }
+    let regexes = if helper == "py" { std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/pylists/src/pyre.blood")? } else { "" }
     let names: Vec<str> = [helper.clone()]
     if with_libm { names.push("libm") }
     if !lists.is_empty() { names.push("pylists") }
+    if !regexes.is_empty() { names.push("pyre") }
     if helper == "rust" { names.push("wide") }
     if helper != "rust" { names.push("linked") }
     if go || helper == "ecma" { names.push("runes") }
@@ -968,6 +970,9 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     std.sys.write_text("$trial/src/$helper.blood", helpers)?
     if with_libm { std.sys.write_text("$trial/src/libm.blood", libm)? }
     if !lists.is_empty() { std.sys.write_text("$trial/src/pylists.blood", lists)? }
+    let matching = false
+    for i in p.items { if (d.bodies.lookup(i.key) ?? "").contains("pyre.") { matching = true } }
+    if matching { std.sys.write_text("$trial/src/pyre.blood", regexes)? }
     if !wide.is_empty() { std.sys.write_text("$trial/src/wide.blood", wide)? }
     // Most functions in TypeScript take objects apart without it.
     let linking = !typescript
@@ -1040,6 +1045,9 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
         let listed = false
         for key in d.bodies.keys_view() { if (d.bodies.lookup(key) ?? "").contains("pylists.") { listed = true } }
         if listed { std.sys.write_text("$port/src/pylists.blood", lists)? }
+        let regex = false
+        for key in d.bodies.keys_view() { if (d.bodies.lookup(key) ?? "").contains("pyre.") { regex = true } }
+        if regex { std.sys.write_text("$port/src/pyre.blood", regexes)? }
         if !wide.is_empty() { std.sys.write_text("$port/src/wide.blood", wide)? }
         if !linked.is_empty() && linking { std.sys.write_text("$port/src/linked.blood", linked)? }
         if characters { std.sys.write_text("$port/src/runes.blood", runes)? }

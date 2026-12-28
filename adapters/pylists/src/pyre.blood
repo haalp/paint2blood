@@ -1,0 +1,667 @@
+// Written by paint2blood draft. Edits here are overwritten.
+/// Python's re for drafts. `draft` copies this next to py.blood where a draft uses it. A pattern is read when it is used, and what this
+/// doesn't know stops the program.
+namespace pyre
+
+/// Jumps count from the step itself.
+struct Step { kind: StepKind, to: i64, other: i64, negated: bool, blind: bool, plain: bool, ranges: Vec<(i64, i64)>, families: Vec<u8> }
+@derive(Copy, std.Eq)
+enum StepKind { Set, Split, Jump, Save, Mark, Moved, Start, LineStart, End, LineEnd, Last, Edge, Inside, Ahead, NotAhead, Behind, NotBehind, Back, Done }
+
+/// Modes of a pattern: letters of either case, ^ and $ at every line, a dot that takes everything, and \w, \d and \s for ASCII only.
+@derive(Copy)
+struct Modes { blind: bool, lines: bool, all: bool, plain: bool }
+
+struct Reader { p: Vec<i64>, i: u64, groups: i64, marks: i64, names: Vec<(str, i64)>, open: Vec<i64>, modes: Modes, begun: bool }
+
+struct Program { steps: Vec<Step>, groups: i64, slots: u64, names: Vec<(str, i64)> }
+
+/// What a pattern found: the text and the place of every group, the whole first. A group that took no part is None, at -1.
+pub struct Match { groups: Vec<Option<str>>, spans: Vec<(i64, i64)>, names: Vec<(str, i64)> }
+
+fn known(ok: bool) requires ok {}
+fn wrong() -> paint.Raise { paint.Raise { kind: "error" } }
+fn points(text: str) -> Vec<i64> { [c.to_i64() for c in text.chars()] }
+fn text_of(c: i64) -> str { std.text.from_scalar(std.text.Char(c.to_u32())) }
+
+fn step(kind: StepKind, to: i64, other: i64) -> Step { Step { kind, to, other, negated: false, blind: false, plain: false, ranges: [], families: [] } }
+
+fn next_is(r: Reader, c: i64) -> bool { r.i < r.p.len() && r.p[r.i] == c }
+fn eat(mut r: Reader, c: i64) -> bool {
+    if !next_is(r, c) { return false }
+    r.i += 1
+    true
+}
+/// The next character, which has to be there.
+fn take(mut r: Reader) -> i64 fails { paint.Raise } {
+    if r.i >= r.p.len() { fail wrong() }
+    r.i += 1
+    r.p[r.i - 1]
+}
+fn is_digit(c: i64) -> bool { c >= '0' && c <= '9' }
+fn is_letter(c: i64) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+fn set(r: Reader, ranges: Vec<(i64, i64)>, families: Vec<u8>, negated: bool) -> Step {
+    // Only up to here is it known which letters are one letter to IGNORECASE.
+    if r.modes.blind { for x in ranges { known(x.1 < 0x180 || x.0 >= 0x3041) } }
+    Step { ranges: ranges.clone(), families: families.clone(), negated, blind: r.modes.blind, plain: r.modes.plain, ..step(.Set, 0, 0) }
+}
+
+fn hex(mut r: Reader, count: u64) -> i64 fails { paint.Raise } {
+    let out: i64 = 0
+    for _i in 0..count {
+        let c = take(mut r)?
+        let digit = if is_digit(c) { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { fail wrong() }
+        out = out * 16 + digit
+    }
+    if out > 0x10FFFF { fail wrong() }
+    known(out < 0xD800 || out > 0xDFFF)
+    out
+}
+
+/// A character after a backslash that means the same in a set and outside, or -1.
+fn escaped(mut r: Reader, c: i64) -> i64 fails { paint.Raise } {
+    match c {
+        'n' => 10,
+        'r' => 13,
+        't' => 9,
+        'f' => 12,
+        'v' => 11,
+        'a' => 7,
+        'x' => hex(mut r, 2)?,
+        'u' => hex(mut r, 4)?,
+        'U' => hex(mut r, 8)?,
+        '0' => {
+            let out: i64 = 0
+            for _i in 0..2 { if r.i < r.p.len() && r.p[r.i] >= '0' && r.p[r.i] <= '7' { out = out * 8 + take(mut r)? - '0' } }
+            out
+        },
+        _ => {
+            known(c != 'N')
+            if is_letter(c) { fail wrong() }
+            if is_digit(c) { -1 } else { c }
+        },
+    }
+}
+
+fn is_family(c: i64) -> bool { c == 'd' || c == 'w' || c == 's' || c == 'D' || c == 'W' || c == 'S' }
+
+fn class(mut r: Reader) -> Step fails { paint.Raise } {
+    let negated = eat(mut r, '^')
+    let ranges: Vec<(i64, i64)> = []
+    let families: Vec<u8> = []
+    let first = true
+    loop {
+        let c = take(mut r)?
+        if c == ']' && !first { break }
+        first = false
+        let low = member(mut r, c, mut families)?
+        if next_is(r, '-') && r.i + 1 < r.p.len() && r.p[r.i + 1] != ']' {
+            r.i += 1
+            let count = families.len()
+            let high = take(mut r)?
+            high = member(mut r, high, mut families)?
+            if low < 0 || families.len() > count || high < low { fail wrong() }
+            ranges.push((low, high))
+        } else if low >= 0 { ranges.push((low, low)) }
+    }
+    set(r, ranges, families, negated)
+}
+/// One character of a set, or -1 for a family, which is put with the others.
+fn member(mut r: Reader, c: i64, mut families: Vec<u8>) -> i64 fails { paint.Raise } {
+    if c != 92 { return c }
+    let e = take(mut r)?
+    if is_family(e) {
+        families.push(e.to_u8())
+        return -1
+    }
+    if e == 'b' { return 8 }
+    let out = escaped(mut r, e)?
+    known(out >= 0)  // an octal number
+    out
+}
+
+fn choice(mut r: Reader) -> Vec<Step> fails { paint.Raise } {
+    let parts: Vec<Vec<Step>> = [sequence(mut r)?]
+    while eat(mut r, '|') {
+        r.begun = true
+        parts.push(sequence(mut r)?)
+    }
+    let out = parts.pop() ?? []
+    while parts.try_pop() is .Some(part) {
+        let all: Vec<Step> = [step(.Split, 1, part.len().to_i64() + 2)]
+        for x in part { all.push(x.clone()) }
+        all.push(step(.Jump, out.len().to_i64() + 1, 0))
+        for x in out { all.push(x.clone()) }
+        out = all
+    }
+    out
+}
+
+fn sequence(mut r: Reader) -> Vec<Step> fails { paint.Raise } {
+    let out: Vec<Step> = []
+    while r.i < r.p.len() && !next_is(r, '|') && !next_is(r, ')') {
+        let (body, simple) = atom(mut r)?
+        if simple || !body.is_empty() { r.begun = true }
+        for x in repeated(mut r, body, simple)? { out.push(x.clone()) }
+        known(out.len() < 20_000)
+    }
+    out
+}
+
+/// One part of a pattern, and whether it may be repeated.
+fn atom(mut r: Reader) -> (Vec<Step>, bool) fails { paint.Raise } {
+    let c = take(mut r)?
+    match c {
+        '^' => ([step(if r.modes.lines { .LineStart } else { .Start }, 0, 0)], false),
+        '$' => ([step(if r.modes.lines { .LineEnd } else { .End }, 0, 0)], false),
+        '.' => ([set(r, if r.modes.all { [] } else { [(10, 10)] }, [], true)], true),
+        '[' => ([class(mut r)?], true),
+        '*' | '+' | '?' => fail wrong(),
+        '(' => group(mut r)?,
+        92 => {
+            let e = take(mut r)?
+            if e == 'A' { return ([step(.Start, 0, 0)], false) }
+            if e == 'Z' { return ([step(.Last, 0, 0)], false) }
+            if e == 'b' || e == 'B' { return ([Step { plain: r.modes.plain, ..step(if e == 'b' { .Edge } else { .Inside }, 0, 0) }], false) }
+            if is_family(e) { return ([set(r, [], [e.to_u8()], false)], true) }
+            let one = escaped(mut r, e)?
+            if one >= 0 { return ([set(r, [(one, one)], [], false)], true) }
+            let number = e - '0'
+            if r.i < r.p.len() && is_digit(r.p[r.i]) {
+                number = number * 10 + take(mut r)? - '0'
+                known(r.i >= r.p.len() || !is_digit(r.p[r.i]))  // an octal number
+            }
+            (back(r, number)?, true)
+        },
+        _ => ([set(r, [(c, c)], [], false)], true),
+    }
+}
+
+fn back(r: Reader, number: i64) -> Vec<Step> fails { paint.Raise } {
+    if number > r.groups || r.open.contains(number) { fail wrong() }
+    [Step { blind: r.modes.blind, ..step(.Back, number, 0) }]
+}
+
+fn name_until(mut r: Reader, end: i64) -> str fails { paint.Raise } {
+    let out = ""
+    loop {
+        let c = take(mut r)?
+        if c == end { break }
+        known(c < 128)
+        if !(is_letter(c) || c == '_' || (is_digit(c) && !out.is_empty())) { fail wrong() }
+        out.push(text_of(c))
+    }
+    if out.is_empty() { fail wrong() }
+    out
+}
+fn number_of(names: Vec<(str, i64)>, name: str) -> i64 {
+    for x in names { if x.0 == name { return x.1 } }
+    -1
+}
+
+fn close(mut r: Reader) -> Vec<Step> fails { paint.Raise } {
+    r.begun = true
+    let inner = choice(mut r)?
+    if !eat(mut r, ')') { fail wrong() }
+    inner
+}
+
+fn group(mut r: Reader) -> (Vec<Step>, bool) fails { paint.Raise } {
+    let before = r.modes
+    if eat(mut r, '?') {
+        let how = take(mut r)?
+        if how == ':' {
+            let inner = close(mut r)?
+            r.modes = before
+            return (inner, true)
+        }
+        if how == 'P' && eat(mut r, '=') {
+            let number = number_of(r.names, name_until(mut r, ')')?)
+            if number < 0 { fail wrong() }
+            return (back(r, number)?, true)
+        }
+        if how == 'P' {
+            if !eat(mut r, '<') { fail wrong() }
+            let name = name_until(mut r, '>')?
+            if number_of(r.names, name) >= 0 { fail wrong() }
+            r.names.push((name, r.groups + 1))
+            return (kept(mut r)?, true)
+        }
+        if how == '=' || how == '!' || how == '<' {
+            let behind = how == '<'
+            if behind { how = take(mut r)? }
+            if how != '=' && how != '!' { fail wrong() }
+            let inner = close(mut r)?
+            r.modes = before
+            let width: i64 = 0
+            if behind { for x in inner {
+                known(x.kind != .Split && x.kind != .Back)  // of more than one length, perhaps
+                if x.kind == .Set { width += 1 }
+            } }
+            let kind = if behind { if how == '=' { StepKind.Behind } else { StepKind.NotBehind } } else if how == '=' { StepKind.Ahead } else { StepKind.NotAhead }
+            let out: Vec<Step> = [step(kind, inner.len().to_i64() + 2, width)]
+            for x in inner { out.push(x.clone()) }
+            out.push(step(.Done, 0, 0))
+            return (out, true)
+        }
+        // (?i) for all that follows, or (?i:...) for what is in it.
+        let on = true
+        loop {
+            match how {
+                'i' => { r.modes.blind = on },
+                'm' => { r.modes.lines = on },
+                's' => { r.modes.all = on },
+                'a' => { r.modes.plain = true },
+                'u' => {},
+                '-' => { on = false },
+                _ => { known(false) },
+            }
+            how = take(mut r)?
+            if how == ')' {
+                if r.begun { fail wrong() }
+                return ([], false)
+            }
+            if how == ':' {
+                let inner = close(mut r)?
+                r.modes = before
+                return (inner, true)
+            }
+        }
+    }
+    let out = kept(mut r)?
+    r.modes = before
+    (out, true)
+}
+
+/// A group that is remembered, from after its opening.
+fn kept(mut r: Reader) -> Vec<Step> fails { paint.Raise } {
+    r.groups += 1
+    let number = r.groups
+    r.open.push(number)
+    let before = r.modes
+    let out: Vec<Step> = [step(.Save, number * 2, 0)]
+    for x in close(mut r)? { out.push(x.clone()) }
+    r.modes = before
+    r.open.pop() ?? 0
+    out.push(step(.Save, number * 2 + 1, 0))
+    out
+}
+
+fn count_here(mut r: Reader) -> i64 {
+    let n: i64 = -1
+    while r.i < r.p.len() && is_digit(r.p[r.i]) {
+        n = std.num.max(n, 0) * 10 + r.p[r.i] - '0'
+        known(n < 5000)
+        r.i += 1
+    }
+    n
+}
+
+fn repeated(mut r: Reader, body: Vec<Step>, simple: bool) -> Vec<Step> fails { paint.Raise } {
+    let least: i64 = 1
+    let most: i64 = 1  // -1 for no end
+    let from = r.i
+    if eat(mut r, '*') {
+        least = 0
+        most = -1
+    } else if eat(mut r, '+') { most = -1 }
+    else if eat(mut r, '?') { least = 0 }
+    else if eat(mut r, '{') {
+        least = count_here(mut r)
+        most = least
+        if eat(mut r, ',') { most = count_here(mut r) } else if least < 0 { most = -2 }
+        if !eat(mut r, '}') || most == -2 || (least < 0 && most < 0 && r.i == from + 2) {
+            // Only a brace, which the next part begins with.
+            r.i = from + 1
+            let out = body.clone()
+            for x in repeated(mut r, [set(r, [('{', '{')], [], false)], true)? { out.push(x.clone()) }
+            return out
+        }
+        least = std.num.max(least, 0)
+        if most >= 0 && most < least { fail wrong() }
+    } else { return body.clone() }
+    if !simple { fail wrong() }
+    let lazy = eat(mut r, '?')
+    known(!next_is(r, '+'))
+    if next_is(r, '*') || next_is(r, '?') || next_is(r, '+') { fail wrong() }
+    let mark = r.marks
+    let size = body.len().to_i64()
+    if next_is(r, '{') {
+        let after = r.i
+        r.i += 1
+        let low = count_here(mut r)
+        if eat(mut r, ',') { low = std.num.max(low, count_here(mut r)) }
+        if low >= 0 && eat(mut r, '}') { fail wrong() }
+        r.i = after
+    }
+    let out: Vec<Step> = []
+    for _i in 0..least { for x in body { out.push(x.clone()) } }
+    known(out.len() < 20_000)
+    // Once more from where the last time began and ended would never end.
+    let guarded = !(size == 1 && body[0].kind == .Set)
+    if most < 0 {
+        if guarded { r.marks += 1 }
+        let extra: i64 = if guarded { 2 } else { 0 }
+        out.push(branch(lazy, size + extra + 2))
+        if guarded { out.push(step(.Mark, mark, 0)) }
+        for x in body { out.push(x.clone()) }
+        if guarded { out.push(step(.Moved, mark, 2)) }
+        out.push(step(.Jump, -size - extra - 1, 0))
+        return out
+    }
+    let whole = size + if guarded { 2 } else { 0 }
+    if guarded { r.marks += 1 }
+    for i in least..most {
+        let left = (whole + 1) * (most - i)
+        out.push(branch(lazy, left))
+        if guarded { out.push(step(.Mark, mark, 0)) }
+        for x in body { out.push(x.clone()) }
+        if guarded { out.push(step(.Moved, mark, left - size - 2)) }
+        known(out.len() < 20_000)
+    }
+    out
+}
+fn branch(lazy: bool, past: i64) -> Step { if lazy { step(.Split, past, 1) } else { step(.Split, 1, past) } }
+
+fn read(pattern: str) -> Program fails { paint.Raise } {
+    let r = Reader { p: points(pattern), i: 0, groups: 0, marks: 0, names: [], open: [], modes: Modes { blind: false, lines: false, all: false, plain: false }, begun: false }
+    let steps = choice(mut r)?
+    if r.i < r.p.len() { fail wrong() }
+    steps.push(step(.Done, 0, 0))
+    // The places where loops began come after the groups.
+    let first = (r.groups + 1) * 2
+    for i in 0..steps.len() { if steps[i].kind == .Mark || steps[i].kind == .Moved { steps[i].to += first } }
+    Program { steps: steps, groups: r.groups, slots: (first + r.marks).to_u64(), names: r.names.clone() }
+}
+
+fn is_word(c: i64, plain: bool) -> bool {
+    if c < 128 || plain { return is_letter(c) || is_digit(c) || c == '_' }
+    if c >= 0x300 && c < 0x370 { return false }  // accents of their own
+    py.isalnum(text_of(c))
+}
+fn in_family(f: u8, c: i64, plain: bool) -> bool {
+    match f {
+        'w' => is_word(c, plain),
+        'W' => !is_word(c, plain),
+        'd' => is_digit(c) || (c >= 128 && !plain && other_digit(c)),
+        'D' => !in_family('d', c, plain),
+        's' => if plain { c == 32 || (c >= 9 && c <= 13) } else { py.isspace(text_of(c)) },
+        _ => !in_family('s', c, plain),
+    }
+}
+/// None of the characters that py.blood knows is a digit of another script. It stops at others.
+fn other_digit(c: i64) -> bool {
+    is_word(c, false)
+    false
+}
+fn holds(s: Step, c: i64) -> bool {
+    for x in s.ranges { if c >= x.0 && c <= x.1 { return true } }
+    for f in s.families { if in_family(f, c, s.plain) { return true } }
+    false
+}
+/// The other characters that IGNORECASE takes for this one.
+fn twins(c: i64, plain: bool) -> Vec<i64> {
+    if c < 128 || plain {
+        if !is_letter(c) { return [] }
+        let other = c ^ 32
+        if plain { return [other] }
+        let small = c | 32
+        return if small == 'i' { [other, 0x130, 0x131] } else if small == 's' { [other, 0x17F] } else if small == 'k' { [other, 0x212A] } else { [other] }
+    }
+    if c == 0x130 || c == 0x131 { return ['i', 'I', 0x130, 0x131] }
+    if c == 0x17F { return ['s', 'S'] }
+    if c == 0x212A { return ['k', 'K'] }
+    // Greek and Cyrillic have more than two forms of some letters.
+    if c >= 0x370 && c < 0x3041 { return [] }
+    let one = std.text.Char(c.to_u32())
+    [std.text.upper_char(one).to_i64(), std.text.lower_char(one).to_i64()]
+}
+fn fits(s: Step, c: i64) -> bool {
+    let found = holds(s, c)
+    if !found && s.blind { for t in twins(c, s.plain) { if holds(s, t) { found = true } } }
+    found != s.negated
+}
+fn same(a: i64, b: i64, blind: bool) -> bool { a == b || (blind && twins(a, false).contains(b)) }
+
+fn at_edge(t: Vec<i64>, i: i64, plain: bool) -> bool {
+    let left = i > 0 && is_word(t[(i - 1).to_u64()], plain)
+    let right = i < t.len().to_i64() && is_word(t[i.to_u64()], plain)
+    left != right
+}
+
+/// Where a match that starts at step `pc` and place `from` ends, or -1. `end` is where it has to end, or -1, and `not_at` where it can't.
+fn run(p: Program, t: Vec<i64>, start: i64, from: i64, mut slots: Vec<i64>, end: i64, not_at: i64) -> i64 {
+    let size = t.len().to_i64()
+    let (pc, i) = (start, from)
+    // What to try next, as (step, place, 0), and what to put back before that, as (slot, value, 1).
+    let waiting: Vec<(i64, i64, i64)> = []
+    loop {
+        let here = pc.to_u64()
+        let (to, other) = (p.steps[here].to, p.steps[here].other)
+        let ok = true
+        let by: i64 = 1
+        match p.steps[here].kind {
+            .Set => {
+                ok = i < size && fits(p.steps[here], t[i.to_u64()])
+                i += 1
+            },
+            .Split => {
+                waiting.push((pc + other, i, 0))
+                by = to
+            },
+            .Jump => { by = to },
+            .Save | .Mark => {
+                waiting.push((to, slots[to.to_u64()], 1))
+                slots[to.to_u64()] = i
+            },
+            .Moved => { if slots[to.to_u64()] == i { by = other } },
+            .Start => { ok = i == 0 },
+            .LineStart => { ok = i == 0 || t[(i - 1).to_u64()] == 10 },
+            .Last => { ok = i == size },
+            .End => { ok = i == size || (i == size - 1 && t[i.to_u64()] == 10) },
+            .LineEnd => { ok = i == size || t[i.to_u64()] == 10 },
+            .Edge => { ok = at_edge(t, i, p.steps[here].plain) },
+            .Inside => {
+                known(size > 0)  // Python 3.14 answers this in another way than those before it
+                ok = !at_edge(t, i, p.steps[here].plain)
+            },
+            .Ahead | .NotAhead | .Behind | .NotBehind => {
+                let there = slots.clone()
+                let wanted = p.steps[here].kind == .Ahead || p.steps[here].kind == .Behind
+                let found = i >= other && run(p, t, pc + 1, i - other, mut there, -1, -1) >= 0
+                ok = found == wanted
+                by = to
+                if found && wanted {
+                    for k in 0..there.len() {
+                        if there[k] == slots[k] { continue }
+                        waiting.push((k.to_i64(), slots[k], 1))
+                        slots[k] = there[k]
+                    }
+                }
+            },
+            .Back => {
+                let (a, b) = (slots[(to * 2).to_u64()], slots[(to * 2 + 1).to_u64()])
+                ok = a >= 0 && b >= a && i + b - a <= size
+                if ok { for k in a..b { if !same(t[k.to_u64()], t[(i + k - a).to_u64()], p.steps[here].blind) { ok = false } } }
+                i += b - a
+            },
+            .Done => {
+                if (end < 0 || i == end) && i != not_at { return i }
+                ok = false
+            },
+        }
+        if ok {
+            pc += by
+            continue
+        }
+        loop {
+            let last = waiting.pop() ?? return -1
+            if last.2 == 0 {
+                pc = last.0
+                i = last.1
+                break
+            }
+            slots[last.0.to_u64()] = last.1
+        }
+    }
+}
+
+/// The places of the first match from `from` on, with those of its groups. With `only_here` it has to start there.
+fn found(p: Program, t: Vec<i64>, from: i64, only_here: bool, end: i64, not_at: i64) -> Option<Vec<i64>> {
+    for at in from..(if only_here { from } else { t.len().to_i64() }) + 1 {
+        let slots = Vec.filled(p.slots, -1i64)
+        let stop = run(p, t, 0, at, mut slots, end, not_at)
+        if stop < 0 { continue }
+        slots[0] = at
+        slots[1] = stop
+        return .Some(slots)
+    }
+    .None
+}
+
+fn part(t: Vec<i64>, from: i64, to: i64) -> str {
+    let out = ""
+    for i in from..to { out.push_char(std.text.Char(t[i.to_u64()].to_u32())) }
+    out
+}
+fn made(p: Program, t: Vec<i64>, slots: Vec<i64>) -> Match {
+    let out = Match { groups: [], spans: [], names: p.names.clone() }
+    for k in 0..(p.groups + 1).to_u64() {
+        let (a, b) = (slots[k * 2], slots[k * 2 + 1])
+        let there = a >= 0 && b >= 0
+        out.groups.push(if there { .Some(part(t, a, b)) } else { .None })
+        out.spans.push(if there { (a, b) } else { (-1, -1) })
+    }
+    out
+}
+
+/// search(), match() and fullmatch()
+pub fn first(how: str, pattern: str, text: str) -> Option<Match> fails { paint.Raise } {
+    let p = read(pattern)?
+    let t = points(text)
+    let slots = found(p, t, 0, how != "search", if how == "fullmatch" { t.len().to_i64() } else { -1 }, -1) ?? return .None
+    .Some(made(p, t, slots))
+}
+/// finditer(), as a list. `most` is 0 for all of them.
+pub fn each(pattern: str, text: str, most: i64) -> Vec<Match> fails { paint.Raise } {
+    known(most >= 0)
+    let p = read(pattern)?
+    let t = points(text)
+    let out: Vec<Match> = []
+    let (from, not_at) = (0i64, -1i64)
+    while most == 0 || out.len().to_i64() < most {
+        let slots = found(p, t, from, false, -1, not_at) ?? break
+        from = slots[1]
+        not_at = if slots[0] == slots[1] { from } else { -1 }
+        out.push(made(p, t, slots))
+    }
+    out
+}
+
+/// findall() of a pattern with at most one group.
+pub fn listed(pattern: str, text: str) -> Vec<str> fails { paint.Raise } {
+    let groups = read(pattern)?.groups
+    known(groups < 2)
+    [m.text(groups.to_u64()) for m in each(pattern, text, 0)?]
+}
+
+/// sub() with the new text for each match.
+pub fn woven(text: str, found: Vec<Match>, news: Vec<str>) -> str {
+    let t = points(text)
+    let out = ""
+    let from: i64 = 0
+    for k in 0..found.len() {
+        out.push(part(t, from, found[k].spans[0].0))
+        out.push(news[k])
+        from = found[k].spans[0].1
+    }
+    out.push(part(t, from, t.len().to_i64()))
+    out
+}
+
+/// sub() with a text that may name groups.
+pub fn sub(pattern: str, by: str, text: str, most: i64) -> str fails { paint.Raise } {
+    let r = Reader { p: points(by), i: 0, groups: 0, marks: 0, names: [], open: [], modes: Modes { blind: false, lines: false, all: false, plain: false }, begun: false }
+    let p = read(pattern)?
+    // Texts, and groups by their number.
+    let parts: Vec<(str, i64)> = [("", -1)]
+    while r.i < r.p.len() {
+        let c = take(mut r)?
+        let number: i64 = -1
+        if c == 92 {
+            let e = take(mut r)?
+            if e == 'g' {
+                if !eat(mut r, '<') { fail wrong() }
+                number = count_here(mut r)
+                if number >= 0 { if !eat(mut r, '>') { fail wrong() } } else {
+                    number = number_of(p.names, name_until(mut r, '>')?)
+                    if number < 0 { fail paint.Raise { kind: "IndexError" } }
+                }
+            } else if e == '0' { c = escaped(mut r, e)? }
+            else if is_digit(e) {
+                number = e - '0'
+                if r.i < r.p.len() && is_digit(r.p[r.i]) {
+                    number = number * 10 + take(mut r)? - '0'
+                    known(r.i >= r.p.len() || !is_digit(r.p[r.i]))
+                }
+            } else if e == 'x' || e == 'u' || e == 'U' || e == 'N' { fail wrong() }
+            else if is_letter(e) { c = escaped(mut r, e)? }
+            else if e != 92 {
+                let last = parts.len() - 1
+                parts[last].0.push(text_of(92))
+                c = e
+            }
+        }
+        let last = parts.len() - 1
+        if number < 0 { parts[last].0.push(text_of(c)) } else {
+            if number > p.groups { fail wrong() }
+            parts[last].1 = number
+            parts.push(("", -1))
+        }
+    }
+    let all = each(pattern, text, most)?
+    let news: Vec<str> = []
+    for m in all {
+        let one = ""
+        for x in parts {
+            one.push(x.0)
+            if x.1 >= 0 { one.push(m.text(x.1.to_u64())) }
+        }
+        news.push(one)
+    }
+    woven(text, all, news)
+}
+
+/// split(), with the groups between the parts.
+pub fn split(pattern: str, text: str, most: i64) -> Vec<str> fails { paint.Raise } {
+    let t = points(text)
+    let out: Vec<str> = []
+    let from: i64 = 0
+    for m in each(pattern, text, most)? {
+        out.push(part(t, from, m.spans[0].0))
+        for k in 1..m.groups.len() {
+            known(m.groups[k].is_some())  // Python has None there, among the texts
+            out.push(m.text(k))
+        }
+        from = m.spans[0].1
+    }
+    out.push(part(t, from, t.len().to_i64()))
+    out
+}
+
+/// The text of a group that took part, and of one that may not have.
+pub fn Match.text(m: Match, group: u64) -> str { m.groups[group].clone() ?? "" }
+pub fn Match.maybe(m: Match, group: u64) -> Option<str> { m.groups[group].clone() }
+/// How many groups there are, with the whole match.
+pub fn Match.size(m: Match) -> u64 { m.groups.len() }
+pub fn Match.span(m: Match, group: u64) -> (i64, i64) { m.spans[group] }
+
+pub fn escape(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        if c < 128 && "\t\n\r\u{b}\u{c} #$&()*+-.?[\\]^{|}~".contains(text_of(c.to_i64())) { out.push(text_of(92)) }
+        out.push_char(c)
+    }
+    out
+}

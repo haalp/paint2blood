@@ -6,6 +6,8 @@ FORBIDDEN = {"__new__", "__setattr__", "__getattr__", "__getattribute__", "__del
 # Methods of a kind of their own that become functions like any other.
 SPECIAL = {"__len__", "__contains__", "__getitem__", "__setitem__", "__bool__", "__eq__", "__lt__", "__str__", "__repr__", "__init__", "__iter__"}
 NUMBERS = ("i64", "f64")
+# Methods of a text that give another.
+SAME = {"upper", "lower", "swapcase", "capitalize", "title", "strip", "lstrip", "rstrip", "replace", "join", "format", "zfill", "ljust", "rjust", "center"}
 # Functions of Python's that go over what they are given.
 OVER = {"list", "tuple", "set", "sorted", "sum", "min", "max", "any", "all", "enumerate", "zip", "map", "filter"}
 
@@ -187,6 +189,8 @@ class Guess:
             return self.known[x]
         self.open.add(x)
         found = [self.types.place(self.module, self.own, x, self.args[x])] if x in self.args else []
+        if x not in self.args and x not in self.stores and x not in self.steps and x in self.types.constants[self.module]:
+            found = [self.of(self.types.constants[self.module][x])]
         for value, annotation in self.stores.get(x, []):
             found.append(self.types.kind(self.module, annotation) if annotation else self.of(value) if value else "")
         found += [self.item(self.of(over)) for over in self.steps.get(x, [])]
@@ -233,6 +237,8 @@ class Guess:
         if isinstance(n, (ast.BoolOp, ast.IfExp)):
             return all_merged(map(self.of, n.values if isinstance(n, ast.BoolOp) else [n.body, n.orelse]))
         if isinstance(n, ast.BinOp):
+            if isinstance(n.op, ast.Mod) and isinstance(n.left, ast.Constant) and isinstance(n.left.value, str):
+                return "str"
             a, b = self.of(n.left), self.of(n.right)
             if a in NUMBERS and b in NUMBERS:
                 return "f64" if "f64" in (a, b) or isinstance(n.op, ast.Div) else "i64"
@@ -271,6 +277,10 @@ class Guess:
         if self.types.comes_from(self.module, n.func, ("collections",), "defaultdict") and len(n.args) == 1 and not n.keywords:
             inner = {"int": "i64", "float": "f64", "str": "str", "list": "Vec<?>", "set": "Set<?>", "dict": "Map<?, ?>"}.get(getattr(n.args[0], "id", ""), "")
             return inner and f"Map<?, {inner}>"
+        if any(self.types.comes_from(self.module, n.func, ("re",), x) for x in ("sub", "escape")):
+            return "str"
+        if isinstance(n.func, ast.Attribute) and n.func.attr in SAME and self.of(n.func.value) == "str":
+            return "str"
         if isinstance(n.func, ast.Attribute) and n.func.attr in ("copy", "pop", "popleft") and len(n.args) < 2:
             on = self.of(n.func.value)
             return on if n.func.attr == "copy" else self.item(on) if parts(on)[0] == "Vec" else ""

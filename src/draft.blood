@@ -1096,6 +1096,32 @@ fn as_list(c: Code) -> Option<Code> {
     if c.kind.starts_with("Vec<") { .Some(c.clone()) } else { .None }
 }
 
+/// What pyre.blood has for the functions of re, and for what they find.
+fn regex(name: str, given: Vec<Code>) -> Code fails { Cannot } {
+    let a = [sure(x)? for x in given]
+    let of_match = name == "text" || name == "maybe" || name == "start" || name == "end" || name == "span"
+    for i in 0..a.len() {
+        let wanted = if i == 0 && of_match { "pyre.Match" } else if of_match || name != "woven" && i == a.len() - 1 && (name == "each" || name == "split" || name == "sub") { "i64" }
+            else if name == "woven" && i > 0 { if i == 1 { "Vec<pyre.Match>" } else { "Vec<str>" } } else { "str" }
+        if a[i].kind != wanted { fail wrong("re.$name", a[i]) }
+    }
+    let all = std.text.join([x.t.clone() for x in a], ", ")
+    match name {
+        "text" => code("${tight(a[0])}.text(${a[1].t})", "str"),
+        "maybe" => code("${tight(a[0])}.maybe(${a[1].t})", "Option<str>"),
+        "span" => code("${tight(a[0])}.span(${a[1].t})", "(i64, i64)"),
+        "start" => code("${tight(a[0])}.span(${a[1].t}).0", "i64"),
+        "end" => code("${tight(a[0])}.span(${a[1].t}).1", "i64"),
+        "each" => code("pyre.each($all)?", "Vec<pyre.Match>"),
+        "findall" => code("pyre.listed($all)?", "Vec<str>"),
+        "split" => code("pyre.split($all)?", "Vec<str>"),
+        "sub" => code("pyre.sub($all)?", "str"),
+        "woven" => code("pyre.woven($all)", "str"),
+        "escape" => code("pyre.escape($all)", "str"),
+        _ => code("pyre.first(\"$name\", $all)?", "Option<pyre.Match>"),
+    }
+}
+
 /// zip() and enumerate() as lists of pairs, and what itertools has, from pylists.blood.
 fn listed(name: str, a: Vec<Code>) -> Option<Code> {
     let xs: Vec<Code> = []
@@ -1191,6 +1217,7 @@ fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
     }
     let whole_of: Vec<str> = ["sum", "max", "min", "sorted", "list", "set", "dict", "len", "Counter", "max_length", "min_length", "itertools.columns", "itertools.combinations", "itertools.permutations", "itertools.power", "itertools.joined"]
     let a = many([if x.k == "lazy" && (whole_of.contains(name) || name.ends_with(" by")) { x.a[0].clone() } else { row(x) } for x in n.a], "", mut m)?
+    if name.starts_with("re.") { return regex(name[3..name.len()].clone(), a)? }
     if name == "repr" && count == 1 && is_shown(a[0].kind) { return code("pylists.Shown.shown(${if whole(a[0].t) { "${a[0].t}i64" } else { a[0].t.clone() }})", "str") }
     if name == "str" && count == 1 && a[0].kind.starts_with("Option<") && !a[0].kind.contains("?") {
         m.temporaries += 1
@@ -1201,6 +1228,7 @@ fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
         m.kinds.remove(" $held")
         return code("(if ${a[0].t} is .Some($held) { ${shown.t} } else { \"None\" })", "str")
     }
+    if name == "bool" && count == 1 && a[0].kind.starts_with("Option<") { return truth(a[0])? }
     if count >= 1 { a[0] = sure(a[0])? }
     if count == 0 && name == "set" { return code("Set.new()", "Set<?>") }
     if count == 0 && name == "dict" { return code("Map.new()", "Map<?>") }
@@ -1544,6 +1572,7 @@ fn method(n: Node, mut m: Maker) -> Code fails { Cannot } {
             if n.v == "upper" || n.v == "lower" || n.v == "swapcase" { return code("py.${n.v}(${on.t})", "str") }
             if n.v == "split" { return code("py.words(${on.t})", "Vec<str>") }
             if n.v == "strip" || n.v == "lstrip" || n.v == "rstrip" { return code("py.strip(${on.t}, .None, ${n.v != "rstrip"}, ${n.v != "lstrip"})", "str") }
+            if n.v == "title" { return code("pylists.title(${on.t})", "str") }
             if n.v == "capitalize" { return code("py.capitalize(${on.t})", "str") }
             for known in ["isalpha", "isalnum", "isdigit", "isspace", "isupper", "islower"] { if known == n.v { return code("py.$known(${on.t})", "bool") } }
         }
