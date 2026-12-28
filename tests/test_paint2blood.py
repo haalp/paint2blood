@@ -591,11 +591,11 @@ class Draft(unittest.TestCase):
         (self.port / "paint.json").write_text(json.dumps({**config, "source": "../textkit.py"}))
         out = self.draft()
         # Python's integers can grow past 64 bits on the way; the port written by hand avoids the last step.
-        self.assertRegex(out, r"░ textkit\.fibonacci .*fibonacci\(92\).*integer_overflow")
-        self.assertIn("11 of 12 unwritten functions drafted and matching the original, 0 drafted but not checked", out)
+        self.assertRegex(out, r"█ textkit\.fibonacci .*with 128 bits inside")
+        self.assertIn("12 of 12 unwritten functions drafted and matching the original, 0 drafted but not checked", out)
         # Another seed, and the ordinary check.
-        self.assertIn("11 painted, 0 differ, 0 too few inputs, 1 not written", run("check", self.port, "--seed", 9).stdout)
-        self.assertIn("0 of 1 unwritten", self.draft())
+        self.assertIn("12 painted, 0 differ, 0 too few inputs, 0 not written", run("check", self.port, "--seed", 9).stdout)
+        self.assertIn("Every function already has a body", self.draft())
 
     def test_python_corners(self):
         self.prime((ROOT / "tests/tricks.py").read_text(), "tricks.py")
@@ -603,7 +603,7 @@ class Draft(unittest.TestCase):
         for line in out.splitlines():
             if " tricks." in line:
                 self.assertRegex(line, r"^░ .* can't translate" if ".bad_" in line else r"^█ .* drafted, \d+ inputs")
-        self.assertIn("37 of 44", out)
+        self.assertIn("38 of 44", out)
 
     def test_your_bodies_are_kept(self):
         self.prime("def mine(x: int) -> int:\n    return x + 1\n\ndef other(x: int) -> int:\n    return mine(x) * 2\n")
@@ -617,7 +617,7 @@ class Draft(unittest.TestCase):
         self.assertIn("Unpainted", self.body("other"))
 
     def test_what_differs_goes_back_to_a_stub_with_its_callers(self):
-        self.prime("def big(x: int) -> int:\n    return (10 ** 20 + x) % 7\n\ndef calls(x: int) -> int:\n    return big(x) * 0 + x\n\n"
+        self.prime("def big(x: int) -> int:\n    return (10 ** 60 + x) % 7\n\ndef calls(x: int) -> int:\n    return big(x) * 0 + x\n\n"
                    "def closure(x: int) -> int:\n    f = lambda y: y\n    return f(x)\n\ndef fine(x: int) -> int:\n    return x * 3\n")
         out = self.draft()
         self.assertRegex(out, r"░ m\.big .*translated, but it differs: big\(")

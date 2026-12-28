@@ -804,7 +804,7 @@ fn first_wrong(tried: Project, o: Options, seed: u64, keys: Vec<str>, cases: u64
 
 /// Give drafts that stop because a number outgrows 64 bits, while the original goes on, the bodies in `larger`, and keep those that match.
 /// `growing` are the functions where that may happen with other inputs than those tried so far.
-fn widen(tried: Project, o: Options, seed: u64, mut rows: Vec<verdict.Row>, mut d: Drafts, larger: Map<str, str>, growing: Set<str>, helpers: Vec<(str, str)>)
+fn widen(tried: Project, o: Options, seed: u64, mut rows: Vec<verdict.Row>, mut d: Drafts, mut larger: Map<str, str>, growing: Set<str>, helpers: Vec<(str, str)>)
     needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, std.Malformed, Stop } {
     let fine = [r.key.clone() for r in rows if r.status == .Painted && growing.contains(r.key)]
     let late = first_wrong(tried, o, seed, fine, 300)?
@@ -818,10 +818,21 @@ fn widen(tried: Project, o: Options, seed: u64, mut rows: Vec<verdict.Row>, mut 
     for k in 0..rows.len() { if late.lookup(rows[k].key) is .Some(r) { rows[k] = r } }
     let over = [r.key.clone() for r in rows if r.status == .Wrong && r.detail.contains("integer_overflow")]
     let before: Map<str, str> = Map.new()
+    // One that only calls such a function is fine once that one is.
+    let inside: Set<str> = Set.new()
+    for i in tried.items { for r in rows { if r.key == i.key && over.contains(r.key) {
+        let at = r.detail.find("integer_overflow in painted:") ?? 0
+        let place = r.detail[at..r.detail.len()].clone()
+        let own = place.contains(":${prime.module_namespace(i.f.module)}.${prime.function_name(i.f.name)}")
+        for helper in [":py.", ":pylists."] { if place.contains(helper) { own = true } }
+        if own { let _new = inside.insert(i.key.clone()) }
+    } } }
     for key in over { if larger.lookup(key) is .Some(body) {
+        if !inside.contains(key) { continue }
         before.insert(key.clone(), d.bodies.lookup(key) ?? "")
         d.bodies.insert(key.clone(), body)
     } }
+    for key in before.keys_view() { larger.remove(key) }  // each is tried once
     if before.len() == 0 { return }
     for h in helpers { std.sys.write_text("${tried.port}/src/${h.0}.blood", h.1)? }
     write_drafts(tried.port, tried.items, d, true)?
@@ -1190,7 +1201,9 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
         }
         let growing: Set<str> = Set.new()
         for i in tried.items { if trees.lookup(i.key) is .Some(b) { if draft.grows(b.body) { let _new = growing.insert(i.key.clone()) } } }
-        widen(tried, o, seed, mut rows, mut d, larger, growing, [("wide", wide_helper.clone()), ("wides", wides_helper.clone())])?
+        widen(tried, o, seed, mut rows, mut d, mut larger, growing, [("wide", wide_helper.clone()), ("wides", wides_helper.clone())])?
+        // What calls one of them may now get as far as that itself.
+        widen(tried, o, seed, mut rows, mut d, mut larger, Set.new(), [("wide", wide_helper.clone()), ("wides", wides_helper.clone())])?
     }
     let narrowed: Map<str, str> = if tried.language == "python" || tried.language == "typescript" { narrow_down(tried, o, seed, mut rows)? } else { Map.new() }
     let checked: u64 = 0

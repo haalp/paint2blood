@@ -258,7 +258,7 @@ def bad_inner(n: int) -> list[list[int]]:
     return a
 
 
-def bad_loop(n: int) -> list[list[int]]:
+def own_rows(n: int) -> list[list[int]]:
     a = [[n], [2]]
     for row in a:
         row.append(3)
@@ -273,8 +273,8 @@ def bad_grow(n: int) -> int:
     return len(a)
 
 
-def bad_sine(x: float) -> float:
-    return math.sin(x)
+def bad_sine(x: float) -> str:
+    return str(math.sin(x))
 
 
 def float_sum(xs: list[float]) -> float:
