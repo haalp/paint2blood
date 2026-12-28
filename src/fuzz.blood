@@ -563,10 +563,13 @@ pub fn cases(item: rules.Item, domains: std.json.Value, count: u64, seed: u64, m
     let seen: Set<str> = Set.new()
     let chosen: Vec<Vec<str>> = []
     let types = [kinds.read(p.kind) for p in item.f.params]
+    let placed = false
+    for p in item.f.params { if near(domains.get(p.name) ?? .Null) { placed = true } }
     for n in 0..count * 4 {
         if chosen.len() == count { break }
         let args: Vec<str> = []
-        let size = between(mut rng, 5, 8)
+        // Asked for only where it is used, so that all other inputs of a seed stay what they are.
+        let size = if placed { between(mut rng, 5, 8) } else { 5 }
         let places = std.json.Value.parse("{\"range\": [0, ${size - 1}], \"whole\": true, \"length\": [$size, $size], \"near\": true}") ?? .Null
         let together: std.json.Value = if n > 40 && n % 3 == 0 { close(mut rng, n) } else if most > 0 { small(item.f.hints, most, n % 4 == 1) } else { with_hints(item.f.hints, n % 4 == 1) }
         for i in 0..item.f.params.len() {
