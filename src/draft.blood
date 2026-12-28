@@ -1029,7 +1029,7 @@ fn arithmetic(op: str, left: Code, right: Code, power: str, digits: Digits) -> C
         if a.kind == "i64" && b.kind == "i64" { return code("py.ratio(${a.t}, ${b.t})?", "f64") }
         return code("py.divide(${fit(a, "f64")?.t}, ${fit(b, "f64")?.t})?", "f64")
     }
-    let kind = if a.kind == "f64" || b.kind == "f64" { "f64" } else { "i64" }
+    let kind = if a.kind == "f64" || b.kind == "f64" || op == "**" && power.starts_with("-") { "f64" } else { "i64" }
     // Two bare numbers have no type for Blood.
     if kind == "i64" && whole(a.t) && whole(b.t) { a = Code { t: "${a.t}i64", ..a } }
     if op == "+" || op == "-" || op == "*" { return loose("${tight(fit(a, kind)?)} $op ${tight(fit(b, kind)?)}", kind) }
@@ -1052,7 +1052,6 @@ fn arithmetic(op: str, left: Code, right: Code, power: str, digits: Digits) -> C
     if op == "%" { return code("py.floor_mod(${a.t}, ${b.t})?", kind) }
     if op == "&" || op == "|" || op == "^" { return loose("${tight(a)} $op ${tight(b)}", kind) }
     if op == "**" {
-        if power.starts_with("-") { fail Cannot { why: "a negative power of an integer" } }
         return code("py.power(${a.t}, ${b.t})", kind)
     }
     if op == "<<" { return code("py.shift_left(${a.t}, ${b.t})?", kind) }
@@ -1092,9 +1091,21 @@ fn terms(n: Node) -> Vec<Node> {
 /// A string's part of a longer literal: the text of a literal, or a hole for anything else.
 fn piece(c: Code) -> str { if c.t.starts_with("\"") && c.t.ends_with("\"") { c.t[1..c.t.len() - 1].clone() } else { "$${${c.t}}" } }
 
-fn inexact(what: str) -> Cannot { Cannot { why: "$what exactly, since the last digit can differ; set a tolerance in paint.json" } }
+/// How the reason ends for a draft that needs a tolerance.
+pub const INEXACT: str = "since the last digit can differ; set a tolerance in paint.json"
 
-fn exact(n: Node) -> str { if n.k == "int" { n.v.clone() } else { "" } }
+/// Whether a function makes something else than a float of its floats, where the last digit can decide: floor(log10(1000)) is 2 or 3.
+pub fn decides(f: rules.Function, tree: Node) -> bool { !f.returns.contains("f64") || rounds(tree) }
+fn rounds(n: Node) -> bool {
+    if n.k == "call" { for name in ["int", "round", "str", "repr", "math.floor", "math.ceil", "math.trunc"] { if n.v == name { return true } } }
+    if n.k == "shown" || (n.k == "bin" || n.k == "change") && (n.v == "//" || n.v == "%") || n.k == "cmp" && (n.v == "==" || n.v == "!=") && n.a[1].k == "float" && n.a[0].k != "name" { return true }
+    for x in n.a { if rounds(x) { return true } }
+    false
+}
+
+fn inexact(what: str) -> Cannot { Cannot { why: "$what exactly, $INEXACT" } }
+
+fn exact(n: Node) -> str { if n.k == "int" { n.v.clone() } else if n.k == "neg" && n.a[0].k == "int" { "-${n.a[0].v}" } else { "" } }
 
 /// The loops of a comprehension, each with its names, what it goes over and its conditions.
 fn loops_of(n: Node) -> Vec<Node> {
@@ -1434,7 +1445,7 @@ fn maths(name: str, a: Vec<Code>, digits: Digits) -> Code fails { Cannot } {
         if name == "fabs" { return code("std.f64.abs(${x.t})", "f64") }
         if name == "radians" { return loose("${tight(x)} * 0.017453292519943295", "f64") }
         if name == "degrees" { return loose("${tight(x)} * 57.29577951308232", "f64") }
-        for known in ["log", "log2", "log10", "exp", "asin", "acos", "sin", "cos", "tan", "atan", "tanh"] {
+        for known in ["log", "log2", "log10", "exp", "asin", "acos", "sin", "cos", "tan", "atan", "sinh", "cosh", "tanh"] {
             if known != name { continue }
             if !digits.tolerant && !(digits.powers && (name == "log" || name == "exp")) { fail inexact("math.$name()") }
             if name == "asin" || name == "acos" { return code("std.f64.$name(py.arc(${x.t})?)", "f64") }
@@ -1445,6 +1456,10 @@ fn maths(name: str, a: Vec<Code>, digits: Digits) -> Code fails { Cannot } {
     if count == 2 {
         let y = fit(a[1], "f64")?
         if (name == "pow" || name == "log") && !digits.tolerant && !digits.powers { fail inexact("math.$name()") }
+        if name == "atan2" || name == "hypot" {
+            if !digits.tolerant { fail inexact("math.$name()") }
+            return code("std.f64.$name(${x.t}, ${y.t})", "f64")
+        }
         if name == "log" { return code("py.log_base(${x.t}, ${y.t})?", "f64") }
         if name == "pow" { return code("py.math_pow(${x.t}, ${y.t})?", "f64") }
     }

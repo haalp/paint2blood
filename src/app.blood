@@ -435,6 +435,8 @@ pub fn pad(text: str, width: u64) -> str {
 struct Project {
     port: str, scratch: str, language: str, origin: str, root: str,
     items: Vec<rules.Item>, domains: std.json.Value, tolerance: f64, types: str,
+    /// Functions whose floats may differ by this much, where `tolerance` is less: the last digits of a sine depend on the C library.
+    close: Map<str, f64>,
     /// Also those that aren't compared: they make the objects for others.
     all: Vec<rules.Item>,
 }
@@ -458,8 +460,10 @@ fn open_port(port: str) -> Project needs { std.sys.Host }
     let domains = config.get("domains") ?? .Null
     check_domains(domains, ready)?
     let tolerance = (config.get("tolerance") ?? .Null).as_f64() ?? 0.0
+    let close: Map<str, f64> = Map.new()
+    if (config.get("close") ?? .Null) is .Object { keys, values } { for i in 0..keys.len() { close.insert(keys[i].clone(), values[i].as_f64() ?? 0.0) } }
     prime.write_port(port, ready)?
-    Project { port: port.clone(), scratch, language, origin, root: found.root.clone(), all: items.clone(), items, domains, tolerance, types: stored_types(config)? }
+    Project { port: port.clone(), scratch, language, origin, root: found.root.clone(), all: items.clone(), items, domains, tolerance, close, types: stored_types(config)? }
 }
 
 /// Build the port; what the compiler said, or "" when it worked.
@@ -525,6 +529,10 @@ fn live(p: Project, item: rules.Item, seed: u64, small: bool, mut known: Map<str
 }
 
 /// What came of one set of inputs. `problem` is why the original stopped early, if it did.
+/// What `draft` allows a function that uses such a sine, and what its row says.
+const NEAR: f64 = 0.000000001
+const CLOSE: str = ", floats within 1e-9"
+
 struct Tried { row: verdict.Row, inputs: Vec<Vec<str>>, wants: Vec<str>, gots: Vec<str>, problem: str }
 
 fn attempt(p: Project, o: Options, binary: str, item: rules.Item, given: Vec<Vec<str>>, asked: Asked) -> Tried needs { std.sys.Host }
@@ -534,7 +542,9 @@ fn attempt(p: Project, o: Options, binary: str, item: rules.Item, given: Vec<Vec
     let inputs = [given[k].clone() for k in 0..std.num.min(given.len(), wants.len())]
     let gots = ask_usable(binary, item, inputs, wants, p.scratch, o.timeout)?
     for g in gots { parsed(g, "the port's answer for ${item.key}")? }
-    let row = verdict.judge(item, inputs, wants, gots, p.tolerance)?
+    let close = p.close.lookup(item.key) ?? 0.0
+    let row = verdict.judge(item, inputs, wants, gots, std.f64.max(p.tolerance, close))?
+    if row.status == .Painted && close > p.tolerance { row.detail.push(CLOSE) }
     // The answers it did give can still show a difference, but not that all is well.
     if !asked.problem.is_empty() && (row.status == .Painted || row.status == .Weak) {
         row.status = .Weak
@@ -930,6 +940,15 @@ fn narrow_down(tried: Project, o: Options, seed: u64, mut rows: Vec<verdict.Row>
     kept
 }
 
+/// Put these under `name` in a port's paint.json, in place of what is there.
+fn keep_entries(port: str, name: str, keys: Vec<str>, values: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    if std.json.Value.parse(std.sys.Fs.read_text("$port/paint.json")?)? is .Object { keys: names, values: old } {
+        let parts = ["${std.json.encode(names[i])}: ${old[i].encode()}" for i in 0..names.len() if names[i] != name]
+        parts.push("${std.json.encode(name)}: {${std.text.join(["${std.json.encode(keys[i])}: ${values[i]}" for i in 0..keys.len()], ", ")}}")
+        std.sys.write_text("$port/paint.json", "${std.json.format_pretty("{${std.text.join(parts, ", ")}}")?}\n")?
+    }
+}
+
 /// Add domains to a port's paint.json.
 fn keep_domains(port: str, added: Map<str, str>) needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     if std.json.Value.parse(std.sys.Fs.read_text("$port/paint.json")?)? is .Object { keys, values } {
@@ -1054,6 +1073,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     let plain: Map<str, rules.Function> = Map.new()
     for i in p.items { if known.contains(i.key) { plain.insert(i.key.clone(), plainer(i).f.clone()) } }
     let boxed: Vec<str> = if helper == "py" { draft.put_links(mut plain, mut records) } else { [] }
+    let close: Map<str, f64> = p.close.clone()
     for i in p.items {
         if !d.waiting.contains(i.key) { continue }
         let .Some(b) = trees.lookup(i.key) else { continue }
@@ -1064,13 +1084,36 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
                 d.bodies.insert(i.key.clone(), if go_trees.get_view(i.key) is .Some(g) { draft_go.body(plainer(i), i.f, g, known, records)? }
                     else if ts_trees.get_view(i.key) is .Some(x) { draft_ts.body(i, x.body, known, p.tolerance > 0.0)? }
                     else if rust_trees.get_view(i.key) is .Some(r) { draft_rust.drafted(plainer(i), r, known, digits)? }
-                    else { draft.body(plainer(i), b.body, plain, records, digits, boxed)? })
+                    else {
+                        try { draft.body(plainer(i), b.body, plain, records, digits, boxed)? } catch { draft.Cannot { why: reason } => {
+                            if !reason.ends_with(draft.INEXACT) || draft.decides(i.f, b.body) { fail draft.Cannot { why: reason } }
+                            let made = draft.body(plainer(i), b.body, plain, records, draft.Digits { tolerant: true, ..digits.clone() }, boxed)?
+                            close.insert(i.key.clone(), NEAR)
+                            made
+                        } }
+                    })
             } catch { draft.Cannot { why: reason } => { why = reason } }
         }
         if !why.is_empty() { d.notes.insert(i.key.clone(), "can't translate $why") }
     }
     for i in p.items { if d.waiting.contains(i.key) && !d.bodies.contains(i.key) { drop_draft(mut d, p.items, i.key, d.notes.lookup(i.key) ?? "the adapter didn't describe it") } }
 
+    // What one of them gives, others go on with.
+    let spreading = close.len() > 0
+    while spreading {
+        spreading = false
+        for i in p.items {
+            if close.contains(i.key) || !d.bodies.contains(i.key) { continue }
+            for callee in i.calls { if close.contains(callee) { spreading = true } }
+            if !spreading { continue }
+            if trees.lookup(i.key) is .Some(b) { if draft.decides(i.f, b.body) {
+                drop_draft(mut d, p.items, i.key, "can't translate what depends on the last digit of another function's floats; set a tolerance in paint.json")
+                break
+            } }
+            close.insert(i.key.clone(), NEAR)
+            break
+        }
+    }
     let trial = "$temporary/draft"
     copy_sources("$port/src", "$trial/src")?
     for name in ["package.blood", "package.lock"] {
@@ -1133,7 +1176,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     let seed = seed_of(o)?
     let timings = ""
     let speeds: Vec<f64> = []
-    let tried = Project { port: trial.clone(), items: [i.clone() for i in p.items if d.bodies.contains(i.key)], ..p }
+    let tried = Project { port: trial.clone(), items: [i.clone() for i in p.items if d.bodies.contains(i.key)], close, ..p }
     let rows = compare(tried, o, seed, mut timings, mut speeds)?
     if helper == "py" {
         // Those whose numbers outgrow 64 bits on the way get 128, when that is enough.
@@ -1141,7 +1184,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
         for i in tried.items {
             let .Some(b) = trees.lookup(i.key) else { continue }
             let .Some(now) = d.bodies.lookup(i.key) else { continue }
-            let body = try { draft.body(plainer(i), b.body, plain, records, draft.Digits { wide: true, ..digits.clone() }, boxed)? } catch { draft.Cannot { .. } => "" }
+            let body = try { draft.body(plainer(i), b.body, plain, records, draft.Digits { wide: true, tolerant: digits.tolerant || tried.close.contains(i.key), ..digits.clone() }, boxed)? } catch { draft.Cannot { .. } => "" }
             if body != now && body.contains("wide.I128") { larger.insert(i.key.clone(), body) }
         }
         let growing: Set<str> = Set.new()
@@ -1152,6 +1195,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     let checked: u64 = 0
     let unchecked: u64 = 0
     let within: u64 = 0
+    let nearly: u64 = 0
     for r in rows {
         if !d.bodies.contains(r.key) { continue }
         if r.status == .Wrong { drop_draft(mut d, tried.items, r.key, "translated, but it differs: ${r.detail}") }
@@ -1160,7 +1204,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     }
     for r in rows {
         if !d.bodies.contains(r.key) { continue }
-        if narrowed.contains(r.key) { within += 1 } else if r.status == .Painted { checked += 1 } else { unchecked += 1 }
+        if narrowed.contains(r.key) { within += 1 } else if r.status == .Painted && r.detail.contains(CLOSE) { nearly += 1 } else if r.status == .Painted { checked += 1 } else { unchecked += 1 }
         d.notes.insert(r.key.clone(), if r.status == .Painted { "drafted, ${r.detail}" } else { "drafted, not checked: ${r.detail}" })
     }
     if d.bodies.len() > 0 {
@@ -1188,16 +1232,18 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
         write_drafts(port, p.items, d, false)?
         for key in [x.clone() for x in narrowed.keys_view()] { if !d.bodies.contains(key) { narrowed.remove(key) } }
         if narrowed.len() > 0 { keep_domains(port, narrowed)? }
+        let sure = [key.clone() for key in tried.close.keys_view() if d.bodies.contains(key) || p.close.contains(key)]
+        if sure.len() > p.close.len() { keep_entries(port, "close", sure, ["${tried.close.lookup(key) ?? 0.0}" for key in sure])? }
     }
     for i in p.items {
         if d.notes.lookup(i.key) is .Some(note) {
-            let mark = if note.starts_with("drafted, only") { "▓" } else if note.starts_with("drafted, not") { "▒" } else if note.starts_with("drafted,") { "█" } else { "░" }
+            let mark = if note.starts_with("drafted, only") || note.contains(CLOSE) && !note.starts_with("drafted, not") { "▓" } else if note.starts_with("drafted, not") { "▒" } else if note.starts_with("drafted,") { "█" } else { "░" }
             say("$mark ${pad(i.key, 32)} $note${if note.starts_with("drafted,") { also_typed(p.items, i.key) } else { "" }}")?
         }
     }
     let took = ""
     took.push_f64((std.sys.Clock.now() - began).to_f64() / 1_000_000_000.0, 1)
-    say("\n$checked of ${d.waiting.len()} unwritten functions drafted and matching the original, ${if within > 0 { "$within matching only for the smaller numbers that are in paint.json now, " } else { "" }}$unchecked drafted but not checked, ${d.waiting.len() - checked - within - unchecked} left as stubs. Seed $seed, ${took}s.\nRun check to redraw the map.")?
+    say("\n$checked of ${d.waiting.len()} unwritten functions drafted and matching the original, ${if within > 0 { "$within matching only for the smaller numbers that are in paint.json now, " } else { "" }}${if nearly > 0 { "$nearly matching with floats that differ in the last digits at most, " } else { "" }}$unchecked drafted but not checked, ${d.waiting.len() - checked - within - nearly - unchecked} left as stubs. Seed $seed, ${took}s.\nRun check to redraw the map.")?
 }
 
 fn number(args: Vec<str>, i: u64) -> u64 fails { Stop } {

@@ -180,8 +180,9 @@ take too long there, and `shrink_to_fit` in image, which panics on some data tha
 
 Floats have to match to the last digit. For `**`, `math.exp` and `math.log`, `draft` uses the same steps as the C library Python
 gets them from on Linux ([`libm.blood`](adapters/helpers/src/libm.blood): no difference in 18 million inputs), after testing that your machine's
-library gives those digits. If it doesn't, as with other C libraries, and for sines and the like, a function is left out unless `paint.json` sets a
-`tolerance`. Sums follow your Python, as 3.12 and later round them better. A function inside another is written next to it, with its cache if it has one; when its types aren't written, its calls tell. A `deque` is a list, so taking from its front costs more.
+library gives those digits. If it doesn't, as with other C libraries, and for sines and the like, a Python function that only goes on calculating with them is compared within 1e-9 (relative
+above 1): its line starts with ▓ and says so, the last line of `draft` counts it apart, and `paint.json` has its name under `close`. Where the last digit could decide something else, as in `floor(log10(x))`, and
+in the other languages, a function is left out unless `paint.json` sets a `tolerance`. Sums follow your Python, as 3.12 and later round them better. A function inside another is written next to it, with its cache if it has one; when its types aren't written, its calls tell. A `deque` is a list, so taking from its front costs more.
 A function that takes a function, as in `Callable[[int], bool]`, is tried with a few small ones, the same on both sides. `*args` is a list and keyword-only arguments are ordinary ones in the port; a function with `**kwargs` stays out.
 A generator, or a function that returns an iterator, becomes one that gives a list of everything, and its stub says so; `wire` leaves it alone, and one that may never end stays out.
 Regular expressions run on a small engine of their own ([`pyre.blood`](adapters/pylists/src/pyre.blood)), which stops at what it doesn't know; `re.VERBOSE`, atomic groups and conditions
