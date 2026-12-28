@@ -596,6 +596,8 @@ impl<'b> Walk<'b> {
     pub fn is_open(&self, t: &Type) -> bool {
         match t {
             Type::Reference(r) => self.is_open(&r.elem),
+            // `Z::Shift`, when nothing says yet what `Z` is.
+            Type::Path(TypePath { qself: Some(q), .. }) if matches!(&*q.ty, Type::Infer(_)) => true,
             t => self.made.contains_key(&type_name(t)) && arguments(t).iter().any(|a| matches!(a, Type::Infer(_))),
         }
     }

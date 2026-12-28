@@ -1073,18 +1073,18 @@ ZONES = {
 """,
     "zone.rs": r"""use crate::time::{Found, Moment};
 pub trait Shift: Sized + Clone { fn seconds(&self) -> i32; fn fixed(&self) -> Fixed { Fixed { east: self.seconds() } } }
-pub trait Zone: Sized + Clone { type Shift: Shift; fn at(&self, local: i64) -> Self::Shift; fn from_shift(s: &Self::Shift) -> Self; fn at_local(&self, n: i64) -> Found<Moment<Self>> { if n > 0 { Found::One(Moment::new(n, self.at(n))) } else { Found::Nothing } } }
+pub trait Zone: Sized + Clone { type Shift: Shift; fn at(&self, local: i64) -> Self::Shift; fn from_shift(s: &Self::Shift) -> Self; fn shifts(&self, n: i64) -> Found<Self::Shift>; fn on_day(&self, n: i64) -> Found<Moment<Self>> { self.shifts(n).turned(|s| { Moment::new(n / 2, s) }) } fn at_local(&self, n: i64) -> Found<Moment<Self>> { if n > 0 { Found::One(Moment::new(n, self.at(n))) } else { Found::Nothing } } }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fixed { pub east: i32 }
 impl Shift for Fixed { fn seconds(&self) -> i32 { self.east } }
-impl Zone for Fixed { type Shift = Fixed; fn at(&self, _local: i64) -> Fixed { *self } fn from_shift(s: &Fixed) -> Fixed { *s } }
+impl Zone for Fixed { type Shift = Fixed; fn at(&self, _local: i64) -> Fixed { *self } fn from_shift(s: &Fixed) -> Fixed { *s } fn shifts(&self, _: i64) -> Found<Fixed> { Found::One(*self) } }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Local;
-impl Zone for Local { type Shift = Fixed; fn at(&self, local: i64) -> Fixed { Fixed { east: (local % 9) as i32 } } fn from_shift(_: &Fixed) -> Local { Local } }
+impl Zone for Local { type Shift = Fixed; fn at(&self, local: i64) -> Fixed { Fixed { east: (local % 9) as i32 } } fn from_shift(_: &Fixed) -> Local { Local } fn shifts(&self, n: i64) -> Found<Fixed> { Found::One(self.at(n)) } }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Utc;
 impl Shift for Utc { fn seconds(&self) -> i32 { 0 } }
-impl Zone for Utc { type Shift = Utc; fn at(&self, _: i64) -> Utc { Utc } fn from_shift(_: &Utc) -> Utc { Utc } }
+impl Zone for Utc { type Shift = Utc; fn at(&self, _: i64) -> Utc { Utc } fn from_shift(_: &Utc) -> Utc { Utc } fn shifts(&self, n: i64) -> Found<Utc> { if n > 0 { Found::One(Utc) } else { Found::Nothing } } }
 """,
     "time.rs": r"""use crate::zone::{Fixed, Shift, Utc, Zone};
 #[derive(Clone, Debug)]
@@ -1137,6 +1137,12 @@ pub fn later(c: &Clock, n: u32) -> Clock { *c + n + Fixed { east: 7 } }
 fn numbers(n: i64) -> Answer<i64> { if n % 3 == 0 { Answer::Nothing } else if n % 3 == 1 { Answer::One(n) } else { Answer::Two { first: n, last: n / 2 } } }
 pub fn moments(n: i64) -> Answer<Moment<Utc>> { numbers(n).turned(|x| Moment { seconds: x / 5, shift: Utc }) }
 pub fn alone(n: i64) -> Option<Moment<Utc>> { let all: Answer<Moment<Utc>> = numbers(n).turned(|x| Moment { seconds: x / 7, shift: Utc }); all.single() }
+impl<Z: Zone> Moment<Z> {
+    pub fn day_of(&self, n: i64) -> Option<Moment<Z>> { self.place().on_day(n).single() }
+    pub fn with_day(&self, n: i64) -> Option<Moment<Z>> { turned_to(self, |s| s.checked_add(n)) }
+}
+fn turned_to<Z: Zone, F>(m: &Moment<Z>, mut f: F) -> Option<Moment<Z>> where F: FnMut(i64) -> Option<i64> { f(m.seconds).and_then(|n| m.place().on_day(n).single()) }
+pub fn made(n: i64) -> Moment<Utc> { Moment::new(n / 9, Utc) }
 """,
 }
 
@@ -1557,9 +1563,9 @@ pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_al
             crate.mkdir()
             for name, text in ZONES.items():
                 (crate / name).write_text(text)
-            self.assertIn("Wrote 37 stubs", run("prime", crate, port).stdout)
+            self.assertIn("Wrote 43 stubs", run("prime", crate, port).stdout)
             out = run("draft", port, "--seed", 5).stdout
-            self.assertIn("25 of 37 unwritten functions drafted and matching the original, 8 drafted but not checked", out)
+            self.assertIn("31 of 43 unwritten functions drafted and matching the original, 8 drafted but not checked", out)
             for name in ("with_minute", "moved", "place", "clock"): self.assertRegex(out, rf"█ time\.Moment_{name} |▒ time\.Moment_{name} ")
             # What a helper needs besides its arguments still counts.
             self.assertRegex(run("scan", crate).stdout, r"· time\.late: calls clocked, which can't be painted")
