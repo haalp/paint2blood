@@ -824,6 +824,14 @@ def tree(kind_, value="", *parts):
     return {"k": kind_, "v": value, "a": list(parts)}
 
 
+def replaced(n, old, new):
+    """An expression with one part of it replaced."""
+    class Put(ast.NodeTransformer):
+        def visit(self, x):
+            return new if x is old else self.generic_visit(x)
+    return Put().visit(n)
+
+
 class Trees:
     """Turns one function's body into the trees described in adapters/README.md."""
 
@@ -1440,6 +1448,12 @@ class Trees:
         self.local = self.local | {name}
         return name
 
+    def named_first(self, n):
+        """The `x := value` in a condition that is worked out before anything else in it, and always; or None."""
+        while n is not None and not isinstance(n, ast.NamedExpr):
+            n = n.left if isinstance(n, (ast.Compare, ast.BinOp)) else n.values[0] if isinstance(n, ast.BoolOp) else n.operand if isinstance(n, ast.UnaryOp) else None
+        return n
+
     def block(self, body):
         return tree("block", "", *(x for x in map(self.stmt, body) if x))
 
@@ -1448,10 +1462,11 @@ class Trees:
             return self.definition(n)
         if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and n.targets[0].id in self.regexes.patterns:
             return None  # a compiled pattern is read where it is used
-        if isinstance(n, ast.If) and isinstance(n.test, ast.NamedExpr):
-            to = ast.copy_location(ast.Name(n.test.target.id, ast.Store()), n)
-            seen = ast.copy_location(ast.If(ast.copy_location(ast.Name(to.id, ast.Load()), n), n.body, n.orelse), n)
-            return tree("block", "", self.stmt(ast.copy_location(ast.Assign([to], n.test.value), n)), self.stmt(seen))
+        if isinstance(n, ast.If) and self.named_first(n.test):
+            found = self.named_first(n.test)
+            to, name = ast.copy_location(ast.Name(found.target.id, ast.Store()), n), ast.copy_location(ast.Name(found.target.id, ast.Load()), n)
+            seen = ast.copy_location(ast.If(replaced(n.test, found, name), n.body, n.orelse), n)
+            return tree("block", "", self.stmt(ast.copy_location(ast.Assign([to], found.value), n)), self.stmt(seen))
         if isinstance(n, ast.Nonlocal):
             return None
         if isinstance(n, ast.Pass) or isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant):
@@ -1530,6 +1545,10 @@ class Trees:
             if isinstance(to, ast.Subscript) and isinstance(to.slice, ast.Slice) and isinstance(to.value, ast.Name) and len(n.targets) == 1 \
                     and not to.slice.step:
                 return self.refill(to, tree("call", "list", self.expr(n.value)))
+            if isinstance(to, ast.Subscript) and isinstance(to.slice, ast.Slice) and isinstance(to.value, (ast.Name, ast.Attribute)) and len(n.targets) == 1 and owner(to.value) in self.local:
+                s, none = to.slice, tree("none")
+                return tree("do", "", tree("method", "put part", self.expr(to.value), *(self.expr(x) if x else none for x in (s.lower, s.upper)), self.expr(s.step) if s.step else tree("int", "1"),
+                                           tree("call", "list", self.expr(n.value))))
             sets = [self.assign(to, n.value)]
             for to in n.targets[1:]:
                 # a = b = value: the others take the first one's value.

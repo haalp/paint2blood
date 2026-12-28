@@ -468,6 +468,25 @@ pub fn title(text: str) -> str {
     out
 }
 
+/// xs[start:stop:step] = more
+pub fn put_part<T: Clone>(mut xs: Vec<T>, start: Option<i64>, stop: Option<i64>, step: i64, more: Vec<T>) fails { paint.Raise } {
+    let places = py.stride([i for i in 0..xs.len().to_i64()], start, stop, step)?
+    if step != 1 {
+        if places.len() != more.len() { fail paint.Raise { kind: "ValueError" } }
+        for i in 0..places.len() { xs[places[i].to_u64()] = more[i].clone() }
+        return
+    }
+    // Where nothing is taken out, `start` still says where the new ones go.
+    let size = xs.len().to_i64()
+    let given = start ?? 0
+    let from = if places.is_empty() { std.num.min(std.num.max(if given < 0 { given + size } else { given }, 0), size) } else { places[0] }
+    let rest = from.to_u64() + places.len()
+    let out: Vec<T> = [xs[i].clone() for i in 0..from.to_u64()]
+    for x in more { out.push(x.clone()) }
+    for i in rest..xs.len() { out.push(xs[i].clone()) }
+    xs = out
+}
+
 /// A whole number that was kept as a float next to infinity. Past 2 ** 53 it may have been rounded.
 pub fn whole(x: f64) -> i64 fails { paint.Raise } {
     if std.f64.is_infinite(x) { fail paint.Raise { kind: "OverflowError" } }

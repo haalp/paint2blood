@@ -523,7 +523,8 @@ fn truth(c: Code) -> Code fails { Cannot } {
     if c.kind.starts_with("fn(") { return code("true", "bool") }
     if c.kind.starts_with("Option<fn(") { return code("${tight(c)}.is_some()", "bool") }
     let of = inside(c.kind, "Option")
-    // A record is always true.
+    // A record is always true, and so is a tuple with something in it.
+    if is_tuple(c.kind) { return code(if risky(c.t) { "{\nlet _seen = ${c.t}\ntrue\n}" } else { "true" }, "bool") }
     if is_record(c.kind) { return code("true", "bool") }
     if is_record(of) { return code("${tight(c)}.is_some()", "bool") }
     if !of.is_empty() && of != "?" {
@@ -557,7 +558,7 @@ fn roots(n: Node) -> Vec<str> {
     out
 }
 
-const CHANGERS: [str; 19] = ["missing", "heappush", "heappop", "heapify", "heapreplace", "heappushpop", "append", "extend", "insert", "pop", "sort", "reverse", "remove", "update", "setdefault", "clear", "add", "discard", "popitem"]
+const CHANGERS: [str; 20] = ["put part", "missing", "heappush", "heappop", "heapify", "heapreplace", "heappushpop", "append", "extend", "insert", "pop", "sort", "reverse", "remove", "update", "setdefault", "clear", "add", "discard", "popitem"]
 
 /// Whether the list called `name` is changed in place. `inner`: only changes to the lists inside it count.
 fn mutated(n: Node, name: str, inner: bool) -> bool {
@@ -1027,6 +1028,11 @@ fn arithmetic(op: str, left: Code, right: Code, power: str, digits: Digits) -> C
         for (sign, does) in [("|", "union"), ("&", "intersection"), ("^", "symmetric_difference")] {
             if sign == op { return code("Set.$does(${tight(a)}.clone(), ${tight(b)}.clone())", a.kind) }
         }
+    }
+    if a.kind == "bool" && b.kind == "bool" && (op == "&" || op == "|" || op == "^") {
+        // Both sides are worked out, which only shows when the second can fail.
+        if op == "^" { return loose("${tight(a)} != ${tight(b)}", "bool") }
+        return if risky(b.t) { loose("if ${tight(b)} { ${if op == "|" { "true" } else { a.t }} } else { ${if op == "|" { a.t } else { "false" }} }", "bool") } else { loose("${tight(a)} ${if op == "|" { "||" } else { "&&" }} ${tight(b)}", "bool") }
     }
     if op == "+" && a.kind == "str" && b.kind == "str" {
         if glued([a.clone(), b.clone()]) is .Some(t) { return code(t, "str") }
@@ -2732,6 +2738,14 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
                     return "$out${gap}pylists.heappush(mut ${target.t}, ${owned(expr(c.a[1], of, mut m)?)})\n"
                 }
                 if c.v == "remove" && c.a.len() == 2 && is_shown(of) { return "$out${gap}pylists.remove(mut ${target.t}, ${expr(c.a[1], of, mut m)?.t})?\n" }
+                if c.v == "put part" {
+                    if holds(of) { fail Cannot { why: "a part of a list with lists in it that gets another value" } }
+                    let more = fit(sure(expr(c.a[4], target.kind, mut m)?)?, target.kind)?
+                    m.temporaries += 1
+                    let id = m.temporaries
+                    let (from, to) = (expr(c.a[1], "Option<i64>", mut m)?, expr(c.a[2], "Option<i64>", mut m)?)
+                    return "$out${gap}let part_$id: ${target.kind} = ${owned(more)}\n${gap}pylists.put_part(mut ${target.t}, ${from.t}, ${to.t}, ${expr(c.a[3], "i64", mut m)?.t}, part_$id)?\n"
+                }
                 if c.v == "reverse" && c.a.len() == 1 { return "$out$gap${target.t} = py.reversed(${target.t})\n" }
             }
             fail Cannot { why: "a call used for its effect" }
