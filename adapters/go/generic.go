@@ -151,7 +151,11 @@ func rewrite(v reflect.Value, change func(ast.Expr) ast.Expr) {
 			rewrite(v.Index(i), change)
 		}
 	case reflect.Struct:
+		pair, _ := v.Interface().(ast.KeyValueExpr)
 		for i := range v.NumField() {
+			if asIdent(pair.Key) != nil && v.Type().Field(i).Name == "Key" {
+				continue // a field, which may have the name of a type parameter
+			}
 			rewrite(v.Field(i), change)
 		}
 	}

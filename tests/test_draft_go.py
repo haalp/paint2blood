@@ -2011,6 +2011,13 @@ func (t *Tree[K]) Has(key K) bool {
 }
 
 // Chain is a list whose items know the next.
+type Couple[A, B any] struct {
+	A A
+	B B
+}
+
+func Coupled[A, B any](a A, b B) Couple[A, B] { return Couple[A, B]{A: a, B: b} }
+
 type Chain[T comparable] struct {
 	first, last *link[T]
 	size        int
