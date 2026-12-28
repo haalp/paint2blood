@@ -81,6 +81,11 @@ pub fn must<T: Clone>(x: Option<T>) -> T {
     let none: Vec<T> = []
     none[0].clone()
 }
+/// A function that may be missing, where it is called.
+pub fn called<T: Clone>(x: Option<T>) -> T fails { paint.Raise } {
+    if x is .Some(f) { return f.clone() }
+    fail paint.Raise { kind: "TypeError" }
+}
 pub fn holds<T: std.Eq>(x: Option<T>, y: T) -> bool { if x is .Some(v) { v == y } else { false } }
 
 pub fn put<T>(mut xs: Vec<T>, i: f64, move x: T) {

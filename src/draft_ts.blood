@@ -644,7 +644,7 @@ fn call(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     if n.v.starts_with("any of_") { return code("anys.${n.v[4..n.v.len()]}(${owned(n.a[0], mut m)?})") }
     if n.v.starts_with("any ") { return code("anys.${n.v[4..n.v.len() - if n.v.ends_with("?") { 1 } else { 0 }]}(${args(n.a, mut m)?})${if n.v.ends_with("?") { "?" } else { "" }}") }
     if n.v == "size" || n.v.starts_with("set.") || n.v.starts_with("map.") || n.v.starts_with("dict.") { return keyed(n, mut m)? }
-    if n.v == "given" && n.a[0].k == "get" {
+    if n.v == "given" && (n.a[0].k == "get" || n.a[0].k == "must") {
         let held = fresh("held", mut m)
         return code("{\nlet $held = ${expr(n.a[0], mut m)?.t}\n$held(${args([n.a[i].clone() for i in 1..n.a.len()], mut m)?})\n}")
     }
@@ -893,6 +893,19 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         "name" => Code { t: prime.function_name(n.v), place: true, loose: false },
         "fit" => fit(n, mut m)?,
         "must" if n.v == "row" => code("ecma.led(${expr(n.a[0], mut m)?.t})?"),
+        // What isn't there can't be called.
+        "must" if n.v == "called" => code("ecma.called(${expr(n.a[0], mut m)?.t})?"),
+        "lambda" => {
+            let takes: Vec<str> = []
+            for i in 0..n.a.len() - 1 { takes.push("${prime.function_name(n.a[i].v)}: ${shown(n.a[i].t)}") }
+            let body = owned(n.a[n.a.len() - 1], mut m)?
+            // Only one that never throws is of such a type.
+            if body.replace("??", "").contains("?") || body.contains("fail ") || body.contains("_units__") { fail cannot("a function that may throw as a value") }
+            let name = "${m.name}_given_${m.beside.len() + 1}"
+            let given = n.t[(n.t.find(") -> ") ?? 0) + 5..n.t.len()].clone()
+            m.beside.push("fn $name(${std.text.join(takes, ", ")}) -> $given {\n${indented("$body\n")}")
+            code(name)
+        },
         "must" => code("ecma.${if copies(n.t) { "must" } else { "there" }}(${expr(n.a[0], mut m)?.t})"),
         "bin" => binary(n, mut m)?,
         "concat" => concat(n, mut m)?,

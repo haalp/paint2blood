@@ -276,7 +276,8 @@ function lower(p, f, tools, linked = false) {
   /** The value in another type. What can't be converted surely is refused. */
   const fit = (n, t) => {
     if (n.t === t || t === "?") return n
-    if (isFunction(n.t) || isFunction(t)) cannot("a function of another type")
+    if (isFunction(n.t) && t === `Option<${n.t}>`) return node("fit", "", t, [n])
+    if (n.k !== "none" && [n.t, t].some(x => isFunction(x) || isOption(x) && isFunction(inner(x)))) cannot("a function of another type")
     if (t === "Any" && isOption(n.t)) {
       // Whether it is null or undefined isn't known. What asks for that traps.
       if (!plain(n) || inner(n.t) === "f64" && maybeHole(n)) cannot("a value that may be missing as one of any type")
@@ -438,7 +439,7 @@ function lower(p, f, tools, linked = false) {
   }
 
   /** `whole`: the array that is gone over, which a callback also gets. */
-  const callback = (e, given, whole) => {
+  const callback = (e, given, whole, sorting = false) => {
     e = strip(e)
     if (whole?.k === "name" && (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) && e.parameters.length === given.length + 1 && ts.isIdentifier(e.parameters[given.length].name)) {
       const s = checker.getSymbolAtLocation(e.parameters[given.length].name)
@@ -449,9 +450,11 @@ function lower(p, f, tools, linked = false) {
     }
     if (ts.isIdentifier(e)) {
       const handed = variables.get(symbolOf(e))
-      if (handed && isFunction(handed.type)) {
-        const vars = handed.type.slice(3).split(") -> ")[0].split(", ").map((_, i) => ({ name: `item_${++temporaries}_`, t: given[i] ?? cannot("a function that takes more than it's given") }))
-        return { names: vars, body: callGiven(handed, vars.map(v => node("name", v.name, v.t))) }
+      const surely = handed && theFunction(handed)
+      if (surely?.k && nullable(e) && !sorting) cannot("a callback that may be missing")
+      if (surely) {
+        const vars = surely.type.slice(3).split(") -> ")[0].split(", ").map((_, i) => ({ name: `item_${++temporaries}_`, t: given[i] ?? cannot("a function that takes more than it's given") }))
+        return { names: vars, body: callGiven(surely, vars.map(v => node("name", v.name, v.t))) }
       }
       const target = ownFunction(e)
       if (target) {
@@ -513,6 +516,10 @@ function lower(p, f, tools, linked = false) {
     return d && p.functions.find(g => g.whole === d || g.node === d || (ts.isVariableDeclaration(d) && g.node === d.initializer))
   }
   const isFunction = t => t.startsWith("fn(")
+  /** Its type, without the names of those that a test hands over. */
+  const handed = described => (/^(Option<)?fn\(/.test(described ?? "") ? described.replace(/\{[^}]*\}/, "") : "")
+  /** A function that was handed over, also one that may be missing: calling that throws a TypeError, but the types say it's there. */
+  const theFunction = (v, how = "") => (isFunction(v.type) ? v : isOption(v.type) && isFunction(inner(v.type)) ? Object.assign(node("must", how, inner(v.type), [node("name", v.name, v.type)]), { type: inner(v.type) }) : undefined)
   /** A call to a function that was handed over, with no more than it takes. */
   const callGiven = (v, args) => {
     const [takes, gives] = v.type.slice(3).split(") -> "), types = takes.split(", ")
@@ -628,6 +635,17 @@ function lower(p, f, tools, linked = false) {
     if (!c || e.arguments?.length || c.members.some(ts.isConstructorDeclaration) || c.heritageClauses?.some(h => h.token === K.ExtendsKeyword)) cannot(`new ${e.expression.getText()}`)
     return filledObject(t, new Map(c.members.filter(m => ts.isPropertyDeclaration(m) && m.initializer).map(m => [m.name.text, apart(() => ex(m.initializer))])))
   }
+  /** A function that is handed over where it is written. In a port it stands by itself, so it can't use what is around it. */
+  const written = e => {
+    const type = checker.getContextualType(e), t = type ? handed(p.describeFunction({ p, node: f.node }, checker.getNonNullableType(type))?.kind) : ""
+    if (!t) cannot("a function as a value")
+    const [takes, gives] = t.slice(3).split(") -> "), g = callback(e, takes.split(", ")), own = new Set(g.names.map(x => x.name))
+    const look = (n, use) => { if (n.k === "let") own.add(n.v); if (n.k === "for" || n.k === "each") for (const x of n.a) if (x.k === "name") own.add(x.v); if (use && n.k === "name" && !own.has(n.v)) cannot("a function that uses what is around it"); n.a.forEach(x => look(x, use)) }
+    look(g.body, false)
+    look(g.body, true)
+    while (g.names.length < takes.split(", ").length) g.names.push({ name: `item_${++temporaries}_`, t: takes.split(", ")[g.names.length] })
+    return node("lambda", "", t, [...g.names.map(x => node("name", x.name, x.t)), fit(sure(g.body), gives)])
+  }
   const passed = args => args.map(x => {
     if (!ts.isSpreadElement(x)) return nullable(x) ? maybe(x) : ex(x)
     const xs = ex(x.expression)
@@ -660,7 +678,7 @@ function lower(p, f, tools, linked = false) {
   const truth = n => {
     if (n.t === "bool") return n
     if (n.t === "Any") return any("truthy", "bool", n)
-    if (isObject(n.t)) return node("bool", "true", "bool")
+    if (isObject(n.t) || isFunction(n.t)) return node("bool", "true", "bool")
     if (isOption(n.t) && isObject(inner(n.t))) return node("not", "", "bool", [node("isnone", "", "bool", [n])])
     if (n.t === "none") return node("bool", "false", "bool")
     if (isVec(n.t)) return node("bool", "true", "bool")
@@ -765,7 +783,7 @@ function lower(p, f, tools, linked = false) {
       if (ts.isTypeOfExpression(a) && ts.isStringLiteralLike(b)) {
         const n = sure(maybe(a.expression)), t = isOption(n.t) ? inner(n.t) : n.t
         if (t === "Any") return any("is_type", "bool", n, node("str", b.text, "str"))
-        const name = t === "f64" ? "number" : isString(t) ? "string" : t === "bool" ? "boolean" : isVec(t) ? "object" : cannot("typeof")
+        const name = t === "f64" ? "number" : isString(t) ? "string" : t === "bool" ? "boolean" : isVec(t) ? "object" : isFunction(t) ? "function" : cannot("typeof")
         if (!isOption(n.t)) return node("bool", String(name === b.text), "bool")
         if (b.text === "undefined" && !has(a.expression, F.Null)) return node("isnone", "", "bool", [n])
         if (b.text === name && name !== "object") return node("not", "", "bool", [node("isnone", "", "bool", [n])])
@@ -941,7 +959,7 @@ function lower(p, f, tools, linked = false) {
       if (inner_functions.has(symbolOf(f))) return callInner(inner_functions.get(symbolOf(f)), args, e)
       if (variables.has(symbolOf(f))) {
         const v = variables.get(symbolOf(f))
-        return isFunction(v.type) ? callGiven(v, args.map(x => sure(ex(x)))) : cannot("a function in a variable")
+        return theFunction(v) ? callGiven(theFunction(v, nullable(f) ? "called" : ""), args.map(x => sure(ex(x)))) : cannot("a function in a variable")
       }
       const lib = symbolOf(f)?.declarations?.every(d => p.program.isSourceFileDefaultLibrary(d.getSourceFile()) || /node_modules/.test(d.getSourceFile().fileName))
       if (!lib) cannot(`a call to ${f.text}`)
@@ -1384,10 +1402,16 @@ function lower(p, f, tools, linked = false) {
     }
     cannot(`the array method ${name} here`)
   }
-  const sorted = (it, args) => {
+  const sorted = (it, args, there = false) => {
     const of = inner(it.t)
     if (!args.length) return ["f64", "str", "text"].includes(of) ? node("call", "sorted", it.t, [it]) : cannot(`sort() of ${it.t}`)
-    const g = callback(args[0], [of, of])
+    const by = ts.isIdentifier(strip(args[0])) && variables.get(symbolOf(strip(args[0])))
+    if (by && isOption(by.type) && isFunction(inner(by.type)) && !there) {
+      // Without one it sorts as it does by itself.
+      if (!plain(it)) { if (!pre) cannot("such a sort()"); it = temporary("unsorted", it) }
+      return node("cond", "", it.t, [node("isnone", "", "bool", [node("name", by.name, by.type)]), sorted(it, []), sorted(it, args, true)])
+    }
+    const g = callback(args[0], [of, of], undefined, there)
     if (g.names.length !== 2 || g.body.t !== "f64" || !plainDeep(g.body)) cannot("such a sort()")
     const [a, b] = g.names, x = g.body
     const direct = (l, r) => x.k === "bin" && x.v === "-" && x.a[0].k === "name" && x.a[0].v === l.name && x.a[1].k === "name" && x.a[1].v === r.name
@@ -1651,9 +1675,9 @@ function lower(p, f, tools, linked = false) {
     if (ts.isFunctionLike(e)) {
       // (x, i) => f(x, i) does what f does.
       const b = ts.isArrowFunction(e) && strip(e.body), f = b && ts.isCallExpression(b) && ts.isIdentifier(strip(b.expression)) && variables.get(symbolOf(strip(b.expression)))
-      if (f && isFunction(f.type) && b.arguments.length === e.parameters.length && e.parameters.every((x, i) => ts.isIdentifier(x.name) && !x.initializer && !x.dotDotDotToken
+      if (f && theFunction(f) && b.arguments.length === e.parameters.length && e.parameters.every((x, i) => ts.isIdentifier(x.name) && !x.initializer && !x.dotDotDotToken
         && ts.isIdentifier(b.arguments[i]) && b.arguments[i].text === x.name.text)) return node("name", f.name, f.type)
-      cannot("a function as a value")
+      return written(e)
     }
     if (ts.isRegularExpressionLiteral(e)) cannot("a regular expression")
     cannot(ts.SyntaxKind[e.kind])
@@ -2088,7 +2112,6 @@ function lower(p, f, tools, linked = false) {
     return t
   }
   // A function that is handed over: its kind without the names.
-  const handed = described => (described?.startsWith("fn(") ? described.slice(0, described.indexOf("{")) : "")
   const plainField = t => SIMPLE.includes(isOption(t) ? inner(t) : t)
   const returned = checker.getSignatureFromDeclaration(f.node).getReturnType()
   const mine = p.changesOf(p).get(f)

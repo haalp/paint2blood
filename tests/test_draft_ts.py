@@ -618,6 +618,24 @@ export function bad(n: number): number { return n + loose } // not a constant
 ''',
 }
 
+# Functions that may be left out, and those written where they are handed over.
+OPTIONAL = r'''
+export function times<R = number>(n?: number, get?: (i: number) => R): R[] { n = Math.min(n ?? 0, 9); if (n < 1) return []; const out = new Array(Math.floor(n)); for (let i = 0; i < out.length; i++) out[i] = typeof get === "function" ? get(i) : i; return out }
+export function uniq(xs: number[], same?: (a: number, b: number) => boolean): number[] { const out: number[] = []; for (const x of xs) { let seen = false; for (const y of out) if (same ? same(x, y) : x === y) { seen = true; break } if (!seen) out.push(x) } return out }
+export function sorted(xs: number[], by?: (a: number, b: number) => number): number[] { return xs.slice().sort(by) }
+export function keys(o: Record<string, number>, by?: (a: string, b: string) => number): string[] { return Object.keys(o).sort(by) }
+export function mapped(xs: number[], f?: (x: number) => number): number[] { if (f === undefined) return xs.slice(); return xs.map(f) }
+export function filtered(xs: number[], test?: ((x: number) => boolean) | null): number { return test ? xs.filter(test).length : -1 }
+export function passed(xs: number[], f?: (x: number) => number): number[] { return mapped(xs, f) }
+export function given(xs: number[], f: (x: number) => number): number[] { return mapped(xs, f) }
+export function without(xs: number[]): number[] { return times(xs.length) }
+export function written(xs: number[]): number[] { return times(xs.length, i => i * 2) } // a function written here
+export function sure(x: number, f?: (x: number) => number): number { return f!(x) }
+export function texts(n: number): string[] { return label(n % 5, i => `#${i}`) }
+export function label(n: number, name?: (i: number) => string): string[] { const out: string[] = []; for (let i = 0; i < n; i++) out.push(name ? name(i) : String(i)); return out }
+export function around(xs: number[], k: number): number[] { return times(xs.length, i => i * k) } // uses what is around it
+'''
+
 # Functions that take an iterator.
 ITERATORS = r'''
 export function count<T>(source: Iterator<T>): number { let total = 0; let next = source.next(); while (!next.done) { total++; next = source.next() } return total }
@@ -1079,6 +1097,17 @@ class DraftTypeScript(unittest.TestCase):
         out = run("check", port, "--seed", 6).stdout
         self.assertIn(" 0 differ", out)
         self.assertRegex(out, r"█ more\.quoted +painted")
+
+    def test_functions_that_may_be_left_out(self):
+        port, out = self.draft("opt", OPTIONAL, "--seed", 5)
+        for name in ["times", "uniq", "keys", "mapped", "filtered", "passed", "given", "without", "written", "sure", "texts", "label"]:
+            with self.subTest(name):
+                self.assertRegex(out, rf"█ opt\.{name} +drafted")
+        self.assertRegex(out, r"░ opt\.around +can't translate a function that uses what is around it")
+        self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+        text = (port / "src/opt.blood").read_text()
+        self.assertIn("pub fn mapped(xs: Vec<f64>, f: Option<fn(f64) -> f64>) -> Vec<f64>", text)
+        self.assertIn("fn written_given_1(i: f64) -> f64 {\n    i * 2.0\n}", text)
 
     def test_iterators_as_arguments(self):
         port, out = self.draft("iters", ITERATORS, "--seed", 5)
