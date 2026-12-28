@@ -475,6 +475,24 @@ fn build(port: str) -> str needs { std.sys.Host } fails { std.sys.IoError, Stop 
     if std.sys.Fs.exists(binary)? { "" } else { "${built.stdout}${built.stderr}." }
 }
 
+/// A port made by an earlier version can hold functions with other types than the ones that are read now.
+/// Leave those out and build again; what the compiler said, or "" when that worked.
+fn build_older(mut p: Project, port: str, problem: str) -> str needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, Stop } {
+    let left = false
+    for i in 0..p.items.len() {
+        let item = p.items[i].clone()
+        let called = "${prime.module_namespace(item.f.module)}.${prime.function_name(item.f.name)}("
+        if !item.reason.is_empty() || !problem.contains(called) { continue }
+        let why = prime.older(std.sys.Fs.read_text(port_file(port, item))?, item)
+        if why.is_empty() { continue }
+        p.items[i].reason = why
+        left = true
+    }
+    if !left { return problem.clone() }
+    prime.write_port(port, paintable(p.items))?
+    build(port)?
+}
+
 /// Objects that a class makes itself, asked for once for each kind.
 fn live(p: Project, item: rules.Item, seed: u64, small: bool, mut known: Map<str, fuzz.Lived>) -> Map<str, fuzz.Lived> needs { std.sys.Env, std.sys.Fs, std.sys.Process }
     fails { std.sys.IoError, std.json.Bad, Stop } {
@@ -628,6 +646,7 @@ fn check(port: str, o: Options) -> u8 needs { std.sys.Host }
     let p = open_port(port)?
     let language = p.language.clone()
     let problem = build(port)?
+    if !problem.is_empty() { problem = build_older(mut p, port, problem)? }
     if !problem.is_empty() { fail Stop { message: "blood build failed\n$problem" } }
     let seed = seed_of(o)?
     let began = std.sys.Clock.now()
@@ -990,6 +1009,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     write_drafts(trial, p.items, d, true)?
     // The compiler names the functions it refuses; drop those and go on.
     let problem = build(trial)?
+    if !problem.is_empty() { problem = build_older(mut p, trial, problem)? }
     while !problem.is_empty() {
         let before = d.bodies.len()
         for i in p.items {

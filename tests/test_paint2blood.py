@@ -430,6 +430,20 @@ for i in range(1000): m.flag(1)
         self.assertEqual(subprocess.run([sys.executable, "-c", asked, str(self.root / "lib")], capture_output=True, text=True).stdout, "4 4.0 True\n")
         self.assertIn("3 painted, 0 differ", run("check", self.port).stdout)
 
+    def test_a_port_from_an_earlier_version(self):
+        """One function whose types are read in another way now is left out, and the others are still checked."""
+        self.source.write_text("def half(n: float) -> float:\n    return n / 2\n\ndef next_one(n: int) -> int:\n    return n + 1\n")
+        self.assertIn("Wrote 2 stubs", run("prime", self.source, self.port).stdout)
+        self.assertIn("2 of 2 unwritten functions drafted", run("draft", self.port, "--seed", 5).stdout)
+        file = self.port / "src/m.blood"
+        text = file.read_text()
+        self.assertIn("pub fn half(n: f64) -> f64", text)
+        file.write_text(text.replace("pub fn half(n: f64) -> f64", "pub fn half(n: str) -> str").replace("n / 2.0", "n.clone()"))
+        done = run("check", self.port)
+        self.assertIn("the port has it as (n: str) -> str, and its types are read as (n: f64) -> f64 now", done.stdout, done.stderr)
+        self.assertIn("1 painted, 0 differ", done.stdout)
+        self.assertEqual(done.returncode, 0)
+
     def test_annotations_that_leave_something_open(self):
         self.source.write_text("""from collections.abc import Iterable, Sequence
 from typing import Any, List

@@ -87,6 +87,23 @@ fn bare(text: str, own: str) -> str {
     out
 }
 
+/// What a port that was made earlier says a function takes and gives, where the original's types are read in another way now; "" where nothing changed.
+pub fn older(text: str, item: rules.Item) -> str {
+    let begin = "pub fn ${function_name(item.f.name)}("
+    let had = head(text, begin)
+    let has = head(stub(item), begin)
+    if had.is_empty() || had == has { "" } else { "the port has it as $had, and its types are read as $has now; take it out of the port and run prime for the new ones" }
+}
+
+/// `(n: i64) -> str` of the function that starts with these words.
+fn head(text: str, begin: str) -> str {
+    try {
+        let at = text.find(begin)? + begin.len() - 1
+        let line = text[at..text.find_from("\n", at)?]
+        line[0..line.find(" fails {") catch { std.NotFound => line.find(" {")? }].clone()
+    } catch { std.NotFound => "" }
+}
+
 fn stub(item: rules.Item) -> str {
     // A record of the same module needs no prefix there.
     let own = "${module_namespace(item.f.module)}."
