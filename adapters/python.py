@@ -17,7 +17,7 @@ import ast, builtins, collections, contextlib, copy, dis, functools, importlib, 
 from python_classes import Fields, Guess, add_methods, all_merged, clear, is_static, with_parent
 from python_typed import add_stubs, examples, names_of, results
 from python_regex import Regexes, filled
-from python_changes import MUTATORS, Changes, direct, given_to, is_new, owner
+from python_changes import MUTATORS, Changes, defaults_of, direct, level, given_to, is_new, owner
 
 SCALARS = {"int": "i64", "float": "f64", "str": "str", "bool": "bool"}
 # A wired project calls Blood. Everything here is about the originals, so its marks do nothing in this process.
@@ -943,15 +943,19 @@ class Trees:
         """The arguments of a call to a function of the project, in order, with its defaults filled in."""
         a = function.args
         names = [x.arg for x in a.posonlyargs + a.args]
-        given = dict(zip(names, n.args))
-        if a.vararg or a.kwarg or a.kwonlyargs or len(n.args) > len(names) or any(isinstance(x, ast.Starred) for x in n.args):
+        rest, only = getattr(function, "spread", ("", []))
+        first = names[:len(names) - len(only) - bool(rest)]
+        given = dict(zip(first, n.args))
+        if a.vararg or a.kwarg or a.kwonlyargs or not rest and len(n.args) > len(first) or any(isinstance(x, ast.Starred) for x in (n.args[:len(first)] if rest else n.args)):
             self.no(n, "the arguments of a call to " + ast.unparse(n.func))
+        if rest:
+            given[rest] = ast.copy_location(ast.List(n.args[len(first):], ast.Load()), n)
         for k in n.keywords:
             if k.arg not in names or k.arg in given:
                 self.no(n, "the arguments of a call to " + ast.unparse(n.func))
             given[k.arg] = k.value
         out = {name: self.expr(value) for name, value in given.items()}
-        for name, value in zip(reversed(names), reversed(a.defaults)):
+        for name, value in defaults_of(function).items():
             if name not in out:
                 try:
                     ast.literal_eval(value)
@@ -1755,6 +1759,8 @@ def modules(src, skipped, paths=None):
                           {*variables, *functions, *classes})
             except (SyntaxError, UnicodeDecodeError) as error:
                 skipped.append(f"{path.with_suffix('.pyi').name}: {error}")
+        for node in functions.values():
+            level(node)
         yield module, imports, functions, variables, constants, names, classes, homes
 
 
@@ -1806,7 +1812,9 @@ def facts(src, observed=None):
             elif node.decorator_list:
                 trouble = "has a decorator"
             elif a.vararg or a.kwarg or a.kwonlyargs:
-                trouble = "uses *args, **kwargs or keyword-only arguments"
+                trouble = "uses **kwargs"
+            elif getattr(node, "spread", ("",))[0] in changes.found[key]:
+                trouble = f"changes what is in *{node.spread[0]}"
             else:
                 trouble = types.refused(module, node) or changes.problems[key]
             params = [{"name": x.arg, "kind": types.place(module, name, x.arg, x.annotation)} for x in a.posonlyargs + a.args]
@@ -1818,6 +1826,7 @@ def facts(src, observed=None):
                           "lines": node.end_lineno - node.lineno + 1, "params": params,
                           "changes": changes.names[key], "gives": changes.gives[key],
                           "returns": combined(returns, key, changes), "either": types.either, "typed": " and ".join(sources), "method": hasattr(node, "method"), "listed": getattr(node, "listed", False),
+                          "rest": getattr(node, "spread", ("", []))[0], "named": getattr(node, "spread", ("", []))[1],
                           "uses": uses(node, {p["name"]: p["kind"] for p in params}, imports, variables, functions, module, types, changes)})
     json.dump({"root": str(root_of(src)), "functions": found, "skipped": skipped}, sys.stdout)
 
@@ -1864,7 +1873,8 @@ def prepare(root, work):
     os.dup2(2, 1)
     functions, problems = [json.loads(line) for line in sys.stdin], {}
     kinds = {f"{f['module']}.{f['name']}": {"params": [[p["name"], p["kind"]] for p in f["params"]], "returns": f["returns"],
-                                              "changes": f.get("changes", []), "gives": f.get("gives", ""), "either": f.get("either", False), "listed": f.get("listed", False)} for f in functions}
+                                              "changes": f.get("changes", []), "gives": f.get("gives", ""), "either": f.get("either", False), "listed": f.get("listed", False),
+                                              "rest": f.get("rest", ""), "named": f.get("named", [])} for f in functions}
     pathlib.Path(work, "kinds.json").write_text(json.dumps(kinds))
     find_modules(root)
     for module in dict.fromkeys(f["module"] for f in functions):
@@ -1917,10 +1927,19 @@ def all_of(over):
 
 
 def called(work, request):
-    """The original, with a list of everything for the iterator that some give."""
+    """The original, with all its arguments in order, and with a list of everything for the iterator that some give."""
     found = original(request)
-    listed = json.loads(pathlib.Path(work, "kinds.json").read_text())[f"{request['module']}.{request['name']}"]["listed"]
-    return functools.wraps(found)(lambda *args: all_of(found(*args))) if listed and not inspect.isgeneratorfunction(inspect.unwrap(found)) else found
+    about = json.loads(pathlib.Path(work, "kinds.json").read_text())[f"{request['module']}.{request['name']}"]
+    if about["listed"] and not inspect.isgeneratorfunction(inspect.unwrap(found)):
+        given = found
+        found = functools.wraps(given)(lambda *args, **named: all_of(given(*args, **named)))
+    if not about["rest"] and not about["named"]:
+        return found
+    names, apart = [name for name, _ in about["params"]], {about["rest"], *about["named"]}
+    def spread(*args):
+        sent = dict(zip(names, args))
+        return found(*(sent[x] for x in names if x not in apart), *sent.get(about["rest"], ()), **{x: sent[x] for x in about["named"]})
+    return functools.wraps(found)(spread)
 
 
 def original(request):
@@ -1938,7 +1957,7 @@ def original(request):
                 found = found.__get__(made())  # a class that is only a place for its methods
             found = found.fget if isinstance(found, property) else found.__func__ if isinstance(found, staticmethod) else found
     if inspect.isgeneratorfunction(found) or inspect.isfunction(found) and found.__name__ == "__iter__":
-        return functools.wraps(found)(lambda *args: all_of(found(*args)))
+        return functools.wraps(found)(lambda *args, **named: all_of(found(*args, **named)))
     if hasattr(found, "__paint2blood__"):
         sys.exit(f"{request['module']}.{request['name']} calls Blood here; the original is needed")
     return found
@@ -2360,7 +2379,8 @@ class Watch:
     def begin(self, f, frame):
         f.code, f.globals, values, room = frame.f_code, frame.f_globals, frame.f_locals, [ROOM]
         try:
-            call = Call({x: keep(values[x], room) for x in f.args}, len(room) == 1)
+            rest = getattr(f.node, "spread", ("",))[0]
+            call = Call({x: keep(list(values[x]) if x == rest else values[x], room) for x in f.args}, len(room) == 1)
         except Exception:
             call = Call({x: Odd("value that changed meanwhile") for x in f.args}, False)
         f.calls.append(call)
@@ -2555,7 +2575,7 @@ def with_floats(f, kinds):
     """The results when every whole number in the place of a float is a float too, or None when they aren't equal to those
     of the script: then the function doesn't treat the two the same."""
     call, out = f.globals.get(f.name), []
-    if getattr(call, "__code__", None) is not f.code:
+    if getattr(call, "__code__", None) is not f.code or hasattr(f.node, "spread"):
         return None
     try:
         with limited(2):

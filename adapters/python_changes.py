@@ -69,8 +69,35 @@ def bound(node):
 
 
 def given_to(call, node):
-    """The arguments of a call, by the names they have in the function."""
-    return {**dict(zip(params(node), call.args)), **{k.arg: k.value for k in call.keywords if k.arg}}
+    """The arguments of a call, by the names they have in the function. What goes to its *args is a list, when it has them."""
+    rest, named = getattr(node, "spread", ("", []))
+    names = params(node)
+    first = names[:len(names) - len(named) - bool(rest)]
+    out = {**dict(zip(first, call.args)), **{k.arg: k.value for k in call.keywords if k.arg}}
+    if rest:
+        out[rest] = ast.copy_location(ast.List(call.args[len(first):], ast.Load()), call)
+    return out
+
+
+def defaults_of(node):
+    """The defaults of a function's arguments, by name."""
+    names = params(node)
+    return getattr(node, "values", None) or dict(zip(names[len(names) - len(node.args.defaults):], node.args.defaults))
+
+
+def level(node):
+    """Take *args for an argument with a list, and those that need their name for arguments like any other. `spread` says which they were."""
+    a = node.args
+    if a.kwarg or not a.vararg and not a.kwonlyargs:
+        return
+    values = {**defaults_of(node), **{x.arg: value for x, value in zip(a.kwonlyargs, a.kw_defaults) if value}}
+    if a.vararg:
+        inner = a.vararg.annotation
+        if inner:
+            a.vararg.annotation = ast.copy_location(ast.Subscript(ast.copy_location(ast.Name("list", ast.Load()), a.vararg), inner, ast.Load()), a.vararg)
+            a.vararg.annotation.stub = getattr(inner, "stub", "")
+    node.spread, node.values = (a.vararg.arg if a.vararg else "", [x.arg for x in a.kwonlyargs]), values
+    node.args = ast.arguments(a.posonlyargs, [*a.args, *([a.vararg] if a.vararg else []), *a.kwonlyargs], None, [], [], None, [])
 
 
 def ends(body):

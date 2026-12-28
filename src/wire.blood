@@ -321,6 +321,7 @@ fn wire(port: str, names: Vec<str>, o: Options, w: WireOptions, temporary: str) 
         if !asked.is_empty() && !asked.contains(i.key) && !before.contains(i.key) { continue }
         let why = i.reason.clone()
         if why.is_empty() && !i.f.changes.is_empty() { why = "it changes its argument ${i.f.changes[0]}, which wire can't do yet" }
+        if why.is_empty() && (!i.f.rest.is_empty() || i.f.named.len() > 0) { why = "wire doesn't pass *args or keyword-only arguments yet" }
         if why.is_empty() && i.f.listed { why = "it gives its values one by one, and its port a list of all" }
         if why.is_empty() {
             let kinds_ = [q.kind.clone() for q in i.f.params]

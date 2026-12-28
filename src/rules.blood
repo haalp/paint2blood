@@ -31,6 +31,9 @@ pub struct Function {
     pub typed: str = "",
     /// The original gives its values one by one. The port gives a list of all of them.
     pub listed: bool = false,
+    /// The argument that is the original's *args, and those that it only takes by name.
+    pub rest: str = "",
+    pub named: Vec<str> = [],
     /// In the original it is in a class.
     pub method: bool = false,
     /// Only the class itself calls it: it is private, or the one that `super` calls.

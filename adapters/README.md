@@ -24,6 +24,7 @@ reason) and `functions`. Each function has:
 | `typed` | where the types come from when the source doesn't have them all, such as `its doctests`; shown after the function's name |
 | `either` | true when some float of the signature may be a whole number too, as in Python's `int \| float`. `run` then checks that it makes no difference |
 | `listed` | true when the original gives its values one by one, as a generator does. `returns` is then a list of all of them, and `run` replies with that |
+| `rest` `named` | the argument that is Python's `*args`, a list here, and those that can only be given by name |
 | `method` | true for a method of a class, as Python's `wire` only replaces functions |
 | `inside` | true for a method that only its class calls, such as a private one |
 | `local` | true for a function that only its own file can call. Two of its arguments are never the same array then, as no draft does that |

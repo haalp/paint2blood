@@ -1,5 +1,6 @@
 """Types that the source itself leaves out, for python.py: from a .pyi file next to a module, and from the examples in docstrings."""
 import ast, doctest
+from python_changes import defaults_of, given_to
 
 ALIKE = ("typing", "typing_extensions", "collections.abc")
 LIMIT = 200  # values that one example may have
@@ -64,6 +65,9 @@ def add_stubs(path, resolve, functions, classes, constants, homes, taken):
         there = {x.arg: x.annotation for x in arguments(n) + n.args.kwonlyargs}
         def usable(annotation):
             return annotation is not None and not any(isinstance(x, ast.Name) and x.id in odd for x in ast.walk(plain(annotation)))
+        if own.args.vararg and n.args.vararg and own.args.vararg.annotation is None and usable(n.args.vararg.annotation):
+            own.args.vararg.annotation = n.args.vararg.annotation
+            own.args.vararg.annotation.stub = path.name
         for x in arguments(own) + own.args.kwonlyargs:
             if x.annotation is None and usable(there[x.arg]):
                 x.annotation = there[x.arg]
@@ -132,8 +136,8 @@ def examples(node, odd):
         found = doctest.DocTestParser().get_examples(ast.get_docstring(node) or "")
     except ValueError:
         return {}
-    names, defaults = [x.arg for x in arguments(node)], node.args.defaults
-    given = dict(zip(names[len(names) - len(defaults):], defaults))
+    names, given = [x.arg for x in arguments(node)], defaults_of(node)
+    rest, only = getattr(node, "spread", ("", []))
     out, known, called = {x: [] for x in [*names, "return", "yields"]}, {}, False
     def read(n):
         try:
@@ -149,8 +153,8 @@ def examples(node, odd):
             for call in ast.walk(n):
                 if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name) or call.func.id != node.name:
                     continue
-                sent = {**dict(zip(names, call.args)), **{k.arg: k.value for k in call.keywords}}
-                if any(isinstance(x, ast.Starred) for x in call.args) or None in sent or len(call.args) > len(names) \
+                sent = given_to(call, node)
+                if any(isinstance(x, ast.Starred) for x in call.args) or any(k.arg is None for k in call.keywords) or not rest and len(call.args) > len(names) - len(only) \
                         or not set(names) - set(given) <= set(sent) or not set(sent) <= set(names):
                     continue
                 called = True
