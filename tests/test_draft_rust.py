@@ -1113,6 +1113,11 @@ impl<Z: Zone> Moment<Z> {
     pub fn plainly(&self, k: i64) -> Option<i64> { over(self, |x| if x > k { None } else { Some(x / 2) }) }
     pub fn onward(&self, k: i64) -> i64 { let by = k / 2; passed(self, |x| x.checked_sub(by)) }
 }
+pub struct Days<Z: Zone> { at: Moment<Z>, left: u8 }
+impl<Z: Zone> Iterator for Days<Z> { type Item = i64; fn next(&mut self) -> Option<Self::Item> { if self.left == 0 { return None } self.left -= 1; self.at.seconds = self.at.seconds.wrapping_add(86400); Some(self.at.seconds) } }
+impl<Z: Zone> DoubleEndedIterator for Days<Z> { fn next_back(&mut self) -> Option<Self::Item> { if self.left == 0 { return None } self.left -= 1; let n: Self::Item = self.at.seconds.wrapping_add(86400 * self.left as i64); Some(n) } }
+fn mapped<Z: Zone, F: Fn(i64) -> i64>(m: &Moment<Z>, f: F) -> Option<Moment<Z>> { let to = f(m.seconds); (if to > 5 { Answer::One(Moment { seconds: to, shift: m.shift.clone() }) } else { Answer::Nothing }).single() }
+impl<Z: Zone> Moment<Z> { pub fn halved(&self) -> Option<Moment<Z>> { mapped(self, |x| x / 2) } }
 """,
 }
 
@@ -1495,9 +1500,9 @@ pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_al
             crate.mkdir()
             for name, text in ZONES.items():
                 (crate / name).write_text(text)
-            self.assertIn("Wrote 21 stubs", run("prime", crate, port).stdout)
+            self.assertIn("Wrote 26 stubs", run("prime", crate, port).stdout)
             out = run("draft", port, "--seed", 5).stdout
-            self.assertIn("13 of 21 unwritten functions drafted and matching the original, 6 drafted but not checked", out)
+            self.assertIn("16 of 26 unwritten functions drafted and matching the original, 6 drafted but not checked", out)
             self.assertRegex(out, r"█ time\.Moment_with_minute ")
             # What a helper needs besides its arguments still counts.
             self.assertRegex(run("scan", crate).stdout, r"· time\.late: calls clocked, which can't be painted")

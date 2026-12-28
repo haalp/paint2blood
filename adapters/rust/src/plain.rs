@@ -758,6 +758,13 @@ fn free_methods(file: &mut File, linked: &mut link::Linked, whole: &HashMap<usiz
         _ => None,
     }).collect();
     let (mut found, mut freed, mut inherent) = (HashMap::new(), vec![], HashSet::new());
+    // `Self::Item` in what isn't the Iterator itself is what that says.
+    let mut told: HashMap<String, Vec<(String, TokenStream, TokenStream)>> = HashMap::new();
+    for (at, i) in file.items.iter().enumerate() {
+        let Item::Impl(i @ ItemImpl { trait_: Some(_), .. }) = i else { continue };
+        let types = |i: &ItemImpl| i.items.iter().filter_map(|x| if let ImplItem::Type(t) = x { Some((t.ident.to_string(), t.ty.to_token_stream())) } else { None }).collect::<Vec<_>>();
+        for ((n, t), (_, w)) in types(i).into_iter().zip(types(whole.get(&at).unwrap_or(i))) { told.entry(type_name(&i.self_ty)).or_default().push((n, t, w)) }
+    }
     // Those of the types themselves first.
     let (own_first, others): (Vec<usize>, Vec<usize>) = (0..file.items.len()).partition(|i| matches!(&file.items[*i], Item::Impl(i) if i.trait_.is_none()));
     for at in own_first.into_iter().chain(others) {
@@ -770,7 +777,10 @@ fn free_methods(file: &mut File, linked: &mut link::Linked, whole: &HashMap<usiz
         let Some(of) = p.path.get_ident().cloned() else { continue };
         if is_test(&i.attrs) || !own.contains(&of.to_string()) || i.generics.params.iter().any(|g| !matches!(g, GenericParam::Lifetime(_))) { continue }
         if i.trait_.as_ref().is_some_and(|(_, t, _)| t.segments.last().is_some_and(|s| s.ident == "Clone")) { continue }
-        let named: HashMap<String, TokenStream> = i.items.iter().filter_map(|x| if let ImplItem::Type(t) = x { Some((t.ident.to_string(), t.ty.to_token_stream())) } else { None }).collect();
+        let mut named: HashMap<String, TokenStream> = i.items.iter().filter_map(|x| if let ImplItem::Type(t) = x { Some((t.ident.to_string(), t.ty.to_token_stream())) } else { None }).collect();
+        let text = i.to_token_stream().to_string();
+        let others: Vec<(String, TokenStream, TokenStream)> = told.get(&of.to_string()).into_iter().flatten().filter(|(n, ..)| !named.contains_key(n) && text.contains(&format!("Self :: {n}"))).cloned().collect();
+        named.extend(others.iter().map(|(n, t, _)| (n.clone(), t.clone())));
         // `type Output = Self;`.
         let named: HashMap<String, TokenStream> = named.into_iter().map(|(n, t)| (n, plainly(t, Some(&of), &HashMap::new()))).collect();
         let settled = whole.get(&at);
@@ -782,7 +792,7 @@ fn free_methods(file: &mut File, linked: &mut link::Linked, whole: &HashMap<usiz
         let on = match &*source.self_ty { Type::Reference(r) => &*r.elem, t => t };
         let head = quote::quote!(impl #g #on #w).to_string();
         let shows = match i.trait_.as_ref().and_then(|(_, t, _)| t.segments.last()).map(|s| s.ident.to_string()).as_deref() { Some("Display") => Some("{}"), Some("Debug") => Some("{:?}"), _ => None };
-        let written: HashMap<String, TokenStream> = source.items.iter().filter_map(|x| if let ImplItem::Type(t) = x { Some((t.ident.to_string(), t.ty.to_token_stream())) } else { None }).collect();
+        let written: HashMap<String, TokenStream> = source.items.iter().filter_map(|x| if let ImplItem::Type(t) = x { Some((t.ident.to_string(), t.ty.to_token_stream())) } else { None }).chain(others.into_iter().map(|(n, _, w)| (n, w))).collect();
         i.items.retain(|x| {
             let ImplItem::Fn(f) = x else { return true };
             let name = f.sig.ident.to_string();

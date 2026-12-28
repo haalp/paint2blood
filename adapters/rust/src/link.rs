@@ -11,6 +11,8 @@ pub struct Linked {
     pub homes: HashMap<String, String>,
     /// What was brought: its name here, its file and its name there.
     pub brought: Vec<(String, usize, String)>,
+    /// Other names that the file has for types: `type Answer<T> = Found<T>;`.
+    pub other: HashMap<String, String>,
     /// The files that have implementations for that.
     pub files: HashSet<usize>,
     /// The file's own types as they are written.
@@ -244,7 +246,7 @@ impl Project {
 
     /// Adds to `file`, the parsed copy of file `m`, what it uses from the others, and `also`.
     pub fn link(&self, m: usize, file: &mut File, also: &[(usize, String)]) -> Linked {
-        let mut out = Linked { homes: HashMap::new(), brought: vec![], files: HashSet::new(), types: HashMap::new(), methods: vec![], impls: vec![], sources: HashMap::new(), indexes: HashMap::new(), own: file.items.len() };
+        let mut out = Linked { homes: HashMap::new(), brought: vec![], other: HashMap::new(), files: HashSet::new(), types: HashMap::new(), methods: vec![], impls: vec![], sources: HashMap::new(), indexes: HashMap::new(), own: file.items.len() };
         let mut short = Short { project: self, m, to: m, changed: false, found: vec![], locals: HashSet::new(), opened: vec![] };
         for i in file.items.iter_mut().filter(|i| !tests(i)) {
             match i {
@@ -271,6 +273,7 @@ impl Project {
             }
         }
         for i in &file.items {
+            if let Item::Type(t) = i { if matches!(&*t.ty, Type::Path(TypePath { qself: None, .. })) { out.other.insert(t.ident.to_string(), type_name(&t.ty)); } }
             if let Item::Struct(ItemStruct { ident, .. }) | Item::Enum(ItemEnum { ident, .. }) | Item::Type(ItemType { ident, .. }) = i { if !tests(i) { out.types.insert(ident.to_string(), i.clone()); } }
             let Item::Impl(i) = i else { continue };
             if !is_test(&i.attrs) { self.own(m, i, &mut out) }

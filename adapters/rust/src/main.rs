@@ -1235,7 +1235,9 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
             if dropped.contains(&format!("#{}.impl {i}", m.name)) { continue }
             for (part, text) in impl_parts(x) { extras.push((format!("impl {i}{part}"), text)) }
         }
-        for (i, (of, name, text)) in m.linked.methods.iter().enumerate() { if !freed.contains(&(of, name)) { extras.push((format!("method {i}"), text.clone())) } }
+        // `impl<T> Answer<T>` can be for another name of the type.
+        let real = |of: &str| m.linked.other.get(of).cloned().unwrap_or(of.to_string());
+        for (i, (of, name, text)) in m.linked.methods.iter().enumerate() { if !freed.contains(&(real(of).as_str(), name.as_str())) { extras.push((format!("method {i}"), text.clone())) } }
         for (what, text) in extras {
             let mut key = format!("#{}.{what}", m.name);
             // A method of a trait has two forms: as it is, and one that only says that it's missing.
