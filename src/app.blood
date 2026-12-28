@@ -809,10 +809,11 @@ fn widen(tried: Project, o: Options, seed: u64, mut rows: Vec<verdict.Row>, mut 
     let fine = [r.key.clone() for r in rows if r.status == .Painted && growing.contains(r.key)]
     let late = first_wrong(tried, o, seed, fine, 300)?
     // One without arguments has a single result, which may only take the original longer.
-    let single = [i.clone() for i in tried.items if i.f.params.is_empty() && growing.contains(i.key)]
+    let unsure = [r.key.clone() for r in rows if r.status == .Weak]
+    let single = [i.clone() for i in tried.items if i.f.params.is_empty() && unsure.contains(i.key)]
     if single.len() > 0 {
         let (timings, speeds) = ("", Vec.new<f64>())
-        for r in compare(Project { items: single, ..tried.clone() }, Options { timeout: std.num.max(o.timeout, 30), ..o.clone() }, seed, mut timings, mut speeds)? { if r.status == .Wrong { late.insert(r.key.clone(), r.clone()) } }
+        for r in compare(Project { items: single, ..tried.clone() }, Options { timeout: std.num.max(o.timeout, 30), ..o.clone() }, seed, mut timings, mut speeds)? { late.insert(r.key.clone(), r.clone()) }
     }
     for k in 0..rows.len() { if late.lookup(rows[k].key) is .Some(r) { rows[k] = r } }
     let over = [r.key.clone() for r in rows if r.status == .Wrong && r.detail.contains("integer_overflow")]
@@ -1185,7 +1186,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
             let .Some(b) = trees.lookup(i.key) else { continue }
             let .Some(now) = d.bodies.lookup(i.key) else { continue }
             let body = try { draft.body(plainer(i), b.body, plain, records, draft.Digits { wide: true, tolerant: digits.tolerant || tried.close.contains(i.key), ..digits.clone() }, boxed)? } catch { draft.Cannot { .. } => "" }
-            if body != now && body.contains("wide.I128") { larger.insert(i.key.clone(), body) }
+            if body != now && (body.contains("wide.I128") || body.contains("wides.")) { larger.insert(i.key.clone(), body) }
         }
         let growing: Set<str> = Set.new()
         for i in tried.items { if trees.lookup(i.key) is .Some(b) { if draft.grows(b.body) { let _new = growing.insert(i.key.clone()) } } }
@@ -1217,7 +1218,10 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
         for key in d.bodies.keys_view() { if (d.bodies.lookup(key) ?? "").contains("pyre.") { regex = true } }
         if regex { std.sys.write_text("$port/src/pyre.blood", regexes)? }
         let broad = false
-        for key in d.bodies.keys_view() { if helper == "py" && (d.bodies.lookup(key) ?? "").contains("wide.I128") { broad = true } }
+        for key in d.bodies.keys_view() {
+            let body = d.bodies.lookup(key) ?? ""
+            if helper == "py" && (body.contains("wide.I128") || body.contains("wides.")) { broad = true }
+        }
         if broad {
             std.sys.write_text("$port/src/wide.blood", wide_helper)?
             std.sys.write_text("$port/src/wides.blood", wides_helper)?

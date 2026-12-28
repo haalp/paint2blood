@@ -993,9 +993,11 @@ fn wide_arithmetic(op: str, left: Code, right: Code) -> Code fails { Cannot } {
     code("${tight(a)}.$name(${b.t})", WIDE)
 }
 
-/// Whether a loop of this function multiplies, or adds up numbers that it makes itself, so that they may outgrow 64 bits.
+/// Whether a loop of this function multiplies, or adds up numbers that it makes itself, or it asks for a factorial, so that its numbers may
+/// outgrow 64 bits.
 pub fn grows(n: Node) -> bool { growing(n, false) }
 fn growing(n: Node, looping: bool) -> bool {
+    if n.k == "call" && (n.v == "math.comb" || n.v == "math.perm" || n.v == "math.factorial") { return true }
     if looping && (n.k == "bin" || n.k == "change") && (n.v == "*" || n.v == "**" || n.v == "<<") { return true }
     if looping && n.k == "bin" && n.v == "+" && n.a[0].k == "name" && n.a[1].k == "name" { return true }
     for x in n.a { if growing(x, looping || n.k == "for" || n.k == "while") { return true } }
@@ -1008,6 +1010,7 @@ fn arithmetic(op: str, left: Code, right: Code, power: str, digits: Digits) -> C
         let whole_ones = (left.kind == WIDE || left.kind == "i64" || left.kind == "bool") && (right.kind == WIDE || right.kind == "i64" || right.kind == "bool")
         let grows = left.kind == WIDE || right.kind == WIDE || op == "*" || op == "**" || op == "<<"
         if whole_ones && grows && op != "/" { return wide_arithmetic(op, left, right)? }
+        if whole_ones && grows { return code("wides.ratio(${fit(left, WIDE)?.t}, ${fit(right, WIDE)?.t})?", "f64") }
         if left.kind == WIDE || right.kind == WIDE {
             let to = if op == "/" || left.kind == "f64" || right.kind == "f64" { if op == "/" { "i64" } else { "f64" } } else { "i64" }
             return arithmetic(op, if left.kind == WIDE { fit(left, to)? } else { left }, if right.kind == WIDE { fit(right, to)? } else { right }, power, digits)?
@@ -1452,6 +1455,9 @@ fn maths(name: str, a: Vec<Code>, digits: Digits) -> Code fails { Cannot } {
     let count = a.len()
     if !numbers || count == 0 { fail Cannot { why: "math.$name() with these arguments" } }
     if ints {
+        if digits.wide && (count == 1 && name == "factorial" || count == 2 && (name == "comb" || name == "perm")) {
+            return code("wides.$name(${std.text.join([x.t.clone() for x in a], ", ")})?", WIDE)
+        }
         if count == 1 && (name == "floor" || name == "ceil" || name == "trunc") { return a[0].clone() }
         if count == 1 && (name == "factorial" || name == "isqrt") { return code("py.$name(${a[0].t})?", "i64") }
         if count == 2 && name == "gcd" { return code("py.gcd(${a[0].t}, ${a[1].t})", "i64") }

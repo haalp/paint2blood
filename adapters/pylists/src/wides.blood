@@ -41,3 +41,47 @@ pub fn shift_right(a: wide.I128, n: i64) -> wide.I128 fails { paint.Raise } {
     if n > 127 { return wide_of(if a.high < 0 { -1 } else { 0 }) }
     a.shr(n.to_u64())
 }
+
+/// `a / b`, rounded once, as Python does with whole numbers of any size.
+pub fn ratio(a: wide.I128, b: wide.I128) -> f64 fails { paint.Raise } {
+    if b.is_zero() { fail paint.Raise { kind: "ZeroDivisionError" } }
+    if a.is_zero() { return if b.high < 0 { -0.0 } else { 0.0 } }
+    let (top, bottom) = (a.unsigned_abs(), b.unsigned_abs())
+    let (whole, rest) = (top.div(bottom), top.rem(bottom))
+    // Bits after the point until a float has more than enough, and then one that says whether there was a rest.
+    let shift: u64 = 0
+    while whole.leading_zeros() > 70 {
+        rest = rest.shl(1)
+        whole = whole.shl(1)
+        if rest >= bottom {
+            rest = rest.sub(bottom)
+            whole = whole.or(wide.U128.of(1))
+        }
+        shift += 1
+    }
+    let out = (if rest.is_zero() { whole } else { whole.or(wide.U128.of(1)) }).to_f64()
+    for _i in 0..shift { out = out / 2.0 }
+    if (a.high < 0) != (b.high < 0) { -out } else { out }
+}
+
+pub fn factorial(n: i64) -> wide.I128 fails { paint.Raise } {
+    if n < 0 { fail paint.Raise { kind: "ValueError" } }
+    let out = wide_of(1)
+    for i in 2..n + 1 { out = out.mul(wide_of(i)) }
+    out
+}
+pub fn perm(n: i64, k: i64) -> wide.I128 fails { paint.Raise } {
+    if n < 0 || k < 0 { fail paint.Raise { kind: "ValueError" } }
+    let out = wide_of(1)
+    if k > n { return wide_of(0) }
+    for i in 0..k { out = out.mul(wide_of(n - i)) }
+    out
+}
+pub fn comb(n: i64, k: i64) -> wide.I128 fails { paint.Raise } {
+    if n < 0 || k < 0 { fail paint.Raise { kind: "ValueError" } }
+    if k > n { return wide_of(0) }
+    let out = wide_of(1)
+    // Each step is a number of combinations itself, so nothing is left of a division.
+    for i in 0..std.num.min(k, n - k) { out = out.mul(wide_of(n - i)).div(wide_of(i + 1)) }
+    out
+}

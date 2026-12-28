@@ -4,6 +4,7 @@ import pathlib, subprocess, tempfile, unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 WIDE = '''
+from math import comb, factorial
 def catalan(number: int) -> int:
     if number < 1:
         raise ValueError(number)
@@ -35,6 +36,15 @@ def rest(n: int) -> int:
     return b % 7
 
 
+def odds(n: int, k: int) -> float:
+    return comb(n % 90, k) / comb(n % 90 + 7, k) if 0 <= k <= n % 90 else 0.0
+
+
+def ways(n: int) -> int:
+    n = n % 33
+    return factorial(n) // factorial(n - n // 2) // factorial(n // 2)
+
+
 def only() -> int:
     a = 1
     for i in range(1, 60):
@@ -52,7 +62,7 @@ class Wide(unittest.TestCase):
             run = lambda *args: subprocess.run([str(ROOT / "paint2blood"), *map(str, args)], capture_output=True, text=True).stdout
             run("prime", root / "lib", root / "port")
             out = run("draft", root / "port", "--seed", 3, "--cases", 100)
-            for name in ("catalan", "lucas"):
+            for name in ("catalan", "lucas", "odds", "ways"):
                 self.assertRegex(out, rf"█ wide.{name} .*with 128 bits inside")
             self.assertRegex(out, r"█ wide.total .*results\n")  # nothing gets slower without need
             self.assertRegex(out, r"▓ wide.rest .*as larger ones outgrow 64 bits")
