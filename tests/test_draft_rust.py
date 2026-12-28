@@ -1197,6 +1197,10 @@ pub struct Tone { pub v: u8 }
 impl PartialEq for Tone { fn eq(&self, other: &Tone) -> bool { elsewhere::same(self.v, other.v) } }
 pub fn alike(a: Tone, b: Tone) -> bool { a == b }
 pub fn rarely(a: Tone, b: Tone) -> u8 { if a.v > 250 && a == b { 1 } else { b.v / 2 } }
+struct Held { tone: Tone, on: bool }
+impl Drop for Held { fn drop(&mut self) { if self.on && self.tone == (Tone { v: 1 }) { self.tone.v = 2 } } }
+fn at(all: &[u8], n: u8) -> u8 { all[n as usize] }
+pub fn unwound(n: u8) -> u8 { let mut h = Held { tone: Tone { v: n }, on: n > 240 }; let x = at(&[7; 241], n); h.on = false; x / 2 + n / 4 }
 """,
     "io.rs": r"""use std::io as imp;
 pub use self::imp::{Result, Write};
@@ -1467,8 +1471,11 @@ pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_al
             crate.mkdir()
             for name, text in INKS.items():
                 (crate / name).write_text(text)
-            self.assertIn("Wrote 11 stubs", run("prime", crate, port).stdout)
-            self.assertIn("9 of 11 unwritten functions drafted and matching", run("draft", port, "--seed", 5).stdout)
+            self.assertIn("Wrote 14 stubs", run("prime", crate, port).stdout)
+            out = run("draft", port, "--seed", 5).stdout
+            self.assertIn("10 of 14 unwritten functions drafted and matching", out)
+            # The process stops there, as it comes to that method during a panic; smaller inputs go without it.
+            self.assertRegex(out, r"░ inks\.unwound +translated, but it needs a method that can't be built on its own")
             # One that needs a method that isn't there never counts, not even when most inputs go without it.
             file = port / "src/inks.blood"
             for name, body in {"alike": "a.v == b.v", "rarely": "if a.v > 250 && a.v == b.v { 1 } else { b.v / 2 }"}.items():
@@ -1478,7 +1485,7 @@ pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_al
             done = run("check", port, "--seed", 6).stdout
             for name in ("alike", "rarely"):
                 self.assertRegex(done, rf"· inks\.{name} +can't be painted +needs a method that can't be built on its own")
-            self.assertIn("9 painted, 0 differ", done)
+            self.assertIn("10 painted, 0 differ", done)
 
     def test_results_without_fields(self):
         # Two of these always give the same but for how many there are.

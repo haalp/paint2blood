@@ -233,22 +233,28 @@ pub fn usable(kind: str, reply: str) -> bool fails { std.json.Bad } {
     field(want, "error").is_some()
 }
 
+/// Whether the original came to a method that can't be built on its own.
+pub fn lacking(replies: Vec<str>) -> bool fails { std.json.Bad } {
+    for r in replies { if r.contains("\"missing\"") && field(std.json.Value.parse(r)?, "missing").is_some() { return true } }
+    false
+}
+
 pub fn judge(item: rules.Item, inputs: Vec<Vec<str>>, wants: Vec<str>, gots: Vec<str>, tolerance: f64) -> Row
     fails { std.json.Bad } {
     let row = Row { key: item.key.clone(), lines: item.f.lines, status: .Weak, detail: "" }
     let compared: u64 = 0
     let skipped: u64 = 0
     let outcomes: Set<str> = Set.new()
+    // It isn't known what the original does there, so what other inputs give isn't enough.
+    if lacking(wants)? {
+        row.status = .No
+        row.detail = "needs a method that can't be built on its own"
+        return row
+    }
     for w in wants {
         if field(std.json.Value.parse(w)?, "changes") is .Some(name) {
             row.status = .No
             row.detail = "changes its argument ${name.as_str() ?? ""}"
-            return row
-        }
-        // It isn't known what the original does there, so what other inputs give isn't enough.
-        if field(std.json.Value.parse(w)?, "missing").is_some() {
-            row.status = .No
-            row.detail = "needs a method that can't be built on its own"
             return row
         }
         if field(std.json.Value.parse(w)?, "differs") is .Some(with) {

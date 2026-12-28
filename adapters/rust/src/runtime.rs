@@ -83,7 +83,15 @@ mod p2b {
     /// Set when an argument was a value that its type doesn't have.
     pub static BAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     /// For a method that can't be built here: what needs it has no answer to compare, also when the panic is caught.
-    pub fn missing() -> ! { MISSING.store(true, std::sync::atomic::Ordering::Relaxed); panic!() }
+    /// It is said at once: a panic during another one stops the process.
+    pub fn missing() -> ! {
+        if !MISSING.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            use std::io::Write;
+            let mut out = std::io::stdout();
+            let _ = writeln!(out, "{{\"missing\":true}}").and_then(|_| out.flush());
+        }
+        panic!()
+    }
     pub static MISSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     macro_rules! above_zero { ($($t:ident $of:ty),*) => { $(
         impl Arg for std::num::$t {
@@ -284,7 +292,7 @@ fn main() {
     for r in lines {
         p2b::BAD.store(false, std::sync::atomic::Ordering::Relaxed);
         let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| p2b_call(r.get("module").text(), r.get("name").text(), r.get("args"))));
-        if p2b::MISSING.swap(false, std::sync::atomic::Ordering::Relaxed) { writeln!(out, "{{\"missing\":true}}").unwrap(); continue }
+        if p2b::MISSING.swap(false, std::sync::atomic::Ordering::Relaxed) { continue }
         if p2b::BAD.load(std::sync::atomic::Ordering::Relaxed) { writeln!(out, "{{\"skip\":\"an argument its type doesn't have\"}}").unwrap(); continue }
         writeln!(out, "{}", reply.unwrap_or_else(|_| "{\"error\":\"panic\"}".into())).unwrap();
     }

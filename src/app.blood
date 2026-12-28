@@ -569,7 +569,8 @@ fn compare(p: Project, o: Options, seed: u64, mut timings: str, mut speeds: Vec<
         let small = false
         // Many of these grow fast with their input, or fail on lists that don't fit together: small ones may do.
         for most in [20u64, 8] {
-            if asked.problem.is_empty() || item.f.params.is_empty() || enough { break }
+            // Other inputs may go without a method that isn't there, which changes nothing about these.
+            if asked.problem.is_empty() || item.f.params.is_empty() || enough || verdict.lacking(asked.replies)? { break }
             let fewer = fuzz.cases(item, p.domains.get(item.key) ?? .Null, o.cases, seed, most)
             let again = ask_original(item, fewer, p.language, p.root, p.scratch, std.num.min(o.timeout, 3), 4, 40)?
             if again.problem.is_empty() {

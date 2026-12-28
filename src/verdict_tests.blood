@@ -40,6 +40,8 @@ test "only results that fit can be compared" {
     assert !usable("i64", "{\"ok\":9223372036854775808}")?
     assert !usable("i64", "{\"skip\":\"\"}")?
     assert !usable("i64", "{\"missing\":true}")?
+    assert lacking(["{\"ok\":1}", "{\"missing\":true}", "{\"skip\":\"\"}"])?
+    assert !lacking(["{\"ok\":\"missing\"}", "{\"ok\":[\"\\\"missing\\\"\"]}"])?
 }
 
 fn equal(kind: str, a: str, b: str) -> bool { same(kind, json(a), json(b), 0.0) }
