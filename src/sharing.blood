@@ -180,7 +180,8 @@ fn unsliced(n: draft_go.Node) -> draft_go.Node { if n.k == "slice" { unsliced(n.
 /// Appends that aren't kept in a variable still write where their first argument ends, and so do
 /// functions that append to an argument. `last` is what a return works out: nothing runs after it.
 fn appends(n: draft_go.Node, kept: bool, last: Option<draft_go.Node>, mut s: Seen) fails { draft.Cannot } {
-    if n.k.starts_with("own") && draft_go.writes(last_of(n)) {
+    // Where nothing but numbers and texts are behind the links, there is no memory there that anything else could share.
+    if n.k.starts_with("own") && draft_go.writes(last_of(n)) && n.a[n.a.len() - 1].t != "plain" {
         // It may put any slice that it is given behind a link, and set, cut and grow those there.
         let r = draft_go.HEAP.clone()
         s.written.insert(r.clone())

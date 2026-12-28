@@ -1999,6 +1999,41 @@ func (t *Tree[K]) Has(key K) bool {
 	}
 	return false
 }
+
+// Chain is a list whose items know the next.
+type Chain[T comparable] struct {
+	first, last *link[T]
+	size        int
+}
+
+type link[T comparable] struct {
+	value T
+	next  *link[T]
+}
+
+func (c *Chain[T]) Append(values ...T) {
+	for _, v := range values {
+		one := &link[T]{value: v}
+		if c.size == 0 {
+			c.first, c.last = one, one
+		} else {
+			c.last.next = one
+			c.last = one
+		}
+		c.size++
+	}
+}
+
+func (c *Chain[T]) At(i int) (T, bool) {
+	for l := c.first; l != nil; l = l.next {
+		if i == 0 {
+			return l.value, true
+		}
+		i--
+	}
+	var none T
+	return none, false
+}
 '''
 NEAR = r'''package near
 
@@ -2134,6 +2169,27 @@ func (q *Queue) Total() (total int) {
 	}
 	return total
 }
+
+// Kept holds numbers in the order in which they came first.
+type Kept struct {
+	seen  map[int]int
+	order *store.Chain[int]
+}
+
+func (k *Kept) Put(key, value int) {
+	if _, there := k.seen[key]; !there {
+		k.order.Append(key)
+	}
+	k.seen[key] = value
+}
+
+func (k *Kept) PutAll(keys ...int) {
+	for i, key := range keys {
+		k.Put(key, i)
+	}
+}
+
+func (k *Kept) First() (int, bool) { return k.order.At(0) }
 
 // Walk goes over a list that it doesn't change.
 type Walk struct {

@@ -118,6 +118,50 @@ func isLink(t string) bool { return strings.HasPrefix(t, "link ") }
 // holdsLinks: values of this type lead into the lists of linked structs.
 func holdsLinks(t string) bool { return strings.Contains(t, "link ") || strings.Contains(t, "linked") }
 
+// plainLinks: what is behind the links that this function is handed or gives holds no list or map, which others could see
+// change. The links themselves are only numbers here.
+func (c *checker) plainLinks(f *types.Func) bool {
+	s := f.Type().(*types.Signature)
+	all := append(slices.Collect(s.Params().Variables()), slices.Collect(s.Results().Variables())...)
+	if s.Recv() != nil {
+		all = append(all, s.Recv())
+	}
+	for _, v := range all {
+		if !holdsLinks(c.blood(v.Type())) {
+			continue
+		}
+		t := types.Unalias(v.Type())
+		if p, ok := t.(*types.Pointer); ok {
+			t = types.Unalias(p.Elem())
+		}
+		named, ok := t.(*types.Named)
+		if !ok {
+			return false
+		}
+		k := c.p.imported(named.Obj().Pkg().Path())
+		if k == nil || k.types[named.Obj().Name()] == nil {
+			return false
+		}
+		c.p.at = k
+		kind := c.p.named(k, k.types[named.Obj().Name()], nil)
+		if c.linkTo(t) {
+			kind = "Option<Box<" + kind + ">>"
+		}
+		for {
+			_, rest, more := strings.Cut(kind, "Option<Box<")
+			if !more {
+				break
+			}
+			inside := rest[:until(rest)]
+			if strings.Contains(inside, "Vec<") || strings.Contains(inside, "Map<") || strings.Contains(inside, "Set<") || strings.Contains(unlinked(inside), "Option<") {
+				return false
+			}
+			kind = rest[len(inside):]
+		}
+	}
+	return true
+}
+
 // inHeap: calling the function takes the lists of linked structs along.
 func (c *checker) inHeap(f *types.Func) bool {
 	s := f.Type().(*types.Signature)
@@ -323,7 +367,7 @@ func (m *maker) lent(n Node, addressed, changes bool) Node {
 		no("a pointer that may be nil, given to a function")
 	}
 	if changes {
-		if !isPlace(n) && !(n.K == "there" && isPlace(n.A[0])) {
+		if !isPlace(n) && !(n.K == "there" && (isPlace(n.A[0]) || n.A[0].K == "zero")) {
 			no("a function that changes a value nobody keeps")
 		}
 		return node("lend", "", t, n)
@@ -357,10 +401,10 @@ func (m *maker) certain(n Node, d *ast.FuncDecl, at int) Node {
 	}
 	if ok && m.c.p.strict(m.c, d, at) {
 		return node("there", how, "pointer "+of, n)
-	} else if ok && changes && m.split == nil && m.depth < 3 && isPlace(n) && m.c.p.gives[d].all() == 0 {
+	} else if ok && changes && m.split == nil && m.depth < 3 && (isPlace(n) || n.K == "zero") {
 		m.split = &split{at, n, ""}
 		return node("there", how, "pointer "+of, n)
-	} else if ok && m.split == nil && m.depth < 3 && m.c.p.gives[d].all() == 0 && len(m.c.p.changed(d)) == 0 {
+	} else if ok && m.split == nil && m.depth < 3 && len(m.c.p.changed(d)) == 0 {
 		m.split = &split{at, n, m.fresh("known")}
 		return node("name", m.split.name, "pointer "+of)
 	}
@@ -382,7 +426,7 @@ func (m *maker) either(s *split, d *ast.FuncDecl, args []Node, made Node) Node {
 		vars = append(vars, f.Recv())
 	}
 	vars = append(vars, slices.Collect(f.Params().Variables())...)
-	if f.Variadic() || s.at >= len(vars) || len(vars) != len(inputs(d)) {
+	if s.at >= len(vars) || len(vars) != len(inputs(d)) {
 		no("a pointer that may be nil, given to a function")
 	}
 	sub := *m

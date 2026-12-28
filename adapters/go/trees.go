@@ -812,7 +812,11 @@ func (m *maker) call(e *ast.CallExpr) Node {
 			if m.c.p.effectsOf(d).linked || len(m.c.p.effectsOf(d).deep) > 0 {
 				how = "w"
 			}
-			args = append(args, node("heap", how, ""))
+			what := ""
+			if m.c.plainLinks(f) {
+				what = "plain"
+			}
+			args = append(args, node("heap", how, what))
 		}
 		made := node(kind, module+"."+called(d), t, args...)
 		// Which of its arguments the result may share memory with, and whether what is behind links.
@@ -843,11 +847,13 @@ func (m *maker) call(e *ast.CallExpr) Node {
 		if m.c.p.leavesNil(d) {
 			made.S += "nilmap"
 		}
+		if apart != nil {
+			made = m.either(apart, d, args, made)
+		} else if slices.ContainsFunc(args, func(x Node) bool { return x.K == "lend" && x.A[0].K == "there" && x.A[0].A[0].K == "zero" }) {
+			made = node("there", "", t, node("zero", "", "maybe "+t)) // it looks at what a nil pointer leads to
+		}
 		if of, ok := strings.CutPrefix(t, "maybe "); ok && m.c.p.sure(m.c, d) {
 			return node("there", "", "pointer "+of, made)
-		}
-		if apart != nil {
-			return m.either(apart, d, args, made)
 		}
 		return made
 	}
@@ -992,9 +998,18 @@ func (m *maker) block(list []ast.Stmt) Node {
 				}
 			}
 		}
-		out = append(out, m.statement(list[i]))
+		made := m.statement(list[i])
+		if (made.K == "set" || made.K == "change") && nowhere(made.A[0]) || made.K == "sets" && slices.ContainsFunc(made.A[:len(made.A)/2], nowhere) {
+			// Setting something in what a nil pointer leads to panics, and nothing comes after that.
+			return node("block", "", "", append(out, node("fail", "panic", ""))...)
+		}
+		out = append(out, made)
 	}
 	return node("block", "", "", out...)
+}
+
+func nowhere(n Node) bool {
+	return n.K == "there" && n.A[0].K == "zero" || (n.K == "field" || n.K == "index") && nowhere(n.A[0])
 }
 
 // tried is attempt where that is certain. Otherwise the error may still be kept as a value.
