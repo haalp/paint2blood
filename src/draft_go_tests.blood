@@ -156,4 +156,12 @@ test "the attribute goes in front of the function and away again" {
     let made = put_body(text, "f", "@overflow(wrap)\n    return x + 1\n")
     assert made.contains("original\n@overflow(wrap)\npub fn f(x: i64) -> i64 fails { paint.Raise } {\n    return x + 1\n}\n")
     assert put_body(made, "f", "") == text
+    // The first brace at the start of a line ends the function, so nothing in a body may look like one.
+    let order = node("field", "order", "fn(i64, i64) -> i64", [name("b", "struct m.Box")])
+    let called = node("apply", "", "i64", [order, name("x", "i64"), name("x", "i64")])
+    let several = node("spread", "p q", "i64", [name("two", "(i64, i64)"), binary("+", "i64", name("p", "i64"), name("q", "i64"))])
+    for n in [called, several] {
+        let whole = put_body(text, "f", result(n))
+        assert whole.contains("return ({") && put_body(whole, "f", "") == text
+    }
 }

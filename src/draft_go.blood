@@ -628,7 +628,7 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         "spread" => {
             // f(g()), where g gives several values.
             let names = [prime.function_name(x) for x in n.v.split(" ")]
-            code("({\n    let (${std.text.join(names, ", ")}) = ${expr(n.a[0], mut m)?.t}\n    ${expr(n.a[1], mut m)?.t}\n})")
+            code("({\n        let (${std.text.join(names, ", ")}) = ${expr(n.a[0], mut m)?.t}\n        ${expr(n.a[1], mut m)?.t}\n    })")
         },
         "either" => {
             // A function that may not look at the pointer: another one is there for when it's nil.
@@ -757,7 +757,7 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
             if n.a[0].k == "name" { return code("${f.t}(${std.text.join(given, ", ")})") }
             // What stands in a field gets a name to be called by.
             let by = fresh("by", mut m)
-            code("({\n    let $by = ${f.t}\n    $by(${std.text.join(given, ", ")})\n})")
+            code("({\n        let $by = ${f.t}\n        $by(${std.text.join(given, ", ")})\n    })")
         },
         "method" => {
             let on = expr(n.a[0], mut m)?

@@ -1055,8 +1055,17 @@ type __p2bPlace struct {
 
 var __p2bInside = map[__p2bPlace]bool{}
 var __p2bSize = 0
+var __p2bDeep = 0
 
 func __p2bEncode(v __reflect.Value) (string, bool) {
+	// JSON is read up to 128 levels.
+	if v.Kind() != __reflect.Pointer {
+		__p2bDeep++
+		defer func() { __p2bDeep-- }()
+		if __p2bDeep > 120 {
+			return "", false
+		}
+	}
 	list := func(n int, item func(i int) (string, bool)) (string, bool) {
 		out := make([]string, n)
 		for i := range out {
