@@ -504,6 +504,7 @@ fn library(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         let made = as_json(x.t, t)?
         return code(if name.ends_with(", both") { "(golang.json($made), false)" } else { "golang.sure((golang.json($made), false))?" })
     }
+    if name == "encoding/json.Unmarshal" { return code("golang.json_ints($all)") }
     let how = match reading { "strconv.Atoi" => "atoi", "strconv.ParseInt" => "parse_int", "strconv.ParseUint" => "parse_uint", "strconv.ParseBool" => "parse_bool", "strconv.ParseFloat" => "parse_float", _ => "" }
     if !how.is_empty() {
         for i in 1..n.a.len() { if n.a[i].k != "const" { fail cannot("a number read in a varying base") } }

@@ -967,6 +967,25 @@ func (m *maker) harmless(e ast.Expr) bool {
 	return ok
 }
 
+// fields are what an error of the project's own type is made of, or nil for another error.
+func fields(e ast.Expr) []ast.Expr {
+	if u, ok := e.(*ast.UnaryExpr); ok && u.Op == token.AND {
+		e = u.X
+	}
+	made, ok := e.(*ast.CompositeLit)
+	if !ok {
+		return nil
+	}
+	out := []ast.Expr{}
+	for _, x := range made.Elts {
+		if pair, ok := x.(*ast.KeyValueExpr); ok {
+			x = pair.Value
+		}
+		out = append(out, x)
+	}
+	return out
+}
+
 // failure tells whether an error result is surely set (true) or surely nil (false).
 func (m *maker) failure(e ast.Expr) bool {
 	e = ast.Unparen(e)
@@ -1228,6 +1247,16 @@ func (m *maker) returned(s *ast.ReturnStmt) Node {
 			return node("block", "", "", node("run", "", "", m.expr(call)), node("return", "", ""))
 		}
 	}
+	if b, ok := ast.Unparen(s.Results[0]).(*ast.BinaryExpr); ok && (b.Op == token.EQL || b.Op == token.NEQ) && m.c.info.Types[b.Y].IsNil() {
+		if call := m.alone(b.X); call != nil { // return f() == nil, for an error
+			name := m.fresh("wrong")
+			set := node("name", name, "bool")
+			if b.Op == token.EQL {
+				set = node("not", "", "bool", set)
+			}
+			return node("block", "", "", node("caught", "", "()", node("new", name, "error"), node("skip", "", ""), m.expr(call)), give([]Node{set}))
+		}
+	}
 	if len(s.Results) == 1 && len(m.results) > 1 { // return f(), which has the same results
 		return node("return", map[bool]string{true: "error"}[m.fails], "", m.expr(s.Results[0]))
 	}
@@ -1250,6 +1279,8 @@ func (m *maker) returned(s *ast.ReturnStmt) Node {
 		risky, last := slices.Clone(s.Results[:count]), ast.Unparen(s.Results[count])
 		if c, ok := last.(*ast.CallExpr); ok && m.words(c) {
 			risky = append(risky, c.Args...)
+		} else if parts := fields(last); parts != nil {
+			risky = append(risky, parts...)
 		} else if !m.failure(last) {
 			risky = nil
 			last = nil
@@ -1480,6 +1511,9 @@ func (m *maker) assigned(s *ast.AssignStmt) Node {
 	if len(s.Lhs) == 1 && isErrorType(m.lhsType(s.Lhs[0])) {
 		if call := m.alone(s.Rhs[0]); call != nil {
 			return m.caught(call, nil, s.Lhs[0], s.Tok)
+		}
+		if call, ok := ast.Unparen(s.Rhs[0]).(*ast.CallExpr); ok && m.function(call) != nil && m.function(call).FullName() == "encoding/json.Unmarshal" {
+			return m.unpacked(call, s)
 		}
 		value := m.flag(s.Rhs[0])
 		return node("set", "", "", m.target(s.Lhs[0], s.Tok), value)

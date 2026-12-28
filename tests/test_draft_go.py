@@ -2308,6 +2308,70 @@ func (w *Walk) Value() int {
 }
 '''
 
+READ = r'''package read
+
+import (
+	"encoding/json"
+	"errors"
+)
+
+type fault struct{ text string }
+
+func (f fault) Error() string { return f.text }
+
+type Stack struct{ items []int }
+
+func (s *Stack) Fill(data []byte) error {
+	var xs []int
+	err := json.Unmarshal(data, &xs)
+	if err == nil {
+		s.items = nil
+		for _, x := range xs {
+			s.items = append(s.items, x)
+		}
+	}
+	return err
+}
+
+func (s *Stack) FillAll(data []byte) error { return s.Fill(data) }
+
+// Known gives what is there beside an error too.
+func Known(data []byte) ([]int, bool) {
+	var xs []int
+	if err := json.Unmarshal(data, &xs); err != nil {
+		return xs, false
+	}
+	return append(xs, 1), true
+}
+
+func odd(n int) error {
+	if n%2 == 0 {
+		return errors.New("even")
+	}
+	return nil
+}
+func Even(n int) bool { return odd(n) != nil }
+func Fine(n int) bool { return odd(n/3) == nil }
+func Told(xs []string, n int) (int, error) {
+	if n > 3 {
+		return 0, fault{xs[n-4]}
+	}
+	return len(xs), nil
+}
+'''
+
+UNREAD = r'''package unread
+
+import "encoding/json"
+
+type box struct{ xs []int }
+
+func Again(data []byte, xs []int) []int { _ = xs; err := json.Unmarshal(data, &xs); if err != nil { return nil }; return xs } // JSON that is read into a list that may hold something
+func Boxed(data []byte, b box) int { err := json.Unmarshal(data, &b.xs); if err != nil { return 0 }; return len(b.xs) } // JSON that is read into this
+func Pairs(data []byte) int { var m map[string]int; err := json.Unmarshal(data, &m); if err != nil { return 0 }; return len(m) } // JSON that is read into a value of type map[string]int
+func Twice(data []byte) int { var xs []int; for i := 0; i < 2; i++ { err := json.Unmarshal(data, &xs); if err != nil { return 0 } }; return len(xs) } // JSON that is read into a list that may hold something
+'''
+
 LEFT = r'''package left
 
 import "example.com/left/sub"
@@ -2460,6 +2524,10 @@ class DraftGo(unittest.TestCase):
 
     def test_what_may_be_nil_and_json(self):
         self.drafts_all("wide", WIDE)
+
+    def test_errors_and_json_that_is_read(self):
+        self.drafts_all("read", READ)
+        self.refuses_all("unread", UNREAD)
 
     def test_parts_that_change(self):
         self.drafts_all("parts", PARTS)

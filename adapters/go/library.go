@@ -339,6 +339,36 @@ func (m *maker) caught(call *ast.CallExpr, values []ast.Expr, failed ast.Expr, t
 	return node("caught", "", value.T, to, into, value)
 }
 
+// unpacked reads `err := json.Unmarshal(data, &list)` for a list of whole numbers that is still nil.
+func (m *maker) unpacked(call *ast.CallExpr, s *ast.AssignStmt) Node {
+	u, ok := ast.Unparen(call.Args[1]).(*ast.UnaryExpr)
+	if !ok || u.Op != token.AND || asIdent(u.X) == nil {
+		no("JSON that is read into this")
+	}
+	v, _ := m.c.info.ObjectOf(asIdent(u.X)).(*types.Var)
+	if v == nil || m.c.blood(v.Type()) != "Vec<i64>" {
+		no("JSON that is read into a value of type %s", types.TypeString(v.Type(), func(p *types.Package) string { return p.Name() }))
+	}
+	// Nothing touches the list before, and the call runs once.
+	empty, early := false, false
+	ast.Inspect(m.decl, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.ValueSpec:
+			empty = empty || len(n.Values) == 0 && slices.ContainsFunc(n.Names, func(id *ast.Ident) bool { return m.c.info.Defs[id] == v })
+		case *ast.ForStmt, *ast.RangeStmt, *ast.FuncLit, *ast.LabeledStmt:
+			early = early || n.Pos() < call.Pos() && call.Pos() < n.End()
+		case *ast.Ident:
+			early = early || m.c.info.Uses[n] == v && n.Pos() < u.Pos()
+		}
+		return true
+	})
+	if !empty || early {
+		no("JSON that is read into a list that may hold something")
+	}
+	value := node("call", "encoding/json.Unmarshal", "(Vec<i64>, bool)", m.expr(call.Args[0]))
+	return node("split", "", value.T, value, m.expr(u.X), m.target(s.Lhs[0], s.Tok))
+}
+
 // beside is what this function gives beside every error: "0" for nothing, "NaN", or a number. It is "" when that isn't always the same.
 func (p *project) beside(c *checker, d *ast.FuncDecl) string {
 	if d == nil {

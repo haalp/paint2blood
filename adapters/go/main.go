@@ -42,6 +42,8 @@ type Function struct {
 	Params  []Param `json:"params"`
 	Returns string  `json:"returns"`
 	Uses    []Use   `json:"uses"`
+	// Inputs that are worth a try, each as JSON.
+	Hints []string `json:"hints,omitempty"`
 }
 
 var scalars = map[string]string{"int": "i64", "int64": "i64", "int32": "i32", "rune": "i32", "int16": "i16", "int8": "i8",
@@ -931,6 +933,35 @@ func (p *project) each(do func(k *pkg, f *ast.File, d *ast.FuncDecl)) {
 	}
 }
 
+// hints are lists written as JSON, for a function that reads one: bytes by chance are hardly ever JSON.
+func hints(d *ast.FuncDecl) []string {
+	out := []string{}
+	ast.Inspect(d, func(n ast.Node) bool {
+		if s, ok := n.(*ast.SelectorExpr); !ok || s.Sel.Name != "Unmarshal" || asIdent(s.X) == nil || asIdent(s.X).Name != "json" || len(out) > 0 {
+			return true
+		}
+		texts := []string{"[]", " [ 7 ]\n", "null", "[null, 4]", "[1.5]", "[1, \"2\"]", "{\"1\": 2}", "[3, 4", "5"}
+		for i := 0; i < 21; i++ {
+			list := []int{}
+			for j := 0; j <= i%6; j++ {
+				list = append(list, (i*37+j*j*11)%50-9)
+			}
+			text, _ := json.Marshal(list)
+			texts = append(texts, string(text))
+		}
+		for _, text := range texts {
+			numbers := []int{}
+			for _, b := range []byte(text) {
+				numbers = append(numbers, int(b))
+			}
+			hint, _ := json.Marshal(numbers)
+			out = append(out, string(hint))
+		}
+		return true
+	})
+	return out
+}
+
 func facts(src string) {
 	p := load(src)
 	found := []Function{}
@@ -938,6 +969,7 @@ func facts(src string) {
 		start, end := p.fset.Position(d.Pos()).Line, p.fset.Position(d.End()).Line
 		fn := Function{Module: k.module, Name: called(d), Line: start, Lines: end - start + 1, Uses: p.effectsOf(d).uses}
 		fn.Params, fn.Returns, fn.Trouble = p.signature(k, f, d, p.changed(d))
+		fn.Hints = hints(d)
 		found = append(found, fn)
 	})
 	if p.skipped == nil {
