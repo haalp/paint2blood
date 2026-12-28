@@ -256,6 +256,10 @@ func (c *checker) blood(t types.Type) string {
 	switch t := t.Underlying().(type) {
 	case *types.Signature:
 		return function(t)
+	case *types.Interface:
+		if isAny(t) {
+			return "i64"
+		}
 	case *types.Basic:
 		if t.Info()&types.IsUntyped != 0 {
 			t = types.Default(t).(*types.Basic)
@@ -279,6 +283,12 @@ func (c *checker) blood(t types.Type) string {
 		}
 	}
 	return ""
+}
+
+// isAny: a type for values of every type. An int stands for those.
+func isAny(t types.Type) bool {
+	i, ok := t.Underlying().(*types.Interface)
+	return ok && i.NumMethods() == 0 && i.NumEmbeddeds() == 0
 }
 
 // function is the type of a function that can be a value: see given in main.go.
@@ -495,6 +505,10 @@ func (m *maker) expr(e ast.Expr) Node {
 		return m.call(e)
 	case *ast.FuncLit:
 		no("a function value")
+	case *ast.TypeAssertExpr:
+		if e.Type != nil && isAny(m.typeOf(e.X)) && m.typeOf(e.Type).String() == "int" {
+			return m.expr(e.X)
+		}
 	case *ast.StarExpr:
 		return m.deref(m.expr(e.X), m.typeOf(e))
 	case *ast.SelectorExpr:
@@ -1285,6 +1299,9 @@ func (m *maker) statement(s ast.Stmt) Node {
 	case *ast.ExprStmt:
 		return m.effect(s)
 	case *ast.BranchStmt:
+		if s.Tok == token.GOTO {
+			return m.block(m.ending(s))
+		}
 		if s.Label != nil || s.Tok != token.BREAK && s.Tok != token.CONTINUE {
 			no("a jump to a label")
 		}
@@ -1328,7 +1345,10 @@ func (m *maker) statement(s ast.Stmt) Node {
 	case *ast.SwitchStmt:
 		return m.choice(s)
 	case *ast.LabeledStmt:
-		no("a label")
+		if !m.jumpedTo(s) {
+			no("a label")
+		}
+		return m.statement(s.Stmt)
 	case *ast.DeferStmt:
 		no("defer")
 	case *ast.TypeSwitchStmt:
@@ -1336,6 +1356,61 @@ func (m *maker) statement(s ast.Stmt) Node {
 	}
 	no("%T", s)
 	return Node{}
+}
+
+// ending is what stands from a label further down to where the function ends, for a goto. It is written out where the jump is.
+func (m *maker) ending(s *ast.BranchStmt) []ast.Stmt {
+	if m.decl == nil || m.decl.Body == nil {
+		no("a jump to a label")
+	}
+	all := m.decl.Body.List
+	for i := range all {
+		l, ok := all[i].(*ast.LabeledStmt)
+		if !ok || l.Label.Name != s.Label.Name || l.Pos() < s.Pos() {
+			continue
+		}
+		out := []ast.Stmt{l.Stmt}
+		for _, x := range all[i+1:] {
+			if _, ended := out[len(out)-1].(*ast.ReturnStmt); ended {
+				break
+			}
+			if l, ok := x.(*ast.LabeledStmt); ok {
+				x = l.Stmt
+			}
+			out = append(out, x)
+		}
+		_, ended := out[len(out)-1].(*ast.ReturnStmt)
+		for _, x := range out {
+			ast.Inspect(x, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.BranchStmt, *ast.DeclStmt, *ast.FuncLit:
+					ended = false // a name can't be declared twice
+				case *ast.AssignStmt:
+					ended = ended && n.Tok != token.DEFINE
+				}
+				return true
+			})
+		}
+		if ended && len(out) < 6 {
+			return out
+		}
+	}
+	no("a jump to a label")
+	return nil
+}
+
+// jumpedTo: a label that only has a goto lead to it.
+func (m *maker) jumpedTo(s *ast.LabeledStmt) bool {
+	found, only := false, true
+	if m.decl != nil {
+		ast.Inspect(m.decl.Body, func(n ast.Node) bool {
+			if b, ok := n.(*ast.BranchStmt); ok && b.Label != nil && b.Label.Name == s.Label.Name {
+				found, only = true, only && b.Tok == token.GOTO
+			}
+			return true
+		})
+	}
+	return found && only
 }
 
 func (m *maker) declared(s *ast.DeclStmt) Node {

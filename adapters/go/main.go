@@ -63,7 +63,14 @@ func (p *project) kind(k *pkg, f *ast.File, e ast.Expr, open ...*ast.TypeSpec) s
 		if k.types[t.Name] != nil {
 			return p.named(k, k.types[t.Name], open)
 		}
+		if t.Name == "any" {
+			return "i64" // taken for an int, as a type parameter would be
+		}
 		return scalars[t.Name]
+	case *ast.InterfaceType:
+		if len(t.Methods.List) == 0 {
+			return "i64"
+		}
 	case *ast.SelectorExpr:
 		if x, ok := t.X.(*ast.Ident); ok {
 			if of := p.imported(importsOf(f)[x.Name]); of != nil && of.types[t.Sel.Name] != nil {
@@ -273,6 +280,8 @@ func (p *project) spell(k *pkg, f *ast.File, e ast.Expr, imports map[string]stri
 		return "[]" + p.spell(k, f, t.Elt, imports)
 	case *ast.StructType:
 		return "struct{}" // in a set
+	case *ast.InterfaceType:
+		return "interface{}"
 	case *ast.FuncType:
 		all := []string{}
 		for _, x := range t.Params.List {
@@ -966,6 +975,10 @@ func __p2bDecode(raw []byte, v __reflect.Value) error {
 			}
 		}
 		return nil
+	case __reflect.Interface: // for anything there is an int
+		x, err := __strconv.Atoi(string(raw))
+		v.Set(__reflect.ValueOf(x))
+		return err
 	case __reflect.Func:
 		for _, f := range __p2bGiven[string(raw)] {
 			if __reflect.TypeOf(f).ConvertibleTo(v.Type()) {
@@ -1057,6 +1070,9 @@ var __p2bInside = map[__p2bPlace]bool{}
 var __p2bSize = 0
 var __p2bDeep = 0
 
+// Something that can be anything was nil, or no int: a port, which only has ints there, can't be right then.
+var __p2bOdd = false
+
 func __p2bEncode(v __reflect.Value) (string, bool) {
 	// JSON is read up to 128 levels.
 	if v.Kind() != __reflect.Pointer {
@@ -1129,6 +1145,12 @@ func __p2bEncode(v __reflect.Value) (string, bool) {
 			return __strconv.Quote(v.Type().Field(i).Name) + ":" + text, ok
 		})
 		return "{" + text + "}", ok
+	case __reflect.Interface:
+		if x, ok := v.Interface().(int); ok {
+			return __strconv.Itoa(x), true
+		}
+		__p2bOdd = true
+		return "0", true
 	case __reflect.Func:
 		// It is told by what it gives for a few numbers.
 		if v.IsNil() {
@@ -1179,6 +1201,7 @@ func __p2bReply(err error, values ...any) string {
 	if err != nil {
 		return "{\"error\":\"error\"}"
 	}
+	__p2bOdd = false
 	out := make([]string, len(values))
 	for i, v := range values {
 		var ok bool
@@ -1186,6 +1209,9 @@ func __p2bReply(err error, values ...any) string {
 		if out[i], ok = __p2bEncode(__reflect.ValueOf(v)); !ok {
 			return "{\"skip\":\"not JSON\"}"
 		}
+	}
+	if __p2bOdd {
+		return "{\"error\":\"a value that is no int\"}"
 	}
 	if len(out) == 1 {
 		return "{\"ok\":" + out[0] + "}"

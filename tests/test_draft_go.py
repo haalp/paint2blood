@@ -2081,6 +2081,40 @@ func Keep(n int, test func(int) bool) int {
 
 func Joined(a, b int, join func(a, b int) int) int { return join(join(a, b), b) }
 
+// Climb leaves its loop for one of two ends.
+func Climb(n int) int {
+	at := 0
+	for i := 1; i < 60; i++ {
+		at += i
+		if at > n {
+			goto over
+		}
+		if at == n {
+			goto there
+		}
+	}
+
+over:
+	at = -at
+	return at
+
+there:
+	at *= 10
+	return at
+}
+
+func corners(n int) (int, int) { return n / 2, n % 7 }
+func add(a, b int) int        { return a - b*2 }
+func Added(n int) int         { return add(corners(n)) }
+
+// Pair holds what can be anything, here an int.
+type Pair struct{ left, right any }
+
+func (p Pair) Same() bool          { return p.left == p.right }
+func (p *Pair) Turn()              { p.left, p.right = p.right, p.left }
+func (p Pair) Sum() int            { return p.left.(int) + 2*p.right.(int) }
+func Pick(all []interface{}, i int) any { return all[i] }
+
 // Queue holds a list of another package, which may not be there.
 type Queue struct {
 	list *store.List[int]

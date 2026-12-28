@@ -145,6 +145,8 @@ func refers(t types.Type) bool {
 	switch t := t.Underlying().(type) {
 	case *types.Basic, *types.Signature:
 		return false
+	case *types.Interface:
+		return !isAny(t)
 	case *types.Array:
 		return refers(t.Elem())
 	case *types.Struct:
@@ -231,6 +233,9 @@ func (m *maker) pointTo(n Node, t types.Type) Node {
 // value is an expression where something of a known type is wanted, which matters for pointers and nil.
 func (m *maker) value(e ast.Expr, t string) Node {
 	if m.c.info.Types[e].IsNil() {
+		if t == "i64" {
+			no("nil where any value can be")
+		}
 		return node("zero", "", t)
 	}
 	n := m.one(e)
@@ -329,14 +334,32 @@ func (m *maker) lent(n Node, addressed, changes bool) Node {
 	return n
 }
 
+// calls: there is a function in a struct that is spelled like this.
+func (c *checker) calls(of string) bool {
+	name := of[strings.LastIndex(of, " ")+1:]
+	dot := strings.LastIndex(name, ".")
+	for _, k := range c.p.pkgs {
+		if dot > 0 && k.module == name[:dot] && k.types[name[dot+1:]] != nil {
+			c.p.at = k
+			return strings.Contains(c.p.named(k, k.types[name[dot+1:]], nil), "fn(")
+		}
+	}
+	return false
+}
+
 // certain takes the nil out of a pointer for a function that would panic with it.
 func (m *maker) certain(n Node, d *ast.FuncDecl, at int) Node {
 	changes := slices.Contains(m.c.p.changed(d), at)
-	if of, ok := strings.CutPrefix(n.T, "maybe "); ok && m.c.p.strict(m.c, d, at) {
-		return node("there", "", "pointer "+of, n)
+	of, ok := strings.CutPrefix(n.T, "maybe ")
+	how := ""
+	if ok && m.c.calls(of) {
+		how = "fn"
+	}
+	if ok && m.c.p.strict(m.c, d, at) {
+		return node("there", how, "pointer "+of, n)
 	} else if ok && changes && m.split == nil && m.depth < 3 && isPlace(n) && m.c.p.gives[d].all() == 0 {
 		m.split = &split{at, n, ""}
-		return node("there", "", "pointer "+of, n)
+		return node("there", how, "pointer "+of, n)
 	} else if ok && m.split == nil && m.depth < 3 && m.c.p.gives[d].all() == 0 && len(m.c.p.changed(d)) == 0 {
 		m.split = &split{at, n, m.fresh("known")}
 		return node("name", m.split.name, "pointer "+of)
@@ -540,6 +563,9 @@ func (m *maker) structure(e *ast.CompositeLit, k string) Node {
 		}
 		given[f.Name()] = true
 		if value == nil || m.c.info.Types[value].IsNil() {
+			if isAny(f.Type()) {
+				no("nil where any value can be")
+			}
 			parts = append(parts, node("part", f.Name(), t, node("zero", "", t)))
 			return
 		}

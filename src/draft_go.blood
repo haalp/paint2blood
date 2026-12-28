@@ -1341,7 +1341,8 @@ fn pointed_out(n: Node, at: Node, depth: u64, mut m: Maker) -> str fails { draft
     let now = exchanged(n, at, Node { k: "name", v: held.clone(), t: at.t.clone(), a: [] })
     if lent_out(now) is .Some(_) { fail cannot("two pointers in one statement") }
     let back = "$gap$on = .Some($held)\n"
-    let first = "${gap}let $held = golang.out(mut $on)\n"
+    // A function in it can't be moved, only copied.
+    let first = "${gap}let $held = golang.${if at.v == "fn" { "there($on)" } else { "out(mut $on)" }}\n"
     if n.k != "return" { return "$first${statement(now, depth, mut m)?}$back" }
     if n.a[0].t == "()" { return "$first${statement(Node { k: "run", ..now.clone() }, depth, mut m)?}$back${gap}return\n" }
     let given = fresh("given", mut m)
