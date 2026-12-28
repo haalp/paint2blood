@@ -23,6 +23,8 @@ pub fn i64_i64_ordering_down(x: i64, y: i64) -> std.Ordering { if x > y { .Less 
 pub fn i64_i64_i64_least(x: i64, y: i64) -> i64 { std.num.min(x, y) }
 pub fn i64_i64_i64_most(x: i64, y: i64) -> i64 { std.num.max(x, y) }
 pub fn i64_i64_i64_sum(x: i64, y: i64) -> i64 { x.wrapping_add(y) }
+pub fn i64_i64_i64_up(x: i64, y: i64) -> i64 { if x < y { -1 } else if x > y { 1 } else { 0 } }
+pub fn i64_i64_i64_down(x: i64, y: i64) -> i64 { if x > y { -1 } else if x < y { 1 } else { 0 } }
 pub fn i64_i64_bool_less(x: i64, y: i64) -> bool { x < y }
 pub fn i64_i64_bool_more(x: i64, y: i64) -> bool { x > y }
 pub fn i64_bool_even(x: i64) -> bool { x % 2 == 0 }

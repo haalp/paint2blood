@@ -90,7 +90,7 @@ fn adapter(language: str) -> Vec<str> needs { std.sys.Env } fails { Stop } {
     let dir = "${env_or("PAINT2BLOOD_HOME", ".")}/adapters"
     match language {
         "python" => [env_or("PYTHON", "python3"), "$dir/python.py"],
-        "go" => ["go", "run", "$dir/go/main.go", "$dir/go/alias.go", "$dir/go/closures.go", "$dir/go/generic.go", "$dir/go/library.go", "$dir/go/methods.go", "$dir/go/patterns.go", "$dir/go/pointers.go", "$dir/go/trees.go"],
+        "go" => ["go", "run", "$dir/go/main.go", "$dir/go/alias.go", "$dir/go/closures.go", "$dir/go/fixed.go", "$dir/go/generic.go", "$dir/go/library.go", "$dir/go/methods.go", "$dir/go/patterns.go", "$dir/go/pointers.go", "$dir/go/trees.go"],
         "typescript" => ["node", "$dir/typescript.cjs"],
         "rust" => ["cargo", "run", "-q", "--release", "--manifest-path", "$dir/rust/Cargo.toml", "--target-dir",
             "${env_or("PAINT2BLOOD_CACHE", "/tmp/paint2blood")}/rust", "--"],
@@ -727,7 +727,7 @@ fn familiar(k: kinds.Kind, language: str) -> bool {
     let known = match k.shape {
         .Scalar | .List | .Maybe => true,
         .Tuple | .Table | .Record => true,
-        .Choice => language == "rust" || language == "python" || language == "typescript",
+        .Choice => language == "rust" || language == "python" || language == "typescript" || (language == "go" && k.name.starts_with("fn(")),
         .Set => true,
         .Union => language == "rust",
         .Box | .Again => true,
@@ -883,6 +883,9 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     if with_libm { names.push("libm") }
     if !lists.is_empty() { names.push("pylists") }
     if !regexes.is_empty() { names.push("pyre") }
+    // The same for the part of Go's math that Blood has nothing for.
+    let gomath = if go { std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/helpers/src/gomath.blood")? } else { "" }
+    if go { names.push("gomath") }
     if helper == "rust" { names.push("wide") }
     if helper != "rust" { names.push("linked") }
     if go || helper == "ecma" { names.push("runes") }
@@ -993,6 +996,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     let matching = false
     for i in p.items { if (d.bodies.lookup(i.key) ?? "").contains("pyre.") { matching = true } }
     if matching { std.sys.write_text("$trial/src/pyre.blood", regexes)? }
+    if go { std.sys.write_text("$trial/src/gomath.blood", gomath)? }
     if !wide.is_empty() { std.sys.write_text("$trial/src/wide.blood", wide)? }
     // Most functions in TypeScript take objects apart without it.
     let linking = !typescript
@@ -1069,6 +1073,9 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
         let regex = false
         for key in d.bodies.keys_view() { if (d.bodies.lookup(key) ?? "").contains("pyre.") { regex = true } }
         if regex { std.sys.write_text("$port/src/pyre.blood", regexes)? }
+        for key in d.bodies.keys_view() {
+            if go && (d.bodies.lookup(key) ?? "").contains("gomath.") { std.sys.write_text("$port/src/gomath.blood", gomath)? }
+        }
         if !wide.is_empty() { std.sys.write_text("$port/src/wide.blood", wide)? }
         if !linked.is_empty() && linking { std.sys.write_text("$port/src/linked.blood", linked)? }
         if characters { std.sys.write_text("$port/src/runes.blood", runes)? }

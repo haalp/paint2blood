@@ -3,6 +3,7 @@ package main
 
 import (
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
@@ -127,8 +128,11 @@ func (m *maker) sorts(call *ast.CallExpr, name string) (Node, bool) {
 		return of == "str" || len(of) < 4 && (of[0] == 'i' || of[0] == 'u')
 	}
 	switch name {
-	case "sort.Ints", "sort.Strings", "slices.Sort":
+	case "sort.Ints", "sort.Strings", "slices.Sort", "sort.Float64s":
 		on := m.one(call.Args[0])
+		if on.T == "Vec<f64>" {
+			return node("do", "sort floats", "", on), true
+		}
 		if !plain(on.T) {
 			no("a sort of type %s", on.T)
 		}
@@ -316,26 +320,49 @@ func (m *maker) caught(call *ast.CallExpr, values []ast.Expr, failed ast.Expr, t
 	into := node("skip", "", "")
 	if len(values) > 0 {
 		into = m.target(values[0], tok)
-		if into.K != "skip" && (f == nil || !m.c.p.zeroes(m.c, m.c.bodies[f])) {
-			no("a result kept although its error is ignored")
+		if into.K != "skip" {
+			one := ""
+			if f != nil {
+				one = m.c.p.beside(m.c, m.c.bodies[f])
+			}
+			switch one {
+			case "":
+				no("a result kept although its error is ignored")
+			case "0":
+			case "NaN":
+				return node("caught", "", value.T, to, into, value, node("call", "math.NaN", value.T))
+			default:
+				return node("caught", "", value.T, to, into, value, node("const", one, value.T))
+			}
 		}
 	}
 	return node("caught", "", value.T, to, into, value)
 }
 
-// zeroes: whenever this function gives an error, what it gives beside it is nothing.
-func (p *project) zeroes(c *checker, d *ast.FuncDecl) bool {
+// beside is what this function gives beside every error: "0" for nothing, "NaN", or a number. It is "" when that isn't always the same.
+func (p *project) beside(c *checker, d *ast.FuncDecl) string {
 	if d == nil {
-		return false
+		return ""
 	}
-	ok := true
+	if known, ok := p.besides[d]; ok {
+		return known
+	}
+	p.besides[d] = "" // for recursion
+	all := map[string]bool{}
 	ast.Inspect(d.Body, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.FuncLit:
 			return false
 		case *ast.ReturnStmt:
+			if len(n.Results) == 1 {
+				if call, ok := ast.Unparen(n.Results[0]).(*ast.CallExpr); ok {
+					to, _ := (&leads{c: c}).called(call)
+					all[p.beside(c, to)] = true
+					return true
+				}
+			}
 			if len(n.Results) < 2 {
-				ok = false
+				all[""] = true
 				return true
 			}
 			if c.info.Types[n.Results[len(n.Results)-1]].IsNil() {
@@ -344,14 +371,39 @@ func (p *project) zeroes(c *checker, d *ast.FuncDecl) bool {
 			for _, x := range n.Results[:len(n.Results)-1] {
 				tv := c.info.Types[x]
 				made, empty := ast.Unparen(x).(*ast.CompositeLit)
-				if !tv.IsNil() && !(tv.Value != nil && slices.Contains([]string{"0", `""`, "false"}, tv.Value.ExactString())) && !(empty && len(made.Elts) == 0) {
-					ok = false
+				switch {
+				case tv.IsNil() || tv.Value != nil && slices.Contains([]string{"0", `""`, "false"}, tv.Value.ExactString()) || empty && len(made.Elts) == 0:
+					all["0"] = true
+				case tv.Value != nil && len(n.Results) == 2 && (tv.Value.Kind() == constant.Int || tv.Value.Kind() == constant.Float):
+					all[literal(tv.Value, c.blood(tv.Type)).V] = true
+				case len(n.Results) == 2 && c.isNaN(x):
+					all["NaN"] = true
+				default:
+					all[""] = true
 				}
 			}
 		}
 		return true
 	})
-	return ok
+	if len(all) == 1 {
+		for one := range all {
+			p.besides[d] = one
+		}
+	}
+	return p.besides[d]
+}
+
+func (c *checker) isNaN(e ast.Expr) bool {
+	call, ok := ast.Unparen(e).(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	s, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	f, ok := c.info.Uses[s.Sel].(*types.Func)
+	return ok && f.FullName() == "math.NaN"
 }
 
 // leavesNil: something that this function makes may hold a map that is nil. Setting a key of that panics.

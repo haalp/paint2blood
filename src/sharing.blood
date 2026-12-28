@@ -159,6 +159,8 @@ fn store(to: draft_go.Node, value: draft_go.Node, whole: draft_go.Node, mut s: S
         if refers(draft_go.element(value.t)) { for i in 1..value.a.len() { share(q, value.a[i], whole, false, mut s) } }
         return
     }
+    // xs = slices.Delete(xs, i, j): what is left is all that there is of it.
+    if reworks(value) && draft_go.same(to, value.a[0]) { return }
     if value.k == "slice" && draft_go.same(to, unsliced(value)) {
         s.parts.insert(q)
         return
@@ -193,7 +195,8 @@ fn appends(n: draft_go.Node, kept: bool, last: Option<draft_go.Node>, mut s: See
         let r = root(n.a[i])
         note_reached(n.a[i], mut s)
         for j in 0..i { if n.a[j].k == "lend" && root(n.a[j]) == r { fail draft.Cannot { why: "$r, handed on twice to be changed" } } }
-        if !holds(n.a[i].t) { continue }
+        // One that only sets plain fields leaves the memory that others may see alone.
+        if !holds(n.a[i].t) || n.s.contains("~$i~") { continue }
         s.written.insert(r.clone())
         s.grown.insert(r.clone())
         s.parts.insert(r.clone())

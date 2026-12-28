@@ -188,12 +188,12 @@ func (c *checker) fixed(e ast.Expr) bool {
 		return false
 	}
 	v, ok := c.info.Uses[id].(*types.Var)
-	if !ok || v.Pkg() == nil || v.Parent() != v.Pkg().Scope() || !isErrorType(v.Type()) {
+	if !ok || v.Pkg() == nil || v.Parent() != v.Pkg().Scope() {
 		return false
 	}
 	path := v.Pkg().Path()
 	if path != c.p.path && !strings.HasPrefix(path, c.p.path+"/") {
-		return !strings.Contains(path, ".") // only the standard library's
+		return isErrorType(v.Type()) && !strings.Contains(path, ".") // only the standard library's
 	}
 	of := c.p.imported(path)
 	return of != nil && of.errors[v.Name()]
@@ -217,6 +217,7 @@ type maker struct {
 	split   *split
 	depth   int
 	late    *types.Var                // a named result that the first statement sets
+	first   *[]Node                   // the package's tables that the function reads, or nil in one that is written inside
 	once    map[types.Object]ast.Expr // what a variable is set to that is never set again
 }
 
@@ -253,6 +254,8 @@ func (c *checker) blood(t types.Type) string {
 		return ""
 	}
 	switch t := t.Underlying().(type) {
+	case *types.Signature:
+		return function(t)
 	case *types.Basic:
 		if t.Info()&types.IsUntyped != 0 {
 			t = types.Default(t).(*types.Basic)
@@ -276,6 +279,22 @@ func (c *checker) blood(t types.Type) string {
 		}
 	}
 	return ""
+}
+
+// function is the type of a function that can be a value: see given in main.go.
+func function(t *types.Signature) string {
+	if t.Results().Len() != 1 || t.Variadic() || t.Recv() != nil {
+		return ""
+	}
+	all := []string{}
+	for x := range t.Params().Variables() {
+		all = append(all, scalars[x.Type().String()])
+	}
+	name := "fn(" + strings.Join(all, ", ") + ") -> " + scalars[t.Results().At(0).Type().String()]
+	if given[name] == "" {
+		return ""
+	}
+	return name
 }
 
 func (m *maker) typeOf(e ast.Expr) types.Type {
@@ -360,6 +379,9 @@ func (m *maker) expr(e ast.Expr) Node {
 	if value, ok := m.known(e); ok {
 		return node("const", strconv.FormatBool(value), "bool")
 	}
+	if m.compares(e) {
+		return node("fn", "golang.compared", "fn(i64, i64) -> i64")
+	}
 	switch e := e.(type) {
 	case *ast.ParenExpr:
 		return m.expr(e.X)
@@ -370,7 +392,7 @@ func (m *maker) expr(e ast.Expr) Node {
 		}
 		if v, ok := o.(*types.Var); ok {
 			if v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
-				no("the module variable %s", e.Name)
+				return m.table(e, v)
 			}
 			if m.buffer(e) {
 				return node("name", m.name(o), "builder")
@@ -458,7 +480,13 @@ func (m *maker) expr(e ast.Expr) Node {
 		return node("index", "", m.kind(e), m.expr(e.X), m.expr(e.Index))
 	case *ast.SliceExpr:
 		if e.Slice3 {
-			no("a slice with a capacity")
+			if v := m.c.info.Types[e.Max].Value; v != nil && v.ExactString() == "0" && refers(m.typeOf(e.X)) {
+				return node("zero", "", m.kind(e)) // xs[:0:0] has no memory of its own
+			}
+			// An append to it never writes into xs, but one to a part of a list is refused anyway.
+			if v, w := m.c.info.Types[e.Max].Value, m.c.info.Types[e.High].Value; v == nil || w == nil || v.ExactString() != w.ExactString() {
+				no("a slice with a capacity")
+			}
 		}
 		return node("slice", "", m.kind(e), m.expr(e.X), m.maybe(e.Low), m.maybe(e.High))
 	case *ast.CompositeLit:
@@ -475,7 +503,7 @@ func (m *maker) expr(e ast.Expr) Node {
 			return n
 		}
 		if v, ok := m.c.info.Uses[e.Sel].(*types.Var); ok {
-			no("the module variable %s", v.Name())
+			return m.table(e, v)
 		}
 		no("a method used as a value")
 	}
@@ -561,6 +589,101 @@ func (m *maker) function(e *ast.CallExpr) *types.Func {
 	return nil
 }
 
+// inPassing: how much room a list has only says here whether to make some, which a list here does by itself. Nothing is given
+// back and no number is kept that it is in, so that nobody can tell that there is never more than is used.
+func (m *maker) inPassing() bool {
+	return m.decl != nil && m.passes(m.decl, map[types.Object]bool{}, 0)
+}
+
+// passes: the same for a function that is handed such numbers, those in `from`.
+func (m *maker) passes(d *ast.FuncDecl, from map[types.Object]bool, depth int) bool {
+	if d == nil || d.Type.Results != nil || depth > 3 {
+		return false
+	}
+	has := func(e ast.Node) bool {
+		found := false
+		ast.Inspect(e, func(n ast.Node) bool {
+			if id, is := n.(*ast.Ident); is {
+				found = found || from[m.c.info.ObjectOf(id)] || id.Name == "cap" && m.c.info.Types[id].IsBuiltin()
+			}
+			return !found
+		})
+		return found
+	}
+	number := func(e ast.Expr) bool { t := m.c.info.TypeOf(e); return has(e) && (t == nil || !refers(t)) }
+	ok := true
+	for range 3 { // names given on to other names
+		ast.Inspect(d.Body, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.AssignStmt:
+				for i, to := range n.Lhs {
+					if !number(n.Rhs[min(i, len(n.Rhs)-1)]) {
+						continue
+					}
+					id, plain := ast.Unparen(to).(*ast.Ident)
+					if !plain || m.c.info.ObjectOf(id) == nil {
+						ok = false
+						continue
+					}
+					from[m.c.info.ObjectOf(id)] = true
+				}
+			case *ast.CompositeLit, *ast.SendStmt, *ast.FuncLit:
+				ok = ok && !has(n)
+			case *ast.CallExpr:
+				if m.c.info.Types[n.Fun].IsType() || m.c.info.Types[n.Fun].IsBuiltin() {
+					return true
+				}
+				to, args := (&leads{c: m.c}).called(n)
+				given := map[types.Object]bool{}
+				for i, x := range args {
+					if number(x) {
+						if to == nil || i >= len(m.c.given(to)) || m.c.given(to)[i] == nil {
+							ok = false
+							return true
+						}
+						given[m.c.given(to)[i]] = true
+					}
+				}
+				if to == nil && slices.ContainsFunc(n.Args, number) || len(given) > 0 && !m.passes(to, given, depth+1) {
+					ok = false
+				}
+			}
+			return true
+		})
+	}
+	return ok
+}
+
+// spread is f(g()), where g gives several numbers or texts: those get names.
+func (m *maker) spread(e *ast.CallExpr, several *types.Tuple) Node {
+	call, names := *e, []string{}
+	call.Args = nil
+	for i := range several.Len() {
+		t := several.At(i).Type()
+		if m.c.blood(t) == "" || isErrorType(t) || refers(t) {
+			no("%d results used at once", several.Len())
+		}
+		id, v := ast.NewIdent("given"), types.NewVar(e.Pos(), nil, "given", t)
+		m.c.info.Uses[id], m.c.info.Types[id] = v, types.TypeAndValue{Type: t}
+		call.Args = append(call.Args, id)
+		names = append(names, m.name(v))
+	}
+	given := m.expr(e.Args[0])
+	made := m.call(&call)
+	return node("spread", strings.Join(names, " "), made.T, given, made)
+}
+
+// compares: e is cmp.Compare for int, as a value.
+func (m *maker) compares(e ast.Expr) bool {
+	x, _ := indexed(ast.Unparen(e))
+	s, ok := x.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	g, ok := m.c.info.Uses[s.Sel].(*types.Func)
+	return ok && g.FullName() == "cmp.Compare" && m.c.blood(m.typeOf(e)) == "fn(i64, i64) -> i64"
+}
+
 func (m *maker) call(e *ast.CallExpr) Node {
 	if m.c.info.Types[e.Fun].IsType() {
 		if len(e.Args) == 1 && m.c.info.Types[e.Args[0]].IsNil() {
@@ -579,6 +702,11 @@ func (m *maker) call(e *ast.CallExpr) Node {
 			return m.pointTo(node("zero", "", m.c.blood(to)), to)
 		case "make":
 			return node("make", "", m.kind(e), m.all(e.Args[1:])...)
+		case "cap":
+			if !m.inPassing() {
+				no("cap()")
+			}
+			name = "len"
 		case "panic", "copy", "delete", "clear":
 			no("%s() inside an expression", name)
 		case "append":
@@ -598,12 +726,20 @@ func (m *maker) call(e *ast.CallExpr) Node {
 		}
 		return node("call", name, m.kind(e), m.all(e.Args)...)
 	}
+	if len(e.Args) == 1 {
+		if several, ok := m.typeOf(e.Args[0]).(*types.Tuple); ok {
+			return m.spread(e, several)
+		}
+	}
 	f := m.function(e)
 	if f == nil {
 		if id := asIdent(ast.Unparen(e.Fun)); id != nil {
 			if g := m.inners[m.c.info.ObjectOf(id)]; g != nil {
 				return m.callInner(g, m.givenTo(g, e.Args))
 			}
+		}
+		if strings.HasPrefix(m.c.blood(m.typeOf(e.Fun)), "fn(") {
+			return node("apply", "", m.kind(e), append([]Node{m.expr(e.Fun)}, m.all(e.Args)...)...)
 		}
 		no("a call to a function value")
 	}
@@ -659,7 +795,7 @@ func (m *maker) call(e *ast.CallExpr) Node {
 		}
 		if m.c.inHeap(f) {
 			how := "r"
-			if len(m.c.p.changed(d)) > 0 {
+			if m.c.p.effectsOf(d).linked || len(m.c.p.effectsOf(d).deep) > 0 {
 				how = "w"
 			}
 			args = append(args, node("heap", how, ""))
@@ -674,6 +810,11 @@ func (m *maker) call(e *ast.CallExpr) Node {
 		for i := range args {
 			if i < 63 && m.c.p.keeps[d]&(1<<i) == 0 {
 				made.S += fmt.Sprintf("-%d-", i) // it isn't kept in any other
+			}
+		}
+		for _, i := range m.c.p.changed(d) {
+			if !m.c.p.effectsOf(d).deep[i] {
+				made.S += fmt.Sprintf("~%d~", i) // it only sets plain fields of it
 			}
 		}
 		if m.c.p.gives[d].all()&behind != 0 {
@@ -1374,6 +1515,9 @@ func (m *maker) effect(s *ast.ExprStmt) Node {
 			}
 		}
 	}
+	if m.function(call) == nil && strings.HasPrefix(m.c.blood(m.typeOf(call.Fun)), "fn(") {
+		return node("run", "", "", m.call(call))
+	}
 	no("a call used for its effect")
 	return Node{}
 }
@@ -1469,7 +1613,9 @@ func (m *maker) body(d *ast.FuncDecl) (made Node, problem string) {
 	m.settled(d)
 	m.firmly(d)
 	m.lifted(d)
-	return m.whole(signature, d.Body), ""
+	made = m.whole(signature, d.Body)
+	made.A = append(*m.first, made.A...)
+	return made, ""
 }
 
 // whole is a body with what its named results start as.
@@ -1561,7 +1707,7 @@ func (p *project) check() *checker {
 func trees(src string) {
 	p := load(src)
 	c := p.check()
-	reserved := []string{"golang", "std", "paint", "app", "heap", "linked", "runes"}
+	reserved := []string{"golang", "gomath", "std", "paint", "app", "heap", "linked", "runes"}
 	for _, k := range p.pkgs {
 		reserved = append(reserved, squeeze(k.module))
 	}
@@ -1569,7 +1715,7 @@ func trees(src string) {
 	out.SetEscapeHTML(false)
 	p.each(func(k *pkg, f *ast.File, d *ast.FuncDecl) {
 		m := &maker{c: c, names: map[types.Object]string{}, taken: map[string]bool{}, nonnil: map[types.Object]bool{}, firm: map[types.Object]bool{}, mixed: map[types.Object]bool{}, breaks: []string{""},
-			inners: map[types.Object]*inner{}, lifts: &[]Node{}}
+			inners: map[types.Object]*inner{}, lifts: &[]Node{}, first: &[]Node{}}
 		for _, name := range reserved {
 			m.taken[name] = true
 		}

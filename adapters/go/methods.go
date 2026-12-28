@@ -88,11 +88,19 @@ type effects struct {
 	handed []handed
 	// The inputs that it compares with nil.
 	nils map[int]bool
+	// Those of `through` where it doesn't only set fields that lead nowhere else.
+	deep map[int]bool
+	// It sets something behind a link or makes something that is linked, or calls a function that does.
+	linked bool
+	calls  []*ast.FuncDecl
 }
 type handed struct {
 	from int
 	to   *ast.FuncDecl
 	as   int
+	// It is the input itself, and not something in it.
+	whole bool
+	x     ast.Expr
 }
 
 // effectsOf finds out what every function does, once.
@@ -121,6 +129,14 @@ func (p *project) effectsOf(d *ast.FuncDecl) *effects {
 				for _, h := range e.handed {
 					if to := p.done[h.to]; to != nil && to.through[h.as] && !e.through[h.from] {
 						e.through[h.from], more = true, true
+					}
+					if to := p.done[h.to]; to != nil && (to.deep[h.as] || to.through[h.as] && !h.whole) && !e.deep[h.from] {
+						e.deep[h.from], more = true, true
+					}
+				}
+				for _, d := range e.calls {
+					if to := p.done[d]; to != nil && to.linked && !e.linked {
+						e.linked, more = true, true
 					}
 				}
 			}
@@ -284,9 +300,6 @@ func (p *project) lacking(k *pkg, f *ast.File, e ast.Expr) string {
 		return ""
 	}
 	for _, x := range fieldsOf(t) {
-		if k != p.at && !ast.IsExported(x.name) {
-			return fmt.Sprintf("uses %s, whose field %s is only for its own package", id.Name, x.name)
-		}
 		if p.kind(k, s.file, x.kind, s.spec) == "" {
 			return fmt.Sprintf("uses %s, whose field %s has an unsupported type", id.Name, x.name)
 		}

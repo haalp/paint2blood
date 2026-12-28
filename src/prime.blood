@@ -65,7 +65,7 @@ pub fn module_namespace(module: str) -> str {
         else { out.push("_") }
     }
     let name = safe(out)
-    if name == "app" || name == "std" || name == "paint" || name == "py" || name == "golang" || name == "ecma" || name == "rust" || name == "libm" || name == "wide" || name == "linked" || name == "runes" || name == "anys" || name == "js" || name == "given" || name == "pylists" || name == "pyre" { return "${name}_" }
+    if name == "app" || name == "std" || name == "paint" || name == "py" || name == "golang" || name == "gomath" || name == "ecma" || name == "rust" || name == "libm" || name == "wide" || name == "linked" || name == "runes" || name == "anys" || name == "js" || name == "given" || name == "pylists" || name == "pyre" { return "${name}_" }
     // Blood keeps files with these endings out of a build.
     if name.ends_with("_test") || name.ends_with("_tests") { return "${name}_" }
     name
@@ -409,6 +409,12 @@ pub fn clashes(items: Vec<rules.Item>) -> Map<str, str> {
             continue
         }
         modules.insert(ns.clone(), module)
+        let params: Set<str> = Set.new()
+        for p in item.f.params {
+            if params.contains(function_name(p.name)) { out.insert(item.key.clone(), "has two arguments that would both be ${function_name(p.name)}") }
+            params.insert(function_name(p.name))
+        }
+        if out.contains(item.key) { continue }
         let name = "$ns.${function_name(item.f.name)}"
         if owners.lookup(name) is .Some(other) { out.insert(item.key.clone(), "gets the same Blood name as $other") }
         else { owners.insert(name, item.key.clone()) }

@@ -58,8 +58,9 @@ Its name has only letters, digits, `_`, `$`, `.`, `/` and `-`. What each adapter
 - Python: a class, with what it has from a parent in the same module, is a record of the fields that its `__init__` sets, when all have a kind. `Type_new` makes one. Methods and properties of records are functions of
   their module, named `Type_method`, with `this` for `self`. `Sequence`, `MutableSequence`, `Iterable` and `Collection` are lists. `set` crosses as a sorted list. A type variable is an `int` when its
   bound or limits allow one. `@dataclass` without a base class or `__post_init__`, `NamedTuple`, and `TypedDict` with all keys required.
-- Go: structs, unless a field has no kind, or isn't exported and the function is in another package. Any other type the project
-  declares stands for what is under it, so `type ID string` is a `str`. A pointer is what it points to, and an `Option` as a result. One to a type that
+- Go: structs, unless a field has no kind. Any other type the project
+  declares stands for what is under it, so `type ID string` is a `str`. An array is a list of its length. A function of whole numbers
+  or floats, as a field or an argument, is one of the few in `helpers/src/given.blood`. A variable of a package that nothing changes is read where it is used. A pointer is what it points to, and an `Option` as a result. One to a type that
   contains itself is an `Option<Box<T>>` in fields and lists, and as an argument that the function compares with nil. Methods
   are named, and what a function changes is given back, as in Rust.
 - TypeScript: interfaces and object types. A class is a record of its fields, and its methods

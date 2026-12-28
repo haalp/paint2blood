@@ -1,0 +1,1268 @@
+// Written by paint2blood draft. Edits here are overwritten.
+/// What Go's math package works out in Go itself, step by step, so that the last digit is the same.
+/// Drafted from Go 1.27's math, and compared with it. Copyright 2009 The Go Authors, under this license:
+///
+/// Copyright 2009 The Go Authors.
+///
+/// Redistribution and use in source and binary forms, with or without
+/// modification, are permitted provided that the following conditions are
+/// met:
+///
+///    * Redistributions of source code must retain the above copyright
+/// notice, this list of conditions and the following disclaimer.
+///    * Redistributions in binary form must reproduce the above
+/// copyright notice, this list of conditions and the following disclaimer
+/// in the documentation and/or other materials provided with the
+/// distribution.
+///    * Neither the name of Google LLC nor the names of its
+/// contributors may be used to endorse or promote products derived from
+/// this software without specific prior written permission.
+///
+/// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+/// "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+/// LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+/// A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+/// OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+/// SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+/// LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+/// DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+/// THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+/// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+/// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+namespace gomath
+
+@overflow(wrap)
+pub fn log1p(x: f64) -> f64 {
+    if (x < (-1.0) || std.f64.is_nan(x)) {
+        return std.f64.NAN
+    } else if (x == (-1.0)) {
+        return golang.infinity(-1)
+    } else if golang.is_infinite(x, 1) {
+        return golang.infinity(1)
+    }
+    let absx = std.f64.abs(x)
+    let f: f64 = 0.0
+    let iu: u64 = 0
+    let k: i64 = 1
+    if absx < 0.41421356237309503 {
+        if absx < 1.862645149230957e-09 {
+            if absx < 5.551115123125783e-17 {
+                return x
+            }
+            return x - ((x * x) * 0.5)
+        }
+        if x > (-0.2928932188134525) {
+            k = 0
+            f = x
+            iu = 1
+        }
+    }
+    let c: f64 = 0.0
+    if k != 0 {
+        let u: f64 = 0.0
+        if absx < 9007199254740992.0 {
+            u = 1.0 + x
+            iu = std.f64.to_bits(u)
+            k = ((iu >> 52) - 1023).to_i64()
+            if k > 0 {
+                c = 1.0 - (u - x)
+            } else {
+                c = x - (u - 1.0)
+            }
+            c /= u
+        } else {
+            u = x
+            iu = std.f64.to_bits(u)
+            k = ((iu >> 52) - 1023).to_i64()
+            c = 0.0
+        }
+        iu &= 4503599627370495
+        if iu < 1865452045155277 {
+            u = std.f64.from_bits(iu | 4607182418800017408)
+        } else {
+            k += 1
+            u = std.f64.from_bits(iu | 4602678819172646912)
+            iu = (4503599627370496 - iu) >> 2
+        }
+        f = u - 1.0
+    }
+    let hfsq = (0.5 * f) * f
+    let s: f64 = 0.0
+    let r: f64 = 0.0
+    let z: f64 = 0.0
+    if iu == 0 {
+        if f == 0.0 {
+            if k == 0 {
+                return 0.0
+            }
+            c += k.to_f64() * 1.9082149292705877e-10
+            return (k.to_f64() * 0.6931471803691238) + c
+        }
+        r = hfsq * (1.0 - (0.6666666666666666 * f))
+        if k == 0 {
+            return f - r
+        }
+        return (k.to_f64() * 0.6931471803691238) - ((r - ((k.to_f64() * 1.9082149292705877e-10) + c)) - f)
+    }
+    s = f / (2.0 + f)
+    z = s * s
+    r = z * (0.6666666666666735 + (z * (0.3999999999940942 + (z * (0.2857142874366239 + (z * (0.22222198432149784 + (z * (0.1818357216161805 + (z * (0.15313837699209373 + (z * 0.14798198605116586))))))))))))
+    if k == 0 {
+        return f - (hfsq - (s * (hfsq + r)))
+    }
+    return (k.to_f64() * 0.6931471803691238) - ((hfsq - ((s * (hfsq + r)) + ((k.to_f64() * 1.9082149292705877e-10) + c))) - f)
+}
+
+pub fn acosh(x: f64) -> f64 {
+    if (x < 1.0 || std.f64.is_nan(x)) {
+        return std.f64.NAN
+    } else if (x == 1.0) {
+        return 0.0
+    } else if (x >= 268435456.0) {
+        return golang.log(x) + 0.6931471805599453
+    } else if (x > 2.0) {
+        return golang.log((2.0 * x) - (1.0 / (x + std.f64.sqrt((x * x) - 1.0))))
+    }
+    let t = x - 1.0
+    return gomath.log1p(t + std.f64.sqrt((2.0 * t) + (t * t)))
+}
+
+pub fn xatan(x: f64) -> f64 {
+    let z = x * x
+    z = (z * (((((((((-0.8750608600031904) * z) + (-16.157537187333652)) * z) + (-75.00855792314705)) * z) + (-122.88666844901361)) * z) + (-64.85021904942025))) / (((((((((z + 24.858464901423062) * z) + 165.02700983169885) * z) + 432.88106049129027) * z) + 485.3903996359137) * z) + 194.5506571482614)
+    z = (x * z) + x
+    return z
+}
+
+pub fn satan(x: f64) -> f64 {
+    if x <= 0.66 {
+        return gomath.xatan(x)
+    }
+    if x > 2.414213562373095 {
+        return (1.5707963267948966 - gomath.xatan(1.0 / x)) + 6.123233995736766e-17
+    }
+    return (0.7853981633974483 + gomath.xatan((x - 1.0) / (x + 1.0))) + 3.061616997868383e-17
+}
+
+@overflow(wrap)
+pub fn asin(x: f64) -> f64 {
+    let x = x
+    if x == 0.0 {
+        return x
+    }
+    let sign: bool = false
+    if x < 0.0 {
+        x = -x
+        sign = true
+    }
+    if x > 1.0 {
+        return std.f64.NAN
+    }
+    let temp = std.f64.sqrt(1.0 - (x * x))
+    if x > 0.7 {
+        temp = 1.5707963267948966 - gomath.satan(temp / x)
+    } else {
+        temp = gomath.satan(x / temp)
+    }
+    if sign {
+        temp = -temp
+    }
+    return temp
+}
+
+pub fn acos(x: f64) -> f64 {
+    return 1.5707963267948966 - gomath.asin(x)
+}
+
+@overflow(wrap)
+pub fn asinh(x: f64) -> f64 {
+    let x = x
+    if std.f64.is_nan(x) || golang.is_infinite(x, 0) {
+        return x
+    }
+    let sign: bool = false
+    if x < 0.0 {
+        x = -x
+        sign = true
+    }
+    let temp: f64 = 0.0
+    if (x > 268435456.0) {
+        temp = golang.log(x) + 0.6931471805599453
+    } else if (x > 2.0) {
+        temp = golang.log((2.0 * x) + (1.0 / (std.f64.sqrt((x * x) + 1.0) + x)))
+    } else if (x < 3.725290298461914e-09) {
+        temp = x
+    } else {
+        temp = gomath.log1p(x + ((x * x) / (1.0 + std.f64.sqrt(1.0 + (x * x)))))
+    }
+    if sign {
+        temp = -temp
+    }
+    return temp
+}
+
+@overflow(wrap)
+pub fn atan(x: f64) -> f64 {
+    if x == 0.0 {
+        return x
+    }
+    if x > 0.0 {
+        return gomath.satan(x)
+    }
+    return -gomath.satan(-x)
+}
+
+pub fn atan2(y: f64, x: f64) -> f64 {
+    if (std.f64.is_nan(y) || std.f64.is_nan(x)) {
+        return std.f64.NAN
+    } else if (y == 0.0) {
+        if x >= 0.0 && !(std.f64.to_bits(x) >> 63 == 1) {
+            return std.f64.copysign(0.0, y)
+        }
+        return std.f64.copysign(3.141592653589793, y)
+    } else if (x == 0.0) {
+        return std.f64.copysign(1.5707963267948966, y)
+    } else if golang.is_infinite(x, 0) {
+        if golang.is_infinite(x, 1) {
+            if golang.is_infinite(y, 0) {
+                return std.f64.copysign(0.7853981633974483, y)
+            } else {
+                return std.f64.copysign(0.0, y)
+            }
+        }
+        if golang.is_infinite(y, 0) {
+            return std.f64.copysign(2.356194490192345, y)
+        } else {
+            return std.f64.copysign(3.141592653589793, y)
+        }
+    } else if golang.is_infinite(y, 0) {
+        return std.f64.copysign(1.5707963267948966, y)
+    }
+    let q = gomath.atan(y / x)
+    if x < 0.0 {
+        if q <= 0.0 {
+            return q + 3.141592653589793
+        }
+        return q - 3.141592653589793
+    }
+    return q
+}
+
+@overflow(wrap)
+pub fn atanh(x: f64) -> f64 {
+    let x = x
+    if (x < (-1.0) || x > 1.0 || std.f64.is_nan(x)) {
+        return std.f64.NAN
+    } else if (x == 1.0) {
+        return golang.infinity(1)
+    } else if (x == (-1.0)) {
+        return golang.infinity(-1)
+    }
+    let sign: bool = false
+    if x < 0.0 {
+        x = -x
+        sign = true
+    }
+    let temp: f64 = 0.0
+    if (x < 3.725290298461914e-09) {
+        temp = x
+    } else if (x < 0.5) {
+        temp = x + x
+        temp = 0.5 * gomath.log1p(temp + ((temp * x) / (1.0 - x)))
+    } else {
+        temp = 0.5 * gomath.log1p((x + x) / (1.0 - x))
+    }
+    if sign {
+        temp = -temp
+    }
+    return temp
+}
+
+@overflow(wrap)
+pub fn erf(x: f64) -> f64 {
+    let x = x
+    if std.f64.is_nan(x) {
+        return std.f64.NAN
+    } else if golang.is_infinite(x, 1) {
+        return 1.0
+    } else if golang.is_infinite(x, -1) {
+        return -1.0
+    }
+    let sign: bool = false
+    if x < 0.0 {
+        x = -x
+        sign = true
+    }
+    if x < 0.84375 {
+        let temp: f64 = 0.0
+        if x < 3.725290298461914e-09 {
+            if x < 2.848094538889218e-306 {
+                temp = 0.125 * ((8.0 * x) + (1.0270333367641007 * x))
+            } else {
+                temp = x + (0.1283791670955126 * x)
+            }
+        } else {
+            let z = x * x
+            let r = 0.12837916709551256 + (z * ((-0.3250421072470015) + (z * ((-0.02848174957559851) + (z * ((-0.005770270296489442) + (z * (-0.000023763016656650163))))))))
+            let s = 1.0 + (z * (0.39791722395915535 + (z * (0.0650222499887673 + (z * (0.005081306281875766 + (z * (0.00013249473800432164 + (z * (-0.000003960228278775368))))))))))
+            let y = r / s
+            temp = x + (x * y)
+        }
+        if sign {
+            return -temp
+        }
+        return temp
+    }
+    if x < 1.25 {
+        let s_2 = x - 1.0
+        let p = (-0.0023621185607526594) + (s_2 * (0.41485611868374833 + (s_2 * ((-0.3722078760357013) + (s_2 * (0.31834661990116175 + (s_2 * ((-0.11089469428239668) + (s_2 * (0.035478304325618236 + (s_2 * (-0.002166375594868791))))))))))))
+        let q = 1.0 + (s_2 * (0.10642088040084423 + (s_2 * (0.540397917702171 + (s_2 * (0.07182865441419627 + (s_2 * (0.12617121980876164 + (s_2 * (0.01363708391202905 + (s_2 * 0.011984499846799107)))))))))))
+        if sign {
+            return (-0.8450629115104675) - (p / q)
+        }
+        return 0.8450629115104675 + (p / q)
+    }
+    if x >= 6.0 {
+        if sign {
+            return -1.0
+        }
+        return 1.0
+    }
+    let s_3 = 1.0 / (x * x)
+    let r_2: f64 = 0.0
+    let s_4: f64 = 0.0
+    if x < 2.857142857142857 {
+        r_2 = (-0.009864944034847148) + (s_3 * ((-0.6938585727071818) + (s_3 * ((-10.558626225323291) + (s_3 * ((-62.375332450326006) + (s_3 * ((-162.39666946257347) + (s_3 * ((-184.60509290671104) + (s_3 * ((-81.2874355063066) + (s_3 * (-9.814329344169145))))))))))))))
+        s_4 = 1.0 + (s_3 * (19.651271667439257 + (s_3 * (137.65775414351904 + (s_3 * (434.56587747522923 + (s_3 * (645.3872717332679 + (s_3 * (429.00814002756783 + (s_3 * (108.63500554177944 + (s_3 * (6.570249770319282 + (s_3 * (-0.0604244152148581))))))))))))))))
+    } else {
+        r_2 = (-0.0098649429247001) + (s_3 * ((-0.799283237680523) + (s_3 * ((-17.757954917754752) + (s_3 * ((-160.63638485582192) + (s_3 * ((-637.5664433683896) + (s_3 * ((-1025.0951316110772) + (s_3 * (-483.5191916086514))))))))))))
+        s_4 = 1.0 + (s_3 * (30.33806074348246 + (s_3 * (325.7925129965739 + (s_3 * (1536.729586084437 + (s_3 * (3199.8582195085955 + (s_3 * (2553.0504064331644 + (s_3 * (474.52854120695537 + (s_3 * (-22.44095244658582))))))))))))))
+    }
+    let z_2 = std.f64.from_bits(std.f64.to_bits(x) & 18446744069414584320)
+    let r_3 = golang.exp(((-z_2) * z_2) - 0.5625) * golang.exp(((z_2 - x) * (z_2 + x)) + (r_2 / s_4))
+    if sign {
+        return (r_3 / x) - 1.0
+    }
+    return 1.0 - (r_3 / x)
+}
+
+@overflow(wrap)
+pub fn erfc(x: f64) -> f64 {
+    let x = x
+    if std.f64.is_nan(x) {
+        return std.f64.NAN
+    } else if golang.is_infinite(x, 1) {
+        return 0.0
+    } else if golang.is_infinite(x, -1) {
+        return 2.0
+    }
+    let sign: bool = false
+    if x < 0.0 {
+        x = -x
+        sign = true
+    }
+    if x < 0.84375 {
+        let temp: f64 = 0.0
+        if x < 1.3877787807814457e-17 {
+            temp = x
+        } else {
+            let z = x * x
+            let r = 0.12837916709551256 + (z * ((-0.3250421072470015) + (z * ((-0.02848174957559851) + (z * ((-0.005770270296489442) + (z * (-0.000023763016656650163))))))))
+            let s = 1.0 + (z * (0.39791722395915535 + (z * (0.0650222499887673 + (z * (0.005081306281875766 + (z * (0.00013249473800432164 + (z * (-0.000003960228278775368))))))))))
+            let y = r / s
+            if x < 0.25 {
+                temp = x + (x * y)
+            } else {
+                temp = 0.5 + ((x * y) + (x - 0.5))
+            }
+        }
+        if sign {
+            return 1.0 + temp
+        }
+        return 1.0 - temp
+    }
+    if x < 1.25 {
+        let s_2 = x - 1.0
+        let p = (-0.0023621185607526594) + (s_2 * (0.41485611868374833 + (s_2 * ((-0.3722078760357013) + (s_2 * (0.31834661990116175 + (s_2 * ((-0.11089469428239668) + (s_2 * (0.035478304325618236 + (s_2 * (-0.002166375594868791))))))))))))
+        let q = 1.0 + (s_2 * (0.10642088040084423 + (s_2 * (0.540397917702171 + (s_2 * (0.07182865441419627 + (s_2 * (0.12617121980876164 + (s_2 * (0.01363708391202905 + (s_2 * 0.011984499846799107)))))))))))
+        if sign {
+            return 1.8450629115104675 + (p / q)
+        }
+        return 0.15493708848953247 - (p / q)
+    }
+    if x < 28.0 {
+        let s_3 = 1.0 / (x * x)
+        let r_2: f64 = 0.0
+        let s_4: f64 = 0.0
+        if x < 2.857142857142857 {
+            r_2 = (-0.009864944034847148) + (s_3 * ((-0.6938585727071818) + (s_3 * ((-10.558626225323291) + (s_3 * ((-62.375332450326006) + (s_3 * ((-162.39666946257347) + (s_3 * ((-184.60509290671104) + (s_3 * ((-81.2874355063066) + (s_3 * (-9.814329344169145))))))))))))))
+            s_4 = 1.0 + (s_3 * (19.651271667439257 + (s_3 * (137.65775414351904 + (s_3 * (434.56587747522923 + (s_3 * (645.3872717332679 + (s_3 * (429.00814002756783 + (s_3 * (108.63500554177944 + (s_3 * (6.570249770319282 + (s_3 * (-0.0604244152148581))))))))))))))))
+        } else {
+            if sign && x > 6.0 {
+                return 2.0
+            }
+            r_2 = (-0.0098649429247001) + (s_3 * ((-0.799283237680523) + (s_3 * ((-17.757954917754752) + (s_3 * ((-160.63638485582192) + (s_3 * ((-637.5664433683896) + (s_3 * ((-1025.0951316110772) + (s_3 * (-483.5191916086514))))))))))))
+            s_4 = 1.0 + (s_3 * (30.33806074348246 + (s_3 * (325.7925129965739 + (s_3 * (1536.729586084437 + (s_3 * (3199.8582195085955 + (s_3 * (2553.0504064331644 + (s_3 * (474.52854120695537 + (s_3 * (-22.44095244658582))))))))))))))
+        }
+        let z_2 = std.f64.from_bits(std.f64.to_bits(x) & 18446744069414584320)
+        let r_3 = golang.exp(((-z_2) * z_2) - 0.5625) * golang.exp(((z_2 - x) * (z_2 + x)) + (r_2 / s_4))
+        if sign {
+            return 2.0 - (r_3 / x)
+        }
+        return r_3 / x
+    }
+    if sign {
+        return 2.0
+    }
+    return 0.0
+}
+
+@overflow(wrap)
+pub fn erfinv(x: f64) -> f64 {
+    let x = x
+    if std.f64.is_nan(x) || x <= (-1.0) || x >= 1.0 {
+        if x == (-1.0) || x == 1.0 {
+            return golang.infinity(golang.to_i64(x))
+        }
+        return std.f64.NAN
+    }
+    let sign: bool = false
+    if x < 0.0 {
+        x = -x
+        sign = true
+    }
+    let ans: f64 = 0.0
+    if x <= 0.85 {
+        let r = 0.180625 - ((0.25 * x) * x)
+        let z1 = (((((((((((((887.0940696254552 * r) + 11819.493347062295) * r) + 23782.041382114385) * r) + 16235.862515167575) * r) + 4854.886889384388) * r) + 697.062665343896) * r) + 47.07268811238398) * r) + 1.1975323115670913
+        let z2 = (((((((((((((5226.495278852854 * r) + 28729.085735721943) * r) + 39307.89580009271) * r) + 21213.794301586597) * r) + 5394.196021424751) * r) + 687.1870074920579) * r) + 42.31333070160091) * r) + 1.0
+        ans = (x * z1) / z2
+    } else {
+        let z1_2: f64 = 0.0
+        let z2_2: f64 = 0.0
+        let r_2 = std.f64.sqrt(0.6931471805599453 - golang.log(1.0 - x))
+        if r_2 <= 5.0 {
+            r_2 -= 1.6
+            z1_2 = (((((((((((((0.0007745450142783414 * r_2) + 0.022723844989269184) * r_2) + 0.2417807251774506) * r_2) + 1.2704582524523684) * r_2) + 3.6478483247632045) * r_2) + 5.769497221460691) * r_2) + 4.630337846156546) * r_2) + 1.4234371107496835
+            z2_2 = (((((((((((((1.4859850019840355e-09 * r_2) + 0.0007744145906515771) * r_2) + 0.021494160384252878) * r_2) + 0.2094506521051275) * r_2) + 0.9754783200178743) * r_2) + 2.3707661626024534) * r_2) + 2.9036514445419948) * r_2) + 1.4142135623730951
+        } else {
+            r_2 -= 5.0
+            z1_2 = (((((((((((((0.00000020103343992922881 * r_2) + 0.000027115555687434876) * r_2) + 0.0012426609473880784) * r_2) + 0.026532189526576124) * r_2) + 0.29656057182850487) * r_2) + 1.7848265399172913) * r_2) + 5.463784911164114) * r_2) + 6.657904643501103
+            z2_2 = (((((((((((((2.8910246058729655e-15 * r_2) + 0.0000002010321207683943) * r_2) + 0.000026110884050805935) * r_2) + 0.0011128009970788597) * r_2) + 0.02103693768272069) * r_2) + 0.19364809469506591) * r_2) + 0.8482908416595164) * r_2) + 1.4142135623730951
+        }
+        ans = z1_2 / z2_2
+    }
+    if sign {
+        return -ans
+    }
+    return ans
+}
+
+pub fn erfcinv(x: f64) -> f64 {
+    return gomath.erfinv(1.0 - x)
+}
+
+@overflow(wrap)
+pub fn expm1(x: f64) -> f64 {
+    let x = x
+    if (golang.is_infinite(x, 1) || std.f64.is_nan(x)) {
+        return x
+    } else if golang.is_infinite(x, -1) {
+        return -1.0
+    }
+    let absx = x
+    let sign: bool = false
+    if x < 0.0 {
+        absx = -absx
+        sign = true
+    }
+    if absx >= 38.816242111356935 {
+        if sign {
+            return -1.0
+        }
+        if absx >= 709.782712893384 {
+            return golang.infinity(1)
+        }
+    }
+    let c: f64 = 0.0
+    let k: i64 = 0
+    if absx > 0.34657359027997264 {
+        let hi: f64 = 0.0
+        let lo: f64 = 0.0
+        if absx < 1.0397207708399179 {
+            if !sign {
+                hi = x - 0.6931471803691238
+                lo = 1.9082149292705877e-10
+                k = 1
+            } else {
+                hi = x + 0.6931471803691238
+                lo = -1.9082149292705877e-10
+                k = -1
+            }
+        } else {
+            if !sign {
+                k = golang.to_i64((1.4426950408889634 * x) + 0.5)
+            } else {
+                k = golang.to_i64((1.4426950408889634 * x) - 0.5)
+            }
+            let t = k.to_f64()
+            hi = x - (t * 0.6931471803691238)
+            lo = t * 1.9082149292705877e-10
+        }
+        x = hi - lo
+        c = (hi - x) - lo
+    } else if absx < 5.551115123125783e-17 {
+        return x
+    } else {
+        k = 0
+    }
+    let hfx = 0.5 * x
+    let hxs = x * hfx
+    let r1 = 1.0 + (hxs * ((-0.03333333333333313) + (hxs * (0.0015873015872548146 + (hxs * ((-0.0000793650757867488) + (hxs * (0.000004008217827329362 + (hxs * (-2.0109921818362437e-07))))))))))
+    let t_2 = 3.0 - (r1 * hfx)
+    let e = hxs * ((r1 - t_2) / (6.0 - (x * t_2)))
+    if k == 0 {
+        return x - ((x * e) - hxs)
+    }
+    e = (x * (e - c)) - c
+    e -= hxs
+    if (k == (-1)) {
+        return (0.5 * (x - e)) - 0.5
+    } else if (k == 1) {
+        if x < (-0.25) {
+            return (-2.0) * (e - (x + 0.5))
+        }
+        return 1.0 + (2.0 * (x - e))
+    } else if (k <= (-2) || k > 56) {
+        let y = 1.0 - (e - x)
+        y = std.f64.from_bits(std.f64.to_bits(y) + (k.to_u64() << 52))
+        return y - 1.0
+    }
+    if k < 20 {
+        let t_3 = std.f64.from_bits(4607182418800017408 - golang.shr_unsigned(9007199254740992u64, k.to_u64()))
+        let y_2 = t_3 - (e - x)
+        y_2 = std.f64.from_bits(std.f64.to_bits(y_2) + (k.to_u64() << 52))
+        return y_2
+    }
+    t_2 = std.f64.from_bits((1023 - k).to_u64() << 52)
+    let y_3 = x - (e + t_2)
+    y_3 += 1.0
+    y_3 = std.f64.from_bits(std.f64.to_bits(y_3) + (k.to_u64() << 52))
+    return y_3
+}
+
+pub fn normalize(x: f64) -> (f64, i64) {
+    let y: f64 = 0.0
+    let exp: i64 = 0
+    if std.f64.abs(x) < 2.2250738585072014e-308 {
+        return (x * 4503599627370496.0, -52)
+    }
+    return (x, 0)
+}
+
+@overflow(wrap)
+pub fn frexp(f: f64) -> (f64, i64) {
+    let f = f
+    let frac: f64 = 0.0
+    let exp: i64 = 0
+    if (f == 0.0) {
+        return (f, 0)
+    } else if (golang.is_infinite(f, 0) || std.f64.is_nan(f)) {
+        return (f, 0)
+    }
+    let results_1_ = gomath.normalize(f)
+    f = results_1_.0
+    exp = results_1_.1
+    let x = std.f64.to_bits(f)
+    exp += (((x >> 52) & 2047).to_i64() - 1023) + 1
+    x = x & ~9218868437227405312
+    x |= 4602678819172646912
+    frac = std.f64.from_bits(x)
+    return (frac, exp)
+}
+
+pub fn stirling(x: f64) -> (f64, f64) {
+    let _gam_s: Vec<f64> = [0.0007873113957930937, -0.00022954996161337813, -0.0026813261780578124, 0.0034722222160545866, 0.08333333333334822]
+    if x > 200.0 {
+        return (golang.infinity(1), 1.0)
+    }
+    let w = 1.0 / x
+    w = 1.0 + (w * ((((((((_gam_s[0] * w) + _gam_s[1]) * w) + _gam_s[2]) * w) + _gam_s[3]) * w) + _gam_s[4]))
+    let y1 = golang.exp(x)
+    let y2: f64 = 1.0
+    if x > 143.01608 {
+        let v = golang.pow(x, (0.5 * x) - 0.25)
+        let next_1_ = v
+        let next_2_ = v / y1
+        y1 = next_1_
+        y2 = next_2_
+    } else {
+        y1 = golang.pow(x, x - 0.5) / y1
+    }
+    return (y1, (2.5066282746310007 * w) * y2)
+}
+
+pub fn gamma_small(x: f64, z: f64) -> f64 {
+    if x == 0.0 {
+        return golang.infinity(1)
+    }
+    return z / ((1.0 + (0.5772156649015329 * x)) * x)
+}
+
+pub fn modf(f: f64) -> (f64, f64) {
+    let integer: f64 = 0.0
+    let fractional: f64 = 0.0
+    integer = std.f64.trunc(f)
+    fractional = std.f64.copysign(f - integer, f)
+    return (integer, fractional)
+}
+
+pub fn is_neg_int(x: f64) -> bool {
+    if x < 0.0 {
+        let results_1_ = gomath.modf(x)
+        let xf = results_1_.1
+        return xf == 0.0
+    }
+    return false
+}
+
+@overflow(wrap)
+pub fn trig_reduce(x: f64) -> (u64, f64) {
+    let m_pi4: Vec<u64> = [1, 5040379952546458195, 17892431488136887169, 13169980181085364355, 18204331823439776451, 7946843935494350272, 905889640498799673, 18175356263134875261, 15061281708168349961, 15220161563773041794, 8296664548579374057, 4109744767560208502, 4607516669194743839, 16023283104648321598, 15739233654134936430, 11424645774684705882, 16883842788696515318, 8795094592981902804, 15561835991111744016, 12395701187267450711]
+    let j: u64 = 0
+    let z: f64 = 0.0
+    if x < 0.7853981633974483 {
+        return (0, x)
+    }
+    let ix = std.f64.to_bits(x)
+    let exp = (((ix >> 52) & 2047).to_i64() - 1023) - 52
+    ix = ix & ~9218868437227405312
+    ix |= 4503599627370496
+    let digit = (exp + 61).to_u64() / 64
+    let bitshift = (exp + 61).to_u64() % 64
+    let z0 = golang.shl(m_pi4[digit], bitshift) | golang.shr_unsigned(m_pi4[digit + 1], 64 - bitshift)
+    let z1 = golang.shl(m_pi4[digit + 1], bitshift) | golang.shr_unsigned(m_pi4[digit + 2], 64 - bitshift)
+    let z2 = golang.shl(m_pi4[digit + 2], bitshift) | golang.shr_unsigned(m_pi4[digit + 3], 64 - bitshift)
+    let results_1_ = golang.multiplied(z2, ix)
+    let z2hi = results_1_.0
+    let results_2_ = golang.multiplied(z1, ix)
+    let z1hi = results_2_.0
+    let z1lo = results_2_.1
+    let z0lo = z0 * ix
+    let results_3_ = golang.carried(z1lo, z2hi, 0)
+    let lo = results_3_.0
+    let c = results_3_.1
+    let results_4_ = golang.carried(z0lo, z1hi, c)
+    let hi = results_4_.0
+    j = hi >> 61
+    hi = (hi << 3) | (lo >> 61)
+    let lz = golang.leading(hi, 64).to_u64()
+    let e = 1023 - (lz + 1)
+    hi = golang.shl(hi, lz + 1) | golang.shr_unsigned(lo, 64 - (lz + 1))
+    hi = hi >> 12
+    hi |= e << 52
+    z = std.f64.from_bits(hi)
+    if (j & 1) == 1 {
+        j += 1
+        j &= 7
+        z -= 1.0
+    }
+    return (j, z * 0.7853981633974483)
+}
+
+@overflow(wrap)
+pub fn sin(x: f64) -> f64 {
+    let x = x
+    let _cos: Vec<f64> = [-1.1358536521387682e-11, 2.087570084197473e-09, -0.0000002755731417929674, 0.000024801587288851704, -0.0013888888888873056, 0.041666666666666595]
+    let _sin: Vec<f64> = [1.5896230157654656e-10, -2.5050747762857807e-08, 0.0000027557313621385722, -0.0001984126982958954, 0.008333333333322118, -0.1666666666666663]
+    if (x == 0.0 || std.f64.is_nan(x)) {
+        return x
+    } else if golang.is_infinite(x, 0) {
+        return std.f64.NAN
+    }
+    let sign: bool = false
+    if x < 0.0 {
+        x = -x
+        sign = true
+    }
+    let j: u64 = 0
+    let y: f64 = 0.0
+    let z: f64 = 0.0
+    if x >= 536870912.0 {
+        let results_1_ = gomath.trig_reduce(x)
+        j = results_1_.0
+        z = results_1_.1
+    } else {
+        j = golang.to_u64(x * 1.2732395447351628)
+        y = j.to_f64()
+        if (j & 1) == 1 {
+            j += 1
+            y += 1.0
+        }
+        j &= 7
+        z = ((x - (y * 0.7853981256484985)) - (y * 0.00000003774894707930798)) - (y * 2.6951514290790595e-15)
+    }
+    if j > 3 {
+        sign = !sign
+        j -= 4
+    }
+    let zz = z * z
+    if j == 1 || j == 2 {
+        y = (1.0 - (0.5 * zz)) + ((zz * zz) * ((((((((((_cos[0] * zz) + _cos[1]) * zz) + _cos[2]) * zz) + _cos[3]) * zz) + _cos[4]) * zz) + _cos[5]))
+    } else {
+        y = z + ((z * zz) * ((((((((((_sin[0] * zz) + _sin[1]) * zz) + _sin[2]) * zz) + _sin[3]) * zz) + _sin[4]) * zz) + _sin[5]))
+    }
+    if sign {
+        y = -y
+    }
+    return y
+}
+
+pub fn gamma(x: f64) -> f64 {
+    let x = x
+    let _gam_p: Vec<f64> = [0.00016011952247675185, 0.0011913514700658638, 0.010421379756176158, 0.04763678004571372, 0.20744822764843598, 0.4942148268014971, 1.0]
+    let _gam_q: Vec<f64> = [-0.000023158187332412014, 0.0005396055804933034, -0.004456419138517973, 0.011813978522206043, 0.035823639860549865, -0.23459179571824335, 0.0714304917030273, 1.0]
+    if (gomath.is_neg_int(x) || golang.is_infinite(x, -1) || std.f64.is_nan(x)) {
+        return std.f64.NAN
+    } else if golang.is_infinite(x, 1) {
+        return golang.infinity(1)
+    } else if (x == 0.0) {
+        if std.f64.to_bits(x) >> 63 == 1 {
+            return golang.infinity(-1)
+        }
+        return golang.infinity(1)
+    }
+    let q = std.f64.abs(x)
+    let p = std.f64.floor(q)
+    if q > 33.0 {
+        if x >= 0.0 {
+            let results_1_ = gomath.stirling(x)
+            let y1 = results_1_.0
+            let y2 = results_1_.1
+            return y1 * y2
+        }
+        let signgam: i64 = 1
+        let ip = golang.to_i64(p)
+        if (ip & 1) == 0 {
+            signgam = -1
+        }
+        let z = q - p
+        if z > 0.5 {
+            p = p + 1.0
+            z = q - p
+        }
+        z = q * gomath.sin(3.141592653589793 * z)
+        if z == 0.0 {
+            return golang.infinity(signgam)
+        }
+        let results_2_ = gomath.stirling(q)
+        let sq1 = results_2_.0
+        let sq2 = results_2_.1
+        let absz = std.f64.abs(z)
+        let d = (absz * sq1) * sq2
+        if golang.is_infinite(d, 0) {
+            z = ((3.141592653589793 / absz) / sq1) / sq2
+        } else {
+            z = 3.141592653589793 / d
+        }
+        return signgam.to_f64() * z
+    }
+    let z_2: f64 = 1.0
+    while x >= 3.0 {
+        x = x - 1.0
+        z_2 = z_2 * x
+    }
+    while x < 0.0 {
+        if x > (-0.000000001) {
+            return gomath.gamma_small(x, z_2)
+        }
+        z_2 = z_2 / x
+        x = x + 1.0
+    }
+    while x < 2.0 {
+        if x < 0.000000001 {
+            return gomath.gamma_small(x, z_2)
+        }
+        z_2 = z_2 / x
+        x = x + 1.0
+    }
+    if x == 2.0 {
+        return z_2
+    }
+    x = x - 2.0
+    p = (((((((((((x * _gam_p[0]) + _gam_p[1]) * x) + _gam_p[2]) * x) + _gam_p[3]) * x) + _gam_p[4]) * x) + _gam_p[5]) * x) + _gam_p[6]
+    q = (((((((((((((x * _gam_q[0]) + _gam_q[1]) * x) + _gam_q[2]) * x) + _gam_q[3]) * x) + _gam_q[4]) * x) + _gam_q[5]) * x) + _gam_q[6]) * x) + _gam_q[7]
+    return (z_2 * p) / q
+}
+
+pub fn hypot(p: f64, q: f64) -> f64 {
+    let p = p
+    let q = q
+    p = std.f64.abs(p)
+    q = std.f64.abs(q)
+    if (golang.is_infinite(p, 1) || golang.is_infinite(q, 1)) {
+        return golang.infinity(1)
+    } else if (std.f64.is_nan(p) || std.f64.is_nan(q)) {
+        return std.f64.NAN
+    }
+    if p < q {
+        std.mem.swap(mut p, mut q)
+    }
+    if p == 0.0 {
+        return 0.0
+    }
+    q = q / p
+    return p * std.f64.sqrt(1.0 + (q * q))
+}
+
+@overflow(wrap)
+pub fn ldexp(frac: f64, exp: i64) -> f64 {
+    let frac = frac
+    let exp = exp
+    if (frac == 0.0) {
+        return frac
+    } else if (golang.is_infinite(frac, 0) || std.f64.is_nan(frac)) {
+        return frac
+    }
+    let results_1_ = gomath.normalize(frac)
+    frac = results_1_.0
+    let e = results_1_.1
+    exp += e
+    let x = std.f64.to_bits(frac)
+    exp += ((x >> 52).to_i64() & 2047) - 1023
+    if exp < (-1075) {
+        return std.f64.copysign(0.0, frac)
+    }
+    if exp > 1023 {
+        if frac < 0.0 {
+            return golang.infinity(-1)
+        }
+        return golang.infinity(1)
+    }
+    let m: f64 = 1.0
+    if exp < (-1022) {
+        exp += 53
+        m = 1.1102230246251565e-16
+    }
+    x = x & ~9218868437227405312
+    x |= (exp + 1023).to_u64() << 52
+    return m * std.f64.from_bits(x)
+}
+
+@overflow(wrap)
+pub fn cos(x: f64) -> f64 {
+    let x = x
+    let _sin: Vec<f64> = [1.5896230157654656e-10, -2.5050747762857807e-08, 0.0000027557313621385722, -0.0001984126982958954, 0.008333333333322118, -0.1666666666666663]
+    let _cos: Vec<f64> = [-1.1358536521387682e-11, 2.087570084197473e-09, -0.0000002755731417929674, 0.000024801587288851704, -0.0013888888888873056, 0.041666666666666595]
+    if (std.f64.is_nan(x) || golang.is_infinite(x, 0)) {
+        return std.f64.NAN
+    }
+    let sign: bool = false
+    x = std.f64.abs(x)
+    let j: u64 = 0
+    let y: f64 = 0.0
+    let z: f64 = 0.0
+    if x >= 536870912.0 {
+        let results_1_ = gomath.trig_reduce(x)
+        j = results_1_.0
+        z = results_1_.1
+    } else {
+        j = golang.to_u64(x * 1.2732395447351628)
+        y = j.to_f64()
+        if (j & 1) == 1 {
+            j += 1
+            y += 1.0
+        }
+        j &= 7
+        z = ((x - (y * 0.7853981256484985)) - (y * 0.00000003774894707930798)) - (y * 2.6951514290790595e-15)
+    }
+    if j > 3 {
+        j -= 4
+        sign = !sign
+    }
+    if j > 1 {
+        sign = !sign
+    }
+    let zz = z * z
+    if j == 1 || j == 2 {
+        y = z + ((z * zz) * ((((((((((_sin[0] * zz) + _sin[1]) * zz) + _sin[2]) * zz) + _sin[3]) * zz) + _sin[4]) * zz) + _sin[5]))
+    } else {
+        y = (1.0 - (0.5 * zz)) + ((zz * zz) * ((((((((((_cos[0] * zz) + _cos[1]) * zz) + _cos[2]) * zz) + _cos[3]) * zz) + _cos[4]) * zz) + _cos[5]))
+    }
+    if sign {
+        y = -y
+    }
+    return y
+}
+
+@overflow(wrap)
+pub fn sin_pi(x: f64) -> f64 {
+    let x = x
+    if x < 0.25 {
+        return -gomath.sin(3.141592653589793 * x)
+    }
+    let z = std.f64.floor(x)
+    let n: i64 = 0
+    if z != x {
+        x = golang.fmod(x, 2.0)
+        n = golang.to_i64(x * 4.0)
+    } else if x >= 9007199254740992.0 {
+        x = 0.0
+        n = 0
+    } else {
+        if x < 4503599627370496.0 {
+            z = x + 4503599627370496.0
+        }
+        n = (1 & std.f64.to_bits(z)).to_i64()
+        x = n.to_f64()
+        n = n << 2
+    }
+    if n == 0 {
+        x = gomath.sin(3.141592653589793 * x)
+    } else if n == 1 || n == 2 {
+        x = gomath.cos(3.141592653589793 * (0.5 - x))
+    } else if n == 3 || n == 4 {
+        x = gomath.sin(3.141592653589793 * (1.0 - x))
+    } else if n == 5 || n == 6 {
+        x = -gomath.cos(3.141592653589793 * (x - 1.5))
+    } else {
+        x = gomath.sin(3.141592653589793 * (x - 2.0))
+    }
+    return -x
+}
+
+@overflow(wrap)
+pub fn lgamma(x: f64) -> (f64, i64) {
+    let x = x
+    let _lgam_a: Vec<f64> = [0.07721566490153287, 0.3224670334241136, 0.06735230105312927, 0.020580808432516733, 0.007385550860814029, 0.0028905138367341563, 0.0011927076318336207, 0.0005100697921535113, 0.00022086279071390839, 0.00010801156724758394, 0.000025214456545125733, 0.000044864094961891516]
+    let _lgam_t: Vec<f64> = [0.48383612272381005, -0.1475877229945939, 0.06462494023913339, -0.032788541075985965, 0.01797067508118204, -0.010314224129834144, 0.006100538702462913, -0.0036845201678113826, 0.0022596478090061247, -0.0014034646998923284, 0.000881081882437654, -0.0005385953053567405, 0.00031563207090362595, -0.00031275416837512086, 0.0003355291926355191]
+    let _lgam_u: Vec<f64> = [-0.07721566490153287, 0.6328270640250934, 1.4549225013723477, 0.9777175279633727, 0.22896372806469245, 0.013381091853678766]
+    let _lgam_v: Vec<f64> = [1.0, 2.4559779371304113, 2.128489763798934, 0.7692851504566728, 0.10422264559336913, 0.003217092422824239]
+    let _lgam_s: Vec<f64> = [-0.07721566490153287, 0.21498241596060885, 0.325778796408931, 0.14635047265246445, 0.02664227030336386, 0.0018402845140733772, 0.00003194753265841009]
+    let _lgam_r: Vec<f64> = [1.0, 1.3920053346762105, 0.7219355475671381, 0.17193386563280308, 0.01864591917156529, 0.0007779424963818936, 0.000007326684307446256]
+    let _lgam_w: Vec<f64> = [0.4189385332046727, 0.08333333333333297, -0.0027777777772877554, 0.0007936505586430196, -0.00059518755745034, 0.0008363399189962821, -0.0016309293409657527]
+    let lgamma: f64 = 0.0
+    let sign: i64 = 0
+    sign = 1
+    if std.f64.is_nan(x) {
+        lgamma = x
+        return (lgamma, sign)
+    } else if golang.is_infinite(x, 0) {
+        lgamma = x
+        return (lgamma, sign)
+    } else if (x == 0.0) {
+        lgamma = golang.infinity(1)
+        return (lgamma, sign)
+    }
+    let neg: bool = false
+    if x < 0.0 {
+        x = -x
+        neg = true
+    }
+    if x < 8.470329472543003e-22 {
+        if neg {
+            sign = -1
+        }
+        lgamma = -golang.log(x)
+        return (lgamma, sign)
+    }
+    let nadj: f64 = 0.0
+    if neg {
+        if x >= 4503599627370496.0 {
+            lgamma = golang.infinity(1)
+            return (lgamma, sign)
+        }
+        let t = gomath.sin_pi(x)
+        if t == 0.0 {
+            lgamma = golang.infinity(1)
+            return (lgamma, sign)
+        }
+        nadj = golang.log(3.141592653589793 / std.f64.abs(t * x))
+        if t < 0.0 {
+            sign = -1
+        }
+    }
+    if (x == 1.0 || x == 2.0) {
+        lgamma = 0.0
+        return (lgamma, sign)
+    } else if (x < 2.0) {
+        let y: f64 = 0.0
+        let i: i64 = 0
+        if x <= 0.9 {
+            lgamma = -golang.log(x)
+            if (x >= 0.7316321449683623) {
+                y = 1.0 - x
+                i = 0
+            } else if (x >= 0.19163214496836226) {
+                y = x - 0.46163214496836225
+                i = 1
+            } else {
+                y = x
+                i = 2
+            }
+        } else {
+            lgamma = 0.0
+            if (x >= 1.7316321449683623) {
+                y = 2.0 - x
+                i = 0
+            } else if (x >= 1.1916321449683622) {
+                y = x - 1.4616321449683622
+                i = 1
+            } else {
+                y = x - 1.0
+                i = 2
+            }
+        }
+        if i == 0 {
+            let z = y * y
+            let p1 = _lgam_a[0] + (z * (_lgam_a[2] + (z * (_lgam_a[4] + (z * (_lgam_a[6] + (z * (_lgam_a[8] + (z * _lgam_a[10])))))))))
+            let p2 = z * (_lgam_a[1] + (z * (_lgam_a[3] + (z * (_lgam_a[5] + (z * (_lgam_a[7] + (z * (_lgam_a[9] + (z * _lgam_a[11]))))))))))
+            let p = (y * p1) + p2
+            lgamma += p - (0.5 * y)
+        } else if i == 1 {
+            let z_2 = y * y
+            let w = z_2 * y
+            let p1_2 = _lgam_t[0] + (w * (_lgam_t[3] + (w * (_lgam_t[6] + (w * (_lgam_t[9] + (w * _lgam_t[12])))))))
+            let p2_2 = _lgam_t[1] + (w * (_lgam_t[4] + (w * (_lgam_t[7] + (w * (_lgam_t[10] + (w * _lgam_t[13])))))))
+            let p3 = _lgam_t[2] + (w * (_lgam_t[5] + (w * (_lgam_t[8] + (w * (_lgam_t[11] + (w * _lgam_t[14])))))))
+            let p_4 = (z_2 * p1_2) - ((-3.638676997039505e-18) - (w * (p2_2 + (y * p3))))
+            lgamma += (-0.12148629053584961) + p_4
+        } else if i == 2 {
+            let p1_3 = y * (_lgam_u[0] + (y * (_lgam_u[1] + (y * (_lgam_u[2] + (y * (_lgam_u[3] + (y * (_lgam_u[4] + (y * _lgam_u[5]))))))))))
+            let p2_3 = 1.0 + (y * (_lgam_v[1] + (y * (_lgam_v[2] + (y * (_lgam_v[3] + (y * (_lgam_v[4] + (y * _lgam_v[5])))))))))
+            lgamma += ((-0.5) * y) + (p1_3 / p2_3)
+        }
+    } else if (x < 8.0) {
+        let i_2 = golang.to_i64(x)
+        let y_2 = x - i_2.to_f64()
+        let p_5 = y_2 * (_lgam_s[0] + (y_2 * (_lgam_s[1] + (y_2 * (_lgam_s[2] + (y_2 * (_lgam_s[3] + (y_2 * (_lgam_s[4] + (y_2 * (_lgam_s[5] + (y_2 * _lgam_s[6]))))))))))))
+        let q = 1.0 + (y_2 * (_lgam_r[1] + (y_2 * (_lgam_r[2] + (y_2 * (_lgam_r[3] + (y_2 * (_lgam_r[4] + (y_2 * (_lgam_r[5] + (y_2 * _lgam_r[6])))))))))))
+        lgamma = (0.5 * y_2) + (p_5 / q)
+        let z_3: f64 = 1.0
+        if i_2 >= 7 {
+            z_3 *= y_2 + 6.0
+        }
+        if i_2 >= 6 {
+            z_3 *= y_2 + 5.0
+        }
+        if i_2 >= 5 {
+            z_3 *= y_2 + 4.0
+        }
+        if i_2 >= 4 {
+            z_3 *= y_2 + 3.0
+        }
+        if i_2 >= 3 {
+            z_3 *= y_2 + 2.0
+            lgamma += golang.log(z_3)
+        }
+    } else if (x < 288230376151711740.0) {
+        let t_2 = golang.log(x)
+        let z_4 = 1.0 / x
+        let y_3 = z_4 * z_4
+        let w_2 = _lgam_w[0] + (z_4 * (_lgam_w[1] + (y_3 * (_lgam_w[2] + (y_3 * (_lgam_w[3] + (y_3 * (_lgam_w[4] + (y_3 * (_lgam_w[5] + (y_3 * _lgam_w[6])))))))))))
+        lgamma = ((x - 0.5) * (t_2 - 1.0)) + w_2
+    } else {
+        lgamma = x * (golang.log(x) - 1.0)
+    }
+    if neg {
+        lgamma = nadj - lgamma
+    }
+    return (lgamma, sign)
+}
+
+@overflow(wrap)
+pub fn sincos(x: f64) -> (f64, f64) {
+    let x = x
+    let _cos_2: Vec<f64> = [-1.1358536521387682e-11, 2.087570084197473e-09, -0.0000002755731417929674, 0.000024801587288851704, -0.0013888888888873056, 0.041666666666666595]
+    let _sin_2: Vec<f64> = [1.5896230157654656e-10, -2.5050747762857807e-08, 0.0000027557313621385722, -0.0001984126982958954, 0.008333333333322118, -0.1666666666666663]
+    let sin: f64 = 0.0
+    let cos: f64 = 0.0
+    if (x == 0.0) {
+        return (x, 1.0)
+    } else if (std.f64.is_nan(x) || golang.is_infinite(x, 0)) {
+        return (std.f64.NAN, std.f64.NAN)
+    }
+    let sin_sign: bool = false
+    let cos_sign: bool = false
+    if x < 0.0 {
+        x = -x
+        sin_sign = true
+    }
+    let j: u64 = 0
+    let y: f64 = 0.0
+    let z: f64 = 0.0
+    if x >= 536870912.0 {
+        let results_1_ = gomath.trig_reduce(x)
+        j = results_1_.0
+        z = results_1_.1
+    } else {
+        j = golang.to_u64(x * 1.2732395447351628)
+        y = j.to_f64()
+        if (j & 1) == 1 {
+            j += 1
+            y += 1.0
+        }
+        j &= 7
+        z = ((x - (y * 0.7853981256484985)) - (y * 0.00000003774894707930798)) - (y * 2.6951514290790595e-15)
+    }
+    if j > 3 {
+        j -= 4
+        sin_sign = !sin_sign
+        cos_sign = !cos_sign
+    }
+    if j > 1 {
+        cos_sign = !cos_sign
+    }
+    let zz = z * z
+    cos = (1.0 - (0.5 * zz)) + ((zz * zz) * ((((((((((_cos_2[0] * zz) + _cos_2[1]) * zz) + _cos_2[2]) * zz) + _cos_2[3]) * zz) + _cos_2[4]) * zz) + _cos_2[5]))
+    sin = z + ((z * zz) * ((((((((((_sin_2[0] * zz) + _sin_2[1]) * zz) + _sin_2[2]) * zz) + _sin_2[3]) * zz) + _sin_2[4]) * zz) + _sin_2[5]))
+    if j == 1 || j == 2 {
+        std.mem.swap(mut sin, mut cos)
+    }
+    if cos_sign {
+        cos = -cos
+    }
+    if sin_sign {
+        sin = -sin
+    }
+    return (sin, cos)
+}
+
+@overflow(wrap)
+pub fn sinh(x: f64) -> f64 {
+    let x = x
+    let sign: bool = false
+    if x < 0.0 {
+        x = -x
+        sign = true
+    }
+    let temp: f64 = 0.0
+    if (x > 21.0) {
+        temp = golang.exp(x) * 0.5
+    } else if (x > 0.5) {
+        let ex = golang.exp(x)
+        temp = (ex - (1.0 / ex)) * 0.5
+    } else {
+        let sq = x * x
+        temp = (((((((-26.30563213397497) * sq) + (-2894.211355989564)) * sq) + (-89912.72022039509)) * sq) + (-630767.3640497717)) * x
+        temp = temp / (((((sq + (-173.6789535582337)) * sq) + 15215.17378790019) * sq) + (-630767.3640497717))
+    }
+    if sign {
+        temp = -temp
+    }
+    return temp
+}
+
+pub fn cosh(x: f64) -> f64 {
+    let x = x
+    x = std.f64.abs(x)
+    if x > 21.0 {
+        return golang.exp(x) * 0.5
+    }
+    let ex = golang.exp(x)
+    return (ex + (1.0 / ex)) * 0.5
+}
+
+@overflow(wrap)
+pub fn tan(x: f64) -> f64 {
+    let x = x
+    let _tan_p: Vec<f64> = [-13093.693918138379, 1153516.6483858742, -17956525.197648488]
+    let _tan_q: Vec<f64> = [1.0, 13681.296347069296, -1320892.3444021097, 25008380.18233579, -53869575.592945464]
+    if (x == 0.0 || std.f64.is_nan(x)) {
+        return x
+    } else if golang.is_infinite(x, 0) {
+        return std.f64.NAN
+    }
+    let sign: bool = false
+    if x < 0.0 {
+        x = -x
+        sign = true
+    }
+    let j: u64 = 0
+    let y: f64 = 0.0
+    let z: f64 = 0.0
+    if x >= 536870912.0 {
+        let results_1_ = gomath.trig_reduce(x)
+        j = results_1_.0
+        z = results_1_.1
+    } else {
+        j = golang.to_u64(x * 1.2732395447351628)
+        y = j.to_f64()
+        if (j & 1) == 1 {
+            j += 1
+            y += 1.0
+        }
+        z = ((x - (y * 0.7853981256484985)) - (y * 0.00000003774894707930798)) - (y * 2.6951514290790595e-15)
+    }
+    let zz = z * z
+    if zz > 0.00000000000001 {
+        y = z + (z * ((zz * ((((_tan_p[0] * zz) + _tan_p[1]) * zz) + _tan_p[2])) / (((((((zz + _tan_q[1]) * zz) + _tan_q[2]) * zz) + _tan_q[3]) * zz) + _tan_q[4])))
+    } else {
+        y = z
+    }
+    if (j & 2) == 2 {
+        y = (-1.0) / y
+    }
+    if sign {
+        y = -y
+    }
+    return y
+}
+
+@overflow(wrap)
+pub fn tanh(x: f64) -> f64 {
+    let tanh_p: Vec<f64> = [-0.9643991794250523, -99.28772310019185, -1614.6876844170845]
+    let tanh_q: Vec<f64> = [112.81167849163293, 2235.4883906010045, 4844.063053251255]
+    let z = std.f64.abs(x)
+    if (z > 44.014845965556525) {
+        if x < 0.0 {
+            return -1.0
+        }
+        return 1.0
+    } else if (z >= 0.625) {
+        let s = golang.exp(2.0 * z)
+        z = 1.0 - (2.0 / (s + 1.0))
+        if x < 0.0 {
+            z = -z
+        }
+    } else {
+        if x == 0.0 {
+            return x
+        }
+        let s_2 = x * x
+        z = x + (((x * s_2) * ((((tanh_p[0] * s_2) + tanh_p[1]) * s_2) + tanh_p[2])) / (((((s_2 + tanh_q[0]) * s_2) + tanh_q[1]) * s_2) + tanh_q[2]))
+    }
+    return z
+}
+
+@overflow(wrap)
+pub fn cbrt(x: f64) -> f64 {
+    let x = x
+    if (x == 0.0 || std.f64.is_nan(x) || golang.is_infinite(x, 0)) {
+        return x
+    }
+    let sign: bool = false
+    if x < 0.0 {
+        x = -x
+        sign = true
+    }
+    let t = std.f64.from_bits((std.f64.to_bits(x) / 3) + 3071306043645493248)
+    if x < 2.2250738585072014e-308 {
+        t = 18014398509481984.0
+        t *= x
+        t = std.f64.from_bits((std.f64.to_bits(t) / 3) + 2990241250352824320)
+    }
+    let r = (t * t) / x
+    let s = 0.5428571428571428 + (r * t)
+    t *= 0.35714285714285715 + (1.6071428571428572 / ((s + 1.4142857142857144) + ((-0.7053061224489796) / s)))
+    t = std.f64.from_bits((std.f64.to_bits(t) & 18446744072635809792) + 1073741824)
+    s = t * t
+    r = x / s
+    let w = t + t
+    r = (r - t) / (w + r)
+    t = t + (t * r)
+    if sign {
+        t = -t
+    }
+    return t
+}

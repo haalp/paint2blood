@@ -564,7 +564,7 @@ func Falling(n int) int { // fallthrough
 	return n
 }
 
-func Curve(x float64) float64 { return math.Sinh(x) } // a call to math.Sinh
+func Curve(x float64) float64 { return math.J0(x) } // a call to math.J0
 func Room(xs []int) int       { return cap(xs) }          // cap()
 func Verb(x float64) string   { return strconv.FormatFloat(x, 'g', -1, 32) } // this format of a float
 func Mapped(s string) string { // a method used as a value
@@ -1889,6 +1889,237 @@ func Reads(m map[string]int) (n, k int)   { for _, v := range m { n += v; k += n
 func Grow(m map[int]int)                  { for k := range m { m[k+1] = 1 } } // that changes the map
 '''
 
+# A package that keeps its fields to itself, orders as values, and variables that nothing changes.
+STORE = r'''// Package store keeps what it has to itself.
+package store
+
+import "cmp"
+
+type Order[T any] func(x, y T) int
+
+type List[T comparable] struct {
+	items []T
+}
+
+func New[T comparable](items ...T) *List[T] {
+	l := &List[T]{}
+	if len(items) > 0 {
+		l.Add(items...)
+	}
+	return l
+}
+
+func (l *List[T]) Add(items ...T) {
+	n := len(l.items)
+	l.grow(len(items))
+	for i := range items {
+		l.items[n+i] = items[i]
+	}
+}
+
+func (l *List[T]) grow(n int) {
+	room := cap(l.items)
+	if len(l.items)+n >= room {
+		l.resize(len(l.items)+n, 2*(room+n))
+	} else {
+		l.items = l.items[:len(l.items)+n]
+	}
+}
+
+func (l *List[T]) resize(n, room int) {
+	items := make([]T, n, room)
+	copy(items, l.items)
+	l.items = items
+}
+
+func (l *List[T]) Size() int { return len(l.items) }
+
+func (l *List[T]) Get(i int) (T, bool) {
+	if i < 0 || i >= len(l.items) {
+		var none T
+		return none, false
+	}
+	return l.items[i], true
+}
+
+type Tree[K comparable] struct {
+	root  *Node[K]
+	size  int
+	order Order[K]
+}
+
+type Node[K comparable] struct {
+	Key         K
+	Left, Right *Node[K]
+}
+
+func NewTree() *Tree[int]                               { return &Tree[int]{order: cmp.Compare[int]} }
+func NewTreeWith[K comparable](order Order[K]) *Tree[K] { return &Tree[K]{order: order} }
+
+func (t *Tree[K]) Put(key K) bool {
+	t.order(key, key)
+	if t.root == nil {
+		t.root = &Node[K]{Key: key}
+		t.size++
+		return true
+	}
+	for n := t.root; ; {
+		switch way := t.order(key, n.Key); {
+		case way == 0:
+			return false
+		case way < 0:
+			if n.Left == nil {
+				n.Left = &Node[K]{Key: key}
+				t.size++
+				return true
+			}
+			n = n.Left
+		default:
+			if n.Right == nil {
+				n.Right = &Node[K]{Key: key}
+				t.size++
+				return true
+			}
+			n = n.Right
+		}
+	}
+}
+
+func (t *Tree[K]) Has(key K) bool {
+	for n := t.root; n != nil; {
+		way := t.order(key, n.Key)
+		if way == 0 {
+			return true
+		}
+		if way < 0 {
+			n = n.Left
+		} else {
+			n = n.Right
+		}
+	}
+	return false
+}
+'''
+NEAR = r'''package near
+
+import (
+	"math"
+	"sort"
+
+	"example.com/near/store"
+)
+
+type fault struct{ text string }
+
+func (f fault) Error() string { return f.text }
+
+var (
+	ErrEmpty = fault{"nothing there"}
+	errOther = ErrEmpty
+	weights  = [3]float64{0.25, 0.5, 0.25}
+	names    = map[string]int{"one": 1, "two": 2, "three": 3}
+	steps    = []int{1, 10, 100}
+	most     = 7
+)
+
+func Named(s string) int { return len(s)*names["two"] + names[s] + most }
+
+func Weighed(xs [3]float64) (out [3]float64) {
+	for i, w := range weights {
+		out[i] = xs[i] * w
+	}
+	xs[0] = 0
+	return out
+}
+
+func Stepped(n int) int {
+	total := 0
+	for _, s := range steps {
+		total += n / s
+	}
+	return total + steps[1]
+}
+
+func Mean(xs []float64) (float64, error) {
+	if len(xs) == 0 {
+		return math.NaN(), ErrEmpty
+	}
+	total := 0.0
+	for _, x := range xs {
+		total += x
+	}
+	return total / float64(len(xs)), nil
+}
+
+func Middle(xs []float64) (float64, error) {
+	if len(xs) == 1 {
+		return math.NaN(), errOther
+	}
+	return Mean(xs)
+}
+
+func Spread(xs []float64) float64 {
+	m, _ := Middle(xs)
+	return math.Sin(m) + math.Atan2(m, 2) + math.Erf(m/100) + math.Tanh(m/10)
+}
+
+func Sorted(xs []float64) []float64 {
+	out := append([]float64(nil), xs...)
+	sort.Float64s(out)
+	return out
+}
+
+func Keep(n int, test func(int) bool) int {
+	total := 0
+	for i := 0; i < n%40; i++ {
+		if test(i) {
+			total += i
+		}
+	}
+	return total
+}
+
+func Joined(a, b int, join func(a, b int) int) int { return join(join(a, b), b) }
+
+// Queue holds a list of another package, which may not be there.
+type Queue struct {
+	list *store.List[int]
+	tree store.Tree[int]
+}
+
+func NewQueue() *Queue              { return &Queue{list: store.New[int](), tree: *store.NewTree()} }
+func (q *Queue) Enter(x int)        { q.list.Add(x) }
+func (q *Queue) EnterAll(xs ...int) { q.list.Add(xs...) }
+func (q *Queue) Mark(x int) bool    { return q.tree.Put(x) }
+func (q *Queue) Marked(x int) bool  { return q.tree.Has(x) }
+func (q *Queue) Peek() (int, bool)  { return q.list.Get(0) }
+func (q *Queue) Each() *Walk        { return &Walk{list: q.list, at: -1} }
+func (q *Queue) Total() (total int) {
+	for w := q.Each(); w.Next(); {
+		total += w.Value()
+	}
+	return total
+}
+
+// Walk goes over a list that it doesn't change.
+type Walk struct {
+	list *store.List[int]
+	at   int
+}
+
+func (w *Walk) Next() bool {
+	if w.at < w.list.Size() {
+		w.at++
+	}
+	return w.at >= 0 && w.at < w.list.Size()
+}
+
+func (w *Walk) Value() int {
+	x, _ := w.list.Get(w.at)
+	return x
+}
+'''
+
 LEFT = r'''package left
 
 import "example.com/left/sub"
@@ -1898,7 +2129,7 @@ type list[T interface{ Name() string }] struct{ xs []T }
 
 func (t *tree) Depth() int { return 1 } // uses tree, whose field left has an unsupported type
 func (l list[T]) Len() int { return len(l.xs) } // is a method of the generic type list
-func Foreign(s sub.Secret) int { return s.A() } // uses Secret, whose field a is only for its own package
+func Foreign(s sub.Hidden) int { return s.A() } // uses Hidden, whose field a has an unsupported type
 func Many(xs ...int) int { xs[0] = 1; return 1 } // changes its argument xs
 '''
 
@@ -2056,13 +2287,29 @@ class DraftGo(unittest.TestCase):
             with self.subTest(name):
                 self.assertRegex(out, rf"░ shaky\.{name} +can't translate {re.escape(why)}")
 
+    def test_two_packages(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            (root / "go.mod").write_text("module example.com/near\n\ngo 1.23\n")
+            (root / "near.go").write_text(NEAR)
+            (root / "store").mkdir()
+            (root / "store/store.go").write_text(STORE)
+            port = root / "port"
+            self.assertRegex(run("scan", root).stdout, r"(\d+) of \1 functions can be painted")
+            self.assertEqual(run("prime", root, port).returncode, 0)
+            out = run("draft", port, "--seed", 5).stdout
+            self.assertRegex(out, r"(\d+) of \1 unwritten functions drafted and matching the original", out)
+            self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+            # What Go's math works out itself comes along only for those that need it.
+            self.assertTrue((port / "src/gomath.blood").exists())
+
     def test_structs_without_a_kind_are_left_out(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
             (root / "go.mod").write_text("module example.com/left\n\ngo 1.22\n")
             (root / "left.go").write_text(LEFT)
             (root / "sub").mkdir()
-            (root / "sub/sub.go").write_text("package sub\n\ntype Secret struct{ a int }\n\nfunc (s Secret) A() int { return s.a }\n")
+            (root / "sub/sub.go").write_text("package sub\n\ntype Secret struct{ a int }\n\nfunc (s Secret) A() int { return s.a }\n\ntype Hidden struct{ a chan int }\n\nfunc (s Hidden) A() int { return 1 }\n")
             out = run("scan", root).stdout
             for of, name, why in re.findall(r"^func (?:\(\w+ \*?(\w+)(?:\[T\])?\) )?(\w+)\(.*// (.+)$", LEFT, re.M):
                 self.assertIn(f"left.{of + '_' if of else ''}{name}: {why}", out)

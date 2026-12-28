@@ -27,6 +27,9 @@ func (c *checker) record(t *types.Named) string {
 	c.p.at = k
 	kind := c.p.named(k, k.types[t.Obj().Name()], nil)
 	name := k.module + "." + t.Obj().Name()
+	if of, _, ok := strings.Cut(kind, "{"); ok && plainName.MatchString(of) {
+		name = of // type Hex Color
+	}
 	if !strings.HasPrefix(kind, name+"{") {
 		return ""
 	}
@@ -47,6 +50,9 @@ func (c *checker) record(t *types.Named) string {
 func until(text string) int {
 	deep := 0
 	for i, c := range text {
+		if c == '>' && i > 0 && text[i-1] == '-' {
+			continue // fn(i64) -> i64
+		}
 		switch c {
 		case '<', '{', '(':
 			deep++
@@ -137,7 +143,7 @@ func refers(t types.Type) bool {
 		return false
 	}
 	switch t := t.Underlying().(type) {
-	case *types.Basic:
+	case *types.Basic, *types.Signature:
 		return false
 	case *types.Array:
 		return refers(t.Elem())
@@ -312,7 +318,7 @@ func (m *maker) lent(n Node, addressed, changes bool) Node {
 		no("a pointer that may be nil, given to a function")
 	}
 	if changes {
-		if !isPlace(n) {
+		if !isPlace(n) && !(n.K == "there" && isPlace(n.A[0])) {
 			no("a function that changes a value nobody keeps")
 		}
 		return node("lend", "", t, n)
@@ -325,7 +331,11 @@ func (m *maker) lent(n Node, addressed, changes bool) Node {
 
 // certain takes the nil out of a pointer for a function that would panic with it.
 func (m *maker) certain(n Node, d *ast.FuncDecl, at int) Node {
+	changes := slices.Contains(m.c.p.changed(d), at)
 	if of, ok := strings.CutPrefix(n.T, "maybe "); ok && m.c.p.strict(m.c, d, at) {
+		return node("there", "", "pointer "+of, n)
+	} else if ok && changes && m.split == nil && m.depth < 3 && isPlace(n) && m.c.p.gives[d].all() == 0 {
+		m.split = &split{at, n, ""}
 		return node("there", "", "pointer "+of, n)
 	} else if ok && m.split == nil && m.depth < 3 && m.c.p.gives[d].all() == 0 && len(m.c.p.changed(d)) == 0 {
 		m.split = &split{at, n, m.fresh("known")}
@@ -353,6 +363,7 @@ func (m *maker) either(s *split, d *ast.FuncDecl, args []Node, made Node) Node {
 		no("a pointer that may be nil, given to a function")
 	}
 	sub := *m
+	sub.first = nil
 	sub.decl, sub.depth, sub.void, sub.split = d, m.depth+1, map[types.Object]bool{vars[s.at]: true}, nil
 	sub.inners, sub.late, sub.picks, sub.mixed = map[types.Object]*inner{}, nil, nil, map[types.Object]bool{}
 	sub.names, sub.firm = maps.Clone(m.names), maps.Clone(m.firm)
@@ -375,6 +386,9 @@ func (m *maker) either(s *split, d *ast.FuncDecl, args []Node, made Node) Node {
 	other := sub.callInner(g, given)
 	if s.n.K == "zero" {
 		return other
+	}
+	if s.name == "" {
+		return node("or nil", "", made.T, made, other)
 	}
 	return node("either", s.name, made.T, s.n, made, other)
 }

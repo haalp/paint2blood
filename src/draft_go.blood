@@ -52,7 +52,7 @@ fn cannot(why: str) -> draft.Cannot { draft.Cannot { why: why.clone() } }
 fn whole(t: str) -> bool { fuzz.whole(t) }
 fn floating(t: str) -> bool { t == "f64" || t == "f32" }
 fn signed(t: str) -> bool { t.starts_with("i") }
-fn copies(t: str) -> bool { t.starts_with("link ") || t == "error" || whole(t) || floating(t) || t == "bool" }
+fn copies(t: str) -> bool { t.starts_with("link ") || t == "error" || whole(t) || floating(t) || t == "bool" || t.starts_with("fn(") }
 fn owned(c: Code, t: str) -> str { if c.place && !copies(t) { "${tight(c)}.clone()" } else { c.t.clone() } }
 
 fn over(n: str, most: i64) -> bool { let n = std.num.parse_i64(n) ?? -1; n < 0 || n > most }
@@ -404,6 +404,12 @@ fn library(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         "strings.LastIndexByte" => "last_index_byte",
         "strings.IndexAny" => "index_any",
         "strings.Cut" => "cut_at",
+        "math/bits.Mul64" => "multiplied",
+        "math/bits.Add64" => "carried",
+        "bytes.Compare" | "slices.Compare" => "compare_lists",
+        "sort.Float64sAreSorted" => "are_sorted_floats",
+        "sort.SearchFloat64s" => "search_floats",
+        "sort.SearchInts" | "sort.SearchStrings" => "place_in",
         "strings.CutPrefix" => "cut_prefix",
         "strings.CutSuffix" => "cut_suffix",
         "strings.Compare" | "cmp.Compare" => "compare",
@@ -419,7 +425,6 @@ fn library(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         "slices.Repeat" => "repeated",
         "slices.IsSorted" => "is_sorted",
         "slices.BinarySearch" => "search",
-        "sort.SearchInts" | "sort.SearchStrings" => "place_in",
         "sort.IntsAreSorted" | "sort.StringsAreSorted" => "is_sorted",
         "sorted keys" => "sorted_keys",
         "strconv.Quote" => "quoted",
@@ -430,7 +435,6 @@ fn library(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         "math.Inf" => "infinity",
         "math.IsInf" => "is_infinite",
         "math.Pow10" => "pow10",
-        "math.Cbrt" => "cbrt",
         "strings.Index" => "index",
         "strings.LastIndex" => "last_index",
         "strings.IndexByte" => "index_byte",
@@ -464,7 +468,6 @@ fn library(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         "math.Pow" => "pow",
         _ => "",
     }
-    if direct == "cbrt" { fail cannot("a call to math.Cbrt") }
     if direct == "compare" && (whole(n.a[0].t) || n.a[0].t == "str") == false { fail cannot("a comparison of type ${n.a[0].t}") }
     if (direct == "is_sorted" || direct == "sorted_keys") && n.a[0].t.contains("f64") { fail cannot("an order of floats") }
     if !direct.is_empty() { return code("golang.$direct($all)$fails_") }
@@ -531,6 +534,13 @@ fn library(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         _ => "",
     }
     if !float.is_empty() { return code("std.f64.$float($all)") }
+    let own = match name {
+        "math.Cbrt" | "math.Sin" | "math.Cos" | "math.Tan" | "math.Sincos" | "math.Asin" | "math.Acos" | "math.Atan" | "math.Atan2" | "math.Sinh" | "math.Cosh" | "math.Tanh"
+        | "math.Asinh" | "math.Acosh" | "math.Atanh" | "math.Erf" | "math.Erfc" | "math.Erfinv" | "math.Erfcinv" | "math.Log1p" | "math.Expm1" | "math.Gamma" | "math.Lgamma"
+        | "math.Hypot" | "math.Frexp" | "math.Ldexp" | "math.Modf" => name[5..name.len()].lower(),
+        _ => "",
+    }
+    if !own.is_empty() { return code("gomath.$own($all)") }
     if name == "math.Float32bits" { return code("std.f32.to_bits($all)") }
     if name == "math.Float32frombits" { return code("std.f32.from_bits($all)") }
     if name == "strings.Contains" { return code("$first.contains(${a[1]})") }
@@ -615,6 +625,11 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
             Code { t: n.v.clone(), place: false, loose: n.v.starts_with("-") }
         },
         "there" if n.a[0].k == "zero" => code("golang.nobody<${shown(n.t)}>()"),
+        "spread" => {
+            // f(g()), where g gives several values.
+            let names = [prime.function_name(x) for x in n.v.split(" ")]
+            code("({\n    let (${std.text.join(names, ", ")}) = ${expr(n.a[0], mut m)?.t}\n    ${expr(n.a[1], mut m)?.t}\n})")
+        },
         "either" => {
             // A function that may not look at the pointer: another one is there for when it's nil.
             let p = fresh(n.v, mut m)
@@ -734,6 +749,15 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
                 given.push("${if x.k == "lend" { "mut ${place(x.a[0], mut m)?}" } else { expr(x, mut m)?.t }}")
             }
             code("${prime.module_namespace(f.module)}.${prime.function_name(f.name)}${if within { "" } else if heap { "_linked" } else if changes { "_in_place" } else { "" }}(${std.text.join(given, ", ")})?")
+        },
+        "fn" => code(n.v),
+        "apply" => {
+            let given = [owned(expr(n.a[i], mut m)?, n.a[i].t) for i in 1..n.a.len()]
+            let f = expr(n.a[0], mut m)?
+            if n.a[0].k == "name" { return code("${f.t}(${std.text.join(given, ", ")})") }
+            // What stands in a field gets a name to be called by.
+            let by = fresh("by", mut m)
+            code("({\n    let $by = ${f.t}\n    $by(${std.text.join(given, ", ")})\n})")
         },
         "method" => {
             let on = expr(n.a[0], mut m)?
@@ -1292,6 +1316,37 @@ fn put_back(n: Node, lent: Node, depth: u64, mut m: Maker) -> str fails { draft.
     let now = exchanged(n, lent, Node { k: "lend", v: "", t: lent.t.clone(), a: [Node { k: "name", v: held.clone(), t: lent.t.clone(), a: [] }] })
     "${gap}let $from: i64 = $start\n${gap}let $held = $piece\n${statement(now, depth, mut m)?}${gap}golang.back(mut $on, $from, $held)\n"
 }
+/// What a pointer in a field points to, when a call is handed that to change.
+fn lent_out(n: Node) -> Option<Node> {
+    if n.k == "lend" && n.a[0].k == "there" { return .Some(n.a[0].clone()) }
+    for x in n.a { if lent_out(x) is .Some(found) { return .Some(found) } }
+    .None
+}
+
+/// A call that changes what a pointer points to: that is taken out, changed and put back. A nil one panics, or leads to
+/// what the function does then.
+fn pointed_out(n: Node, at: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
+    let gap = pad(depth)
+    let i: u64 = if n.k == "set" { 1 } else { 0 }
+    let on = place(at.a[0], mut m)?
+    if n.a[i].k == "or nil" {
+        if n.k == "set" { fail cannot("a pointer that may be nil, given to a function") }
+        let both = [Node { a: [x.clone()], ..n.clone() } for x in n.a[i].a]
+        let (made, other) = (both[0].clone(), both[1].clone())
+        let head = "${gap}if $on.is_none() {\n${statement(other, depth + 1, mut m)?}$gap}"
+        return if n.k == "return" { "$head\n${pointed_out(made, at, depth, mut m)?}" } else { "$head else {\n${pointed_out(made, at, depth + 1, mut m)?}$gap}\n" }
+    }
+    if n.k == "set" && n.a[0].k != "new" && overlaps(n.a[0], at.a[0]) { fail cannot("a change to this place") }
+    let held = fresh("held", mut m)
+    let now = exchanged(n, at, Node { k: "name", v: held.clone(), t: at.t.clone(), a: [] })
+    if lent_out(now) is .Some(_) { fail cannot("two pointers in one statement") }
+    let back = "$gap$on = .Some($held)\n"
+    let first = "${gap}let $held = golang.out(mut $on)\n"
+    if n.k != "return" { return "$first${statement(now, depth, mut m)?}$back" }
+    if n.a[0].t == "()" { return "$first${statement(Node { k: "run", ..now.clone() }, depth, mut m)?}$back${gap}return\n" }
+    let given = fresh("given", mut m)
+    "$first${gap}let $given: ${shown(n.a[0].t)} = ${owned(expr(now.a[0], mut m)?, n.a[0].t)}\n$back${gap}return $given\n"
+}
 fn grows(n: Node) -> bool {
     if n.k == "own!" { return true }
     for x in n.a { if grows(x) { return true } }
@@ -1300,6 +1355,7 @@ fn grows(n: Node) -> bool {
 
 fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
     let gap = pad(depth)
+    if n.k == "run" || n.k == "return" || n.k == "set" { if lent_out(n) is .Some(at) { return pointed_out(n, at, depth, mut m)? } }
     if n.k == "run" || (n.k == "set" && n.a[0].k == "new") { if lent_part(n) is .Some(lent) { return put_back(n, lent, depth, mut m)? } }
     if (n.k == "set" || n.k == "change" || n.k == "do") && !n.a.is_empty() {
         if in_value(n.a[0]) is .Some(at) { return taken_out(n, at, depth, mut m)? }
@@ -1372,7 +1428,7 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
             let got = "got_${m.temporaries}_"
             let value = expr(n.a[2], mut m)?.t
             out.push("${start}try { $value } catch {\n$gap    paint.Raise { kind: $kind } => {\n$gap        if $kind != \"error\" { fail paint.Raise { kind: $kind } }\n$gap        $failed = true\n")
-            if !nothing { out.push("$gap        ${typed_zero(n.t, m)?}\n") }
+            if !nothing { out.push("$gap        ${if n.a.len() > 3 { owned(expr(n.a[3], mut m)?, n.t) } else { typed_zero(n.t, m)? }}\n") }
             out.push("$gap    },\n$gap}\n")
             if n.a[1].k != "skip" { out.push(put(n.a[1], got, n.t, false, depth, mut m)?) }
             if n.a[0].k != "skip" { out.push(put(n.a[0], failed, "error", false, depth, mut m)?) }
@@ -1415,6 +1471,7 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
                 return "${gap}golang.copy(mut $on, ${if n.a[1].t == "str" { "std.bytes.of_str($from)" } else { from }})\n"
             }
             if n.v == "add" { return "${gap}let ${fresh("new", mut m)} = $on.insert(${owned(expr(n.a[1], mut m)?, n.a[1].t)})\n" }
+            if n.v == "sort floats" { return "${gap}golang.sort_floats(mut $on)\n" }
             if n.v == "reverse" { return "$gap$on.reverse()\n" }
             if n.v == "sort down" { return "$gap$on.sort()\n$gap$on.reverse()\n" }
             if n.v == "sort by less" || n.v == "sort by order" {

@@ -355,7 +355,7 @@ func (l *leads) handsOn(e *ast.CallExpr, note func(handed)) {
 		}
 		for j := range 63 {
 			if r&(1<<j) != 0 {
-				note(handed{j, d, at})
+				note(handed{from: j, to: d, as: at, x: x})
 			}
 		}
 	}
