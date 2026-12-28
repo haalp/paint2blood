@@ -1140,6 +1140,44 @@ pub fn alone(n: i64) -> Option<Moment<Utc>> { let all: Answer<Moment<Utc>> = num
 """,
 }
 
+# Helpers that give a Result, for other types than their own, or that take a function.
+RESULTS = r"""#[derive(Clone, Debug, PartialEq)]
+pub enum Fault { Range, Clash }
+pub type Outcome<T> = Result<T, Fault>;
+#[derive(Clone, Debug)]
+pub struct Parsed { pub year: Option<i32>, pub hour: Option<u32> }
+fn set<T: PartialEq>(old: &mut Option<T>, new: T) -> Outcome<()> { match old { Some(old) if *old != new => Err(Fault::Clash), _ => { *old = Some(new); Ok(()) } } }
+fn checked<F: Fn(i64) -> Option<i64>>(n: i64, f: F) -> Outcome<i64> { match f(n) { Some(x) if x > 3 => Ok(x), Some(_) => Err(Fault::Range), None => Err(Fault::Clash) } }
+impl Parsed {
+    pub fn set_year(&mut self, value: i64) -> Outcome<()> { set(&mut self.year, i32::try_from(value).map_err(|_| Fault::Range)?) }
+    pub fn set_hour(&mut self, value: i64) -> Outcome<()> { if !(0..=23).contains(&value) { return Err(Fault::Range) } set(&mut self.hour, value as u32) }
+}
+pub fn halved(n: i64) -> Outcome<i64> { checked(n, |x| if x % 2 == 0 { Some(x / 2) } else { None }) }
+pub fn nothing(n: i64) -> Outcome<()> { checked(n, |x| Some(x)).map(|_| ()) }
+"""
+
+# What is handed over has the name of the file that its type is from.
+CLASH = {
+    "lib.rs": r"""pub mod value;
+""",
+    "value.rs": r"""#[derive(Clone, Debug, PartialEq)]
+pub enum Value { Null, Bool(bool), Number(i64), Text(String) }
+impl Value {
+    pub fn as_i64(&self) -> Option<i64> { match self { Value::Number(n) => Some(*n), _ => None } }
+    pub fn as_str(&self) -> Option<&str> { match self { Value::Text(s) => Some(s), _ => None } }
+    pub fn as_bool(&self) -> Option<bool> { match *self { Value::Bool(b) => Some(b), _ => None } }
+}
+pub mod parts;
+""",
+    "value/parts.rs": r"""use crate::value::Value;
+pub fn eq_i64(value: &Value, other: i64) -> bool { value.as_i64() == Some(other) }
+pub fn eq_bool(value: &Value, other: bool) -> bool { value.as_bool() == Some(other) }
+pub fn half(value: &Value) -> Value { let n = value.as_i64().unwrap_or(4); Value::Number(n / 2) }
+pub fn local(n: i64) -> Option<i64> { let value = Value::Number(n / 3); value.as_i64() }
+pub fn add(value: &mut Value, n: i64) { let m = value.as_i64().unwrap_or(1); *value = Value::Number(m ^ n) }
+""",
+}
+
 CRASH = r"""pub trait Strange { fn strange(&self) -> i64; }
 #[derive(Clone, Debug)]
 pub enum Way { Left, Right(i64) }
@@ -1525,6 +1563,23 @@ pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_al
             for name in ("with_minute", "moved", "place", "clock"): self.assertRegex(out, rf"█ time\.Moment_{name} |▒ time\.Moment_{name} ")
             # What a helper needs besides its arguments still counts.
             self.assertRegex(run("scan", crate).stdout, r"· time\.late: calls clocked, which can't be painted")
+
+    def test_helpers_that_give_a_result(self):
+        _, out = self.draft("results", RESULTS, "--seed", 5)
+        self.assertIn("5 of 5 unwritten functions drafted and matching", out)
+
+    def test_arguments_with_the_name_of_a_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            crate, port = pathlib.Path(d, "crate"), pathlib.Path(d, "port")
+            (crate / "value").mkdir(parents=True)
+            for name, text in CLASH.items():
+                (crate / name).write_text(text)
+            self.assertIn("Wrote 8 stubs", run("prime", crate, port).stdout)
+            self.assertIn("8 of 8 unwritten functions drafted and matching", run("draft", port, "--seed", 5).stdout)
+            # A part is found again by this line when its file is written once more.
+            parts = [x for x in (port / "src/value_parts.blood").read_text().split("\n") if x.startswith("/// Part of ")]
+            self.assertEqual(len(parts), 4)
+            for part in parts: self.assertRegex(part, r"^/// Part of \w+\.$")
 
     def test_a_compiler_that_crashes_on_a_copy(self):
         self.assertIn("Wrote 5 stubs", self.primed_with(None)[0])

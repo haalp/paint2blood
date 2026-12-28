@@ -2566,7 +2566,9 @@ pub fn drafted(item: rules.Item, b: Body, known: Map<str, rules.Function>, digit
         let takes = ["${if p.changes.contains(x.name) { "mut " } else { "" }}${named(x.name)}: ${x.kind}" for x in i.f.params]
         // Those are changed where they are.
         i.f.params = [x.clone() for x in i.f.params if !p.changes.contains(x.name)]
-        let gives = if p.body.t == "()" { "" } else { " -> ${shown(p.body.t)}" }
+        // An error is a failure there too.
+        let t = if p.body.t.starts_with("Result<") { first_of(p.body.t) } else { p.body.t.clone() }
+        let gives = if t == "()" { "" } else { " -> ${shown(t)}" }
         out.push("}\n\n/// Part of ${named(item.f.name)}.\nfn ${named(p.name)}(${std.text.join(takes, ", ")})$gives fails { paint.Raise } {\n")
         out.push(body(i, p.body, [], known, digits)?)
     }
@@ -2577,9 +2579,48 @@ pub fn drafted(item: rules.Item, b: Body, known: Map<str, rules.Function>, digit
 /// `changes`: what it is handed to change. Its body then works on those in place, in a function that calls can use
 /// without a copy, and the function itself gives them back.
 pub fn body(item: rules.Item, tree: Node, changes: Vec<str>, known: Map<str, rules.Function>, digits: draft.Digits) -> str fails { draft.Cannot } {
+    let plain = body_with(item, tree, changes, Map.new(), known, digits)?
+    // A variable hides the file of the project that has its name.
+    let used: Set<str> = Set.new()
+    names_in(tree, mut used)
+    for p in item.f.params { let _new = used.insert(p.name.clone()) }
+    let other: Map<str, str> = Map.new()
+    for f in known.values() {
+        let space = prime.module_namespace(f.module)
+        if space == prime.module_namespace(item.f.module) || !(plain.contains("$space.${named(f.name)}") || makes(plain, space)) { continue }
+        for n in used.items_view() { if named(n) == space { other.insert(n.clone(), "${n}_here") } }
+    }
+    if other.len() == 0 { return plain }
+    let handed: Map<str, str> = Map.new()
+    for p in item.f.params { if other.lookup(p.name) is .Some(new) { handed.insert(p.name.clone(), new) } }
+    body_with(item, under_others(tree, other), changes, handed, known, digits)?
+}
+
+/// Whether a type of this file is written there: `value.Value { .. }`.
+fn makes(text: str, space: str) -> bool {
+    let parts = text.split("$space.")
+    for i in 1..parts.len() {
+        for c in parts[i].chars() {
+            if c >= 65 && c <= 90 { return true }
+            break
+        }
+    }
+    false
+}
+
+fn names_in(n: Node, mut out: Set<str>) {
+    if n.k == "name" || n.k == "pbind" { let _new = out.insert(n.v.clone()) }
+    for x in n.a { names_in(x, mut out) }
+}
+
+fn under_others(n: Node, other: Map<str, str>) -> Node {
+    Node { v: if n.k == "name" || n.k == "pbind" { other.lookup(n.v) ?? n.v } else { n.v.clone() }, a: [under_others(x, other) for x in n.a], ..n.clone() }
+}
+
+fn body_with(item: rules.Item, tree: Node, changes: Vec<str>, other: Map<str, str>, known: Map<str, rules.Function>, digits: draft.Digits) -> str fails { draft.Cannot } {
     let own_module = prime.module_namespace(item.f.module)
     let hidden = ""
-    for p in item.f.params { if named(p.name) == own_module { hidden = own_module.clone() } }
+    for p in item.f.params { if named(other.lookup(p.name) ?? p.name) == own_module { hidden = own_module.clone() } }
     let m = Maker { hidden, known: known.clone(), digits: digits.clone(), fallible: tree.t.starts_with("Result<"), temporaries: 0, changed: Set.new(), locals: Set.new(), stands: Map.new(), rounds: [], backs: [], views: "" }
     note_changes(tree, mut m.changed)
     let out = ""
@@ -2590,11 +2631,12 @@ pub fn body(item: rules.Item, tree: Node, changes: Vec<str>, known: Map<str, rul
         let back: Vec<str> = if t == "()" { [] } else { ["given"] }
         for p in item.f.params {
             let name = named(p.name)
-            if !changes.contains(p.name) { takes.push("$name: ${p.kind}")
+            let there = named(other.lookup(p.name) ?? p.name)
+            if !changes.contains(p.name) { takes.push("$there: ${p.kind}")
                 gives.push(name)
                 continue }
             out.push("    let $name = $name${if copies(p.kind) { "" } else { ".clone()" }}\n")
-            takes.push("mut $name: ${p.kind}")
+            takes.push("mut $there: ${p.kind}")
             gives.push("mut $name")
             back.push(name)
         }
@@ -2603,10 +2645,18 @@ pub fn body(item: rules.Item, tree: Node, changes: Vec<str>, known: Map<str, rul
         out.push("    ${if t == "()" { "" } else { "let given = " }}$call\n")
         out.push("    ${if back.len() == 1 { back[0].clone() } else { "(${std.text.join(back, ", ")})" }}\n}\n\n/// Part of $own_name.\npub fn ${own_name}_in_place(${std.text.join(takes, ", ")})${if t == "()" { "" } else { " -> ${shown(t)}" }} fails { paint.Raise } {\n")
     }
+    if changes.is_empty() && other.len() > 0 {
+        let t = if tree.t.starts_with("Result<") { first_of(tree.t) } else { tree.t.clone() }
+        let own_name = named(item.f.name)
+        let takes = ["${named(other.lookup(p.name) ?? p.name)}: ${p.kind}" for p in item.f.params]
+        let call = "${own_name}_itself(${std.text.join([named(p.name) for p in item.f.params], ", ")})?"
+        out.push("    ${if t == "()" { "" } else { "return " }}$call\n}\n\n/// Part of $own_name.\nfn ${own_name}_itself(${std.text.join(takes, ", ")})${if t == "()" { "" } else { " -> ${shown(t)}" }} fails { paint.Raise } {\n")
+    }
     for p in item.f.params {
         if changes.contains(p.name) { continue }
-        let name = named(p.name)
-        if m.changed.contains(p.name) { out.push("    let $name = $name${if copies(p.kind) { "" } else { ".clone()" }}\n") }
+        let new = other.lookup(p.name) ?? p.name
+        let name = named(new)
+        if m.changed.contains(new) { out.push("    let $name = $name${if copies(p.kind) { "" } else { ".clone()" }}\n") }
     }
     out.push(finish(tree, 1, if tree.t == "()" { "" } else { "return" }, mut m)?)
     if !stops(tree) && never(tree) { out.push("    fail paint.Raise { kind: \"panic\" }\n") }

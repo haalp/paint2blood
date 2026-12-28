@@ -1878,7 +1878,10 @@ impl Walk<'_> {
         if self.scope.idle.contains(name) { return Ok(node("block", "", Unit, vec![])) }
         let Some(whole) = self.generic.get(name) else { return self.own_call(name, args) };
         let (vars, used, places) = (self.vars.clone(), self.used.clone(), self.places.clone());
-        let why = match self.own_call(name, args) { Ok(n) => return Ok(n), Err(why) => why };
+        // One that takes functions that no input stands for has no body of its own.
+        let place = Place { module: self.module, scope: self.scope };
+        let apart = functions(self.file).find(|f| f.sig.ident == name).is_some_and(|f| f.sig.inputs.iter().any(|a| matches!(a, FnArg::Typed(a) if matches!(&*a.ty, Type::BareFn(f) if place.function(f).is_empty()))));
+        let why = if apart { format!("a call to {name}, which can't be painted") } else { match self.own_call(name, args) { Ok(n) => return Ok(n), Err(why) => why } };
         (self.vars, self.used, self.places) = (vars, used, places);
         if self.writing.contains(&name.to_string()) { return Err(why) }
         let (vars, used, places, constants) = (self.vars.clone(), self.used.clone(), self.places.clone(), self.constants.clone());
