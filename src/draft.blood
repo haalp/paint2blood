@@ -44,6 +44,8 @@ struct Maker {
     temporaries: u64,
     /// Float functions whose last digit can differ from Python's are worth trying only with a tolerance.
     digits: Digits,
+    /// Names that got a float other than infinity.
+    reals: Set<str>,
     /// Names that start as a whole number and become a float.
     floats: Vec<str>,
     /// The flag a `break` clears, for a loop with else, and the flag for the loop about to start.
@@ -718,6 +720,7 @@ fn fresh(m: Maker, n: Node) -> bool {
     let copy = n.k == "slice" || n.k == "reversed" || (n.k == "method" && n.v == "copy") || (n.k == "call" && (n.v == "list" || n.v == "sorted") && n.a.len() == 1)
     if copy && n.a[0].k == "name" { return flat_name(m, n.a[0]) }
     if n.k == "own" {
+        if m.known.lookup(n.v) is .Some(f) { if f.anew { return true } }
         // What is made only from values that hold nothing holds nothing of others.
         for x in n.a { if x.k == "handed" || !fresh(m, x) && !listless(m, x) { return false } }
         return true
@@ -732,10 +735,13 @@ fn fresh(m: Maker, n: Node) -> bool {
         let row = inside(known_kind(m, n.a[1]), "Vec")
         if row.starts_with("Vec<") && !row.contains("?") && !holds(inside(row, "Vec")) { return true }
     }
-    if n.k == "comp" || n.k == "comps" { return fresh(m, n.a[0]) || plain_value(n.a[0]) }
+    if n.k == "comp" || n.k == "comps" { 
+        let own = std.text.split_whitespace(std.text.join([l.v.clone() for l in loops_of(n)], " "))
+        return fresh(m, n.a[0]) || plain_value(n.a[0]) || from_outside(n.a[0], own) && listless(m, n.a[0])
+    }
     if n.k == "call" { return n.v == "range" || n.v == "Counter" || n.a.is_empty() }
     if n.k == "bin" && (n.v == "+" || n.v == "*") { return brings_none(m, n.a[0], n.v == "*") && brings_none(m, n.a[1], n.v == "*") }
-    if n.k == "list" { for x in n.a { if !fresh(m, x) && !plain_value(x) { return false } } }
+    if n.k == "list" { for x in n.a { if !fresh(m, x) && !listless(m, x) { return false } } }
     if n.k == "record" {
         let fields = m.records.lookup(kinds.record_name(n.v)) ?? []
         for i in 0..n.a.len() { if i < fields.len() && holds(fields[i].1) && !fresh(m, n.a[i]) { return false } }
@@ -775,6 +781,14 @@ fn listless(m: Maker, n: Node) -> bool {
     if n.k == "call" { for x in ["len", "ord", "int", "abs", "round", "sum", "str", "chr", "bool", "float"] { if x == n.v { return true } } }
     if n.k == "bin" { return listless(m, n.a[0]) && listless(m, n.a[1]) }
     false
+}
+
+/// Whether an expression uses these names only as places, as in `rows[i]`: the function may have others called the same.
+fn from_outside(n: Node, own: Vec<str>) -> bool {
+    if n.k == "name" { return !own.contains(n.v) }
+    if n.k == "index" { return from_outside(n.a[0], own) }
+    for x in n.a { if !from_outside(x, own) { return false } }
+    true
 }
 
 /// Whether a name holds a list, dict or set with nothing in it that can change, or something simpler.
@@ -1403,6 +1417,13 @@ fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
         return code("py.range($from, ${if count == 1 { r[0].clone() } else { r[1].clone() }}, ${if count == 3 { r[2].clone() } else { "1" }})?", "Vec<i64>")
     }
     if (name == "min" || name == "max") && count >= 2 {
+        // A whole number next to one that is infinite at first: both are floats here, and whole again in the end.
+        let (searching, mixed) = (true, false)
+        for i in 0..count {
+            if a[i].kind == "f64" { if !infinite(n.a[i]) && !(n.a[i].k == "name" && whole_or_infinite(n.a[i].v, m)) { searching = false } }
+            else if a[i].kind == "i64" { mixed = true } else { searching = false }
+        }
+        if searching && mixed { for i in 0..count { if a[0].kind == "f64" || a[i].kind == "f64" { a = [fit(x, "f64")? for x in a] } } }
         // Mixed types would keep whichever type won.
         for x in a { if x.kind != "i64" && !(x.kind == "f64" && a[0].kind == "f64") { fail wrong(name, x) } }
         let out = a[0].t.clone()
@@ -1697,7 +1718,42 @@ fn method(n: Node, mut m: Maker) -> Code fails { Cannot } {
 
 fn expr(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
     let c = plain(n, want, mut m)?
+    if n.k == "name" && c.kind == "f64" && want == "i64" && whole_or_infinite(n.v, m) { return code("pylists.whole(${c.t})?", "i64") }
     fit(c, want)?
+}
+
+/// Whether a name starts as infinity and only gets whole numbers after that, as in a search for the least.
+fn whole_or_infinite(name: str, m: Maker) -> bool {
+    let values: Vec<Node> = []
+    if m.reals.contains(name) || !values_of(m.tree, name, mut values) { return false }
+    for v in values { if infinite(v) { return true } }
+    false
+}
+/// Remember that a name got a float other than infinity. min(best, x) is one or the other.
+fn note_real(name: str, value: Node, c: Code, mut m: Maker) {
+    if c.kind != "f64" || infinite(value) { return }
+    if value.k == "call" && (value.v == "min" || value.v == "max") && value.a.len() > 1 {
+        let whole_ones = true
+        for x in value.a {
+            if x.k == "name" && x.v == name { continue }
+            if (try { expr(x, "", mut m)?.kind.clone() } catch { Cannot { .. } => "" }) != "i64" { whole_ones = false }
+        }
+        if whole_ones { return }
+    }
+    let _new = m.reals.insert(name.clone())
+}
+fn infinite(n: Node) -> bool { n.k == "float" && n.v == "inf" || n.k == "neg" && infinite(n.a[0]) }
+/// Every value that a name is given with `=`. False when it gets others in another way.
+fn values_of(n: Node, name: str, mut out: Vec<Node>) -> bool {
+    if n.k == "set" && n.a[0].k == "name" && n.a[0].v == name { out.push(n.a[1].clone()) }
+    else if n.k == "swap" {
+        let half = n.a.len() / 2
+        for i in 0..half { if n.a[i].k == "name" && n.a[i].v == name { out.push(n.a[half + i].clone()) } }
+    } else if n.k == "change" && n.a[0].k == "name" && n.a[0].v == name { return false }
+    else if n.k == "unpack" || n.k == "for" { for i in 1..n.a.len() { if n.a[i].k == "name" && n.a[i].v == name { return false } } }
+    if n.k == "for" { for i in 2..n.a.len() { if n.a[i].v == name { return false } } }
+    for x in n.a { if !values_of(x, name, mut out) { return false } }
+    true
 }
 
 /// A value that may stay a number of 128 bits, for what can go on with one.
@@ -2476,6 +2532,7 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
                 fail Cannot { why: "two names for one value, ${n.a[0].v}, which changes" }
             }
             alone(n.a[1], c.kind, m)?
+            note_real(n.a[0].v, value, c, mut m)
             assign(n.a[0].v, c, written, depth, mut m)?
         },
         "unpack" => {
@@ -2522,6 +2579,7 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
             for i in 0..half { if n.a[i].k != "name" || !names_from(n, half).contains(n.a[i].v) { moved = false } }
             for i in 0..half {
                 let c = broad(n.a[half + i], "", mut m)?
+                if n.a[i].k == "name" { note_real(n.a[i].v, n.a[half + i], c, mut m) }
                 // Lists that only change places stay separate lists.
                 if !moved { alone(n.a[half + i], c.kind, m)? }
                 // The right sides are all worked out before any name changes.
@@ -3112,7 +3170,7 @@ fn attempt(item: rules.Item, tree: Node, known: Map<str, rules.Function>, record
     let deep_now = if inner.lookup(part_of_it) is .Some(f) { f.deep } else { part_of_it.is_empty() && item.f.counts }
     let heap = if uses_links(whole, known, records) || (if known.lookup(item.key) is .Some(f) { links_to(f) } else { false }) { heap_name(whole) } else { "" }
     let m = Maker { level: if deep_now { level_name(whole) } else { "" }, extra: 0, heap, part_of: part_of_it.clone(), item: item.clone(), body: tree.clone(), tree: whole.clone(), inner: inner.clone(), known: known.clone(), kinds: Map.new(), past: Map.new(), names: Map.new(), unseen: [], settling: false, lifted: [], temporaries: 0,
-        digits: digits.clone(), floats: floats.clone(), flag: "", pending: "", here: tree.clone(), at: 0, looping: false, records: records.clone(), asking: "", locals: Set.new() }
+        digits: digits.clone(), reals: Set.new(), floats: floats.clone(), flag: "", pending: "", here: tree.clone(), at: 0, looping: false, records: records.clone(), asking: "", locals: Set.new() }
     let out = ""
     let this_changes = if part_of_it.is_empty() { item.f.changes.clone() } else { [] }
     if part_of_it.starts_with("?") { this_changes = item.f.changes.clone() }

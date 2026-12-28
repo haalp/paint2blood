@@ -1827,6 +1827,19 @@ def combined(result, key, changes):
     return "" if not all(back) else back[0] if len(back) == 1 else f"({', '.join(back)})"
 
 
+def makes_new(node, kind, changed):
+    """Whether what a function returns is always a list, dict or set of its own, with only plain values in it."""
+    if changed or not re.fullmatch(r"(Vec|Set|Map)<[^<{.]*>", kind):
+        return False
+    def own(value):
+        if not isinstance(value, ast.Name):
+            return value is not None and is_new(value)
+        stored = [n for n in ast.walk(node) if isinstance(n, ast.Name) and n.id == value.id and isinstance(n.ctx, ast.Store)]
+        given = [n for n in ast.walk(node) if isinstance(n, (ast.Assign, ast.AnnAssign)) and n.value for to in (n.targets if isinstance(n, ast.Assign) else [n.target]) if any(to is x for x in stored)]
+        return bool(stored) and len(given) == len(stored) and all(is_new(n.value) for n in given)
+    return all(map(own, results(node) or [None]))
+
+
 def facts(src, observed=None):
     found, skipped = [], []
     project = list(modules(src, skipped))
@@ -1856,7 +1869,7 @@ def facts(src, observed=None):
             found.append({"module": module, "name": name, "line": node.lineno, "trouble": trouble,
                           "lines": node.end_lineno - node.lineno + 1, "params": params,
                           "changes": changes.names[key], "gives": changes.gives[key],
-                          "returns": combined(returns, key, changes), "either": types.either, "typed": " and ".join(sources), "method": hasattr(node, "method"), "listed": getattr(node, "listed", False),
+                          "returns": combined(returns, key, changes), "either": types.either, "typed": " and ".join(sources), "method": hasattr(node, "method"), "anew": makes_new(node, returns, changes.names[key]), "listed": getattr(node, "listed", False),
                           "rest": getattr(node, "spread", ("", []))[0], "named": getattr(node, "spread", ("", []))[1],
                           "uses": uses(node, {p["name"]: p["kind"] for p in params}, imports, variables, functions, module, types, changes)})
     json.dump({"root": str(root_of(src)), "functions": found, "skipped": skipped}, sys.stdout)

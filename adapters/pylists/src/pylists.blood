@@ -468,6 +468,13 @@ pub fn title(text: str) -> str {
     out
 }
 
+/// A whole number that was kept as a float next to infinity. Past 2 ** 53 it may have been rounded.
+pub fn whole(x: f64) -> i64 fails { paint.Raise } {
+    if std.f64.is_infinite(x) { fail paint.Raise { kind: "OverflowError" } }
+    assert std.f64.abs(x) <= 9_007_199_254_740_992.0
+    x.to_i64()
+}
+
 /// Where islice() starts or stops.
 pub fn place(n: i64) -> i64 fails { paint.Raise } {
     if n < 0 { fail paint.Raise { kind: "ValueError" } }

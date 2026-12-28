@@ -34,6 +34,8 @@ pub struct Function {
     /// The argument that is the original's *args, and those that it only takes by name.
     pub rest: str = "",
     pub named: Vec<str> = [],
+    /// Its result is a list of plain values that it makes itself, so that no other name has it.
+    pub anew: bool = false,
     /// In the original it is in a class.
     pub method: bool = false,
     /// Only the class itself calls it: it is private, or the one that `super` calls.

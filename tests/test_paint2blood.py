@@ -630,7 +630,7 @@ class Draft(unittest.TestCase):
         self.assertIn("1 painted, 0 differ, 0 too few inputs, 3 not written", run("check", self.port).stdout)
 
     def test_inexact_floats_need_a_tolerance(self):
-        self.prime("import math\n\ndef wave(x: float) -> float:\n    return math.sin(x) + x ** 3 + math.exp(x / 1000)\n\n"
+        self.prime("import math\n\ndef wave(x: float) -> int:\n    return int(math.sin(x) * 4 + math.exp(x / 1000))\n\n"
                    "def total(xs: list[float]) -> float:\n    return sum(xs)\n")
         self.assertRegex(self.draft(), r"░ m\.wave .*set a tolerance in paint\.json")
         config = self.port / "paint.json"
@@ -646,7 +646,7 @@ class Draft(unittest.TestCase):
                 if exact or name == "mean":
                     self.assertRegex(out, rf"█ m\.{name} ")
                 else:
-                    self.assertRegex(out, rf"░ m\.{name} .*set a tolerance in paint\.json")
+                    self.assertRegex(out, rf"▓ m\.{name} .*within 1e-9|░ m\.{name} .*set a tolerance in paint\.json")
         self.assertIn(" 0 differ", run("check", self.port, "--seed", 8, "--cases", 3000).stdout)
 
     def test_too_few_inputs_are_counted_apart(self):

@@ -25,6 +25,8 @@ class Plain(ast.NodeTransformer):
         for n in ast.walk(node):
             if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
                 self.stored.setdefault(n.targets[0].id, []).append(n)
+            elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name) and isinstance(n.value, ast.GeneratorExp):
+                self.stored.setdefault(n.target.id, []).append(n)
         for name in list(self.stored):
             if name in self.args or len(self.stored[name]) != sum(x.id == name for x in names_in(node, (ast.Store, ast.Del))):
                 del self.stored[name]
@@ -122,12 +124,21 @@ class Plain(ast.NodeTransformer):
         first = ast.Call(ast.Name("next", ast.Load()), [places, ast.Call(ast.Name("len", ast.Load()), [copy.deepcopy(over)], [])], [])
         return ast.Subscript(copy.deepcopy(over), ast.Slice(None, first) if how == "takewhile" else ast.Slice(first, None), ast.Load())
 
+    def visit_AnnAssign(self, n):
+        n = self.generic_visit(n)
+        name = n.target.id if isinstance(n.target, ast.Name) else ""
+        if name in self.stored and isinstance(n.value, ast.GeneratorExp) and self.once(name) and self.calm(n.value):
+            return self.like(ast.Assign([n.target], ast.ListComp(n.value.elt, n.value.generators)), n)
+        return n
+
     def visit_Assign(self, n):
         n = self.generic_visit(n)
         name = n.targets[0].id if len(n.targets) == 1 and isinstance(n.targets[0], ast.Name) else ""
         if name in self.bound:
             return self.like(ast.Pass(), n)
         value = n.value
+        if name in self.stored and isinstance(value, ast.GeneratorExp) and self.once(name) and self.calm(value):
+            n.value = ast.copy_location(ast.ListComp(value.elt, value.generators), value)
         if name in self.stored and isinstance(value, ast.Call) and len(value.args) == 1 and not value.keywords:
             if self.builtin(value.func, "tuple") and self.only_read(name) or self.builtin(value.func, "iter") and self.once(name):
                 value.func.id = "list"
@@ -145,6 +156,13 @@ class Plain(ast.NodeTransformer):
             return isinstance(above, ast.Subscript) and above.value is x and not isinstance(above.slice, ast.Slice) or id(x) in self.over
         return all(fine(x) for x in self.loads(name))
 
+    def calm(self, n):
+        """Whether a generator can't fail or change anything, so that it makes no difference when it runs."""
+        first = n.generators[0].iter
+        fine = isinstance(first, ast.Name) or isinstance(first, ast.Call) and self.builtin(first.func, "range")
+        inside = [n.elt, *n.generators[0].ifs]
+        return fine and len(n.generators) == 1 and all(isinstance(x, (ast.Name, ast.Constant, ast.Compare, ast.cmpop, ast.expr_context)) for y in inside for x in ast.walk(y))
+
     def once(self, name):
         """Whether an iterator is only gone over in one place, which runs once."""
         used = self.loads(name)
@@ -152,6 +170,9 @@ class Plain(ast.NodeTransformer):
             return False
         x, home = used[0], self.parents[id(self.stored[name][0])]
         above = self.parents[id(x)]
+        while isinstance(above, ast.comprehension) and isinstance(self.parents[id(above)], ast.GeneratorExp) and self.parents[id(above)].generators[0] is above:
+            x = self.parents[id(above)]  # a generator over it, which goes over it once too
+            above = self.parents[id(x)]
         if not (id(x) in self.over and isinstance(above, ast.For) or isinstance(above, ast.Call) and self.reads(above.func) and above.func.id not in ("len", "map", "filter", "zip", "enumerate")):
             return False
         while id(above) in self.parents and above is not home:
