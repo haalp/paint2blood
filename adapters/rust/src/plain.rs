@@ -124,6 +124,46 @@ fn part_of(t: &Type) -> Option<String> {
     }
 }
 
+/// Writes out the types that the project's traits give its own types: `Utc::Offset` or `<Utc as TimeZone>::Offset`.
+struct Belonging(HashMap<String, Option<Type>>);
+
+impl Belonging {
+    fn of(file: &File, made: &HashMap<String, Made>) -> Self {
+        let mut all: HashMap<String, Option<Type>> = HashMap::new();
+        let mut add = |of: &str, items: &[ImplItem], names: &HashMap<String, Type>| for x in items {
+            let ImplItem::Type(x) = x else { continue };
+            let mut t = x.ty.clone();
+            Named(names).visit_type_mut(&mut t);
+            Written(&parse_str(of).unwrap()).visit_type_mut(&mut t);
+            // Two traits can have one name for different types.
+            all.entry(format!("{of}::{}", x.ident)).and_modify(|o| if o.as_ref() != Some(&t) { *o = None }).or_insert(Some(t));
+        };
+        for i in &file.items {
+            let Item::Impl(i @ ItemImpl { trait_: Some(_), .. }) = i else { continue };
+            let Type::Path(p) = &*i.self_ty else { continue };
+            if let (Some(of), true) = (p.path.get_ident(), i.generics.params.is_empty()) { add(&of.to_string(), &i.items, &HashMap::new()) }
+        }
+        for (name, m) in made.iter().filter(|(n, m)| m.of != **n) {
+            for i in made.get(&m.of).map(|m| &m.impls[..]).unwrap_or_default() {
+                let Some((_, names)) = parameters(&i.self_ty).filter(|(_, names)| names.len() == m.args.len()) else { continue };
+                add(name, &i.items, &names.into_iter().zip(m.args.iter().cloned()).collect());
+            }
+        }
+        Belonging(all)
+    }
+}
+
+impl VisitMut for Belonging {
+    fn visit_type_mut(&mut self, t: &mut Type) {
+        visit_mut::visit_type_mut(self, t);
+        // One can lead to another.
+        for _ in 0..4 {
+            let Some(Some(to)) = part_of(t).and_then(|n| self.0.get(&n)) else { return };
+            *t = to.clone();
+        }
+    }
+}
+
 /// The type to take for a type parameter with these bounds: the one it can be turned into when they name one, and
 /// otherwise `i64`, or the first number that has the project's own traits.
 fn stand_in(all: &[&Bounds], own: &Traits) -> Option<Type> {
@@ -606,6 +646,15 @@ impl Aliases {
     }
 }
 
+impl Aliases {
+    fn first(&self, p: &mut syn::Path) {
+        if p.segments.len() != 2 { return }
+        let Some(Type::Path(to @ TypePath { qself: None, .. })) = self.1.get(&p.segments[0].ident.to_string()).map(|a| &*a.ty) else { return };
+        let Some(last) = to.path.segments.last() else { return };
+        p.segments[0] = PathSegment { ident: last.ident.clone(), arguments: PathArguments::None };
+    }
+}
+
 impl VisitMut for Aliases {
     fn visit_type_mut(&mut self, t: &mut Type) {
         visit_mut::visit_type_mut(self, t);
@@ -625,10 +674,19 @@ impl VisitMut for Aliases {
     /// `Graph::new()` is `BTreeMap::new()`.
     fn visit_expr_path_mut(&mut self, e: &mut ExprPath) {
         visit_mut::visit_expr_path_mut(self, e);
-        if e.path.segments.len() != 2 { return }
-        let Some(Type::Path(to @ TypePath { qself: None, .. })) = self.1.get(&e.path.segments[0].ident.to_string()).map(|a| &*a.ty) else { return };
-        let Some(last) = to.path.segments.last() else { return };
-        e.path.segments[0] = PathSegment { ident: last.ident.clone(), arguments: PathArguments::None };
+        self.first(&mut e.path)
+    }
+    fn visit_pat_tuple_struct_mut(&mut self, p: &mut PatTupleStruct) {
+        visit_mut::visit_pat_tuple_struct_mut(self, p);
+        self.first(&mut p.path)
+    }
+    fn visit_pat_struct_mut(&mut self, p: &mut PatStruct) {
+        visit_mut::visit_pat_struct_mut(self, p);
+        self.first(&mut p.path)
+    }
+    fn visit_expr_struct_mut(&mut self, e: &mut ExprStruct) {
+        visit_mut::visit_expr_struct_mut(self, e);
+        self.first(&mut e.path)
     }
 }
 
@@ -1237,6 +1295,7 @@ pub fn plain(file: &mut File, name: &str, text: &str, linked: &mut link::Linked,
         found.insert(linked.homes.get(&of.to_string()).cloned().unwrap_or(format!("{name}.{of}")), used.1);
     }
     listed(file, &mut made, &mut linked.homes, None);
+    Belonging::of(file, &made).visit_file_mut(file);
     // Those that change what they are handed are read the same way as the others.
     generic.retain(|_, f| {
         let at = changed(f);

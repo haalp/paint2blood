@@ -1067,6 +1067,45 @@ impl Dynamic {
 """,
 }
 
+# A type whose fields have the types that a trait gives its argument.
+ZONES = {
+    "lib.rs": r"""pub mod zone; pub mod time;
+""",
+    "zone.rs": r"""pub trait Shift: Sized + Clone { fn seconds(&self) -> i32; }
+pub trait Zone: Sized + Clone { type Shift: Shift; fn at(&self, local: i64) -> Self::Shift; fn from_shift(s: &Self::Shift) -> Self; }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fixed { pub east: i32 }
+impl Shift for Fixed { fn seconds(&self) -> i32 { self.east } }
+impl Zone for Fixed { type Shift = Fixed; fn at(&self, _local: i64) -> Fixed { *self } fn from_shift(s: &Fixed) -> Fixed { *s } }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Local;
+impl Zone for Local { type Shift = Fixed; fn at(&self, local: i64) -> Fixed { Fixed { east: (local % 9) as i32 } } fn from_shift(_: &Fixed) -> Local { Local } }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Utc;
+impl Shift for Utc { fn seconds(&self) -> i32 { 0 } }
+impl Zone for Utc { type Shift = Utc; fn at(&self, _: i64) -> Utc { Utc } fn from_shift(_: &Utc) -> Utc { Utc } }
+""",
+    "time.rs": r"""use crate::zone::{Fixed, Shift, Utc, Zone};
+#[derive(Clone, Debug)]
+pub struct Moment<Z: Zone> { seconds: i64, shift: Z::Shift }
+impl<Z: Zone> Moment<Z> {
+    pub fn new(seconds: i64, shift: Z::Shift) -> Moment<Z> { Moment { seconds, shift } }
+    pub fn shift(&self) -> &Z::Shift { &self.shift }
+    pub fn local(&self) -> i64 { self.seconds.wrapping_add(self.shift.seconds() as i64) }
+    pub fn earlier(&self, other: &Moment<Z>) -> bool { self.seconds < other.seconds }
+    pub fn zone(&self) -> Z { Z::from_shift(&self.shift) }
+}
+impl Moment<Utc> { pub fn day(&self) -> i64 { self.seconds / 86400 } }
+impl From<Moment<Utc>> for Moment<Fixed> { fn from(m: Moment<Utc>) -> Self { Moment { seconds: m.seconds, shift: Fixed { east: 0 } } } }
+pub fn hours(m: &Moment<Fixed>) -> i64 { m.local() / 3600 }
+pub fn since(m: &Moment<Utc>, n: i64) -> i64 { m.day().wrapping_sub(n) }
+pub enum Found<T> { One(T), Two { first: T, last: T }, Nothing }
+pub type Answer<T> = Found<T>;
+impl<T> Answer<T> { pub fn single(self) -> Option<T> { match self { Answer::One(x) => Some(x), Answer::Two { .. } => None, Answer::Nothing => None } } }
+pub fn two(a: u8, b: u8) -> Found<u8> { if a > b { Answer::Two { first: b, last: a } } else if a == b { Found::Nothing } else { Answer::One(a) } }
+""",
+}
+
 CRASH = r"""pub trait Strange { fn strange(&self) -> i64; }
 #[derive(Clone, Debug)]
 pub enum Way { Left, Right(i64) }
@@ -1433,6 +1472,16 @@ pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_al
         port, out = self.draft("froms", FROMS, "--seed", 5)
         self.assertIn("4 of 4 unwritten functions drafted and matching", out)
         self.assertIn("pub fn page_number(this: Page, n: u8) -> Page", (port / "src/froms.blood").read_text())
+
+    def test_types_that_a_trait_gives(self):
+        with tempfile.TemporaryDirectory() as d:
+            crate, port = pathlib.Path(d, "crate"), pathlib.Path(d, "port")
+            crate.mkdir()
+            for name, text in ZONES.items():
+                (crate / name).write_text(text)
+            self.assertIn("Wrote 18 stubs", run("prime", crate, port).stdout)
+            out = run("draft", port, "--seed", 5).stdout
+            self.assertIn("12 of 18 unwritten functions drafted and matching the original, 6 drafted but not checked", out)
 
     def test_a_compiler_that_crashes_on_a_copy(self):
         self.assertIn("Wrote 5 stubs", self.primed_with(None)[0])
