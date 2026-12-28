@@ -1,6 +1,6 @@
 """The fields of plain Python classes and what is in them, and their methods as functions, for python.py."""
 import ast, copy
-from python_changes import is_path
+from python_changes import FAILED, careful, is_path
 
 FORBIDDEN = {"__new__", "__setattr__", "__getattr__", "__getattribute__", "__delattr__", "__get__", "__set__", "__init_subclass__", "__del__"}
 # Methods of a kind of their own that become functions like any other.
@@ -733,34 +733,42 @@ def add_methods(project, types, every=False):
             if not types.record(module, name) and not every:
                 continue
             behaves = (module, name) in types.fields
-            for n in node.body:
+            for n in list(node.body):
                 static = isinstance(n, ast.FunctionDef) and is_static(n)
                 if not isinstance(n, ast.FunctionDef) or n.name.startswith("__") and (n.name not in SPECIAL or n.name == "__init__" and not behaves) or not n.args.args and not static or n.args.posonlyargs or function_name(name, n.name) in functions \
                         or [ast.unparse(d) for d in n.decorator_list] not in ([], ["property"], ["staticmethod"]) or any(getattr(x, "id", getattr(x, "arg", "")) == "this" for x in ast.walk(n)):
                     continue
-                if n.name == "__init__":
-                    made = constructor(types, module, name, n)
-                    if not made:
-                        continue
-                else:
-                    made = copy.deepcopy(n)
-                    if not static:
-                        made.body = [Renamed(n.args.args[0].arg).visit(x) for x in made.body]
-                        made.args.args[0] = ast.arg("this", ast.Name(name, ast.Load()))
-                made.first = min([n.lineno, *(d.lineno for d in n.decorator_list)])
-                made.name, made.method, made.decorator_list = function_name(name, n.name), n.name, []
-                made.asked = any(ast.unparse(d) == "property" for d in n.decorator_list)
-                made.type_params = [*getattr(node, "type_params", []), *getattr(n, "type_params", [])]
-                types.enter(module, made)
-                if as_list(types, module, name, made):
+                lost = copy.copy(n)
+                made = careful(module, function_name(name, n.name), lost, lambda: as_function(types, module, node, n, static))
+                if not made and f"{module}.{function_name(name, n.name)}" in FAILED:
+                    made, lost.name, lost.method, lost.decorator_list, lost.asked, lost.first = lost, function_name(name, n.name), n.name, [], False, n.lineno
+                if made:
                     functions[made.name] = made
     # What one yields may come from another.
-    while any([gather(types, module, node) for module, _, functions, *_ in project for node in functions.values()]):
+    while any([careful(module, node.name, node, lambda: gather(types, module, node)) for module, _, functions, *_ in project for node in functions.values()]):
         types.results.clear()
     for module, imports, functions, _, _, _, _, homes in project:
         for name, node in functions.items():
-            types.enter(module, node)
-            Direct(types, module, node, name, imports, homes).run(node)
+            careful(module, name, node, lambda: (types.enter(module, node), Direct(types, module, node, name, imports, homes).run(node)))
+
+
+def as_function(types, module, cls, n, static):
+    """A method of a class as a function, or None when it can't be one."""
+    if n.name == "__init__":
+        made = constructor(types, module, cls.name, n)
+        if not made:
+            return None
+    else:
+        made = copy.deepcopy(n)
+        if not static:
+            made.body = [Renamed(n.args.args[0].arg).visit(x) for x in made.body]
+            made.args.args[0] = ast.arg("this", ast.Name(cls.name, ast.Load()))
+    made.first = min([n.lineno, *(d.lineno for d in n.decorator_list)])
+    made.name, made.method, made.decorator_list = function_name(cls.name, n.name), n.name, []
+    made.asked = any(ast.unparse(d) == "property" for d in n.decorator_list)
+    made.type_params = [*getattr(cls, "type_params", []), *getattr(n, "type_params", [])]
+    types.enter(module, made)
+    return made if as_list(types, module, cls.name, made) else None
 
 
 class Direct(ast.NodeTransformer):

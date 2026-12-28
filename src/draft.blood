@@ -125,7 +125,7 @@ fn other_calls(n: Node, name: str, i: u64, kind: str, mut m: Maker) -> str {
     let found = ""
     if n.k == "inner" && n.v == name {
         let of = try { expr(n.a[i], "", mut m)?.kind.clone() } catch { Cannot { .. } => "" }
-        if of.len() > 4 && !of.contains("?") && of[0..4] == kind[0..4] { found = of }
+        if of.len() > 4 && !of.contains("?") && alike(of, kind) { found = of }
     }
     for x in n.a { if found.is_empty() { found = other_calls(x, name, i, kind, mut m) } }
     m.kinds = before
@@ -267,7 +267,7 @@ fn call_known(n: Node, f: rules.Function, mut m: Maker) -> Code fails { Cannot }
     for i in 0..n.a.len() {
         let kind = f.params[i].kind.clone()
         if n.a[i].k != "handed" {
-            let nested = f.changes.contains(f.params[i].name) && holds(kind[4..kind.len()])
+            let nested = f.changes.contains(f.params[i].name) && holds(beyond(kind))
             if nested && !fresh(m, n.a[i]) { fail Cannot { why: "a value that ${f.name} changes, with lists inside" } }
             args.push(expr(n.a[i], kind, mut m)?.t.clone())
             continue
@@ -288,7 +288,7 @@ fn call_known(n: Node, f: rules.Function, mut m: Maker) -> Code fails { Cannot }
             args.push(m.names.lookup(name) ?? "")
             continue
         }
-        if holds(kind[4..kind.len()]) { deep(m, name, m.tree)? }
+        if holds(beyond(kind)) { deep(m, name, m.tree)? }
         args.push("mut ${m.names.lookup(name) ?? ""}")
     }
     let core = own_result(f)
@@ -328,6 +328,11 @@ fn after(c: Code, value: str, kind: str, mut m: Maker) -> Code {
 
 fn code(t: str, kind: str) -> Code { Code { t: t.clone(), kind: kind.clone(), place: false, loose: false } }
 fn loose(t: str, kind: str) -> Code { Code { t: t.clone(), kind: kind.clone(), place: false, loose: true } }
+
+/// What comes after the first letters of a kind, such as `<Vec<i64>>` of `Vec<Vec<i64>>`: a name like `m.P` is shorter than those.
+fn beyond(kind: str) -> str { if kind.len() > 4 { kind[4..kind.len()].clone() } else { "" } }
+/// Whether two kinds begin alike, as two lists do.
+fn alike(a: str, b: str) -> bool { a.len() >= 4 && b.len() >= 4 && a[0..4] == b[0..4] }
 
 fn inside(kind: str, wrapper: str) -> str {
     let open = "$wrapper<"
@@ -590,7 +595,7 @@ fn alone(value: Node, kind: str, m: Maker) fails { Cannot } {
     // Nothing changes after a return.
     if m.at < m.here.a.len() && m.here.a[m.at].k == "return" { return }
     // A new list may still hold the same lists as another.
-    if holds(kind[4..kind.len()]) {
+    if holds(beyond(kind)) {
         for r in sharers(value) { if mutated(m.tree, r, true) { fail Cannot { why: "a second list with the lists in $r, which change" } } }
     }
     for r in roots(value) {
@@ -795,7 +800,7 @@ fn from_outside(n: Node, own: Vec<str>) -> bool {
 /// Whether a name holds a list, dict or set with nothing in it that can change, or something simpler.
 fn flat_name(m: Maker, n: Node) -> bool {
     let kind = m.kinds.lookup(n.v) ?? m.past.lookup(n.v) ?? ""
-    n.k == "name" && !kind.is_empty() && (!holds(kind) || (kind.len() > 4 && !holds(kind[4..kind.len()])))
+    n.k == "name" && !kind.is_empty() && (!holds(kind) || (kind.len() > 4 && !holds(beyond(kind))))
 }
 
 /// Whether `n` is a side of `+` or `*` that brings no lists of others into the new one. `[[0] * 3] * 3` has the same list three times.
@@ -1420,7 +1425,7 @@ fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
     if name.starts_with("bisect_") && count == 2 && has_order(inside(a[0].kind, "Vec")) {
         return code("pylists.bisect(${a[0].t}, ${fit(a[1], inside(a[0].kind, "Vec"))?.t}, ${name == "bisect_left"})", "i64")
     }
-    if name == "range" && count <= 3 {
+    if name == "range" && count >= 1 && count <= 3 {
         let r = [fit(sure(x)?, "i64")?.t.clone() for x in a]
         let from = if count == 1 { "0" } else { r[0].clone() }
         return code("py.range($from, ${if count == 1 { r[0].clone() } else { r[1].clone() }}, ${if count == 3 { r[2].clone() } else { "1" }})?", "Vec<i64>")
@@ -1793,7 +1798,7 @@ fn plain(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
                 m.asking = n.v.clone()
                 let of = appended(m.tree.clone(), n.v, mut m)
                 m.asking = before
-                if !of.is_empty() && (of[0..4] == kind[0..4] || is_link(of) && kind == "Option<?>") {
+                if !of.is_empty() && (alike(of, kind) || is_link(of) && kind == "Option<?>") {
                     kind = of
                     m.kinds.insert(n.v.clone(), kind.clone())
                 }
@@ -2201,7 +2206,7 @@ fn together(n: Node, names: Vec<str>, step: str, mut m: Maker) -> str fails { Ca
 
 /// What a loop goes over, and the type of each step.
 fn walk(n: Node, mut m: Maker) -> (str, str) fails { Cannot } {
-    if n.k == "call" && n.v == "range" && n.a.len() <= 2 {
+    if n.k == "call" && n.v == "range" && !n.a.is_empty() && n.a.len() <= 2 {
         let first = expr(n.a[0], "i64", mut m)?
         if n.a.len() == 1 { return (if whole(first.t) { "0i64..${tight(first)}" } else { "0..${tight(first)}" }, "i64") }
         return ("${if whole(first.t) { "(${first.t}i64)" } else { tight(first) }}..${tight(expr(n.a[1], "i64", mut m)?)}", "i64")
@@ -2271,11 +2276,11 @@ fn assign(name: str, value: Code, annotated: str, depth: u64, mut m: Maker) -> s
         let core = m.item.f.returns.clone()
         if core.starts_with("Option<") { core = inside(core, "Option") }
         let known = returned(m.tree, name, core)
-        if !known.is_empty() && known[0..4] == kind[0..4] { kind = known }
+        if !known.is_empty() && alike(known, kind) { kind = known }
     }
     if kind == "Vec<?>" || kind == "Map<?>" || kind == "Set<?>" {
         let of = appended(m.tree.clone(), name, mut m)
-        if !of.is_empty() && of[0..4] == kind[0..4] { kind = of }
+        if !of.is_empty() && alike(of, kind) { kind = of }
     }
     let shown = prime.function_name(name)
     // What None is depends on what else the name gets.
@@ -2931,7 +2936,7 @@ fn lists_in(over: Node, mut m: Maker) -> bool {
     let sources: Vec<Node> = if over.k == "call" && (over.v == "zip" || over.v == "enumerate") { over.a.clone() } else { [over.clone()] }
     for x in sources {
         let kind = try { expr(x, "", mut m)?.kind.clone() } catch { Cannot { .. } => "Vec<Vec<" }
-        if kind.starts_with("Vec<") && holds(inside(kind, "Vec")) || is_table(kind) && holds(kind[4..kind.len()]) { return true }
+        if kind.starts_with("Vec<") && holds(inside(kind, "Vec")) || is_table(kind) && holds(beyond(kind)) { return true }
     }
     false
 }

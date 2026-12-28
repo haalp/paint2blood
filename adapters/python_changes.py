@@ -68,6 +68,24 @@ def bound(node):
         | {n.id for n in direct(node.body) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)} - outer
 
 
+FAILED = {}  # what went wrong with a function, by its key
+
+
+def failure_of(error):
+    """What to say of a function that this adapter can't read, through a fault of its own."""
+    return f"the adapter failed on it: {type(error).__name__}: {error}".replace("\n", " ").rstrip(": ")[:200]
+
+
+def careful(module, name, node, work, other=None):
+    """Do something with one function. When that fails, only this function is lost: it stays, with nothing in it."""
+    try:
+        return work()
+    except Exception as error:
+        FAILED.setdefault(f"{module}.{name}", failure_of(error))
+        node.body, node.returns = [ast.copy_location(ast.Pass(), node)], None
+        return other
+
+
 def given_to(call, node):
     """The arguments of a call, by the names they have in the function. What goes to its *args is a list, when it has them."""
     rest, named = getattr(node, "spread", ("", []))
@@ -128,9 +146,8 @@ class Changes:
         for module, _, functions, *_ in project:
             for name, node in functions.items():
                 key = f"{module}.{name}"
-                types.enter(module, node)
                 self.nodes[key], self.found[key] = (module, node), set()
-                self.kinds[key] = {x.arg: types.place(module, name, x.arg, x.annotation) for x in node.args.posonlyargs + node.args.args}
+                self.kinds[key] = careful(module, name, node, lambda: self.kinds_of(module, name, node)) or {x: "" for x in params(node)}
         self.locals = {key: {x for n in ast.walk(node) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) for x in bound(n)} for key, (_, node) in self.nodes.items()}
         self.defined = {key: {n.name: n for n in ast.walk(node) if isinstance(n, ast.FunctionDef) and n is not node} for key, (_, node) in self.nodes.items()}
         self.stores = {key: [n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)] for key, (_, node) in self.nodes.items()}
@@ -139,7 +156,7 @@ class Changes:
             moved = False
             for key, (_, node) in self.nodes.items():
                 before = (self.found[key], {x: self.inner.get((key, x)) for x in self.defined[key]})
-                self.found[key] = {x for x in self.touched(key, node.body) & set(params(node)) if not self.copied(key, x)}
+                self.found[key] = careful(*key.rsplit(".", 1), node, lambda: {x for x in self.touched(key, node.body) & set(params(node)) if not self.copied(key, x)}, set())
                 moved = moved or before != (self.found[key], {x: self.inner.get((key, x)) for x in self.defined[key]})
         self.names = {key: [x for x in params(node) if x in self.found[key] and (self.kinds[key][x].startswith(("Vec<", "Map<", "Set<")) or re.match(r"[\w.-]+\{", self.kinds[key][x]) or self.leads(key, x))]
                       for key, (_, node) in self.nodes.items()}
@@ -147,6 +164,10 @@ class Changes:
                          for key, (_, node) in self.nodes.items()}
         self.silent = {key: not found for key, found in self.returned.items()}
         self.settle()
+
+    def kinds_of(self, module, name, node):
+        self.types.enter(module, node)
+        return {x.arg: self.types.place(module, name, x.arg, x.annotation) for x in node.args.posonlyargs + node.args.args}
 
     def callee(self, key, call):
         """What a call goes to: the key of a function of the project, or (key, name) for one inside this one."""
