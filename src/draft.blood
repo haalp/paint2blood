@@ -507,6 +507,8 @@ fn truth(c: Code) -> Code fails { Cannot } {
     if c.kind == "f64" { return loose("${tight(c)} != 0.0", "bool") }
     if c.kind == "str" || c.kind.starts_with("Vec<") || is_table(c.kind) || is_set(c.kind) { return code("!${tight(c)}.is_empty()", "bool") }
     if is_link(c.kind) { return loose("${tight(c)} != 0", "bool") }
+    if c.kind.starts_with("fn(") { return code("true", "bool") }
+    if c.kind.starts_with("Option<fn(") { return code("${tight(c)}.is_some()", "bool") }
     let of = inside(c.kind, "Option")
     // A record is always true.
     if is_record(c.kind) { return code("true", "bool") }
@@ -1890,6 +1892,24 @@ fn plain(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
         },
         "lazy" => fail Cannot { why: "a generator here" },
         "inner" => call_inner(n, mut m)?,
+        "asked" => yes(n.a[0], mut m)?,
+        "given" => {
+            // A function among the arguments, such as `fn(i64) -> bool`.
+            let kind = m.kinds.lookup(n.v) ?? ""
+            let of = if kind.starts_with("Option<") { inside(kind, "Option") } else { kind.clone() }
+            if !of.starts_with("fn(") { fail Cannot { why: "a call to ${n.v}" } }
+            let end = of.find(")") ?? 0
+            let listed_ = of[3..end].clone()
+            let kinds_ = [x.trim().clone() for x in listed_.split(",")]
+            if kinds_.len() != n.a.len() { fail Cannot { why: "a call to ${n.v} with ${n.a.len()} arguments" } }
+            let given = [fit(expr(n.a[i], kinds_[i], mut m)?, kinds_[i])?.t.clone() for i in 0..n.a.len()]
+            let name = m.names.lookup(n.v) ?? n.v.clone()
+            let result = of[end + 5..of.len()].clone()
+            if kind == of { return code("$name(${std.text.join(given, ", ")})", result) }
+            m.temporaries += 1
+            let held = "held_${m.temporaries}"
+            code("{\nlet $held = py.some($name)?\n$held(${std.text.join(given, ", ")})\n}", result)
+        },
         "own" => call_own(n, mut m)?,
         "deeper" => {
             let before = m.extra
@@ -1975,6 +1995,8 @@ fn fit_number(c: Code) -> Code fails { Cannot } {
 /// A value used as a yes or no.
 fn yes(n: Node, mut m: Maker) -> Code fails { Cannot } {
     if n.k == "and" || n.k == "or" { return expr(n, "bool", mut m)? }
+    // What matters of `f(x) if f else x` is only whether it counts as true, whatever the types are.
+    if n.k == "if" { return expr(Node { a: [n.a[0].clone(), Node { k: "asked", v: "", a: [n.a[1].clone()] }, Node { k: "asked", v: "", a: [n.a[2].clone()] }], ..n.clone() }, "bool", mut m)? }
     let c = expr(n, "", mut m)?
     let made = truth(c)?
     if made.t == "true" && c.t != "true" { after(c, "true", "bool", mut m) } else { made }

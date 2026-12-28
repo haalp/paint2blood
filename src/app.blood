@@ -707,7 +707,7 @@ fn familiar(k: kinds.Kind, language: str) -> bool {
     let known = match k.shape {
         .Scalar | .List | .Maybe => true,
         .Tuple | .Table | .Record => true,
-        .Choice => language == "rust" || language == "typescript" || (language == "python" && !k.name.starts_with("fn(")),
+        .Choice => language == "rust" || language == "python" || language == "typescript",
         .Set => true,
         .Union => language == "rust",
         .Box | .Again => true,

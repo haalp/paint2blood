@@ -16,6 +16,7 @@ observe SRC [SCRIPT ARG...]   run a script, or else the doctests under SRC, and 
 import ast, builtins, collections, contextlib, copy, dis, functools, importlib, importlib.util, inspect, itertools, json, math, os, pathlib, re, signal, string, sys, textwrap, time
 from python_classes import Fields, Guess, add_methods, all_merged, clear, is_static, with_parent
 from python_typed import add_stubs, examples, names_of, results
+from python_given import FUNCTIONS, kind_of
 from python_regex import Regexes, filled
 from python_changes import MUTATORS, Changes, defaults_of, direct, level, given_to, is_new, owner
 
@@ -159,6 +160,12 @@ class Types:
             items = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
             texts = [x.value for x in items if isinstance(x, ast.Constant) and type(x.value) is str]
             return "str{" + ", ".join(json.dumps(t) for t in texts) + "}" if len(texts) == len(items) else ""
+        if isinstance(node, ast.Subscript) and self.comes_from(module, node.value, (*TYPING, "collections.abc"), "Callable"):
+            given = node.slice.elts if isinstance(node.slice, ast.Tuple) and len(node.slice.elts) == 2 and isinstance(node.slice.elts[0], ast.List) else None
+            back = given and written(given[1])
+            # What can be anything only tells yes from no.
+            result = "bool" if given and (isinstance(back, ast.Name) and back.id == "object" or self.anything(module, back)) else given and self.kind(module, back)
+            return kind_of([self.kind(module, x) for x in given[0].elts], result) if given else ""
         name, items = self.container(module, node)
         return self.built(name, [self.kind(module, x) for x in items or []])
 
@@ -441,6 +448,8 @@ def linked(kind):
 def apart(kind, name):
     """Whether a field of the record `name` holds that, or another such record, in any other way than `X | None`. Those have no kind."""
     tokens = re.findall(r'"(?:[^"\\]|\\.)*"|[<>(){},:]|[^<>(){},:"\s]+', kind)
+    if "fn(" in kind:
+        return True
     braces = i = 0
     while i < len(tokens):
         if tokens[i] == "Box":
@@ -569,6 +578,7 @@ def written(node):
 
 def shape(text):
     """A kind taken apart: its name, then what is inside it. A record's fields are pairs, a choice is a str."""
+    text = re.sub(r"(fn\([^)]*\) -> \w+)\{[^}]*\}", r'"\1"', text)  # one word for the kind of a function
     tokens, open_now = re.findall(r'"(?:[^"\\]|\\.)*"|[<>(){},:]|[^<>(){},:"\s]+', text), []
     def group(end):
         out = []
@@ -677,13 +687,15 @@ def build(k, v):
                 setattr(new, name, held_as(made, name, x))
             return new
         return made(**fields)
-    return v
+    return FUNCTIONS[k[0][1:-1]][v] if k[0].startswith('"fn(') else v
 
 
 def flat(k, v):
     """The reverse of `build`. Raises ValueError for a value that isn't of its kind."""
     if k[0] == "Option":
         return None if v is None else flat(k[1], v)
+    if k[0].startswith('"fn('):
+        return FUNCTIONS[k[0][1:-1]][getattr(v, "given", None)] and v.given
     if k[0] == "Vec" and isinstance(v, (list, tuple, collections.deque)):
         return [flat(k[1], x) for x in v]
     if k[0] == "Set" and isinstance(v, (set, frozenset)):
@@ -1045,6 +1057,14 @@ class Trees:
             made = self.by_key(n, known, {"key": named["key"]})
             return made and tree("if", "", tree("cmp", "!=", tree("call", "len", self.expr(n.args[0])), tree("int", "0")), made, other)
         back, key, over = named.get("reverse", ast.Constant(False)), named["key"], n.args[0]
+        if isinstance(key, ast.Name) and self.guess.name(key.id).startswith("Option<fn("):
+            without = {k: v for k, v in named.items() if k != "key"}
+            plain = ast.copy_location(ast.Call(n.func, n.args, [ast.keyword(k, v) for k, v in without.items()]), n)
+            sure = ast.copy_location(ast.Name(key.id, ast.Load()), n)
+            sure.sure = True
+            made = self.by_key(n, known, {**named, "key": sure}) if not getattr(key, "sure", False) else None
+            if made:
+                return tree("if", "", tree("cmp", "is", self.expr(key), tree("none")), self.expr(plain), made)
         if not isinstance(back, ast.Constant):
             return None
         if isinstance(key, ast.Lambda) and len(key.args.args) == 1 and not (key.args.posonlyargs or key.args.kwonlyargs or key.args.vararg or key.args.kwarg or key.args.defaults):
@@ -1052,7 +1072,7 @@ class Trees:
         elif isinstance(key, ast.Attribute) and key.attr == "get" and isinstance(key.value, ast.Name) and ast.unparse(over) == key.value.id:
             name, value = "key", ast.Subscript(key.value, ast.Name("key", ast.Load()), ast.Load())
         elif isinstance(key, ast.Name) and (known == "sorted" and key.id in ("len", "abs") and key.id not in {*self.local, *self.functions, *self.names}
-                                            or key.id in self.inner or self.project(key, self.types.functions)):
+                                            or "fn(" in self.guess.name(key.id) or key.id in self.inner or self.project(key, self.types.functions)):
             name, value = "each", ast.Call(key, [ast.Name("each", ast.Load())], [])
         elif isinstance(key, ast.Attribute) and (owner(key) in self.local or isinstance(key.value, ast.Constant) and isinstance(key.value.value, str)):
             name, value = "each", ast.Call(key, [ast.Name("each", ast.Load())], [])  # sorted(xs, key=order.find)
@@ -1376,6 +1396,8 @@ class Trees:
                 if n.func.attr == "appendleft" and len(args) == 1:
                     return tree("method", "insert", on, tree("int", "0"), *args)
                 return tree("method", n.func.attr, on, *args)
+            if isinstance(n.func, ast.Name) and "fn(" in self.guess.name(n.func.id):
+                return tree("given", n.func.id, *args)
             self.no(n, "a call to " + ast.unparse(n.func))
         if isinstance(n, ast.Attribute) and self.known.method(n):
             found = self.known.method(n)

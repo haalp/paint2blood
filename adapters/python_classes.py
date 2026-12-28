@@ -14,6 +14,8 @@ OVER = {"list", "tuple", "set", "sorted", "sum", "min", "max", "any", "all", "en
 
 def parts(kind):
     """What a kind is made of: `Map` and its two parts, or the kind itself and nothing."""
+    if kind.startswith("fn("):
+        return kind, []
     if kind.startswith("("):
         head, inner = "()", kind[1:-1]
     elif "<" in kind and kind[:kind.index("<")] in ("Vec", "Map", "Set", "Option", "Box"):
@@ -22,7 +24,7 @@ def parts(kind):
         return kind, []
     out, deep, start = [], 0, 0
     for i, c in enumerate(inner):
-        deep += (c in "<({") - (c in ">)}")
+        deep += (c in "<({") - (c in ">)}" and inner[i - 1:i + 1] != "->")
         if c == "," and not deep:
             out.append(inner[start:i].strip())
             start = i + 1
