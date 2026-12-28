@@ -6,7 +6,7 @@
 const fs = require("node:fs"), path = require("node:path"), os = require("node:os")
 const { execFileSync } = require("node:child_process")
 const Module = require("node:module")
-const { uncurry } = require("./typescript_curried.cjs"), { uniter } = require("./typescript_iterators.cjs"), { unclass, namesOf } = require("./typescript_classes.cjs")
+const { uncurry } = require("./typescript_curried.cjs"), { uniter } = require("./typescript_iterators.cjs"), { lister } = require("./typescript_lists.cjs"), { unclass, namesOf } = require("./typescript_classes.cjs")
 
 const SKIP = new Set(["node_modules", "dist", "build", "coverage", "test", "tests", "__tests__", "vendor"])
 const GLOBALS_BY_MEMBER = new Set(["Math", "Object", "Array", "Number", "String", "JSON", "Symbol", "Reflect"])
@@ -142,7 +142,7 @@ function load(src) {
     target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.Preserve, moduleResolution: ts.ModuleResolutionKind.Bundler,
     allowImportingTsExtensions: true, composite: false, incremental: false, declaration: false }
   const host = ts.createCompilerHost(options, true), read = host.readFile, given = new Set(files.map(f => path.resolve(f)))
-  const written = new Map(), split = new Map(), iterators = new Map(), classes = new Map()
+  const written = new Map(), split = new Map(), iterators = new Map(), listed = new Map(), classes = new Map()
   /** A file of the project as it is written, also for its path without the ending. */
   const parsed = name => {
     const file = [name, name + ".ts", name + ".tsx", name + ".mts", name + ".cts", path.join(name, "index.ts")].find(f => given.has(f))
@@ -164,8 +164,10 @@ function load(src) {
     // Not methods: a function that one gives back sees what happens to its object later.
     const one = uncurry(ts, free, (ts, s) => declaredIn(ts, s).filter(([x]) => !loose.methods.has(x)), parsed), flat = one.split.size ? changed(free, one.text) : free
     split.set(path.resolve(name), flat === free ? new Map() : one.split)
-    const plain = uniter(ts, flat, declaredIn), last = plain.found.size ? changed(flat, plain.text) : flat
-    iterators.set(path.resolve(name), last === flat ? new Map() : plain.found)
+    const whole = lister(ts, flat, declaredIn, parsed), full = whole.found.size ? changed(flat, whole.text) : flat
+    listed.set(path.resolve(name), full === flat ? new Set() : whole.found)
+    const plain = uniter(ts, full, declaredIn), last = plain.found.size ? changed(full, plain.text) : full
+    iterators.set(path.resolve(name), last === full ? new Map() : plain.found)
     return withTypes(ts, last, version)
   }
   const program = ts.createProgram(files, options, host)
@@ -177,7 +179,7 @@ function load(src) {
     const module = moduleOf(root, file)
     left.push(...classes.get(path.resolve(file)).left.map(x => ({ module, ...x })))
     for (const s of sf.statements) {
-      for (const [name, node] of declaredIn(ts, s)) functions.push({ module, name, node, whole: s, sf, split: split.get(path.resolve(file)).get(name), iterators: iterators.get(path.resolve(file)).get(name), method: classes.get(path.resolve(file)).methods.get(name) })
+      for (const [name, node] of declaredIn(ts, s)) functions.push({ module, name, node, whole: s, sf, split: split.get(path.resolve(file)).get(name), iterators: iterators.get(path.resolve(file)).get(name), listed: listed.get(path.resolve(file)).has(name), method: classes.get(path.resolve(file)).methods.get(name) })
     }
   }
   const p = { ts, root, files, program, checker, functions, left, own, classes, objects: new Map(), named: new Map(), shapes: {} }
@@ -747,7 +749,7 @@ function describe(p, f) {
   const params = outside(f, signature.params).map(x => ({ name: x.name, kind: x.kind ?? "" }))
   const c = changesOf(p).get(f), back = c.names.length && !c.trouble ? { changes: outsideNames(f, c.names), gives: c.gives } : {}
   return { module: f.module, name: f.name, line: f.method?.line ?? line + 1, lines: f.method?.lines ?? f.sf.getLineAndCharacterOfPosition(f.whole.end).line - line + 1,
-    trouble, params, returns: withChanges(p, f, signature)?.kind ?? "", uses: uses(p, f), ...back, ...(f.method ? { method: true, inside: f.method.inside } : isLocal(p, f) ? { local: true } : {}) }
+    trouble, params, returns: withChanges(p, f, signature)?.kind ?? "", uses: uses(p, f), ...back, ...(f.listed ? { listed: true } : {}), ...(f.method ? { method: true, inside: f.method.inside } : isLocal(p, f) ? { local: true } : {}) }
 }
 
 function facts(src) {
@@ -767,7 +769,7 @@ function prepare(src, work) {
     const mine = p.functions.filter(f => f.module === module && wanted.has(f.module + "." + f.name))
     for (const f of mine) {
       const signature = signatureOf(p, f), params = outside(f, signature.params), returns = withChanges(p, f, signature), c = changesOf(p).get(f)
-      shapes[f.module + "." + f.name] = { method: f.method, changes: c.trouble ? [] : outsideNames(f, c.names), own: !c.silent && !c.gives, rest: !!f.node.parameters.at(-1)?.dotDotDotToken, split: f.split, names: params.map(x => x.name), params: params.map(x => x.shape), returns: returns.shape }
+      shapes[f.module + "." + f.name] = { method: f.method, changes: c.trouble ? [] : outsideNames(f, c.names), own: !c.silent && !c.gives, rest: !!f.node.parameters.at(-1)?.dotDotDotToken, split: f.split, listed: f.listed, names: params.map(x => x.name), params: params.map(x => x.shape), returns: returns.shape }
     }
     const text = ts.transpileModule(fs.readFileSync(file, "utf8"), { fileName: file, compilerOptions: { module: ts.ModuleKind.CommonJS,
       target: ts.ScriptTarget.ES2022, esModuleInterop: true, jsx: ts.JsxEmit.ReactJSX } }).outputText
@@ -858,6 +860,15 @@ function flat(shape, v) {
   return typeof v === "boolean" ? v : undefined
 }
 
+class Endless extends Error {}
+
+/** What an iterator gives, as a list. */
+function allOf(iterator) {
+  const out = []
+  for (let step = iterator.next(); !step.done; step = iterator.next()) if (out.push(step.value) > 100000) throw new Endless()
+  return out
+}
+
 function opener(src, work) {
   const root = fs.statSync(src).isFile() ? path.dirname(path.resolve(src)) : path.resolve(src), out = path.join(work, "js")
   const resolve = Module._resolveFilename
@@ -882,9 +893,10 @@ function opener(src, work) {
       const first = args.slice(0, split.at)
       return original(...(split.rest ? [...first.slice(0, -1), ...first.at(-1)] : first))(...args.slice(split.at))
     }
+    const whole = !shape.listed ? call : (...args) => allOf(call(...args))
     // Where a method is, for one that is watched.
     const from = made && { of: made.prototype, on }
-    return { from, call: shape.rest ? (...args) => call(...args.slice(0, -1), ...args.at(-1)) : call, ...shape, build: args => args.map((a, i) => build(shape.params[i], a)) }
+    return { from, call: shape.rest ? (...args) => whole(...args.slice(0, -1), ...args.at(-1)) : whole, ...shape, build: args => args.map((a, i) => build(shape.params[i], a)) }
   }
 }
 
@@ -904,7 +916,7 @@ function run(src, work) {
       const given = f.call(...args), changed = f.changes.map(name => args[f.names.indexOf(name)])
       const value = flat(f.returns, !changed.length ? given : f.own || changed.length > 1 ? [...(f.own ? [given] : []), ...changed] : changed[0])
       reply = value === undefined ? { skip: "not JSON" } : { ok: value }
-    } catch (error) { reply = { error: error?.constructor?.name ?? "thrown" } }
+    } catch (error) { reply = error instanceof Endless ? { skip: "perhaps it has no end" } : { error: error?.constructor?.name ?? "thrown" } }
     check()
     fs.writeSync(1, JSON.stringify(reply) + "\n")
   }
@@ -962,12 +974,12 @@ function lives(src, work) {
 
 function time(src, work) {
   const open = opener(src, work), requests = fs.readFileSync(0, "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l))
-  const { call, build, changes } = open(requests[0])
+  const { call, build, changes, params } = open(requests[0]), again = changes.length || params.some(x => x.is === "iterator")
   let inputs = requests.map(r => build(r.args)), kept = new Array(inputs.length)
   let best = Infinity
   const began = process.hrtime.bigint()
   for (let i = 0; i < 5 || process.hrtime.bigint() - began < 200_000_000n; i++) {
-    if (changes.length) inputs = requests.map(r => build(r.args))
+    if (again) inputs = requests.map(r => build(r.args))
     const t = process.hrtime.bigint()
     for (let k = 0; k < inputs.length; k++) kept[k] = call(...inputs[k])
     best = Math.min(best, Number(process.hrtime.bigint() - t) / inputs.length)

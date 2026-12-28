@@ -68,7 +68,8 @@ Its name has only letters, digits, `_`, `$`, `.`, `/` and `-`. What each adapter
   counts by its values. A function as an argument is one that takes and gives numbers, strings and booleans; the last arguments may
   be left out when they are something else, such as the whole array. The key of an object is taken for a string.
   `typescript_classes.cjs` shows the compiler each method as a function that takes the fields first, `Stack_push(this_items, x)`.
-  `typescript_iterators.cjs` shows it one that takes an iterator as one that takes a list and keeps its place there.
+  `typescript_iterators.cjs` shows it one that takes an iterator as one that takes a list and keeps its place there, and
+  `typescript_lists.cjs` one that gives its values one by one as one that gives a list of all.
   `typescript_curried.cjs` shows the compiler a function that gives back a function as one with the arguments of both; `run` calls the original twice.
 - Rust: structs, enums, and `type` names. A generic one is taken for one type, mostly `i64`. An enum is a union when any of its variants has values, and those can't
   be references. A field without a name is `f0`. An iterator that goes in is a list, `I: Iterator` one of whole numbers, and

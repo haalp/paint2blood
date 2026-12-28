@@ -48,7 +48,7 @@ function uniter(ts, sf, declared) {
           sure = false
         }
         // Iterator.from(source).every(..), and nothing after it
-        if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && /^(every|some|find|reduce|toArray)$/.test(n.expression.name.text)) {
+        if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && /^(every|some|find|reduce|toArray|map|filter|slice)$/.test(n.expression.name.text)) {
           const on = n.expression.expression, from = ts.isCallExpression(on) && on.expression.getText(sf) === "Iterator.from" && on.arguments.length === 1 ? on.arguments[0] : on
           if (ts.isIdentifier(from) && from.text === source) {
             uses++

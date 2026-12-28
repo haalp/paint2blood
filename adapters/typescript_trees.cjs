@@ -734,7 +734,18 @@ function lower(p, f, tools, linked = false) {
     // typeof x === "object" && x !== null: both of null and undefined are no.
     const whole = isLogic(s) && s.operatorToken.kind === K.AmpersandAmpersandToken && objectHere(s)
     if (whole) return whole
-    if (isLogic(s)) return node(s.operatorToken.kind === K.BarBarToken ? "or" : "and", "", "bool", [condition(s.left), apart(() => condition(s.right))])
+    if (isLogic(s)) {
+      const or = s.operatorToken.kind === K.BarBarToken, left = condition(s.left), outer = pre
+      if (!outer) return node(or ? "or" : "and", "", "bool", [left, condition(s.right)])
+      const own = pre = []
+      const right = condition(s.right)
+      pre = outer
+      if (!own.length) return node(or ? "or" : "and", "", "bool", [left, right])
+      // What the right side changes, it changes only when it is asked for.
+      const kept = temporary("either", left)
+      pre.push(node("if", "", "", [or ? node("not", "", "bool", [kept]) : kept, node("block", "", "", [...own, node("set", "", "bool", [kept, right])]), node("block")]))
+      return kept
+    }
     if (ts.isPrefixUnaryExpression(s) && s.operator === K.ExclamationToken) return node("not", "", "bool", [condition(s.operand)])
     const match = matching(s)
     if (match) return match

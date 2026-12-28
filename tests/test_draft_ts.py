@@ -636,6 +636,14 @@ export function label(n: number, name?: (i: number) => string): string[] { const
 export function around(xs: number[], k: number): number[] { return times(xs.length, i => i * k) } // uses what is around it
 '''
 
+# Changes behind && and ||.
+CHANGES = r'''
+export function until(xs: number[]): number { let i = 0; while (i < xs.length) { if (xs[i] < 0 || xs[i++] > 100) return i; } return -1 }
+export function both(a: number, b: number): number[] { let n = a; if (a > 3 && n++ < b && (n > 5 || n-- > 2)) return [n, 1]; return [n, 0] }
+export function maybe(n: number): number { return n > 0 && n++ > 3 ? n : 0 }
+export function neither(a: number): number { let n = a; const ok = !(a > 3 || ++n > 2); return ok ? n : -n }
+'''
+
 # Ways into an object.
 PATHS = r'''
 export function split(path: string): string[] { const out: string[] = []; let from = 0; for (let i = 0; i <= path.length; i++) if (i === path.length || ends(path[i])) { add(out, path.slice(from, i)); from = i + 1 } return out }
@@ -662,6 +670,26 @@ export function total(xs: Iterable<number>): number { let n = 0; for (const x of
 export function again(source: Iterator<number>): number { return count(source) + count(source) } // nothing is left the second time
 export function kept(source: Iterator<number>): boolean { const s = source; return !s.next().done } // under another name
 export function gaps(source: Iterator<number | undefined>): number { let n = 0; let next = source.next(); while (!next.done) { n++; next = source.next() } return n } // undefined isn't the end
+'''
+
+# Functions that give their values one by one.
+LISTED = r'''
+export function* evens(n: number): Generator<number> { for (let i = 0; i < Math.min(n, 50); i++) if (i % 2 === 0) yield i }
+export function* pairs(xs: number[]): IterableIterator<[number, number]> { for (let i = 0; i + 1 < xs.length; i++) yield [xs[i], xs[i + 1]] }
+export function* parts(s: string) { for (const word of s.split(" ")) { if (!word) continue; if (word === "stop") return; yield word } }
+export function* both(a: number[], b: number[]): Generator<number> { yield* a; yield 0; yield* b }
+export function* nested(n: number): Generator<number, void, unknown> { yield* evens(n); yield* evens(n / 2) }
+export function sum(n: number): number { let all = 0; for (const x of evens(n)) all += x; return all + [...evens(3)].length }
+export function* forever(): Generator<number> { let i = 0; while (true) yield i++ }
+export function* asked(n: number): Generator<number, void, number> { const got = yield n; yield got }
+export function count(from: number, to: number): IterableIterator<number> { let i = from; return { next() { if (i >= to || i > from + 100) return { value: undefined, done: true }; return { value: i++, done: false } }, [Symbol.iterator]() { return this } } }
+export function odd(xs: number[]): Iterator<number> { let i = 0; return { next: () => { while (i < xs.length) { const x = xs[i++]; if (x % 2) return { value: x, done: false } } return { value: undefined, done: true } } } }
+export function twice(source: Iterator<number>): IteratorObject<number> { return Iterator.from(source).map(x => x * 2) }
+export function few(source: Iterator<number>, n: number): IteratorObject<number> { return Iterator.from(source).take(n) }
+export function rest(source: Iterator<number>, n: number): IteratorObject<number> { return Iterator.from(source).drop(n) }
+export function again(source: Iterator<number>): IteratorObject<number> { return twice(source) }
+export function until(source: Iterator<number>, stop: (x: number, i: number) => boolean): IteratorObject<number> { let i = 0; return { next() { const step = source.next(); if (step.done || stop(step.value, i++)) return { value: undefined, done: true }; return { value: step.value, done: false } } } as any as IteratorObject<number> }
+export function first(n: number): number | undefined { const it = evens(n); return it.next().value ?? undefined }
 '''
 
 # What a group of a pattern took, and arguments of any type once they have a value.
@@ -846,7 +874,7 @@ export function peeking(n: number): number { // an array of holes
   return sum
 }
 export function twice(n: number): number { return n + n++ + n } // n used and changed in one statement
-export function maybe(n: number): number { return n > 0 && n++ > 3 ? n : 0 } // a change inside a condition
+export function maybe(n: number): number { return n > 3 ? n++ + n : 0 } // a change inside a condition
 export function falling(n: number): number { // a case that falls through
   switch (n) { case 1: n++; case 2: n++ }
   return n
@@ -1121,6 +1149,11 @@ class DraftTypeScript(unittest.TestCase):
         self.assertIn("pub fn mapped(xs: Vec<f64>, f: Option<fn(f64) -> f64>) -> Vec<f64>", text)
         self.assertIn("fn written_given_1(i: f64) -> f64 {\n    i * 2.0\n}", text)
 
+    def test_changes_that_only_happen_when_asked_for(self):
+        port, out = self.draft("chg", CHANGES, "--seed", 5)
+        self.assertIn("4 of 4 unwritten functions drafted and matching the original", out)
+        self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+
     def test_ways_into_an_object(self):
         port, out = self.draft("paths", PATHS, "--seed", 5)
         for name in ["split", "ends", "add", "walk", "look", "has", "from", "into"]:
@@ -1140,6 +1173,19 @@ class DraftTypeScript(unittest.TestCase):
         for name in ["again", "kept", "gaps"]:
             with self.subTest(name):
                 self.assertRegex(done.stdout, rf"· iters\.{name} +can't be painted")
+
+    def test_iterators_as_results(self):
+        port, out = self.draft("gens", LISTED, "--seed", 5)
+        for name in ["evens", "pairs", "parts", "both", "nested", "count", "odd", "twice", "few", "rest", "again", "until"]:
+            with self.subTest(name):
+                self.assertRegex(out, rf"█ gens\.{name} +drafted, .*; as a list")
+        self.assertRegex(out, r"█ gens\.sum +drafted, \d+ inputs, \d+ distinct results\n")
+        self.assertIn("░ gens.first", out)
+        done = run("check", port, "--all", "--seed", 6).stdout
+        self.assertIn(" 0 differ", done)
+        for name in ["forever", "asked"]:
+            self.assertRegex(done, rf"· gens\.{name} +can't be painted")
+        self.assertIn("// gens.evens, line 2 of the original; a list of all that it yields\npub fn evens(n: f64) -> Vec<f64>", (port / "src/gens.blood").read_text())
 
     def test_unions_of_different_types(self):
         port, out = self.draft("mix", MIXED, "--seed", 5)
