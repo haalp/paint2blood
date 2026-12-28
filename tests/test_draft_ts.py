@@ -1202,6 +1202,27 @@ export function twice(n: number): number { return n * 2 }
         self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
         self.assertIn("pub fn flat(xs: js.Value, depth: f64) -> Vec<js.Value>", (port / "src/named.blood").read_text())
 
+    def test_what_the_adapter_fails_on_stops_nothing_else(self):
+        """A sum this long is deeper than the adapter's own calls can go, and the brackets than TypeScript's."""
+        long = " + ".join(["a"] * 6000)
+        with tempfile.TemporaryDirectory() as d:
+            src, port = pathlib.Path(d) / "deep", pathlib.Path(d) / "port"
+            src.mkdir()
+            (src / "long.ts").write_text(f"export function long(a: number): number {{ return {long} }}\nexport function wide<T>(xs: T[], a: number): number {{ return xs.length + {long} }}\n"
+                                         "export function calls(a: number): number { return long(a) }\nexport function first<T>(xs: T[]): T | undefined { return xs[0] }\n")
+            (src / "nested.ts").write_text(f"export function nested(a: number): number {{ return {'(' * 9000}a{')' * 9000} }}\n")
+            (src / "fine.ts").write_text("export function next(n: number): number { return n + 1 }\n")
+            scan = run("scan", src)
+            self.assertEqual(scan.returncode, 0, scan.stderr)
+            for name in ["long", "wide"]:
+                self.assertIn(f"· long.{name}: the adapter failed on it: RangeError: ", scan.stdout)
+            self.assertIn("· long.calls: calls long, which can't be painted", scan.stdout)
+            self.assertIn("skipped nested.ts: too deep to be read", scan.stderr)
+            self.assertIn("░ long.first(", scan.stdout)
+            run("prime", src, port)
+            # TypeScript may not get to the end of the long file either.
+            self.assertRegex(run("draft", port, "--seed", 5).stdout, r"█ fine\.next +drafted")
+
     def test_iterators_as_arguments(self):
         port, out = self.draft("iters", ITERATORS, "--seed", 5)
         self.assertIn("9 of 9 unwritten functions drafted and matching the original", out)

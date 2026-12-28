@@ -121,8 +121,7 @@ function withTypes(ts, sf, version, parsed) {
       return chosen.get(name)
     }
   }
-  for (const [, f] of sf.statements.flatMap(s => declaredIn(ts, s))) {
-    if (!f.typeParameters) continue
+  const settle = f => {
     const chosen = new Map(), keys = new Set()
     const look = n => {
       if (ts.isTypeReferenceNode(n) && /^(Readonly)?(Set|Map)$/.test(n.typeName.getText(sf)) && n.typeArguments?.[0]) keys.add(n.typeArguments[0].getText(sf))
@@ -133,7 +132,7 @@ function withTypes(ts, sf, version, parsed) {
     for (const t of f.typeParameters) if (keys.has(t.name.text) && !t.constraint) chosen.set(t.name.text, "string")
     for (let i = 0; i < f.typeParameters.length; i++) // one may ask for another that comes later
       for (const t of f.typeParameters) if (!chosen.get(t.name.text)) chosen.set(t.name.text, choose(t.constraint, chosen))
-    if ([...chosen.values()].includes(undefined)) continue
+    if ([...chosen.values()].includes(undefined)) return
     // An argument or a result that is all of its type, and nothing else, can be anything.
     const spots = new Map()
     const count = n => { if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName)) spots.set(n.typeName.text, (spots.get(n.typeName.text) ?? 0) + 1); ts.forEachChild(n, count) }
@@ -158,10 +157,19 @@ function withTypes(ts, sf, version, parsed) {
     }
     visit(f)
   }
+  for (const [, f] of sf.statements.flatMap(s => declaredIn(ts, s))) {
+    const before = edits.length
+    if (f.typeParameters) attempt(() => settle(f), () => { edits.length = before })
+  }
   if (!edits.length) return sf
   let text = sf.text
   for (const [from, to, by] of edits.sort((a, b) => b[0] - a[0])) text = text.slice(0, from) + by + text.slice(to)
   return ts.createSourceFile(sf.fileName, text, version, true)
+}
+
+/** What `make` gives, or `other()` when it fails, as with an expression that is too deep to go through. */
+function attempt(make, other) {
+  try { return make() } catch { return other() }
 }
 
 /** The compiled project, with every top-level function in it. */
@@ -177,31 +185,33 @@ function load(src) {
     target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.Preserve, moduleResolution: ts.ModuleResolutionKind.Bundler,
     allowImportingTsExtensions: true, composite: false, incremental: false, declaration: false }
   const host = ts.createCompilerHost(options, true), read = host.readFile, given = new Set(files.map(f => path.resolve(f)))
+  const unread = new Set()
+  const parse = (name, text, version) => attempt(() => ts.createSourceFile(name, text, version, true), () => { unread.add(path.resolve(name)); return ts.createSourceFile(name, "", version, true) })
   const written = new Map(), split = new Map(), iterators = new Map(), listed = new Map(), classes = new Map()
   /** A file of the project as it is written, also for its path without the ending. */
   const parsed = name => {
     const file = [name, name + ".ts", name + ".tsx", name + ".mts", name + ".cts", path.join(name, "index.ts")].find(f => given.has(f))
-    if (file && !written.has(file)) written.set(file, ts.createSourceFile(file, read(file), options.target, true))
+    if (file && !written.has(file)) written.set(file, parse(file, read(file), options.target))
     return written.get(file)
   }
   // The classes that a type or a `new` names. Their objects are handed around, so their methods take them whole.
   const used = new Map()
-  if (files.some(f => /\bclass\s/.test(read(f) ?? ""))) for (const f of files) namesOf(ts, parsed(path.resolve(f)), used)
+  if (files.some(f => /\bclass\s/.test(read(f) ?? ""))) for (const f of files) attempt(() => namesOf(ts, parsed(path.resolve(f)), used), () => {})
   host.getSourceFile = (name, version) => {
     const text = read(name)
     if (text === undefined) return
-    const first = ts.createSourceFile(name, text, version, true), sf = given.has(path.resolve(name)) && /\bRegExp\(|\bglobalThis\b/.test(text) ? withConstants(ts, first, version) : first
+    const first = parse(name, text, version), sf = given.has(path.resolve(name)) && /\bRegExp\(|\bglobalThis\b/.test(text) ? attempt(() => withConstants(ts, first, version), () => first) : first
     if (!given.has(path.resolve(name))) return sf
     // As it stands when it can't be read any more after a change.
     const changed = (from, to) => { const next = ts.createSourceFile(name, to, version, true); return next.parseDiagnostics.length ? from : next }
-    const loose = unclass(ts, sf, used, parsed), free = loose.methods.size ? changed(sf, loose.text) : sf
+    const loose = attempt(() => unclass(ts, sf, used, parsed), () => ({ methods: new Map(), left: [] })), free = loose.methods.size ? changed(sf, loose.text) : sf
     classes.set(path.resolve(name), free === sf ? { ...loose, methods: new Map() } : loose)
     // Not methods: a function that one gives back sees what happens to its object later.
-    const one = uncurry(ts, free, (ts, s) => declaredIn(ts, s).filter(([x]) => !loose.methods.has(x)), parsed), flat = one.split.size ? changed(free, one.text) : free
+    const one = attempt(() => uncurry(ts, free, (ts, s) => declaredIn(ts, s).filter(([x]) => !loose.methods.has(x)), parsed), () => ({ split: new Map() })), flat = one.split.size ? changed(free, one.text) : free
     split.set(path.resolve(name), flat === free ? new Map() : one.split)
-    const whole = lister(ts, flat, declaredIn, parsed), full = whole.found.size ? changed(flat, whole.text) : flat
+    const whole = attempt(() => lister(ts, flat, declaredIn, parsed), () => ({ found: new Set() })), full = whole.found.size ? changed(flat, whole.text) : flat
     listed.set(path.resolve(name), full === flat ? new Set() : whole.found)
-    const plain = uniter(ts, full, declaredIn), last = plain.found.size ? changed(full, plain.text) : full
+    const plain = attempt(() => uniter(ts, full, declaredIn), () => ({ found: new Map() })), last = plain.found.size ? changed(full, plain.text) : full
     iterators.set(path.resolve(name), last === full ? new Map() : plain.found)
     return withTypes(ts, last, version, parsed)
   }
@@ -217,7 +227,7 @@ function load(src) {
       for (const [name, node] of declaredIn(ts, s)) functions.push({ module, name, node, whole: s, sf, split: split.get(path.resolve(file)).get(name), iterators: iterators.get(path.resolve(file)).get(name), listed: listed.get(path.resolve(file)).has(name), method: classes.get(path.resolve(file)).methods.get(name) })
     }
   }
-  const p = { ts, root, files, program, checker, functions, left, own, classes, objects: new Map(), named: new Map(), shapes: {} }
+  const p = { ts, root, files, program, checker, functions, left, own, classes, unread, objects: new Map(), named: new Map(), shapes: {} }
   // Types get their names in the same order each time.
   functions.forEach(f => signatureOf(p, f))
   return p
@@ -476,9 +486,18 @@ const rebinds = (p, method) => p.functions.filter(f => f.sf === method.sf && f.m
 const fieldsOf = f => (["method", "get"].includes(f.method?.how) && !f.method.whole ? f.method.fields : [])
 const isField = (f, name) => fieldsOf(f).some(x => `this_${x}` === name)
 
+/** What `make` gives for a function, or `other` when something goes wrong: then only this function is left out, and not the whole project. */
+function safely(f, make, other) {
+  if (f.failed) return other
+  try { return make() } catch (error) {
+    f.failed = `the adapter failed on it: ${error?.name ?? "Error"}: ${String(error?.message ?? error).split("\n")[0]}`
+    return other
+  }
+}
+
 /** The described arguments and result of a function. */
 function signatureOf(p, f) {
-  if (!f.signature) f.signature = readSignature(p, f)
+  f.signature ??= safely(f, () => readSignature(p, f), { params: f.node.parameters.map((x, i) => ({ name: p.ts.isIdentifier(x.name) ? x.name.text : `arg${i}` })) })
   return f.signature
 }
 function readSignature(p, f) {
@@ -507,7 +526,7 @@ function readSignature(p, f) {
  */
 function changesOf(p) {
   if (p.changes) return p.changes
-  const { ts, checker } = p, found = new Map(p.functions.map(f => [f, new Set(uses(p, f, true).filter(u => u.what === "mutates").map(u => u.name))]))
+  const { ts, checker } = p, found = new Map(p.functions.map(f => [f, new Set(safely(f, () => uses(p, f, true), []).filter(u => u.what === "mutates").map(u => u.name))]))
   const strip = e => { while (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAsExpression(e)) e = e.expression; return e }
   const target = e => {
     let s = checker.getSymbolAtLocation(e)
@@ -530,23 +549,23 @@ function changesOf(p) {
         })
         ts.forEachChild(n, visit)
       }
-      visit(f.node.body)
+      safely(f, () => visit(f.node.body))
     }
   }
   // An object can be changed through any name for it: then everything given that leads to one of its type counts.
-  const written = new Map(p.functions.map(f => [f, writtenTypes(p, f)]))
+  const written = new Map(p.functions.map(f => [f, safely(f, () => writtenTypes(p, f), new Set())]))
   for (let more = true; more;) {
     more = false
-    for (const [f, types] of written) for (const g of callsOf(p, f)) for (const t of written.get(g)) if (!types.has(t)) { types.add(t); more = true }
+    for (const [f, types] of written) for (const g of safely(f, () => callsOf(p, f), [])) for (const t of written.get(g)) if (!types.has(t)) { types.add(t); more = true }
   }
   // The fields that get another value, also in the methods that a method calls on its own object.
-  const moved = new Map(p.functions.map(f => [f, new Set([...rebound(p, f)].filter(x => isField(f, x)))]))
+  const moved = new Map(p.functions.map(f => [f, safely(f, () => new Set([...rebound(p, f)].filter(x => isField(f, x))), new Set())]))
   for (let more = true; more;) {
     more = false
-    for (const [f, names] of moved) for (const g of callsOf(p, f)) for (const x of moved.get(g)) if (isField(f, x) && !names.has(x)) { names.add(x); more = true }
+    for (const [f, names] of moved) for (const g of safely(f, () => callsOf(p, f), [])) for (const x of moved.get(g)) if (isField(f, x) && !names.has(x)) { names.add(x); more = true }
   }
   p.changes = new Map()
-  for (const f of p.functions) {
+  for (const f of p.functions) safely(f, () => {
     for (const x of signatureOf(p, f).params) if ([...written.get(f)].some(t => leadsTo(x.kind ?? "", t))) found.get(f).add(x.name)
     const { params, returns } = signatureOf(p, f)
     const names = params.filter(x => found.get(f).has(x.name)).map(x => x.name), given = []
@@ -563,7 +582,8 @@ function changesOf(p) {
     const type = checker.getSignatureFromDeclaration(f.node).getReturnType(), silent = !!(type.flags & (ts.TypeFlags.Void | ts.TypeFlags.Undefined))
     const bad = names.length > 0 && (!known || (!gives && itself.some(x => x && !/^(Option<)?[^<("]+\{/.test(params.find(y => y.name === x)?.kind ?? ""))) || (!silent && !gives && !returns?.kind))
     p.changes.set(f, { names, moved: moved.get(f), gives, silent, trouble: bad ? names[0] : "" })
-  }
+  })
+  for (const f of p.functions) if (f.failed) p.changes.set(f, { names: [], moved: new Set(), gives: "", silent: false, trouble: "" })
   return p.changes
 }
 
@@ -782,7 +802,16 @@ function isLocal(p, f) {
   return !checker.getExportsOfModule(file).some(s => s === own || s.flags & ts.SymbolFlags.Alias && checker.getAliasedSymbol(s) === own || s.valueDeclaration && s.valueDeclaration === own?.valueDeclaration)
 }
 
+/** A function's facts. One that the adapter fails on has a line and that as its trouble. */
 function describe(p, f) {
+  const facts = safely(f, () => described(p, f))
+  if (!f.failed) return facts
+  const line = f.sf.getLineAndCharacterOfPosition(f.whole.getStart()).line
+  return { module: f.module, name: f.name, line: f.method?.line ?? line + 1, lines: f.method?.lines ?? f.sf.getLineAndCharacterOfPosition(f.whole.end).line - line + 1,
+    trouble: f.failed, params: signatureOf(p, f).params.map(x => ({ name: x.name, kind: "" })), returns: "", uses: [] }
+}
+
+function described(p, f) {
   const { ts } = p, node = f.node
   const signature = signatureOf(p, f)
   let trouble = ""
@@ -797,7 +826,7 @@ function describe(p, f) {
 
 function facts(src) {
   const p = load(src)
-  const skipped = p.files.filter(f => p.program.getSyntacticDiagnostics(p.program.getSourceFile(f)).length).map(f => path.relative(p.root, f) + ": syntax error")
+  const skipped = p.files.flatMap(f => (p.unread.has(path.resolve(f)) ? [": too deep to be read"] : p.program.getSyntacticDiagnostics(p.program.getSourceFile(f)).length ? [": syntax error"] : []).map(why => path.relative(p.root, f) + why))
   process.stdout.write(JSON.stringify({ root: path.resolve(src), functions: [...p.functions.map(f => describe(p, f)), ...p.left], skipped }))
 }
 
@@ -809,13 +838,21 @@ function prepare(src, work) {
   const shapes = {}
   for (const file of p.files) {
     const module = moduleOf(p.root, file)
+    if (p.unread.has(path.resolve(file))) continue
     const mine = p.functions.filter(f => f.module === module && wanted.has(f.module + "." + f.name))
     for (const f of mine) {
       const signature = signatureOf(p, f), params = outside(f, signature.params), returns = withChanges(p, f, signature), c = changesOf(p).get(f)
       shapes[f.module + "." + f.name] = { method: f.method, changes: c.trouble ? [] : outsideNames(f, c.names), own: !c.silent && !c.gives, rest: !!f.node.parameters.at(-1)?.dotDotDotToken, split: f.split, listed: f.listed, names: params.map(x => x.name), params: params.map(x => x.shape), returns: returns.shape }
     }
-    const text = ts.transpileModule(fs.readFileSync(file, "utf8"), { fileName: file, compilerOptions: { module: ts.ModuleKind.CommonJS,
-      target: ts.ScriptTarget.ES2022, esModuleInterop: true, jsx: ts.JsxEmit.ReactJSX } }).outputText
+    const text = attempt(() => ts.transpileModule(fs.readFileSync(file, "utf8"), { fileName: file, compilerOptions: { module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022, esModuleInterop: true, jsx: ts.JsxEmit.ReactJSX } }).outputText, () => undefined)
+    if (text === undefined) {
+      for (const f of mine) {
+        delete shapes[f.module + "." + f.name]
+        process.stdout.write(JSON.stringify({ key: f.module + "." + f.name, problem: "is in a file that is too deep for TypeScript to write out" }) + "\n")
+      }
+      continue
+    }
     const to = path.join(out, module + ".js")
     fs.mkdirSync(path.dirname(to), { recursive: true })
     fs.writeFileSync(to, `${text}\nexports.__paint2blood = { ${[...new Set([...mine.flatMap(f => (f.method ? [f.method.type] : [f.name])), ...Object.values(p.shapes).filter(x => x.type && x.module === module).map(x => x.type)])].join(", ")} };\n`)

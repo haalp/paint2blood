@@ -2267,9 +2267,10 @@ exports.trees = p => {
     if (kinds.some(leads)) tools.heap.set(`${f.module}.${f.name}`, { writes: new Set(), arrays: new Set() })
   }
   const attempt = (f, linked) => {
+    if (f.failed) return { problem: f.failed }
     try { return { body: lower(p, f, tools, linked), problem: "" } } catch (error) {
       if (error instanceof Cannot) return { problem: error.message }
-      return { problem: process.env.PAINT2BLOOD_DEBUG ? String(error.stack) : "something its adapter doesn't expect" }
+      return { problem: process.env.PAINT2BLOOD_DEBUG ? String(error.stack) : `the adapter failed on it: ${error?.name ?? "Error"}: ${String(error?.message ?? error).split("\n")[0]}` }
     }
   }
   const state = () => tools.holey.size + tools.both.size * 1e6 + JSON.stringify([...tools.heap].map(([key, x]) => [key, [...x.writes].sort(), [...x.arrays].sort()]))
