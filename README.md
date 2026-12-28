@@ -392,6 +392,20 @@ or an enum with values, `values` can also list whole ones, and the `fields` of a
 The rules, code generation, test inputs, comparison and map are Blood, in [`src/`](src/). Reading a language and calling its
 functions needs that language, so each one has a small [adapter](adapters/). Supporting another language means writing another adapter.
 
+## What it starts
+
+paint2blood compares two programs, so it has to run them. It starts:
+
+- `blood`, to build a port and to ask for its version (`src/app.blood`, `src/prime.blood`)
+- the source language's own tool with the adapter: `python3`, `go`, `node` or `cargo`
+- the original's functions and the port, with made-up inputs
+- the command after `--` in `worth` and `types`, which is yours
+- itself, for the tools that a coding agent asks for (`src/mcp.blood`)
+
+Programs and arguments are passed as lists. No text from a project, an input or an option becomes a shell command: [`adapters/run.sh`](adapters/run.sh) is
+the only shell file that a run goes through. It gives the program its input and holds its memory and output, so that a random input can't fill your disk.
+There is no sandbox, so only use it on code that you would run yourself. [SECURITY.md](SECURITY.md) says more.
+
 ## Limits
 
 - **It builds and runs your project.** Use it only on code you trust.

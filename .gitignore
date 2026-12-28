@@ -5,3 +5,4 @@ adapters/rust/target/
 site/public/films/*.mp4
 !site/public/films/race-*.mp4
 card.png
+site/public/chess/sunfish.wasm

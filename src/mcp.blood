@@ -68,7 +68,7 @@ fn command(params: std.json.Value) -> Vec<str> fails { Refused } {
     out
 }
 
-fn call(params: std.json.Value, s: Server) -> str needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+fn call(params: std.json.Value, s: Server) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
     let argv: Vec<str> = [s.launcher.clone()]
     for a in command(params)? { argv.push(a.clone()) }
     let ran = try { child.run(argv, "", s.scratch, 0)? } catch {
@@ -79,7 +79,7 @@ fn call(params: std.json.Value, s: Server) -> str needs { std.sys.Fs, std.sys.Pr
     "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}],\"isError\":${!ran.ok}}"
 }
 
-fn result(method: str, params: std.json.Value, s: Server) -> str needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+fn result(method: str, params: std.json.Value, s: Server) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
     if !params.is_null() && !params.is_object() { fail Refused { code: -32602, message: "params must be an object" } }
     match method {
         "initialize" => {
@@ -100,7 +100,7 @@ fn error(id: str, e: Refused) -> str {
 }
 
 /// The reply to one message, or "" when it gets none: only a request has an id.
-fn reply(message: std.json.Value, s: Server) -> str needs { std.sys.Fs, std.sys.Process } {
+fn reply(message: std.json.Value, s: Server) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let id = part(message, "id")
     let method = part(message, "method").as_str() ?? ""
     let known = id.is_str() || id.is_number()
@@ -115,7 +115,7 @@ fn reply(message: std.json.Value, s: Server) -> str needs { std.sys.Fs, std.sys.
 }
 
 /// The reply to one line. Version 2025-03-26 also allows several messages in a list.
-fn answer(line: [u8], s: Server) -> str needs { std.sys.Fs, std.sys.Process } {
+fn answer(line: [u8], s: Server) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let message = try { std.json.Value.parse_bytes(line)? } catch {
         std.json.Bad { .. } => return error("null", Refused { code: -32700, message: "not JSON" }),
     }
@@ -135,7 +135,7 @@ fn version_in(package: str) -> str {
 }
 
 /// Answer messages, one after another, until the client closes stdin.
-pub fn serve(home: str, scratch: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+pub fn serve(home: str, scratch: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let s = Server { launcher: "$home/paint2blood", scratch: scratch.clone(), version: version_in(std.sys.Fs.read_text("$home/package.blood")?) }
     let waiting = std.bytes.Bytes.new()
     let open = true

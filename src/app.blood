@@ -351,15 +351,15 @@ struct Asked { replies: Vec<str>, problem: str }
 fn ask_original(item: rules.Item, inputs: Vec<Vec<str>>, language: str, root: str, scratch: str, seconds: u64, spare: u64, each: u64) -> Asked
     needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Stop } {
     // Random inputs can ask for any amount of memory or output. Node sets aside far more than it uses, so only its output is held.
-    let argv: Vec<str> = ["sh", "-c", "ulimit -f 200000 2>/dev/null; ${if language == "typescript" { "" } else { "ulimit -v 4000000 2>/dev/null; " }}exec \"$@\"", "sh"]
-    for a in ready(language)? { argv.push(a.clone()) }
+    let limits = if language == "typescript" { "files" } else { "memory" }
+    let argv = ready(language)?
     for a in ["run", root.clone(), "$scratch/original"] { argv.push(a.clone()) }
     let out = Asked { replies: [], problem: "" }
     let stops: u64 = 0
     let stopped: u64 = 0
     while true {
         let left = [inputs[k].clone() for k in out.replies.len()..inputs.len()]
-        let ran = child.run(argv, requests(item, left), scratch, seconds)?
+        let ran = child.limited(argv, limits, requests(item, left), scratch, seconds)?
         // Only whole lines count.
         let end = match std.bytes.rfind_byte(ran.out, '\n') { .Some(at) => at + 1, .None => 0 }
         for line in ran.out[0..end].lines() { out.replies.push(line.clone()) }
@@ -378,7 +378,7 @@ fn ask_original(item: rules.Item, inputs: Vec<Vec<str>>, language: str, root: st
 
 /// The port's replies to the inputs that can be compared; the others are only marked.
 fn ask_usable(binary: str, item: rules.Item, inputs: Vec<Vec<str>>, wants: Vec<str>, scratch: str, seconds: u64) -> Vec<str>
-    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.json.Bad, Stop } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.json.Bad, Stop } {
     for w in wants { parsed(w, "the original's answer for ${item.key}")? }
     let usable = [verdict.usable(item.f.returns, w)? for w in wants]
     let asked = [inputs[k].clone() for k in 0..wants.len() if usable[k]]
@@ -401,11 +401,11 @@ fn ask_usable(binary: str, item: rules.Item, inputs: Vec<Vec<str>>, wants: Vec<s
 /// The port's replies. A crash or hang is charged to the input that caused it; three are enough evidence,
 /// not counting crashes where the original panicked too.
 fn ask_port(binary: str, item: rules.Item, inputs: Vec<Vec<str>>, wants: Vec<str>, scratch: str, seconds: u64) -> Vec<str>
-    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let replies: Vec<str> = []
     let crashes: u64 = 0
     while replies.len() < inputs.len() && crashes < 3 {
-        let ran = child.run(["sh", "-c", "ulimit -f 200000 2>/dev/null; ulimit -v 4000000 2>/dev/null; exec \"$0\"", binary.clone()], port_requests(item, inputs, replies.len()), scratch, seconds)?
+        let ran = child.limited([binary.clone()], "memory", port_requests(item, inputs, replies.len()), scratch, seconds)?
         // Only whole lines count.
         let end = match std.bytes.rfind_byte(ran.out, '\n') { .Some(at) => at + 1, .None => 0 }
         for line in ran.out[0..end].lines() { replies.push(line.clone()) }
