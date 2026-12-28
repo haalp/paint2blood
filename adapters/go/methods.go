@@ -124,7 +124,10 @@ func (p *project) effectsOf(d *ast.FuncDecl) *effects {
 			})
 		}
 		p.gives = gives
-		p.each(func(k *pkg, f *ast.File, d *ast.FuncDecl) { p.done[d] = p.look(c, k, f, d, gives) })
+		p.each(func(k *pkg, f *ast.File, d *ast.FuncDecl) {
+			p.done[d] = &effects{uses: []Use{}}
+			p.done[d] = p.look(c, k, f, d, gives)
+		})
 		for more := true; more; {
 			more = false
 			for _, e := range p.done {

@@ -363,6 +363,20 @@ type project struct {
 	checked    *checker
 	besides    map[*ast.FuncDecl]string
 	tables     map[types.Object]ast.Expr // the variables that nothing changes
+	failed     map[*ast.FuncDecl]string  // what this adapter can't handle, and why
+}
+
+// try does something for one function. When that fails, the others go on.
+func (p *project) try(d *ast.FuncDecl, do func()) {
+	defer func() {
+		if why := recover(); why != nil {
+			if p.failed == nil {
+				p.failed = map[*ast.FuncDecl]string{}
+			}
+			p.failed[d] = fmt.Sprintf("the adapter failed on it: %v", why)
+		}
+	}()
+	do()
 }
 
 func findRoot(dir string) (string, string) {
@@ -927,7 +941,7 @@ func (p *project) each(do func(k *pkg, f *ast.File, d *ast.FuncDecl)) {
 					}
 					taken[called(d)] = true
 				}
-				do(k, f, d)
+				p.try(d, func() { do(k, f, d) })
 			}
 		}
 	}
@@ -967,8 +981,14 @@ func facts(src string) {
 	found := []Function{}
 	p.each(func(k *pkg, f *ast.File, d *ast.FuncDecl) {
 		start, end := p.fset.Position(d.Pos()).Line, p.fset.Position(d.End()).Line
-		fn := Function{Module: k.module, Name: called(d), Line: start, Lines: end - start + 1, Uses: p.effectsOf(d).uses}
-		fn.Params, fn.Returns, fn.Trouble = p.signature(k, f, d, p.changed(d))
+		fn := Function{Module: k.module, Name: called(d), Line: start, Lines: end - start + 1, Params: []Param{}, Uses: []Use{}}
+		p.try(d, func() {
+			fn.Uses = p.effectsOf(d).uses
+			fn.Params, fn.Returns, fn.Trouble = p.signature(k, f, d, p.changed(d))
+		})
+		if why := p.failed[d]; why != "" {
+			fn.Trouble = why
+		}
 		fn.Hints = hints(d)
 		found = append(found, fn)
 	})

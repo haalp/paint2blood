@@ -1852,24 +1852,28 @@ func trees(src string) {
 		for _, name := range reserved {
 			m.taken[name] = true
 		}
-		made, problem := m.body(d)
+		made, problem, changes, gives, takes := node("block", "", ""), "", []string{}, "", []string{}
+		p.try(d, func() {
+			made, problem = m.body(d)
+			for _, i := range p.changed(d) {
+				changes = append(changes, inputs(d)[i].name)
+			}
+			if f, ok := c.info.Defs[d.Name].(*types.Func); ok {
+				s := f.Type().(*types.Signature)
+				gives = c.together(s.Results())
+				if s.Recv() != nil {
+					takes = append(takes, c.blood(s.Recv().Type()))
+				}
+				for i := range s.Params().Len() {
+					takes = append(takes, c.blood(s.Params().At(i).Type()))
+				}
+			}
+		})
+		if why := p.failed[d]; why != "" {
+			problem = "it: " + why
+		}
 		if problem != "" {
 			m.lifts = &[]Node{}
-		}
-		changes := []string{}
-		for _, i := range p.changed(d) {
-			changes = append(changes, inputs(d)[i].name)
-		}
-		gives, takes := "", []string{}
-		if f, ok := c.info.Defs[d.Name].(*types.Func); ok {
-			s := f.Type().(*types.Signature)
-			gives = c.together(s.Results())
-			if s.Recv() != nil {
-				takes = append(takes, c.blood(s.Recv().Type()))
-			}
-			for i := range s.Params().Len() {
-				takes = append(takes, c.blood(s.Params().At(i).Type()))
-			}
 		}
 		out.Encode(map[string]any{"key": k.module + "." + called(d), "problem": problem, "gives": gives, "changes": changes, "takes": takes, "inner": *m.lifts, "body": made})
 	})

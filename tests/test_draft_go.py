@@ -2536,6 +2536,28 @@ class DraftGo(unittest.TestCase):
         self.drafts_all("read", READ)
         self.refuses_all("unread", UNREAD)
 
+    def test_a_function_that_the_adapter_fails_on(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            (root / "bad").mkdir()
+            (root / "bad/go.mod").write_text("module example.com/bad\n\ngo 1.22\n")
+            (root / "bad/bad.go").write_text("package bad\n\nfunc Fine(x int) int { return x + 1 }\nfunc Trap(x int) int { return x + 2 }\nfunc Calls(x int) int { return Trap(x) }\n")
+            # An adapter with a mistake: one that stops at the body, and one that stops before it.
+            for place, command in (("func (m *maker) body(d *ast.FuncDecl) (made Node, problem string) {", "trees"),
+                                   ("func (p *project) look(c *checker, k *pkg, f *ast.File, d *ast.FuncDecl, gives map[*ast.FuncDecl]lead) *effects {", "facts")):
+                files = []
+                for at in sorted((ROOT / "adapters/go").glob("*.go")):
+                    files.append(root / at.name)
+                    files[-1].write_text(at.read_text().replace(place, place + '\nif d.Name.Name == "Trap" { panic("a mistake") }\n'))
+                done = subprocess.run(["go", "run", *files, command, root / "bad"], capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                if command == "trees":
+                    found = {r["key"]: r["problem"] for r in map(json.loads, done.stdout.splitlines())}
+                    self.assertEqual(found, {"bad.Fine": "", "bad.Trap": "it: the adapter failed on it: a mistake", "bad.Calls": ""})
+                else:
+                    found = {f["name"]: f["trouble"] for f in json.loads(done.stdout)["functions"]}
+                    self.assertEqual(found, {"Fine": "", "Trap": "the adapter failed on it: a mistake", "Calls": ""})
+
     def test_parts_that_change(self):
         self.drafts_all("parts", PARTS)
 
