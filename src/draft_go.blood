@@ -1665,7 +1665,8 @@ fn members(t: str) -> Vec<str> {
     for i in 1..t.len() {
         let c = t.byte(i)
         if c == '<' { deep += 1 }
-        if c == '>' { deep -= 1 }
+        // The arrow of `fn(i64) -> bool` closes nothing.
+        if c == '>' && deep > 0 && t.byte(i - 1) != '-' { deep -= 1 }
         if (c == ',' && deep == 0) || i == t.len() - 1 {
             out.push(t[from..i].trim().clone())
             from = i + 1
