@@ -236,6 +236,14 @@ impl VisitMut for Literal {
     }
 }
 
+/// Whether a function has a type parameter that neither its arguments nor what it gives show.
+pub fn is_hidden(f: &ItemFn) -> bool {
+    let mut names = HashSet::new();
+    f.sig.inputs.iter().for_each(|a| link::words(a.to_token_stream(), &mut names));
+    link::words(f.sig.output.to_token_stream(), &mut names);
+    params(&f.sig.generics).iter().any(|n| !names.contains(n))
+}
+
 /// `T` in `Option<T>` and `Result<T, E>`.
 fn ok_or_some(t: &Type) -> &Type { if type_name(t) == "Option" { arguments(t).first().copied().unwrap_or(t) } else { ok_type(t).unwrap_or(t) } }
 
@@ -615,6 +623,18 @@ impl<'b> Walk<'b> {
         }
         Returns(self, t).visit_block_mut(b);
         if let Some(Stmt::Expr(e, None)) = b.stmts.last_mut() { self.as_wanted(e, t) }
+    }
+
+    /// A function of a generic type for one of its forms, whose arguments are those of the type by their names.
+    pub fn for_form(&mut self, form: &str, name: &str, f: &ItemFn, args: &[&Expr]) -> Out<Node> {
+        let other = || format!("a call to {name} for another form of its type");
+        let of = self.base(form);
+        let given = self.special.borrow().iter().find(|s| s.name == form).map(|s| s.args.clone()).or_else(|| self.made.get(form).map(|m| m.args.clone())).ok_or_else(other)?;
+        let own = match self.made.get(&of).map(|m| &m.item) { Some(Item::Struct(s)) => params(&s.generics), Some(Item::Enum(e)) => params(&e.generics), _ => vec![] };
+        if own.len() != given.len() || own.is_empty() || !params(&f.sig.generics).iter().all(|n| own.contains(n)) { return Err(other()) }
+        let mut a = vec![];
+        for e in args { a.push(self.expr(e)?) }
+        self.part(name, f.clone(), own.into_iter().zip(given).collect(), a)
     }
 
     /// A call to a generic function, with the types that its arguments have.

@@ -1857,6 +1857,11 @@ impl Walk<'_> {
         if self.scope.functions.contains(&name) && (parts.len() == 1 || (parts.len() == 2 && parts[0] == "self")) { return self.own(&name, &args) }
         if parts.len() == 2 && self.item(&parts[0]).is_some() {
             let method = self.own_name(&parts[0], &name);
+            // `Sheet::size(w)` can be something else for every form of the type, which no argument shows.
+            if let (true, Some(f)) = (method != format!("{}_{name}", parts[0]), self.generic.get(&method)) { return self.for_form(&parts[0], &method, f, &args) }
+            // The same for `Sheet::<_>::size(w)`, where nothing says any more which form it is.
+            let unknown = matches!(&p.path.segments[0].arguments, PathArguments::AngleBracketed(a) if a.args.iter().any(|a| matches!(a, GenericArgument::Type(Type::Infer(_)))));
+            if let (true, Some(f)) = (unknown, self.generic.get(&method)) { if parts::is_hidden(f) { return no(format!("a call to {method} for a form that isn't clear")) } }
             if self.scope.functions.contains(&method) { return self.own(&method, &args) }
             if name == "default" && args.is_empty() { let t = self.ty(&parse_str::<Type>(&parts[0]).unwrap())?; return self.default(&t) }
             let on = self.ty(&parse_str::<Type>(&parts[0]).unwrap())?;

@@ -1050,6 +1050,7 @@ pub(crate) type Rgb32FImage = Buffer<Rgb<f32>, Vec<f32>>;
 pub(crate) type Grey32FImage = Buffer<Luma<f32>, Vec<f32>>;
 pub fn brightest(b: &Grey32FImage) -> f32 { b.data.iter().fold(0.0, |m, x| if *x > m { *x } else { m }) }
 impl<P, C> Buffer<P, C> where P: Pixel, C: std::ops::Deref<Target = [P::Part]> { pub fn first(&self) -> Option<P::Part> { self.data.first().copied() } }
+impl<P, C> Buffer<P, C> where P: Pixel { fn size(width: u32) -> usize { width as usize % 1000 * P::PARTS as usize } pub fn needs(&self) -> usize { Self::size(self.width) + 1 } }
 """,
     "dynamic.rs": r"""use crate::buffer::{Buffer, Grey16Image, Grey32FImage, GreyImage, Rgb32FImage};
 #[derive(Debug, PartialEq)]
@@ -1061,6 +1062,7 @@ impl Dynamic {
     pub fn new_grey(w: u32, h: u32) -> Dynamic { Dynamic::L8(Buffer::new(w, h)) }
     pub fn new_rgb(w: u32, h: u32) -> Dynamic { Dynamic::F(Buffer::new(w, h)) }
     pub fn new_16(w: u32) -> Dynamic { Dynamic::L16(Buffer::new(w, 2)) }
+    pub fn needs(&self) -> usize { dynamic_map!(*self, ref p, { p.needs() }) }
     pub fn width(&self) -> u32 { dynamic_map!(*self, ref p, { p.width() }) }
     pub fn as_grey(&self) -> Option<&GreyImage> { match *self { Dynamic::L8(ref p) => Some(p), _ => None } }
 }
@@ -1549,8 +1551,8 @@ pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_al
             crate.mkdir()
             for name, text in PICS.items():
                 (crate / name).write_text(text)
-            self.assertIn("Wrote 11 stubs", run("prime", crate, port).stdout)
-            self.assertIn("11 of 11 unwritten functions drafted and matching", run("draft", port, "--seed", 5).stdout)
+            self.assertIn("Wrote 14 stubs", run("prime", crate, port).stdout)
+            self.assertIn("14 of 14 unwritten functions drafted and matching", run("draft", port, "--seed", 5).stdout)
 
     def test_types_that_only_methods_have(self):
         port, out = self.draft("froms", FROMS, "--seed", 5)
