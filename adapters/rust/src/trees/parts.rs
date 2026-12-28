@@ -14,6 +14,9 @@ struct Given { member: TraitItem, names: HashMap<String, Type>, asks: Option<Typ
 
 thread_local! { static ROUNDS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
 
+/// Before every function, as one that failed may have left this as it was.
+pub fn start() { ROUNDS.set(0) }
+
 /// Puts plain names where a type or a path goes through others: `<f32 as Float>::Int` is `u32`.
 struct Direct<'a, 'b>(&'a Walk<'b>);
 

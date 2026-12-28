@@ -1589,6 +1589,33 @@ pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_al
             self.assertEqual(len(parts), 4)
             for part in parts: self.assertRegex(part, r"^/// Part of \w+\.$")
 
+    def test_one_function_does_not_stop_the_others(self):
+        deep = lambda n: "(" * n + "n" + " ^ 1)" * n
+        with tempfile.TemporaryDirectory() as d:
+            crate, port = pathlib.Path(d, "crate"), pathlib.Path(d, "port")
+            crate.mkdir()
+            # Code that is nested too deeply for the compiler's own stack, for ours or for Blood's JSON.
+            (crate / "deep.rs").write_text(f"pub fn fine(n: i64) -> i64 {{ n / 3 }}\npub fn some(n: i64) -> i64 {{ {deep(50)} }}\npub fn nested(n: i64) -> i64 {{ {deep(1500)} }}\npub fn sums(n: i64) -> i64 {{ {' ^ '.join(['n'] * 3500)} }}\n")
+            # A type with a function that is handed the type.
+            (crate / "table.rs").write_text("pub struct Table { pub call: fn(Handle, i64) -> i64, pub n: i64 }\npub struct Handle { pub table: Box<Table>, pub id: i64 }\npub fn of(h: &Handle) -> i64 { h.id + h.table.n }\n")
+            # Files that bring in everything of each other.
+            for k in range(9):
+                (crate / f"part{k}.rs").write_text("".join(f"pub use crate::part{j}::*;\n" for j in range(9) if j != k) + f"pub fn own{k}(n: i64) -> i64 {{ missing{k}::<i64>(); n / {k + 2} }}\n")
+            (crate / "lib.rs").write_text("pub mod deep; pub mod table; " + " ".join(f"pub mod part{k};" for k in range(9)))
+            out = run("scan", crate).stdout
+            self.assertRegex(out, r"· table\.of: argument h has a missing or unsupported type")
+            self.assertIn("Wrote 4 stubs", run("prime", crate, port).stdout)
+            out = run("draft", port, "--seed", 5).stdout
+            self.assertIn("2 of 4 unwritten functions drafted and matching", out)
+            self.assertRegex(out, r"░ deep\.nested +can't translate code that is nested this deeply")
+            self.assertRegex(out, r"░ deep\.sums +can't translate an expression that goes this deep")
+
+    def test_a_panic_of_the_adapter_is_one_functions_problem(self):
+        with tempfile.TemporaryDirectory() as d:
+            done = subprocess.run(["cargo", "test", "-q", "--offline", "--manifest-path", str(ROOT / "adapters/rust/Cargo.toml"), "--target-dir", d], capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertIn("1 passed", done.stdout)
+
     def test_a_compiler_that_crashes_on_a_copy(self):
         self.assertIn("Wrote 5 stubs", self.primed_with(None)[0])
         for says in ("", "1"):

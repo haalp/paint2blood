@@ -42,7 +42,8 @@ impl Place<'_> {
             Type::Reference(r) if r.mutability.is_none() => self.kind(&r.elem, open),
             Type::Slice(s) => wrap("Vec", self.kind(&s.elem, open)),
             // In a value of the project's own it is told by what it gives, which needs two whole numbers.
-            Type::BareFn(f) if !open.is_empty() && f.inputs.len() == 2 => self.function(f),
+            // One that is handed the type that it is in would never end.
+            Type::BareFn(f) if !open.is_empty() && f.inputs.len() == 2 => if mentions(f, self.scope).iter().any(|n| open.contains(&n.as_str())) { String::new() } else { self.function(f) },
             Type::Array(a) => match (self.kind(&a.elem, open), self.scope.size(&a.len)) {
                 (x, Some(n)) if !x.is_empty() => format!("[{x}; {n}]"),
                 _ => String::new(),
@@ -450,10 +451,16 @@ fn load(src: &str) -> (Vec<Module>, Vec<String>) {
     let (mut left, mut seen): (Vec<usize>, HashSet<usize>) = ((0..project.names().len()).filter(|n| !guests.contains(n)).rev().collect(), HashSet::new());
     while let Some(n) = left.pop() {
         let s = &project.names()[n];
-        let mut file = s.file.clone();
-        let mut linked = project.link(n, &mut file, &[]);
+        let read = guarded(|| {
+            let mut file = s.file.clone();
+            let mut linked = project.link(n, &mut file, &[]);
+            let args = plain::plain(&mut file, &s.name, &s.text, &mut linked, &plain::Args::new()).args;
+            (linked, args)
+        });
+        // It is said below.
+        let Ok((linked, found)) = read else { continue };
         leads(&linked, &mut left, &mut seen);
-        for (of, all) in plain::plain(&mut file, &s.name, &s.text, &mut linked, &plain::Args::new()).args {
+        for (of, all) in found {
             let seen = args.entry(of).or_default();
             let mut words = HashSet::new();
             all.iter().flatten().for_each(|t| link::words(t.to_token_stream(), &mut words));
@@ -472,8 +479,15 @@ fn load(src: &str) -> (Vec<Module>, Vec<String>) {
         args.iter().filter(|(of, _)| of.rsplit_once('.').is_some_and(|x| x.0 == s.name)).flat_map(|(_, all)| all.iter().flatten()).for_each(|t| link::words(t.to_token_stream(), &mut also));
         let mut also: Vec<(usize, String)> = also.iter().filter_map(|w| homes.get(w).cloned()).filter(|h| h.0 != n).collect();
         also.sort();
-        let mut linked = project.link(n, &mut file, &also);
-        let plain::Plain { changes, methods, made, lifetimes, constants, generic, .. } = plain::plain(&mut file, &s.name, &s.text, &mut linked, &args);
+        let read = guarded(|| {
+            let mut linked = project.link(n, &mut file, &also);
+            let plain = plain::plain(&mut file, &s.name, &s.text, &mut linked, &args);
+            (linked, plain)
+        });
+        let (linked, plain::Plain { changes, methods, made, lifetimes, constants, generic, .. }) = match read {
+            Ok(v) => v,
+            Err(why) => { if s.krate.is_empty() { skipped.push(format!("{}: {why}", s.name)) } continue }
+        };
         leads(&linked, &mut left, &mut seen);
         out[n] = Module { name: s.name.clone(), guest: !s.krate.is_empty(), text: s.text.clone(), file, changes, methods, made, lifetimes, constants, generic, linked, macros: macros.clone() };
     }
@@ -949,12 +963,43 @@ fn functions(file: &File) -> impl Iterator<Item = &ItemFn> {
     })
 }
 
+thread_local! {
+    static FAILED: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    static GUARDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// What `f` gives, or what it failed on: one function that this adapter has a mistake for shouldn't stop a whole project.
+fn guarded<T>(f: impl FnOnce() -> T) -> std::result::Result<T, String> {
+    GUARDED.set(true);
+    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|_| format!("the adapter failed on it: {}", FAILED.take()));
+    GUARDED.set(false);
+    out
+}
+
+/// Keeps what a panic says, with its place, for `guarded`; without one it is shown.
+fn keep_panics() {
+    std::panic::set_hook(Box::new(|p| {
+        let said = p.payload().downcast_ref::<&str>().map(|s| s.to_string()).or(p.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
+        let at = p.location().map(|l| format!(" ({}:{})", l.file(), l.line())).unwrap_or_default();
+        let said = format!("{}{at}", said.lines().next().unwrap_or(""));
+        if GUARDED.get() { FAILED.set(said) } else { eprintln!("{said}") }
+    }));
+}
+
+/// A function that can't be told about, for `why`.
+fn untold(m: &Module, f: &ItemFn, why: &str) -> Value {
+    let (from, to) = (first_token(&f.sig).start().line, f.block.span().end().line);
+    json!({"module": m.name, "name": f.sig.ident.to_string(), "line": from, "lines": to - from + 1, "trouble": why, "params": [], "returns": "", "uses": []})
+}
+
 fn facts(src: &str) {
     let (modules, skipped) = load(src);
     let mut out = vec![];
     for m in modules.iter().filter(|m| !m.guest) {
-        let s = scope(m);
-        out.extend(m.functions().map(|f| describe(m, &s, f)));
+        match guarded(|| scope(m)) {
+            Ok(s) => out.extend(m.functions().map(|f| guarded(|| describe(m, &s, f)).unwrap_or_else(|why| untold(m, f, &why)))),
+            Err(why) => out.extend(m.functions().map(|f| untold(m, f, &why))),
+        }
     }
     println!("{}", json!({"root": src, "functions": out, "skipped": skipped}));
 }
@@ -1363,6 +1408,8 @@ type Problem = (usize, String, Vec<usize>);
 
 fn rustc(file: &Path, out: &Path, src: &str, how: Build) -> std::result::Result<(), Vec<Problem>> {
     let mut cmd = Command::new("rustc");
+    // Code that is nested deeply needs more than it takes by itself.
+    if std::env::var_os("RUST_MIN_STACK").is_none() { cmd.env("RUST_MIN_STACK", (1 << 28).to_string()); }
     let mut features: Vec<String> = cfg::Build::of(Path::new(src)).features.into_iter().collect();
     features.sort();
     for f in features { cmd.arg("--cfg").arg(format!("feature={f:?}")); }
@@ -1394,9 +1441,11 @@ fn rustc(file: &Path, out: &Path, src: &str, how: Build) -> std::result::Result<
             .flat_map(|c| c["spans"].as_array().into_iter().flatten()).filter(|s| s["is_primary"] == true).filter_map(|s| line_of(s, &own)).collect();
         errors.extend(lines.into_iter().map(|l| (l, message.clone(), asked.clone())));
     }
-    if done.status.code() == Some(101) { if let Some(l) = crashed_at(&said, &own) { errors.push((l, "the compiler crashes on it".into(), vec![])) } }
+    // It has no code when a signal stopped it.
+    let crashed = matches!(done.status.code(), Some(101) | None);
+    if crashed { if let Some(l) = crashed_at(&said, &own) { errors.push((l, "the compiler crashes on it".into(), vec![])) } }
     // Otherwise it doesn't say on what.
-    if errors.is_empty() && done.status.code() == Some(101) { return Err(vec![(0, "the compiler crashes on it".into(), vec![])]) }
+    if errors.is_empty() && crashed { return Err(vec![(0, "the compiler crashes on it".into(), vec![])]) }
     if errors.is_empty() { fail(format!("rustc: {} {}", done.status, said.lines().last().unwrap_or(""))) }
     Err(errors)
 }
@@ -1558,6 +1607,13 @@ fn run(src: &str, work: &str, timing: bool) {
 }
 
 fn main() {
+    keep_panics();
+    // Code can be nested deeply, and all that is kept of it is this thread's own.
+    let whole = [1 << 30, 1 << 28, 1 << 26].into_iter().find_map(|size| std::thread::Builder::new().stack_size(size).spawn(answer).ok());
+    if whole.unwrap_or_else(|| fail("no memory for a thread")).join().is_err() { fail("the adapter failed; please report this source") }
+}
+
+fn answer() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["facts", src] => facts(src),
@@ -1567,5 +1623,20 @@ fn main() {
         ["run", src, work] => run(src, work, false),
         ["time", src, work] => run(src, work, true),
         _ => fail("usage: facts SRC | trees SRC | prepare SRC WORK | run SRC WORK | time SRC WORK"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panic_is_only_that_functions_problem() {
+        keep_panics();
+        let gone: Vec<i32> = vec![];
+        let why = guarded(|| gone[2]).unwrap_err();
+        assert!(why.starts_with("the adapter failed on it: index out of bounds"), "{why}");
+        assert!(why.contains("main.rs:"), "{why}");
+        assert_eq!(guarded(|| 7), Ok(7));
     }
 }

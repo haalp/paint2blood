@@ -83,6 +83,8 @@ struct Local { name: String, t: Ty, fixed: bool, alias: Option<Node>, closure: O
 struct Kept { code: ExprClosure, takes: Vec<Ty>, locals: Vec<HashMap<String, Local>> }
 
 struct Walk<'a> {
+    /// How many expressions this one is in.
+    deep: usize,
     /// What the call with these arguments has to give, where only that tells the form of a generic type.
     wanted: Option<(String, Type)>,
     changes: &'a HashMap<String, crate::plain::Changes>,
@@ -916,6 +918,15 @@ impl Walk<'_> {
     }
 
     fn expr(&mut self, e: &Expr) -> Out<Node> {
+        // What is written out where it is called could lead back to itself.
+        if self.deep > 3000 { return no("an expression that goes this deep") }
+        self.deep += 1;
+        let n = self.any(e);
+        self.deep -= 1;
+        n
+    }
+
+    fn any(&mut self, e: &Expr) -> Out<Node> {
         match e {
             Expr::Paren(p) => self.expr(&p.expr),
             Expr::Group(g) => self.expr(&g.expr),
@@ -2862,8 +2873,9 @@ fn names_a_value(p: &Pat) -> bool {
 
 /// The tree of a function, and of the parts that it needs.
 fn body(m: &Module, s: &Scope, f: &ItemFn) -> Out<(Value, Vec<Value>)> {
+    parts::start();
     let name = f.sig.ident.to_string();
-    let mut w = Walk { wanted: None, changes: &m.changes, methods: &m.methods, generic: &m.generic, scope: s, file: &m.file, module: &m.name, vars: vec![], locals: vec![HashMap::new()], used: HashSet::new(), returns: Unit, closures: 0, loops: vec![], results: vec![], constants: vec![], opened: vec![], once: HashSet::new(),
+    let mut w = Walk { deep: 0, wanted: None, changes: &m.changes, methods: &m.methods, generic: &m.generic, scope: s, file: &m.file, module: &m.name, vars: vec![], locals: vec![HashMap::new()], used: HashSet::new(), returns: Unit, closures: 0, loops: vec![], results: vec![], constants: vec![], opened: vec![], once: HashSet::new(),
         held: HashSet::new(), places: HashSet::new(), handed: m.changes.get(&name).map(|c| c.names.clone()).unwrap_or_default(), writing: vec![], fault: None, root: name.clone(), parts: Default::default(), made: &m.made, special: Default::default(), later: vec![] };
     for i in &m.file.items {
         let Item::Use(u) = i else { continue };
@@ -3048,7 +3060,7 @@ fn named_once(f: &ItemFn) -> HashSet<String> {
 impl<'b> Walk<'b> {
     /// One like this for another function.
     fn another(&self) -> Walk<'b> {
-        Walk { wanted: None, changes: self.changes, methods: self.methods, generic: self.generic, scope: self.scope, file: self.file, module: self.module, vars: vec![], locals: vec![HashMap::new()], used: HashSet::new(), returns: Unit, closures: 0, loops: vec![], results: vec![], constants: vec![],
+        Walk { deep: self.deep, wanted: None, changes: self.changes, methods: self.methods, generic: self.generic, scope: self.scope, file: self.file, module: self.module, vars: vec![], locals: vec![HashMap::new()], used: HashSet::new(), returns: Unit, closures: 0, loops: vec![], results: vec![], constants: vec![],
             opened: self.opened.clone(), once: HashSet::new(), held: HashSet::new(), places: HashSet::new(), handed: vec![], writing: vec![], fault: None, root: self.root.clone(), parts: self.parts.clone(), made: self.made, special: self.special.clone(), later: vec![] }
     }
 
@@ -3101,12 +3113,26 @@ impl<'b> Walk<'b> {
     }
 }
 
+/// How deep Blood reads JSON, less what is around a tree.
+const LEVELS: usize = 124;
+
+fn levels(v: &Value) -> usize {
+    match v {
+        Value::Array(all) => 1 + all.iter().map(levels).max().unwrap_or(0),
+        Value::Object(all) => 1 + all.values().map(levels).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
 pub fn trees(src: &str) {
     let (modules, _) = load(src);
     for m in modules.iter().filter(|m| !m.guest) {
-        let s = scope(m);
+        let s = guarded(|| scope(m));
         for f in m.functions() {
-            let (problem, (tree, parts)) = match body(m, &s, f) { Ok(v) => (String::new(), v), Err(e) => (e, (json!({"k": "block", "v": "", "t": "", "a": []}), vec![])) };
+            let told = match &s { Ok(s) => guarded(|| body(m, s, f)).unwrap_or_else(Err), Err(why) => Err(why.clone()) };
+            // One that Blood can't read would keep it from all others.
+            let told = told.and_then(|(tree, parts)| if levels(&tree).max(parts.iter().map(levels).max().unwrap_or(0) + 1) > LEVELS { no("code that is nested this deeply") } else { Ok((tree, parts)) });
+            let (problem, (tree, parts)) = match told { Ok(v) => (String::new(), v), Err(e) => (e, (json!({"k": "block", "v": "", "t": "", "a": []}), vec![])) };
             println!("{}", json!({"key": format!("{}.{}", m.name, f.sig.ident), "problem": problem, "changes": m.changes.get(&f.sig.ident.to_string()).map(|c| c.names.clone()).unwrap_or_default(), "body": tree, "parts": parts}));
         }
     }

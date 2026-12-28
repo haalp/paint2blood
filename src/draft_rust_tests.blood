@@ -7,3 +7,12 @@ test "types are taken apart at their own commas" {
     assert shown("(char, Iter<u8>)") == "(u32, rust.Iter<u8>)"
     assert inside("(fn(i64) -> bool, Vec<fn(u8, u8) -> u8>, str)") == ["fn(i64) -> bool", "Vec<fn(u8, u8) -> u8>", "str"]
 }
+
+test "types that are cut short stop nothing" {
+    assert inside("") == []
+    assert inside("Vec") == []
+    assert inside("Map<") == [""] || inside("Map<") == []
+    assert inside("(") == [""] || inside("(") == []
+    assert bits("") == 64
+    assert first_of("Option") == ""
+}

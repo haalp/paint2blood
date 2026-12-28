@@ -63,7 +63,7 @@ fn signed(t: str) -> bool { t.starts_with("i") }
 fn copies(t: str) -> bool { if t.starts_with("Reverse<") { return copies(first_of(t)) }
     whole(t) || broad(t) || floating(t) || t == "bool" || t == "char" || t == "Ordering" || t == "Search" || t.starts_with("fn(") || t == "()" }
 fn owned(c: Code, t: str) -> str { if c.t.ends_with(".view()") { "${c.t[0..c.t.len() - 7]}.get()" } else if c.place && !copies(t) { "${tight(c)}.clone()" } else { c.t.clone() } }
-fn bits(t: str) -> u64 { std.num.parse_u64(t[1..t.len()]) ?? 64 }
+fn bits(t: str) -> u64 { if t.is_empty() { 64 } else { std.num.parse_u64(t[1..t.len()]) ?? 64 } }
 fn highest(t: str) -> str { if t == "u64" { "18446744073709551615" } else { "${fuzz.limits(t).1}" } }
 fn lowest(t: str) -> str { if t == "i64" { "std.i64.MIN" } else { "${fuzz.limits(t).0}" } }
 
@@ -646,7 +646,7 @@ fn compared(n: Node, depth: u64, mut m: Maker) -> Code fails { draft.Cannot } {
     let equal = n.v == "==" || n.v == "!="
     if equal && (t.starts_with("Set<") || t.starts_with("SortedSet<") || t.starts_with("Map<") || t.starts_with("Sorted<")) {
         let map = !t.starts_with("Set<") && !t.starts_with("SortedSet<")
-        if map && !comparable(inside(t)[1], false) { fail cannot("${n.v} on values of type $t") }
+        if map && !comparable(inside(t).get_cloned(1) ?? "", false) { fail cannot("${n.v} on values of type $t") }
         let c = "rust.same_${if map { "map" } else { "set" }}(${typed(n.a[0], depth, mut m)?}, ${typed(n.a[1], depth, mut m)?})"
         return code(if n.v == "==" { c } else { "!$c" })
     }
@@ -881,6 +881,7 @@ fn parsed(t: str, text: Node, base: str, depth: u64, mut m: Maker) -> Code fails
 /// What a closure gives for these items: its body, with the parameters standing for them.
 fn applied(f: Node, items: Vec<Item>, depth: u64, mut m: Maker) -> Code fails { draft.Cannot } {
     let lets = ""
+    if f.a.len() != items.len() + 1 { fail cannot("a closure with other arguments") }
     for i in 1..f.a.len() { bind(f.a[i], items[i - 1], mut lets, depth + 1, mut m)? }
     if lets.is_empty() { return expr(f.a[0], depth, mut m)? }
     code("({\n$lets${finish(f.a[0], depth + 1, "value", mut m)?}${pad(depth)}})")

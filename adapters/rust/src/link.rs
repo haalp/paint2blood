@@ -28,7 +28,13 @@ pub struct Linked {
     pub own: usize,
 }
 
-pub struct Project { guests: HashSet<String>, files: Vec<Source>, places: HashMap<Vec<String>, usize>, uses: Vec<Vec<(String, Vec<String>)>>, paths: Vec<Vec<String>>, defined: Vec<HashMap<String, usize>>, first: HashMap<String, usize>, given: HashMap<(usize, String), Vec<(usize, usize)>>, indexes: HashMap<(usize, String), String> }
+/// What a search for a name gives: its file, its name there, and how much of the path that takes.
+type Found = Option<(usize, String, usize)>;
+
+/// Files that bring in everything of each other lead to the same searches again and again.
+type Searches = std::cell::RefCell<HashMap<(bool, usize, usize, String), Found>>;
+
+pub struct Project { known: Searches, guests: HashSet<String>, files: Vec<Source>, places: HashMap<Vec<String>, usize>, uses: Vec<Vec<(String, Vec<String>)>>, paths: Vec<Vec<String>>, defined: Vec<HashMap<String, usize>>, first: HashMap<String, usize>, given: HashMap<(usize, String), Vec<(usize, usize)>>, indexes: HashMap<(usize, String), String> }
 
 fn number(name: &str) -> bool { width(name).is_some() }
 
@@ -77,7 +83,7 @@ impl Project {
         let mut first = HashMap::new();
         for (n, d) in defined.iter().enumerate() { for name in d.keys() { first.entry(name.clone()).or_insert(n); } }
         let guests = files.iter().map(|f| f.krate.clone()).filter(|k| !k.is_empty()).collect();
-        let mut out = Project { guests, files, places, uses, paths, defined, first, given: HashMap::new(), indexes: HashMap::new() };
+        let mut out = Project { known: Default::default(), guests, files, places, uses, paths, defined, first, given: HashMap::new(), indexes: HashMap::new() };
         let mut given: HashMap<(usize, String), Vec<(usize, usize)>> = HashMap::new();
         for (n, f) in out.files.iter().enumerate() {
             for (k, i) in f.file.items.iter().enumerate() {
@@ -119,7 +125,17 @@ impl Project {
     }
 
     /// The item of the project that a path in file `m` leads to, and how much of the path that takes.
-    fn find(&self, m: usize, path: &[String], depth: usize) -> Option<(usize, String, usize)> {
+    fn find(&self, m: usize, path: &[String], depth: usize) -> Found { self.once(false, m, path, depth, || self.find_here(m, path, depth)) }
+
+    fn once(&self, from: bool, m: usize, path: &[String], depth: usize, search: impl FnOnce() -> Found) -> Found {
+        let key = (from, m, depth, path.join("::"));
+        if let Some(found) = self.known.borrow().get(&key) { return found.clone() }
+        let found = search();
+        self.known.borrow_mut().insert(key, found.clone());
+        found
+    }
+
+    fn find_here(&self, m: usize, path: &[String], depth: usize) -> Found {
         if depth > 8 { return None }
         let mut at = self.path_of(m);
         let mut used = 0;
@@ -146,7 +162,9 @@ impl Project {
     fn root(&self, m: usize) -> Vec<String> { Some(self.files[m].krate.clone()).filter(|k| !k.is_empty()).into_iter().collect() }
 
     /// As `find`, for the path of a `use`, whose first name isn't one that another `use` gives.
-    fn find_from(&self, m: usize, path: &[String], depth: usize) -> Option<(usize, String, usize)> {
+    fn find_from(&self, m: usize, path: &[String], depth: usize) -> Found { self.once(true, m, path, depth, || self.find_from_here(m, path, depth)) }
+
+    fn find_from_here(&self, m: usize, path: &[String], depth: usize) -> Found {
         if ["crate", "self", "super"].contains(&path.first()?.as_str()) { return self.find(m, path, depth) }
         let mut at = self.path_of(m);
         at.push(path[0].clone());
