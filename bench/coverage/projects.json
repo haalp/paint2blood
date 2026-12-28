@@ -12,6 +12,7 @@
   {"name": "go-bitset", "repository": "bits-and-blooms/bitset", "commit": "68a95e3e83e3786146d85f971a136e72647803d1", "folder": ".", "options": "--seed 11 --timeout 5", "split": "", "doctests": ""},
   {"name": "go-uuid", "repository": "google/uuid", "commit": "2d3c2a9cc518326daf99a383f07c4d3c44317e4d", "folder": ".", "options": "--seed 11 --timeout 5", "split": "", "doctests": ""},
   {"name": "go-gods", "repository": "emirpasic/gods", "commit": "1d83d5ae39fbb0de45a60365791ff1c8b9bae953", "folder": ".", "options": "--seed 11 --timeout 5", "split": "", "doctests": ""},
+  {"name": "go-lo", "repository": "samber/lo", "commit": "9996d8ff5bfce14fb6e906ba3dc710b0ee58a415", "folder": ".", "options": "--seed 11 --timeout 5", "split": "", "doctests": ""},
   {"name": "typescript-es-toolkit", "repository": "toss/es-toolkit", "commit": "e37c4e76296699ac43204c732acedf4cd23ad1ba", "folder": "src", "options": "--seed 11 --timeout 5", "split": "", "doctests": ""},
   {"name": "typescript-algorithms", "repository": "TheAlgorithms/TypeScript", "commit": "19b4ced86c99815f142d4a46a028f55487b8038a", "folder": ".", "options": "--seed 11 --timeout 5", "split": "", "doctests": ""},
   {"name": "typescript-remeda", "repository": "remeda/remeda", "commit": "b7d47c0acee6a7ae55f1e2312d275e50a0612e73", "folder": "packages/remeda/src", "options": "--seed 11 --timeout 5", "split": "", "doctests": ""},
