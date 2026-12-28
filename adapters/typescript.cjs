@@ -299,8 +299,9 @@ function mixed(p, type) {
   return kind ? { ...ANY, kind } : undefined
 }
 const SIMPLEST = { Undefined: "Undefined{}", Null: "Null{}", Flag: "Flag{f0: bool}", Number: "Number{f0: f64}", Text: "Text{f0: str}" }
-/** The kind of a value that is of one of these types, or "". */
-function someOf(p, types) {
+/** The kind of a value that is of one of these types, or "". Types that go on for ever, such as `type Deep = string | Deep[]`, have none. */
+function someOf(p, types, depth = 0) {
+  if (depth > 6) return ""
   const { ts, checker } = p, F = ts.TypeFlags, found = new Set(), others = new Set(), items = [], values = []
   const lib = t => t.symbol?.declarations?.some(d => p.program.isSourceFileDefaultLibrary(d.getSourceFile()) && ts.isInterfaceDeclaration(d))
   const add = t => {
@@ -320,7 +321,7 @@ function someOf(p, types) {
   }
   if (!types.every(t => t && add(t))) return types.includes(undefined) ? ANY.kind : ""
   if (found.has("everything")) return ANY.kind
-  const [item, value] = [items, values].map(all => (all.length ? someOf(p, all) : "-"))
+  const [item, value] = [items, values].map(all => (all.length ? someOf(p, all, depth + 1) : "-"))
   if (!item || !value) return ""
   return `js.Value{${[...Object.keys(SIMPLEST).filter(x => found.has(x)).map(x => SIMPLEST[x]), ...(items.length ? [`Items{f0: Vec<${item}>}`] : []), ...(values.length ? [`Object{f0: Map<str, ${value}>}`] : []),
     ...(others.size ? [`Other{f0: str{${[...others].sort().map(x => JSON.stringify(x)).join(", ")}}}`] : [])].join(", ")}}`

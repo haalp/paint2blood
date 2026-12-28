@@ -1123,6 +1123,19 @@ class DraftTypeScript(unittest.TestCase):
         self.assertIn("pub fn is_nil(x: js.Value) -> bool", text)
         self.assertIn("pub fn either(x: js.Value) -> str", text)
 
+    def test_types_without_an_end(self):
+        """A type that holds itself in lists doesn't stop the scan of the others."""
+        with tempfile.TemporaryDirectory() as d:
+            (pathlib.Path(d) / "deep.ts").write_text("""type Deep<T> = string | number | Deep<T[]>[]
+type Json = string | number | Json[]
+export function size(x: Json): number { return typeof x === "object" ? x.length : 1 }
+export function grow<T>(x: Deep<T>): number { return typeof x === "object" ? x.length : 1 }
+export function twice(n: number): number { return n * 2 }
+""")
+            done = run("scan", pathlib.Path(d))
+            self.assertIn("deep.twice(f64) -> f64", done.stdout, done.stderr)
+            self.assertIn("deep.size", done.stdout)
+
     def test_keys_of_objects(self):
         with tempfile.TemporaryDirectory() as d:
             root, port = pathlib.Path(d, "keys"), pathlib.Path(d, "port")
