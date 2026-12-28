@@ -417,6 +417,21 @@ pub fn methods_own(on: &Type, g: &mut Generics) -> Generics {
     let own = |p: &GenericParam| match p { GenericParam::Type(t) => Some(t.ident.to_string()), GenericParam::Const(c) => Some(c.ident.to_string()), _ => None };
     let (mut out, mut names) = (Generics::default(), HashSet::new());
     words(on.to_token_stream(), &mut names);
+    // `I: Iterator<Item = A>` says what `A` is, when `I` is known.
+    struct Told(Vec<proc_macro2::TokenStream>);
+    impl<'a> syn::visit::Visit<'a> for Told { fn visit_assoc_type(&mut self, a: &'a AssocType) { self.0.push(a.ty.to_token_stream()) } }
+    let mut asks: Vec<(proc_macro2::TokenStream, Told)> = vec![];
+    for p in &g.params { if let GenericParam::Type(t) = p { let mut all = Told(vec![]); t.bounds.iter().for_each(|b| all.visit_type_param_bound(b)); asks.push((t.ident.to_token_stream(), all)) } }
+    for p in g.where_clause.iter().flat_map(|w| &w.predicates) { if let WherePredicate::Type(t) = p { let mut all = Told(vec![]); t.bounds.iter().for_each(|b| all.visit_type_param_bound(b)); asks.push((t.bounded_ty.to_token_stream(), all)) } }
+    let params: Vec<String> = g.params.iter().filter_map(own).collect();
+    for _ in 0..params.len() {
+        for (of, told) in &asks {
+            let mut all = HashSet::new();
+            words(of.clone(), &mut all);
+            if all.iter().any(|w| params.contains(w) && !names.contains(w)) { continue }
+            told.0.iter().for_each(|t| words(t.clone(), &mut names));
+        }
+    }
     let (keep, more): (Vec<_>, Vec<_>) = std::mem::take(&mut g.params).into_iter().partition(|p| own(p).is_none_or(|n| names.contains(&n)));
     let moved: HashSet<String> = more.iter().filter_map(own).collect();
     (g.params, out.params) = (keep.into_iter().collect(), more.into_iter().collect());

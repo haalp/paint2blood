@@ -1159,6 +1159,12 @@ impl<'a, W: std::io::Write> Prints for &'a mut Page<W> {
     fn number(self, n: u8) -> Result<(), String> { if n > 200 { return Err("large".into()) } self.lines = self.lines.wrapping_add(1); Ok(()) }
     fn pair(mut self, a: u8, b: u8) -> Result<(), String> { self.lines /= 2; if a > b { self.lines += 1 } Ok(()) }
 }
+pub struct Twos<I: Iterator> { items: I, last: Option<I::Item> }
+impl<I, A> Iterator for Twos<I> where I: Iterator<Item = A>, A: Clone {
+    type Item = (A, A);
+    fn next(&mut self) -> Option<(A, A)> { let b = self.items.next()?; let a = self.last.replace(b.clone())?; Some((a, b)) }
+    fn count(self) -> usize { self.items.count() / 2 }
+}
 """
 
 # Down a tree of maps, where each node is made when it is missing.
@@ -1480,7 +1486,7 @@ pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_al
 
     def test_types_that_only_methods_have(self):
         port, out = self.draft("froms", FROMS, "--seed", 5)
-        self.assertIn("4 of 4 unwritten functions drafted and matching", out)
+        self.assertIn("6 of 6 unwritten functions drafted and matching", out)
         self.assertIn("pub fn page_number(this: Page, n: u8) -> Page", (port / "src/froms.blood").read_text())
 
     def test_types_that_a_trait_gives(self):
