@@ -415,7 +415,7 @@ for i in range(1000): m.flag(1)
     def test_a_port_remembers_them(self):
         self.source.write_text("def half(n):\n    return n // 2\n\ndef twice(n: float):\n    return n + n\n\ndef shout(s: str) -> str:\n    return s + '!'\n")
         self.learn("import sys\nsys.path.insert(0, sys.path[0] + '/lib')\nimport m\nm.half(3); m.twice(2); m.twice(5)\n")
-        self.assertIn("1 of 3 functions can be painted", run("scan", self.source).stdout)
+        self.assertIn("2 of 3 functions can be painted", run("scan", self.source).stdout)
         scanned = run("scan", self.source, "--types", self.out).stdout
         self.assertIn("░ m.half(i64) -> i64", scanned)
         self.assertIn("░ m.twice(f64) -> f64", scanned)  # with whole numbers for floats it still gives floats
