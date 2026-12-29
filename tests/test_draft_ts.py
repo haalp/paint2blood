@@ -719,6 +719,32 @@ export function reached(o: any, path: string | string[]): boolean { let way; if 
 export function recased<T>(o: T): T { if (Array.isArray(o)) return o.map(x => recased(x)) as T; if (typeof o === "object" && o !== null && Object.getPrototypeOf(o) === Object.prototype) { const out: any = {} as T; for (const k of Object.keys(o)) out[k.toUpperCase()] = recased((o as any)[k]); return out } return o }
 '''
 
+# Lists as remeda's types say them.
+LISTS = {
+    "types.ts": r'''
+export type IterableContainer<T = unknown> = readonly T[] | readonly [];
+export type NonEmptyArray<T> = [T, ...T[]];
+export type Reordered<T extends IterableContainer> = { -readonly [P in keyof T]: T[number] };
+''',
+    "lists.ts": r'''
+import type { IterableContainer, NonEmptyArray } from "./types"
+export const chunk = <T extends IterableContainer>(data: T, size: number): NonEmptyArray<T[number]>[] => { if (size < 1) throw new RangeError("size"); const out: NonEmptyArray<T[number]>[] = []; const n = Math.ceil(size); for (let i = 0; i < data.length; i += n) out.push(data.slice(i, i + n) as unknown as NonEmptyArray<T[number]>); return out }
+export const dropLast = <T extends IterableContainer>(data: T, n: number): T[number][] => n > 0 ? data.slice(0, Math.max(0, data.length - n)) : [...data]
+export const dropWhile = <T extends IterableContainer>(data: T, predicate: (item: T[number], index: number, data: T) => boolean): T[number][] => { for (const [index, item] of data.entries()) if (!predicate(item, index, data)) return data.slice(index); return [] }
+export const takeWhile = <T extends IterableContainer>(data: T, predicate: (item: T[number], index: number, data: T) => boolean): T[number][] => { const out: T[number][] = []; for (const [index, item] of data.entries()) { if (!predicate(item, index, data)) break; out.push(item) } return out }
+export const reverse = <T extends IterableContainer>(data: T): T => [...data].reverse() as unknown as T
+export const splitAt = <T extends IterableContainer>(data: T, index: number): [T[number][], T[number][]] => { const at = Math.max(Math.min(index < 0 ? data.length + index : index, data.length), 0); return [data.slice(0, at), data.slice(at)] }
+export const last = <T extends IterableContainer>(data: T): T[number] | undefined => data.at(-1)
+export const hasAtLeast = <T>(data: IterableContainer<T>, minimum: number): data is NonEmptyArray<T> => data.length >= minimum
+export const concat = (a: IterableContainer, b: IterableContainer): unknown[] => [...a, ...b]
+export const join = <T extends IterableContainer>(data: T, glue: string): string => data.join(glue)
+export const only = <T extends IterableContainer>(data: T): T[number] | undefined => data.length === 1 ? data[0] : undefined
+export const firstBy = <T>(data: Readonly<NonEmptyArray<T>>): T => data[0]
+export const swap = <T extends IterableContainer>(data: T, i: number, j: number): T[number][] => { const out = [...data]; if (i < 0 || j < 0 || i >= out.length || j >= out.length || i % 1 || j % 1) return out; [out[i], out[j]] = [out[j]!, out[i]!]; return out }
+export const zip = <F extends IterableContainer, S extends IterableContainer>(first: F, second: S): [F[number], S[number]][] => { const n = Math.min(first.length, second.length); const out: [F[number], S[number]][] = []; for (let i = 0; i < n; i++) out.push([first[i], second[i]]); return out }
+''',
+}
+
 # Functions that take the data first, or after everything else.
 EITHER = {
     "purry.ts": r'''
@@ -1331,6 +1357,20 @@ export function twice(n: number): number { return n * 2 }
         self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
         text = (port / "src/things.blood").read_text()
         self.assertIn("pub fn renamed(o: Map<str, js.Value>, from: str, to: str) -> Map<str, js.Value>", text)
+
+    def test_lists_under_a_name_and_never_empty(self):
+        with tempfile.TemporaryDirectory() as d:
+            src, port = pathlib.Path(d) / "lists", pathlib.Path(d) / "port"
+            src.mkdir()
+            for name, text in LISTS.items():
+                (src / name).write_text(text)
+            run("prime", src, port)
+            out = run("draft", port, "--seed", 5).stdout
+            self.assertIn("14 of 14 unwritten functions drafted and matching the original", out)
+            self.assertIn("14 painted, 0 differ", run("check", port, "--all", "--seed", 6).stdout)
+            text = (port / "src/lists.blood").read_text()
+            self.assertIn("pub fn chunk(data: Vec<f64>, size: f64) -> Vec<Vec<f64>>", text)
+            self.assertIn("pub fn first_by(data: Vec<f64>) -> f64", text)
 
     def test_the_data_first_or_last(self):
         with tempfile.TemporaryDirectory() as d:

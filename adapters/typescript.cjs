@@ -48,7 +48,7 @@ function sources(src) {
   return out
 }
 
-/** The file with a pattern for what `new RegExp` makes of fixed text, and the global object by its name where a constant looks for it in several places. */
+/** The file with a pattern for what `new RegExp` makes of fixed text, an array for the type of a list that has something in it or may be empty, and the global object by its name where a constant looks for it in several places. */
 function withConstants(ts, sf, version) {
   const edits = [], bare = e => (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) ? bare(e.expression) : e)
   const isGlobal = e => ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.BarBarToken
@@ -58,9 +58,19 @@ function withConstants(ts, sf, version) {
     if (ts.isNewExpression(n) && n.expression.getText(sf) === "RegExp" && [1, 2].includes(n.arguments?.length) && n.arguments.every(ts.isStringLiteralLike)) {
       try { by = String(new RegExp(...n.arguments.map(x => x.text))) } catch {}
     }
+    // [T, ...T[]] and `T[] | []`: the port has no type for a list that is never empty.
+    const text = x => x.getText(sf).replace(/\s+/g, " "), only = x => (ts.isParenthesizedTypeNode(x) || ts.isTypeOperatorNode(x) && x.operator === ts.SyntaxKind.ReadonlyKeyword ? only(x.type) : x)
+    if (ts.isTupleTypeNode(n) && n.elements.length === 2 && n.elements.filter(ts.isRestTypeNode).length === 1) {
+      const rest = n.elements.find(ts.isRestTypeNode), one = n.elements.find(x => x !== rest)
+      if (ts.isArrayTypeNode(rest.type) && text(only(rest.type.elementType)) === text(only(one))) by = `(${text(one)})[]`
+    }
+    if (ts.isUnionTypeNode(n)) {
+      const some = n.types.filter(x => !(ts.isTupleTypeNode(only(x)) && !only(x).elements.length))
+      if (some.length === 1 && n.types.length > 1 && ts.isArrayTypeNode(only(some[0]))) by = text(some[0])
+    }
     if (ts.isVariableDeclaration(n) && n.initializer && ts.isBinaryExpression(bare(n.initializer)) && isGlobal(bare(n.initializer))) by = "globalThis"
     if (!by) return ts.forEachChild(n, visit)
-    const at = n.initializer ?? n, start = at.getStart(sf)
+    const at = ts.isVariableDeclaration(n) ? n.initializer : n, start = at.getStart(sf)
     edits.push([start, at.end, by + sf.text.slice(start, at.end).replace(/[^\n]/g, "")])
   }
   visit(sf)
@@ -84,6 +94,16 @@ function declaredIn(ts, s) {
  * The project's file stays as it is, and so does the code that runs.
  */
 function withTypes(ts, sf, version, parsed, taken) {
+  /** The declaration of a type of the project by its name, with its file. */
+  const typeOf = (name, from = sf) => {
+    for (const s of from.statements) {
+      if (ts.isTypeAliasDeclaration(s) && s.name.text === name) return [s, from]
+      const x = ts.isImportDeclaration(s) && s.moduleSpecifier.text.startsWith(".") && s.importClause?.namedBindings?.elements?.find(x => x.name.text === name)
+      const next = x && parsed(path.resolve(path.dirname(from.fileName), s.moduleSpecifier.text.replace(/\.[cm]?js$/, "")))
+      if (next) return typeOf((x.propertyName ?? x.name).text, next)
+    }
+    return []
+  }
   // An interface of the project that is a list with lists like itself in it.
   const isNested = (name, from = sf) => {
     for (const s of from.statements) {
@@ -118,7 +138,12 @@ function withTypes(ts, sf, version, parsed, taken) {
       const name = node.typeName.text
       if (["Array", "ReadonlyArray"].includes(name) && node.typeArguments?.length === 1) return list(node.typeArguments[0])
       if (name === "PropertyKey") return "string"
-      return chosen.get(name)
+      if (chosen.has(name)) return chosen.get(name)
+      // The project's own name for a list.
+      const [d, from] = typeOf(name), of = d && (ts.isUnionTypeNode(d.type) ? d.type.types : [d.type]).map(n => (ts.isTypeOperatorNode(n) ? n.type : n)).filter(n => !(ts.isTupleTypeNode(n) && !n.elements.length))
+      if (of?.length !== 1 || !ts.isArrayTypeNode(of[0])) return
+      const item = of[0].elementType, i = (d.typeParameters ?? []).findIndex(t => t.name.text === item.getText(from))
+      return list(i < 0 ? item : node.typeArguments?.[i])
     }
   }
   const settle = (name, f) => {
@@ -214,7 +239,7 @@ function load(src, again) {
     }
     const text = read(name)
     if (text === undefined) return
-    const first = parse(name, text, version), sf = given.has(path.resolve(name)) && /\bRegExp\(|\bglobalThis\b/.test(text) ? attempt(() => withConstants(ts, first, version), () => first) : first
+    const first = parse(name, text, version), sf = given.has(path.resolve(name)) && /\bRegExp\(|\bglobalThis\b|\[\s*\]|\[[^\]]*\.\.\./.test(text) ? attempt(() => withConstants(ts, first, version), () => first) : first
     if (!given.has(path.resolve(name))) return sf
     // As it stands when it can't be read any more after a change.
     const changed = (from, to) => { const next = ts.createSourceFile(name, to, version, true); return next.parseDiagnostics.length ? from : next }
