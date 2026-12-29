@@ -182,7 +182,7 @@ pub fn judge(facts: Facts, language: str) -> Vec<Item> {
     for f in facts.functions {
         let reason = signature_problem(f)
         // The original is built with it, and what it is handed there is known.
-        let aside = language == "rust" && !reason.is_empty() && (f.trouble.is_empty() || f.trouble == "is generic" || f.trouble == "changes its arguments") && body_problem(f, lib).is_empty()
+        let aside = language == "rust" && !reason.is_empty() && (f.trouble.is_empty() || f.trouble == "is generic" || f.trouble == "changes its arguments" || (f.trouble.starts_with("makes ") && f.trouble.ends_with("whose type has no equal in Blood"))) && body_problem(f, lib).is_empty()
         if reason.is_empty() { reason = record_problem(f, mut named) }
         if reason.is_empty() { reason = body_problem(f, lib) }
         let key = "${f.module}.${f.name}"

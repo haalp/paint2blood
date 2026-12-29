@@ -20,6 +20,8 @@ fn meets(t: &str, bound: &str, of: &str) -> bool {
     let whole = matches!(t, "i64" | "u64" | "usize" | "i32" | "u32" | "u8");
     if t == "char" || t == "bool" { return of.is_empty() && (COMMON.contains(&bound) || EXACT.contains(&bound) || bound == "Copy") }
     let real = t == "f64" || t == "f32";
+    // A generic type of the project: the compiler says whether it has these.
+    if t.contains('<') && !t.starts_with("Vec") && ["Copy", "Clone", "Debug", "Send", "Sync", "Sized", "PartialEq"].contains(&bound) { return of.is_empty() }
     match bound {
         "Display" | "ToString" | "Default" | "PartialOrd" if t == "Vec<u8>" => bound == "Default" || bound == "PartialOrd",
         "Neg" => of.is_empty() && (real || t.starts_with('i')),
@@ -60,13 +62,72 @@ pub type Args = HashMap<String, Vec<Vec<Type>>>;
 /// The project's own traits, and the plain types that have each.
 type Traits = HashMap<String, HashSet<String>>;
 
-fn traits(file: &File) -> Traits {
+fn traits(file: &File) -> (Traits, Parts) {
     let mut out: Traits = file.items.iter().filter_map(|i| if let Item::Trait(t) = i { Some((t.ident.to_string(), HashSet::new())) } else { None }).collect();
     for i in &file.items {
         let Item::Impl(ItemImpl { trait_: Some((_, t, _)), self_ty, .. }) = i else { continue };
         if let Some(all) = t.segments.last().and_then(|s| out.get_mut(&s.ident.to_string())) { all.insert(self_ty.to_token_stream().to_string()); }
     }
-    out
+    // `impl<T: Primitive> Pixel for Rgb<T>` is there for an `Rgb<u8>`. One can need another.
+    // A struct says what it is, and an enum can be many things. No trait has the name of a keyword.
+    out.insert("enum".into(), file.items.iter().filter_map(|i| if let Item::Enum(e) = i { Some(e.ident.to_string()) } else { None }).collect());
+    let mut parts = Parts(HashMap::new(), file.items.iter().filter_map(|i| if let Item::Type(t) = i { matches!(&*t.ty, Type::Path(TypePath { qself: Some(_), .. })).then(|| (t.ident.to_string(), t.clone())) } else { None }).collect());
+    for i in &file.items {
+        let Item::Impl(i @ ItemImpl { trait_: Some(_), .. }) = i else { continue };
+        if !i.generics.params.is_empty() || arguments(&i.self_ty).is_empty() && !matches!(&*i.self_ty, Type::Path(p) if p.path.get_ident().is_some()) { continue }
+        for x in &i.items { if let ImplItem::Type(x) = x { let mut t = x.ty.clone(); Written(&i.self_ty).visit_type_mut(&mut t); parts.0.insert(format!("{}::{}", i.self_ty.to_token_stream(), x.ident), t); } }
+    }
+    for _ in 0..3 {
+        let (mut more, mut found) = (vec![], vec![]);
+        for i in &file.items {
+            let Item::Impl(ItemImpl { trait_: Some((_, t, _)), self_ty, generics, items, .. }) = i else { continue };
+            let Some(name) = t.segments.last().map(|s| s.ident.to_string()).filter(|n| out.contains_key(n)) else { continue };
+            if parameters(self_ty).is_none() || !generics.params.iter().any(|p| matches!(p, GenericParam::Type(_))) { continue }
+            let Some(all) = stand_ins(generics, &HashMap::new(), &out) else { continue };
+            let all: HashMap<String, Type> = all.into_iter().map(|(n, t)| (n, smallest(generics, t, &out))).collect();
+            let whole = |t: &Type| { let mut t = t.clone(); for _ in 0..2 { Named(&all).visit_type_mut(&mut t); parts.visit_type(&mut t) } t };
+            let t = whole(self_ty).to_token_stream().to_string();
+            for x in items { if let ImplItem::Type(x) = x { let to = whole(&x.ty); found.push((format!("{t}::{}", x.ident), to)) } }
+            more.push((name, t));
+        }
+        parts.0.extend(found);
+        let before: usize = out.values().map(HashSet::len).sum();
+        for (name, t) in more { out.get_mut(&name).unwrap().insert(t); }
+        if out.values().map(HashSet::len).sum::<usize>() == before { break }
+    }
+    (out, parts)
+}
+
+/// The types that belong to others: `<Rgb<u8>>::Part` is `u8`.
+/// The others are names for such types: `type Part<I> = <<I as View>::Dot as Dot>::Part;`.
+struct Parts(HashMap<String, Type>, HashMap<String, ItemType>);
+
+struct Put<'a>(&'a Parts);
+
+impl VisitMut for Put<'_> {
+    fn visit_type_mut(&mut self, t: &mut Type) {
+        visit_mut::visit_type_mut(self, t);
+        let given = arguments(t).into_iter().cloned().collect::<Vec<_>>();
+        let Type::Path(TypePath { qself, path }) = &*t else { return };
+        let (Some(first), Some(last)) = (path.segments.first(), path.segments.last()) else { return };
+        let of = match qself { Some(q) => q.ty.to_token_stream().to_string(), None if path.segments.len() == 2 && first.arguments.is_none() => first.ident.to_string(), None => String::new() };
+        if let Some(to) = self.0.0.get(&format!("{of}::{}", last.ident)) { *t = to.clone(); return }
+        let Some(other) = self.0.1.get(&last.ident.to_string()).filter(|a| of.is_empty() && path.segments.len() == 1 && a.generics.type_params().count() == given.len() && !given.is_empty()) else { return };
+        let mut to = (*other.ty).clone();
+        Named(&other.generics.type_params().map(|p| p.ident.to_string()).zip(given).collect()).visit_type_mut(&mut to);
+        if to != *t { self.visit_type_mut(&mut to); *t = to }
+    }
+}
+
+impl Parts {
+    fn visit_type(&self, t: &mut Type) { Put(self).visit_type_mut(t) }
+    fn visit_function(&self, f: &mut ItemFn) { Put(self).visit_item_fn_mut(f) }
+}
+
+/// Bytes, where a number stands for a part of a generic type and they have the traits that it needs too.
+fn smallest(g: &Generics, t: Type, own: &Traits) -> Type {
+    let bounds: Vec<&Bounds> = g.params.iter().filter_map(|p| if let GenericParam::Type(t) = p { Some(&t.bounds) } else { None }).chain(g.where_clause.iter().flat_map(|w| &w.predicates).filter_map(|p| if let WherePredicate::Type(t) = p { Some(&t.bounds) } else { None })).collect();
+    if width(&type_name(&t)).is_some() && g.type_params().count() == 1 && allowed("u8", &bounds, own) { parse_quote!(u8) } else { t }
 }
 
 fn allowed(t: &str, all: &[&Bounds], own: &Traits) -> bool {
@@ -173,6 +234,12 @@ fn stand_in(all: &[&Bounds], own: &Traits) -> Option<Type> {
         let last = t.path.segments.last()?;
         // What can be written to is a text.
         if last.ident == "Write" && last.arguments.is_none() { return parse_str(if t.path.segments.iter().any(|s| s.ident == "io") { "Vec<u8>" } else { "String" }).ok() }
+        // What leads to a slice is a list.
+        if last.ident == "Deref" || last.ident == "DerefMut" {
+            if let PathArguments::AngleBracketed(a) = &last.arguments {
+                if let Some(of) = a.args.iter().find_map(|a| match a { GenericArgument::AssocType(AssocType { ident, ty: Type::Slice(s), .. }) if ident == "Target" => Some(&s.elem), _ => None }) { return Some(parse_quote!(Vec<#of>)) }
+            }
+        }
         // A function that is handed over is a plain one.
         if let ("Fn" | "FnMut" | "FnOnce", PathArguments::Parenthesized(p)) = (last.ident.to_string().as_str(), &last.arguments) {
             let (inputs, output) = (&p.inputs, &p.output);
@@ -189,14 +256,21 @@ fn stand_in(all: &[&Bounds], own: &Traits) -> Option<Type> {
     let t = match named {
         None if asks.iter().any(|(name, _)| own.contains_key(name)) => {
             // Numbers first, then the project's own types by name.
-            let mut others: Vec<&str> = own.values().flatten().map(|t| t.as_str()).filter(|t| parse_str::<Ident>(t).is_ok()).collect();
-            others.sort();
+            let mut others: Vec<&str> = own.iter().filter(|(n, _)| *n != "enum").flat_map(|(_, t)| t).map(|t| t.as_str()).filter(|t| parse_str::<Ident>(t).is_ok() || parse_str::<Type>(t).is_ok_and(|t| known_whole(&t))).collect();
+            // Those without parameters first.
+            others.sort_by_key(|t| (own.get("enum").is_some_and(|e| e.contains(*t)), t.contains('<'), *t));
             ["f64", "i64", "u64", "i32", "u32", "usize", "u8", "f32", "String"].into_iter().chain(others).find(|t| allowed(t, all, own))?
         }
         t => t.unwrap_or("i64"),
     };
     if !allowed(t, all, own) { return None }
     parse_str(t).ok()
+}
+
+/// Whether a type is written with plain numbers for its parameters.
+fn known_whole(t: &Type) -> bool {
+    let all = arguments(t);
+    !all.is_empty() && !type_name(t).is_empty() && all.iter().all(|a| width(&type_name(a)).is_some() || known_whole(a))
 }
 
 /// Writes `Self` as the type with its parameters.
@@ -587,7 +661,9 @@ fn settle_types(file: &mut File, traits: &Traits, everywhere: &dyn Fn(&str) -> O
         used.1.sort_by_key(|args| quote::quote!(#(#args),*).to_string());
         // The one that the project uses, when there is only one or when nothing else is known to do.
         let all = stand_ins(g, &more, traits);
-        if all.is_none() && !used.1.is_empty() { used.1.truncate(1) }
+        // A generic type that only stands for a trait is a guess, and what the project has isn't.
+        let guess = |all: &HashMap<String, Type>| all.values().any(|t| known_whole(t) && !["Vec", "Option", "IntoIter"].contains(&type_name(t).as_str()));
+        if all.as_ref().is_none_or(guess) && !used.1.is_empty() { used.1.truncate(1) }
         let mut all = all.unwrap_or_default();
         if let [args] = &used.1[..] {
             all = own.iter().cloned().zip(args.iter().cloned()).collect();
@@ -1271,7 +1347,7 @@ pub fn plain(file: &mut File, name: &str, text: &str, linked: &mut link::Linked,
     safe::check(file);
     let mut aliases = Aliases::of(file);
     if !aliases.1.is_empty() { aliases.visit_file_mut(file) }
-    let own = traits(file);
+    let (own, parts) = traits(file);
     let (lifetimes, lasting) = settle_lifetimes(file);
     let (mut made, mut whole) = settle_types(file, &own, &|n| args.get(linked.homes.get(n).unwrap_or(&format!("{name}.{n}"))).cloned());
     if !made.is_empty() { Taken(&made).visit_file_mut(file) }
@@ -1286,6 +1362,7 @@ pub fn plain(file: &mut File, name: &str, text: &str, linked: &mut link::Linked,
         let Item::Fn(f) = item else { continue };
         let before = f.sig.generics.params.iter().any(|p| matches!(p, GenericParam::Type(_))).then(|| f.clone());
         whole_numbers(f, &own);
+        if !parts.0.is_empty() { for _ in 0..2 { parts.visit_function(f) } }
         if let Some(f) = before { generic.insert(f.sig.ident.to_string(), f); }
         if !made.is_empty() { Taken(&made).visit_item_fn_mut(f) }
         own_reference(f);

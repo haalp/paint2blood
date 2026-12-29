@@ -1186,6 +1186,40 @@ pub fn add(value: &mut Value, n: i64) { let m = value.as_i64().unwrap_or(1); *va
 """,
 }
 
+# Traits that only generic types have, and an error that holds something without an equal in Blood.
+VIEWS = r"""use std::marker::PhantomData;
+use std::ops::Deref;
+pub trait Small: Copy + PartialOrd { const NONE: Self; }
+impl Small for u8 { const NONE: u8 = 0; }
+impl Small for u16 { const NONE: u16 = 0; }
+pub trait Dot: Copy { type Part: Small; const PARTS: u8; fn first(&self) -> Self::Part; fn of(x: Self::Part) -> Self; }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grey<T>(pub [T; 1]);
+impl<T: Small> Dot for Grey<T> { type Part = T; const PARTS: u8 = 1; fn first(&self) -> T { self.0[0] } fn of(x: T) -> Self { Grey([x]) } }
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sheet<D: Dot, C> { wide: u32, kind: PhantomData<D>, data: C }
+pub trait View { type Dot: Dot; fn wide(&self) -> u32; fn at(&self, x: u32) -> Self::Dot; }
+impl<D: Dot, C> View for Sheet<D, C> where C: Deref<Target = [D::Part]> { type Dot = D; fn wide(&self) -> u32 { self.wide % 5 } fn at(&self, x: u32) -> D { D::of(self.data[x as usize]) } }
+pub enum Any { One(Sheet<Grey<u8>, Vec<u8>>), Two(Sheet<Grey<u16>, Vec<u16>>) }
+impl View for Any { type Dot = Grey<u8>; fn wide(&self) -> u32 { match self { Any::One(x) => x.wide, Any::Two(x) => x.wide } } fn at(&self, _: u32) -> Grey<u8> { Grey([7]) } }
+type Part<I> = <<I as View>::Dot as Dot>::Part;
+#[derive(Debug)]
+pub enum Fault { Wide(Why) }
+#[derive(Debug)]
+pub struct Why { small: bool, inner: Option<Box<dyn std::error::Error + Send + Sync>> }
+impl Why { pub fn new(small: bool) -> Why { Why { small, inner: None } } }
+pub fn turned<I: View>(x: &I) -> Result<Sheet<I::Dot, Vec<Part<I>>>, Fault> {
+    if x.wide() == 0 { return Err(Fault::Wide(Why::new(true))) }
+    let mut data = vec![];
+    for k in 0..x.wide() { data.push(x.at(x.wide() - 1 - k).first()) }
+    Ok(Sheet { wide: x.wide(), kind: PhantomData, data })
+}
+pub fn why(w: &Why) -> bool { w.inner.is_none() }
+pub fn asks(small: bool) -> bool { let w = Why::new(small); why(&w) && w.small }
+pub fn least<D: Dot>(a: D, b: D) -> D { if a.first() < b.first() { a } else { b } }
+pub fn wider<I: View, J: View>(a: &I, b: &J) -> bool { a.wide() > b.wide() }
+"""
+
 CRASH = r"""pub trait Strange { fn strange(&self) -> i64; }
 #[derive(Clone, Debug)]
 pub enum Way { Left, Right(i64) }
@@ -1615,6 +1649,13 @@ pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_al
             done = subprocess.run(["cargo", "test", "-q", "--offline", "--manifest-path", str(ROOT / "adapters/rust/Cargo.toml"), "--target-dir", d], capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             self.assertIn("1 passed", done.stdout)
+
+    def test_traits_that_only_generic_types_have(self):
+        port, out = self.draft("views", VIEWS, "--seed", 5)
+        self.assertIn("7 of 8 unwritten functions drafted and matching the original, 1 drafted but not checked", out)
+        # What reads that part of the error can't be painted, and neither can those that call it.
+        self.assertNotIn("asks(", (port / "src/views.blood").read_text())
+        self.assertIn("pub fn least(a: GreyU8, b: GreyU8) -> GreyU8", (port / "src/views.blood").read_text())
 
     def test_a_compiler_that_crashes_on_a_copy(self):
         self.assertIn("Wrote 5 stubs", self.primed_with(None)[0])

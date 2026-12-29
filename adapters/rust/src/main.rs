@@ -748,6 +748,19 @@ impl Uses<'_> {
     }
 }
 
+/// The fields that values are made with: `Why { small, inner: None }`.
+struct Filled(Vec<String>);
+impl<'a> Visit<'a> for Filled {
+    fn visit_expr_struct(&mut self, e: &'a ExprStruct) {
+        self.0.extend(e.fields.iter().map(|f| f.member.to_token_stream().to_string()).filter(|n| e.fields.iter().any(|f| f.colon_token.is_some() && f.member.to_token_stream().to_string() == *n)));
+        visit::visit_expr_struct(self, e);
+    }
+}
+
+fn count(tokens: proc_macro2::TokenStream, name: &str) -> usize {
+    tokens.into_iter().map(|t| match t { proc_macro2::TokenTree::Ident(i) => (i == name) as usize, proc_macro2::TokenTree::Group(g) => count(g.stream(), name), _ => 0 }).sum()
+}
+
 struct Locals(HashSet<String>);
 impl<'a> Visit<'a> for Locals {
     fn visit_pat_ident(&mut self, p: &'a PatIdent) {
@@ -938,7 +951,13 @@ fn describe(m: &Module, s: &Scope, f: &ItemFn) -> Value {
     }
     let mut named = HashSet::new();
     link::words(f.to_token_stream(), &mut named);
-    let unseen = named.iter().filter(|n| s.unseen.contains(*n)).min().map(|n| format!("uses {n}, whose type has no equal in Blood")).unwrap_or_default();
+    // Those that only fill it in don't depend on it, and neither do those that call them.
+    let mut made = Filled(vec![]);
+    made.visit_item_fn(f);
+    let filled = |n: &str| s.types.contains(n) || made.0.iter().filter(|m| *m == n).count() == count(f.to_token_stream(), n);
+    let all: Vec<&String> = named.iter().filter(|n| s.unseen.contains(*n)).collect();
+    let how = if all.iter().all(|n| filled(n)) { "makes" } else { "uses" };
+    let unseen = all.into_iter().filter(|n| how == "makes" || !filled(n)).min().map(|n| format!("{how} {n}, whose type has no equal in Blood")).unwrap_or_default();
     if trouble.is_empty() { trouble = &unseen }
     let output = m.changes.get(&f.sig.ident.to_string()).and_then(|c| c.output.clone()).or(match &f.sig.output { ReturnType::Type(_, t) => Some((**t).clone()), _ => None });
     let faults = output.iter().filter(|t| ok_type(t).is_some()).filter_map(|t| arguments(t).get(1).map(|e| type_name(e))).filter(|n| s.types.contains(n)).collect();
