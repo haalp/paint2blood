@@ -516,6 +516,20 @@ pub fn log10(x: f64) -> f64 fails { paint.Raise } {
     libm.log10(x)
 }
 
+/// math.prod(xs)
+pub fn product_of(xs: Vec<i64>) -> i64 {
+    // A 0 anywhere makes it 0, also when the others are too much for 64 bits.
+    for x in xs { if x == 0 { return 0 } }
+    let out: i64 = 1
+    for x in xs { out *= x }
+    out
+}
+pub fn product_of_floats(xs: Vec<f64>) -> f64 {
+    let out = 1.0
+    for x in xs { out *= x }
+    out
+}
+
 /// A whole number that was kept as a float next to infinity. Past 2 ** 53 it may have been rounded.
 pub fn whole(x: f64) -> i64 fails { paint.Raise } {
     if std.f64.is_infinite(x) { fail paint.Raise { kind: "OverflowError" } }

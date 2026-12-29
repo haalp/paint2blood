@@ -518,6 +518,8 @@ def settled(body, last, is_list):
         end = last and after is None or isinstance(after, ast.Return)
         value = n.value.value if isinstance(n, ast.Expr) and isinstance(n.value, ast.Yield) else None
         if isinstance(value, ast.Name) and is_list(value.id):
+            # Those in between may only leave it as it is.
+            after = next((x for x in body[i + 1:] if any(isinstance(y, ast.Name) and y.id == value.id for y in ast.walk(x))), None)
             fresh = isinstance(after, ast.Assign) and [ast.unparse(x) for x in after.targets] == [value.id] and not any(isinstance(x, ast.Name) and x.id == value.id for x in ast.walk(after.value))
             if end or fresh:
                 n.value.value = ast.copy_location(ast.Subscript(value, ast.Slice(None, None, None), ast.Load()), value)

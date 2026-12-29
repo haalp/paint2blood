@@ -1003,7 +1003,7 @@ fn wide_arithmetic(op: str, left: Code, right: Code) -> Code fails { Cannot } {
 /// outgrow 64 bits.
 pub fn grows(n: Node) -> bool { growing(n, false) }
 fn growing(n: Node, looping: bool) -> bool {
-    if n.k == "call" && (n.v == "math.comb" || n.v == "math.perm" || n.v == "math.factorial") { return true }
+    if n.k == "call" && (n.v == "math.comb" || n.v == "math.perm" || n.v == "math.factorial" || n.v == "math.prod") { return true }
     if looping && (n.k == "bin" || n.k == "change") && (n.v == "*" || n.v == "**" || n.v == "<<") { return true }
     if looping && n.k == "bin" && n.v == "+" && n.a[0].k == "name" && n.a[1].k == "name" { return true }
     for x in n.a { if growing(x, looping || n.k == "for" || n.k == "while") { return true } }
@@ -1328,7 +1328,7 @@ fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
         if of.kind == "str" { return code("py.distinct(py.chars(${of.t})).len().to_i64()", "i64") }
         if of.kind == "Vec<i64>" || of.kind == "Vec<str>" || of.kind == "Vec<bool>" { return code("py.distinct(${of.t}).len().to_i64()", "i64") }
     }
-    let whole_of: Vec<str> = ["sum", "max", "min", "sorted", "list", "set", "dict", "len", "Counter", "max_length", "min_length", "itertools.columns", "itertools.combinations", "itertools.permutations", "itertools.power", "itertools.joined"]
+    let whole_of: Vec<str> = ["math.prod", "sum", "max", "min", "sorted", "list", "set", "dict", "len", "Counter", "max_length", "min_length", "itertools.columns", "itertools.combinations", "itertools.permutations", "itertools.power", "itertools.joined"]
     let a = many([if x.k == "lazy" && (whole_of.contains(name) || name.ends_with(" by")) { x.a[0].clone() } else { row(x) } for x in n.a], "", mut m)?
     if name == "itertools.place" && count == 1 { return code("pylists.place(${fit(sure(a[0])?, "i64")?.t})?", "i64") }
     if name.starts_with("re.") { return regex(name[3..name.len()].clone(), a)? }
@@ -1353,6 +1353,10 @@ fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
     }
     if name == "sized" { return code("pylists.sized(${fit(a[0], "i64")?.t})?", "i64") }
     if name == "len" && count == 1 && n.a[0].k != "list" && is_tuple(a[0].kind) { return after(a[0], "${parts_of(a[0].kind, "(").len()}", "i64", mut m) }
+    if name == "math.prod" && count == 1 && (a[0].kind == "Vec<i64>" || a[0].kind == "Vec<f64>") {
+        if m.digits.wide && a[0].kind == "Vec<i64>" { fail Cannot { why: "math.prod() with 128 bits" } }
+        return code("pylists.product_of${if a[0].kind == "Vec<f64>" { "_floats" } else { "" }}(${a[0].t})", inside(a[0].kind, "Vec"))
+    }
     if name.starts_with("math.") { return maths(name[5..name.len()], a, m.digits)? }
     if count == 1 {
         let x = a[0].clone()

@@ -153,12 +153,26 @@ class Plain(ast.NodeTransformer):
         if name in self.bound or name in self.errors:
             return self.like(ast.Pass(), n)
         value = n.value
+        if name in self.args and isinstance(value, ast.Call) and (self.builtin(value.func, "map") or self.builtin(value.func, "filter")) and self.last_use(name, n):
+            n.value = self.like(ast.Call(ast.Name("list", ast.Load()), [value], []), value)  # it is gone over once
         if name in self.stored and isinstance(value, ast.GeneratorExp) and self.once(name) and self.calm(value):
             n.value = ast.copy_location(ast.ListComp(value.elt, value.generators), value)
         if name in self.stored and isinstance(value, ast.Call) and len(value.args) == 1 and not value.keywords:
             if self.builtin(value.func, "tuple") and self.only_read(name) or self.builtin(value.func, "iter") and self.once(name):
                 value.func.id = "list"
         return n
+
+    def last_use(self, name, n):
+        """Whether an argument that becomes an iterator here is only used once after that, and not in a loop."""
+        inside = {id(x) for x in ast.walk(n)}
+        used = [x for x in self.loads(name) if id(x) not in inside]
+        above, looping = self.parents.get(id(n)), False
+        for x in [n, *used]:
+            above = self.parents.get(id(x))
+            while above is not None:
+                looping = looping or isinstance(above, (ast.For, ast.While, ast.Lambda, ast.FunctionDef)) and id(above) in self.parents and not (isinstance(above, ast.For) and above.iter is x)
+                above = self.parents.get(id(above))
+        return len(used) == 1 and used[0].lineno > n.lineno and not looping
 
     def loads(self, name):
         return [x for x in self.all_loads if x.id == name]
@@ -248,6 +262,103 @@ class Plain(ast.NodeTransformer):
         return made
 
 
+class Steps(ast.NodeTransformer):
+    """Writes an iterator that is used in several places, `it = iter(xs)`, as a list and how far it has come."""
+
+    def __init__(self, name, taken, inside):
+        self.name, self.inside = name, inside
+        self.items, self.at = (next(x for x in (f"{name}_{what}", f"{name}_{what}_") if x not in taken) for what in ("items", "at"))
+        self.fine = True
+
+    def parse(self, text, n):
+        return [ast.fix_missing_locations(ast.copy_location(x, n)) for x in ast.parse(text.replace("ITEMS", self.items).replace("AT", self.at)).body]
+
+    def is_it(self, n):
+        return isinstance(n, ast.Name) and n.id == self.name
+
+    def asks(self, n):
+        """Whether this is next(it) or next(it, other)."""
+        return isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "next" and n.args and self.is_it(n.args[0]) and len(n.args) < 3 and not n.keywords
+
+    def rest(self, n):
+        """What `list(it)` or `list(islice(it, k))` takes, as (the call, how many or None), or None."""
+        found = []
+        for x in ast.walk(n):
+            if isinstance(x, ast.Call) and len(x.args) == 1 and not x.keywords and isinstance(x.func, ast.Name) and x.func.id in ("list", "tuple", "sum") and self.is_it(x.args[0]):
+                found.append(x)
+            if isinstance(x, ast.YieldFrom) and self.is_it(x.value):
+                found.append(x)
+        return found[0] if len(found) == 1 and sum(map(self.is_it, ast.walk(n))) == 1 else None
+
+    def visit_Name(self, n):
+        self.fine = self.fine and n.id != self.name
+        return n
+
+    def visit_Try(self, n):
+        self.fine = self.fine and not any(map(self.is_it, ast.walk(n)))  # what ends it may be caught
+        return n
+
+    def visit_While(self, n):
+        self.fine = self.fine and not any(map(self.is_it, ast.walk(n.test)))
+        return self.generic_visit(n)
+
+    def visit_For(self, n):
+        if not self.is_it(n.iter):
+            return self.generic_visit(n)
+        n = self.generic_visit(ast.copy_location(ast.For(n.target, ast.Constant(0), n.body, n.orelse), n))
+        made = self.parse("while AT < len(ITEMS):\n    x = ITEMS[AT]\n    AT += 1", n)[0]
+        made.body[0].targets = [n.target]
+        made.body, made.orelse = made.body + n.body, n.orelse
+        return made
+
+    def simple(self, n):
+        value = getattr(n, "value", None)
+        if isinstance(n, ast.Assign) and self.asks(value) and not any(map(self.is_it, (x for t in n.targets for x in ast.walk(t)))):
+            if len(value.args) == 1:
+                error = "RuntimeError" if self.inside else "StopIteration"  # as Python has it inside a generator
+                made = self.parse(f"if AT >= len(ITEMS):\n    raise {error}\nx = ITEMS[AT]\nAT += 1", n)
+                made[1].targets = n.targets
+            else:
+                made = self.parse("if AT < len(ITEMS):\n    x = ITEMS[AT]\n    AT += 1\nelse:\n    x = 0", n)
+                made[0].body[0].targets = n.targets
+                made[0].orelse[0].targets, made[0].orelse[0].value = copy.deepcopy(n.targets), value.args[1]
+            return made
+        taken = self.rest(n) if any(map(self.is_it, ast.walk(n))) else None
+        if taken is None:
+            return self.generic_visit(n)
+        part = self.parse("ITEMS[AT:]", n)[0].value
+        if isinstance(taken, ast.YieldFrom):
+            taken.value = part
+        else:
+            taken.args = [part]
+        return n if isinstance(n, ast.Return) else [n, *self.parse("AT = len(ITEMS)", n)]
+
+    visit_Assign = visit_Expr = visit_Return = visit_AugAssign = simple
+
+
+def with_steps(node, homes, others):
+    """Do that for every iterator of a function that is made once, outside of any loop, and only gone over, asked for the next or emptied."""
+    for at, n in enumerate(node.body):
+        if not isinstance(n, ast.Assign) or len(n.targets) != 1 or not isinstance(n.targets[0], ast.Name) or not isinstance(n.value, ast.Call) or ast.unparse(n.value.func) != "iter" or len(n.value.args) != 1:
+            continue
+        name, over = n.targets[0].id, n.value.args[0]
+        names = {x.id for x in names_in(node, (ast.Load, ast.Store, ast.Del))} | {x.arg for x in ast.walk(node) if isinstance(x, ast.arg)} | set(homes) | set(others)
+        if {"iter", "next", "len", "list"} & ({x.id for x in names_in(node, (ast.Store,))} | set(homes) | set(others)) or not isinstance(over, ast.Name) \
+                or sum(x.id == name for x in names_in(node, (ast.Store, ast.Del))) != 1 or sum(x.id == name for x in names_in(node, ast.Load)) < 2 \
+                or any(isinstance(x, (ast.Lambda, ast.FunctionDef, ast.GeneratorExp)) for y in node.body for x in ast.walk(y)) \
+                or any(isinstance(x, ast.Attribute) and isinstance(x.value, ast.Name) and x.value.id == over.id for x in ast.walk(node)) or any(x.id == over.id for x in names_in(node, (ast.Store, ast.Del))):
+            continue
+        steps = Steps(name, names, any(isinstance(x, (ast.Yield, ast.YieldFrom)) for x in ast.walk(node)))
+        rest = []
+        for x in copy.deepcopy(node.body[at + 1:]):
+            made = steps.visit(x)
+            rest += made if isinstance(made, list) else [made]
+        if steps.fine:
+            begin = steps.parse(f"ITEMS = list({over.id})\nAT = 0", n)
+            node.body = [*node.body[:at], *begin, *rest]
+            return with_steps(node, homes, others)
+
+
 def let_go(node):
     """Write `rows.append(row)` as `rows.append(row[:])` where `row` is a list that is made, filled and kept in one block, and that no other
     place in the function uses: then nothing changes it afterwards, and a copy is as good."""
@@ -279,6 +390,7 @@ def let_go(node):
 def simplify(node, homes, others):
     """Rewrite a function, before anything else looks at it."""
     let_go(node)
+    with_steps(node, homes, others)
     made = Plain(node, homes, others)
     made.all_loads = names_in(node, ast.Load)
     node.body = [made.visit(x) for x in node.body]
