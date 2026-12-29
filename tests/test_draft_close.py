@@ -20,6 +20,14 @@ def polar(x: float, y: float) -> tuple[float, float]:
     return hypot(x, y), atan2(y, x)
 
 
+def turned(x: float, y: float, angle: float) -> float:
+    return atan2(y * math.cos(angle) - x * math.sin(angle), x)
+
+
+def both(x: float) -> tuple[float, float]:
+    return polar(-1.0, height(x, 180.0) - height(x, 180.0))
+
+
 def small(n: float) -> float:
     return n * 10 ** -3
 
@@ -50,6 +58,8 @@ class Close(unittest.TestCase):
                 self.assertRegex(out, rf"▓ waves.{name} .*, floats within 1e-9")
             self.assertRegex(out, r"█ waves.area .*results\n")  # the others stay exact
             self.assertRegex(out, r"░ waves.size .*set a tolerance")  # there the last digit decides
+            self.assertRegex(out, r"░ waves.turned .*set a tolerance")  # and there whether it is 180 or -180 degrees
+            self.assertRegex(out, r"░ waves.both .*set a tolerance")
             self.assertRegex(out, r"░ waves.digits .*set a tolerance")
             self.assertRegex(out, r"matching with floats that differ in the last digits at most, ")
             close = json.loads((root / "port/paint.json").read_text())["close"]

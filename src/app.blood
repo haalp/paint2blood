@@ -810,7 +810,7 @@ fn widen(tried: Project, o: Options, seed: u64, mut rows: Vec<verdict.Row>, mut 
     let fine = [r.key.clone() for r in rows if r.status == .Painted && growing.contains(r.key) && !r.detail.contains("with small numbers")]
     let late = first_wrong(tried, o, seed, fine, 300)?
     // One without arguments has a single result, which may only take the original longer.
-    let unsure = [r.key.clone() for r in rows if r.status == .Weak]
+    let unsure = [r.key.clone() for r in rows if r.status == .Weak || r.status == .No && r.detail == verdict.NO_RESULT]
     let single = [i.clone() for i in tried.items if i.f.params.is_empty() && unsure.contains(i.key)]
     if single.len() > 0 {
         let (timings, speeds) = ("", Vec.new<f64>())
@@ -1117,9 +1117,14 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
         spreading = false
         for i in p.items {
             if close.contains(i.key) || !d.bodies.contains(i.key) { continue }
-            for callee in i.calls { if close.contains(callee) { spreading = true } }
+            let sources: u64 = 0
+            for callee in i.calls { if close.contains(callee) { sources += 1 } }
+            spreading = sources > 0
             if !spreading { continue }
-            if trees.lookup(i.key) is .Some(b) { if draft.decides(i.f, b.body) {
+            // An angle jumps from 180 to -180 degrees, so one that is made of such floats can be any of the two.
+            let jumps = false
+            for callee in i.calls { if trees.lookup(callee) is .Some(b) { if draft.turns(b.body) { jumps = true } } }
+            if trees.lookup(i.key) is .Some(b) { if draft.decides(i.f, b.body) || draft.turns(b.body) || jumps && (sources > 1 || draft.waves(b.body)) {
                 drop_draft(mut d, p.items, i.key, "can't translate what depends on the last digit of another function's floats; set a tolerance in paint.json")
                 break
             } }

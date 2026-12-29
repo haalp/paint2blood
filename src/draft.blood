@@ -1130,7 +1130,15 @@ fn piece(c: Code) -> str { if c.t.starts_with("\"") && c.t.ends_with("\"") { c.t
 pub const INEXACT: str = "since the last digit can differ; set a tolerance in paint.json"
 
 /// Whether a function makes something else than a float of its floats, where the last digit can decide: floor(log10(1000)) is 2 or 3.
-pub fn decides(f: rules.Function, tree: Node) -> bool { !f.returns.contains("f64") || rounds(tree) }
+pub fn decides(f: rules.Function, tree: Node) -> bool { !f.returns.contains("f64") || rounds(tree) || turns(tree) && waves(tree) }
+/// Whether it asks for the angle of a point, and whether for a function whose last digit can differ.
+pub fn turns(n: Node) -> bool { calls_any(n, ["math.atan2"]) }
+pub fn waves(n: Node) -> bool { calls_any(n, ["math.sin", "math.cos", "math.tan", "math.asin", "math.acos", "math.atan", "math.sinh", "math.cosh", "math.tanh", "math.log2", "math.log10"]) }
+fn calls_any(n: Node, names: [str]) -> bool {
+    if n.k == "call" { for name in names { if n.v == name { return true } } }
+    for x in n.a { if calls_any(x, names) { return true } }
+    false
+}
 fn rounds(n: Node) -> bool {
     if n.k == "call" { for name in ["int", "round", "str", "repr", "math.floor", "math.ceil", "math.trunc"] { if n.v == name { return true } } }
     if n.k == "shown" || (n.k == "bin" || n.k == "change") && (n.v == "//" || n.v == "%") || n.k == "cmp" && (n.v == "==" || n.v == "!=") && n.a[1].k == "float" && n.a[0].k != "name" { return true }
