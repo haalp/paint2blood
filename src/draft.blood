@@ -1709,6 +1709,12 @@ fn method(n: Node, mut m: Maker) -> Code fails { Cannot } {
         if count == 1 && n.v == "join" && a[0].kind == "Vec<str>" { return code("py.joined(${on.t}, ${a[0].t})", "str") }
         if count == 1 && n.v == "join" && a[0].kind == "str" { return code("py.joined(${on.t}, py.chars(${a[0].t}))", "str") }
     }
+    if on.kind == "str" && a.len() > 1 && a[0].kind == "str" {
+        let numbers = true
+        for i in 1..count { if a[i].kind != "i64" { numbers = false } }
+        if numbers && n.v == "find" && count < 4 { return code("pylists.find_from(${on.t}, ${a[0].t}, ${a[1].t}, ${if count == 3 { ".Some(${a[2].t})" } else { ".None" }})", "i64") }
+        if numbers && n.v == "split" && count == 2 { return code("pylists.split_some(${on.t}, ${a[0].t}, ${a[1].t})?", "Vec<str>") }
+    }
     if on.kind == "f64" && n.v == "is_integer" && count == 0 { return code("pylists.is_whole(${on.t})", "bool") }
     if on.kind == "str" && count == 1 && a[0].kind == "i64" {
         if n.v == "zfill" { return code("py.wide(${on.t}, ${a[0].t}, \"0\")", "str") }
@@ -2092,6 +2098,16 @@ fn plain(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
         "isa" => {
             let c = expr(n.a[0], "", mut m)?
             let of = c.kind.clone()
+            if of.starts_with("Option<") && !of.contains("?") && !of.contains(".") && c.place {
+                // None is of no type that anyone asks for here.
+                let held = "held_isa"
+                m.kinds.insert(" $held", inside(of, "Option"))
+                m.names.insert(" $held", held.clone())
+                let is_it = expr(Node { a: [Node { k: "name", v: " $held", a: [] }], ..n.clone() }, "bool", mut m)?
+                m.kinds.remove(" $held")
+                if is_it.t == "true" { return code("${tight(c)}.is_some()", "bool") }
+                if is_it.t == "false" { return code("false", "bool") }
+            }
             if of.contains("?") || of.starts_with("Option<") { fail Cannot { why: "isinstance on a value of type $of" } }
             let name = if of == "i64" { " int " } else if of == "f64" { " float " } else if of == "bool" { " bool int " }
                 else if of == "str" { " str " }
@@ -2631,7 +2647,7 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
             if n.v == "+" && target.kind == "str" { return "${gap}${target.t}.push(${fit(c, "str")?.t})\n" }
             if target.kind.starts_with("Vec<") && n.v != "+" { fail wrong("${n.v}=", target) }
             if n.v == "+" && target.kind.starts_with("Vec<") {
-                if c.kind.starts_with("Vec<Vec<") { fail Cannot { why: "+= with a list of lists" } }
+                if c.kind.starts_with("Vec<Vec<") && !fresh(m, n.a[1]) { fail Cannot { why: "+= with a list of lists" } }
                 learn(mut m, n.a[0], c.kind)
                 return "${gap}for added in ${fit(c, m.kinds.lookup(n.a[0].v) ?? "")?.t} { ${target.t}.push(added.clone()) }\n"
             }

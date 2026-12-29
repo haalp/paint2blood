@@ -1,5 +1,6 @@
 """Calls to Python's library in words that `draft` knows: operator, itertools and functions with a name of their own, for python.py."""
 import ast, builtins, copy
+from python_changes import is_new
 
 BINARY = {"add": ast.Add, "sub": ast.Sub, "mul": ast.Mult, "truediv": ast.Div, "floordiv": ast.FloorDiv, "mod": ast.Mod, "pow": ast.Pow,
           "xor": ast.BitXor, "and_": ast.BitAnd, "or_": ast.BitOr, "lshift": ast.LShift, "rshift": ast.RShift, "concat": ast.Add}
@@ -198,6 +199,9 @@ class Plain(ast.NodeTransformer):
 
     def visit_Call(self, n):
         n = self.generic_visit(n)
+        if (self.builtin(n.func, "max") or self.builtin(n.func, "min")) and len(n.args) > 1 and [k.arg for k in n.keywords] == ["key"] and not any(isinstance(x, ast.Starred) for x in n.args):
+            n.args = [self.like(ast.List(n.args, ast.Load()), n)]  # max(a, b, key=f)
+            return n
         if isinstance(n.func, ast.Name) and n.func.id in self.bound:
             n.func = self.like(copy.deepcopy(self.bound[n.func.id]), n.func)
             return n
@@ -226,8 +230,37 @@ class Plain(ast.NodeTransformer):
         return made
 
 
+def let_go(node):
+    """Write `rows.append(row)` as `rows.append(row[:])` where `row` is a list that is made, filled and kept in one block, and that no other
+    place in the function uses: then nothing changes it afterwards, and a copy is as good."""
+    names = names_in(node, (ast.Store, ast.Del, ast.Load))
+    args = {x.arg for x in ast.walk(node) if isinstance(x, ast.arg)}
+    blocks = [getattr(n, part) for n in ast.walk(node) for part in ("body", "orelse") if isinstance(getattr(n, part, None), list)]
+    for block in blocks:
+        for at, n in enumerate(block):
+            call = n.value if isinstance(n, ast.Expr) else None
+            if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute) or call.func.attr != "append" or len(call.args) != 1 or not isinstance(call.args[0], ast.Name):
+                continue
+            name = call.args[0].id
+            begin = next((i for i, x in enumerate(block[:at]) if isinstance(x, ast.Assign) and [ast.unparse(t) for t in x.targets] == [name]), None)
+            if begin is None or not is_new(block[begin].value) or name in args or any(isinstance(x, ast.Name) and x.id == name for x in ast.walk(block[begin].value)) or ast.unparse(call.func.value) == name:
+                continue
+            here = [x for y in block[begin:at + 1] for x in ast.walk(y) if isinstance(x, ast.Name) and x.id == name]
+            stores = [x for x in here if not isinstance(x.ctx, ast.Load)]
+            changed = any(isinstance(x, ast.Call) and isinstance(x.func, ast.Attribute) and x.func.attr in ("append", "extend", "insert", "sort", "reverse") and ast.unparse(x.func.value) == name
+                          for y in block[begin:at] for x in ast.walk(y))
+            inner = any(isinstance(x, (ast.Lambda, ast.FunctionDef, ast.GeneratorExp)) for y in block[begin:at + 1] for x in ast.walk(y))
+            looked = {id(y) for z in block[begin:at + 1] for x in ast.walk(z) for y in
+                      ([x.value] if isinstance(x, (ast.Attribute, ast.Subscript)) else [x.left, *x.comparators] if isinstance(x, ast.Compare)
+                       else x.args if isinstance(x, ast.Call) and isinstance(x.func, ast.Name) and x.func.id in ("len", "sum", "min", "max", "any", "all") else [])}
+            inner = inner or any(id(x) not in looked for x in here if x not in stores and x is not call.args[0])  # another name for it, perhaps
+            if changed and not inner and len(stores) == 1 and len(here) == sum(x.id == name for x in names) and sum(x is not call.args[0] for x in here) == len(here) - 1:
+                call.args[0] = ast.fix_missing_locations(ast.copy_location(ast.Subscript(call.args[0], ast.Slice(None, None, None), ast.Load()), call.args[0]))
+
+
 def simplify(node, homes, others):
     """Rewrite a function, before anything else looks at it."""
+    let_go(node)
     made = Plain(node, homes, others)
     made.all_loads = names_in(node, ast.Load)
     node.body = [made.visit(x) for x in node.body]

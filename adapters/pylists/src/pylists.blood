@@ -487,6 +487,25 @@ pub fn put_part<T: Clone>(mut xs: Vec<T>, start: Option<i64>, stop: Option<i64>,
     xs = out
 }
 
+/// text.find(part, start, stop): places count characters.
+pub fn find_from(text: str, part: str, start: i64, stop: Option<i64>) -> i64 {
+    let size = py.length(text)
+    let from = std.num.max(if start < 0 { start + size } else { start }, 0)
+    let to = std.num.min(if stop is .Some(s) { std.num.max(if s < 0 { s + size } else { s }, 0) } else { size }, size)
+    if from > to { return -1 }
+    let at = py.find(py.cut_text(text, .Some(from), .Some(to)), part)
+    if at < 0 { -1 } else { at + from }
+}
+
+/// text.split(gap, most)
+pub fn split_some(text: str, gap: str, most: i64) -> Vec<str> fails { paint.Raise } {
+    let all = py.split(text, gap)?
+    if most < 0 || all.len().to_i64() <= most + 1 { return all }
+    let out: Vec<str> = [all[i].clone() for i in 0..most.to_u64()]
+    out.push(std.text.join([all[i].clone() for i in most.to_u64()..all.len()], gap))
+    out
+}
+
 /// A whole number that was kept as a float next to infinity. Past 2 ** 53 it may have been rounded.
 pub fn whole(x: f64) -> i64 fails { paint.Raise } {
     if std.f64.is_infinite(x) { fail paint.Raise { kind: "OverflowError" } }
