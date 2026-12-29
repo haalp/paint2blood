@@ -239,8 +239,9 @@ pub fn check(n: draft_go.Node, after: Option<draft_go.Node>) fails { draft.Canno
     let s = Seen { how: Map.new(), inside: Set.new(), leaves: "", risky: false, key: if n.a[1].k == "new" { n.a[1].v.clone() } else { "" } }
     for i in 1..3 { if n.a[i].k == "new" { s.inside.insert(n.a[i].v.clone()) } }
     let over = id(n.a[0])
-    if n.a[0].k != "name" && n.a[0].k != "field" { fail cannot("that is worked out here") }
-    let values: Vec<draft_go.Node> = []
+    let listed = n.a[0].k == "index" && (n.a[0].a[0].k == "name" || n.a[0].a[0].k == "field") && calm(n.a[0].a[1])
+    if n.a[0].k != "name" && n.a[0].k != "field" && !listed { fail cannot("that is worked out here") }
+    let values: Vec<draft_go.Node> = if listed { [n.a[0].a[1].clone()] } else { [] }
     step(n.a[3], mut s, mut values)?
     for v in values {
         let name = reads(v, s.how)

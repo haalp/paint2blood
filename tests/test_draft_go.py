@@ -2360,6 +2360,30 @@ func odd(n int) error {
 }
 func Even(n int) bool { return odd(n) != nil }
 func Fine(n int) bool { return odd(n/3) == nil }
+func (s *Stack) Size() int    { return len(s.items) }
+func (s *Stack) Cut(i int)    { s.items = s.items[:i] }
+func (s *Stack) DropLast()    { s.Cut(s.Size() - 1) }
+func (s *Stack) Add(x int) int { s.items = append(s.items, x); return x }
+func Made(x int) int          { return new(Stack).Add(x) }
+
+func Places(xs []int) ([]byte, error) {
+	m := make(map[int]int)
+	for i, x := range xs {
+		m[x] = i
+	}
+	return json.Marshal(&m)
+}
+
+func Assign(all []map[int]int) map[int]int {
+	out := map[int]int{}
+	for i := range all {
+		for k, v := range all[i] {
+			out[k] = v
+		}
+	}
+	return out
+}
+
 // Tagged and Sized are only looked into with the text and the length that they ask for.
 func Tagged(s string) bool { return strings.HasPrefix(s, "urn:") }
 func Sized(data []byte) (int, error) {

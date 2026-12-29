@@ -15,7 +15,7 @@ import (
 // settled finds the variables that are set once, where they are declared.
 func (m *maker) settled(d *ast.FuncDecl) {
 	m.once = map[types.Object]ast.Expr{}
-	again := map[types.Object]bool{}
+	again, read := map[types.Object]bool{}, map[ast.Expr]bool{}
 	set := func(e ast.Expr) {
 		if id := asIdent(e); id != nil && m.c.info.Defs[id] == nil {
 			again[m.c.info.ObjectOf(id)] = true
@@ -35,8 +35,12 @@ func (m *maker) settled(d *ast.FuncDecl) {
 		case *ast.RangeStmt:
 			set(n.Key)
 			set(n.Value)
+		case *ast.CallExpr:
+			if f := m.function(n); f != nil && f.FullName() == "encoding/json.Marshal" {
+				read[n.Args[0]] = true
+			}
 		case *ast.UnaryExpr:
-			if n.Op == token.AND {
+			if n.Op == token.AND && !read[n] {
 				set(n.X)
 			}
 		}

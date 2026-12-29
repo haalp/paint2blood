@@ -73,8 +73,12 @@ func (m *maker) special(e *ast.CallExpr, f *types.Func, t string) (Node, bool) {
 			return node("call", name, t, append(append([]Node{node("const", format, "str")}, first...), m.all(e.Args[1:])...)...), true
 		}
 	case "encoding/json.Marshal":
-		x := m.one(e.Args[0])
-		if (strings.HasPrefix(x.T, "Vec<") || strings.HasPrefix(x.T, "Map<")) && !m.neverNil(e.Args[0], m.decl) {
+		of := e.Args[0]
+		if u, ok := ast.Unparen(of).(*ast.UnaryExpr); ok && u.Op == token.AND && asIdent(u.X) != nil {
+			of = u.X // it writes what a pointer leads to
+		}
+		x := m.one(of)
+		if (strings.HasPrefix(x.T, "Vec<") || strings.HasPrefix(x.T, "Map<")) && !m.neverNil(of, m.decl) {
 			no("JSON of a list or map that may be nil")
 		}
 		return node("call", name, t, x), true

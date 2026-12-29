@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -219,6 +220,7 @@ type maker struct {
 	depth   int
 	late    *types.Var                // a named result that the first statement sets
 	first   *[]Node                   // the package's tables that the function reads, or nil in one that is written inside
+	early   *[]Node                   // what goes before the statement that is being read
 	once    map[types.Object]ast.Expr // what a variable is set to that is never set again
 }
 
@@ -1331,7 +1333,74 @@ func (m *maker) optional(e ast.Expr, t string) Node {
 	return m.value(e, t)
 }
 
+// statement is one statement, after what it needs worked out before.
 func (m *maker) statement(s ast.Stmt) Node {
+	before := m.early
+	defer func() { m.early = before }()
+	m.early = nil
+	switch s.(type) {
+	case *ast.ExprStmt, *ast.AssignStmt, *ast.ReturnStmt:
+		m.early = &[]Node{}
+	}
+	made := m.stated(s)
+	if m.early == nil {
+		return made
+	}
+	made = m.apart(made)
+	if len(*m.early) == 0 {
+		return made
+	}
+	return node("seq", "", "", append(*m.early, made)...)
+}
+
+// apart works out the numbers and texts for a call before it, when they read what the call changes: x.Remove(x.Size() - 1).
+func (m *maker) apart(n Node) Node {
+	at := map[string]int{"run": 0, "return": 0, "split": 0, "set": 1, "try": 1, "caught": 2}
+	i, ok := at[n.K]
+	if !ok || i >= len(n.A) || n.K == "return" && len(n.A) > 1 {
+		return n
+	}
+	call, other := n.A[i], Node{}
+	if call.K == "or nil" && len(call.A) == 2 { // the same call for a pointer that is nil
+		call, other = call.A[0], call.A[1]
+	}
+	if !strings.HasPrefix(call.K, "own") || !slices.ContainsFunc(call.A, func(x Node) bool { return x.K == "lend" }) {
+		return n
+	}
+	for _, x := range call.A {
+		if x.K == "heap" || x.K != "lend" && changing(x) || x.K == "lend" && len(x.A) > 0 && changing(x.A[0]) {
+			return n
+		}
+	}
+	args, others := slices.Clone(call.A), slices.Clone(other.A)
+	for j, x := range args {
+		if x.K == "lend" || x.K == "const" || x.K == "name" || !slices.Contains([]string{"i64", "i32", "u64", "u8", "f64", "bool", "str"}, x.T) {
+			continue
+		}
+		name := m.fresh("first")
+		*m.early = append(*m.early, node("set", "", "", node("new", name, x.T), x))
+		args[j] = node("name", name, x.T)
+		for k := range others {
+			if reflect.DeepEqual(others[k], x) {
+				others[k] = args[j]
+			}
+		}
+	}
+	n.A = slices.Clone(n.A)
+	call.A, other.A = args, others
+	if other.K != "" {
+		call = node("or nil", n.A[i].V, n.A[i].T, call, other)
+	}
+	n.A[i] = call
+	return n
+}
+
+// changing: working this out may change something.
+func changing(n Node) bool {
+	return n.K == "lend" || n.K == "heap" || n.K == "closure" || n.K == "apply" || n.K == "new of" || slices.ContainsFunc(n.A, changing)
+}
+
+func (m *maker) stated(s ast.Stmt) Node {
 	switch s := s.(type) {
 	case *ast.BlockStmt:
 		return m.block(s.List)

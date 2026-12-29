@@ -368,6 +368,11 @@ func (m *maker) lent(n Node, addressed, changes bool) Node {
 	}
 	if changes {
 		if !isPlace(n) && !(n.K == "there" && (isPlace(n.A[0]) || n.A[0].K == "zero")) {
+			if m.early != nil && n.K == "zero" { // new(T).Init()
+				name := m.fresh("made")
+				*m.early = append(*m.early, node("set", "", "", node("new", name, n.T), n))
+				return node("lend", "", t, node("name", name, n.T))
+			}
 			no("a function that changes a value nobody keeps")
 		}
 		return node("lend", "", t, n)
