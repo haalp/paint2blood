@@ -166,7 +166,11 @@ fn hinted(k: kinds.Kind, mut rng: std.rand.Rng, domain: std.json.Value, n: u64) 
 }
 
 /// Whether the original's own values are lists, such as the bytes of a text.
-fn listed(domain: std.json.Value) -> bool { ((domain.get("hints") ?? .Null).at(0) ?? .Null).is_array() }
+fn listed(domain: std.json.Value) -> bool {
+    let all = domain.get("hints") ?? .Null
+    for i in 0..all.len() { if (all.at(i) ?? .Null).is_array() { return true } }
+    false
+}
 
 fn length(mut rng: std.rand.Rng, domain: std.json.Value, n: u64) -> u64 {
     if hinted(kinds.read("u16"), mut rng, domain, n) is .Some(v) {

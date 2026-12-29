@@ -2320,6 +2320,7 @@ READ = r'''package read
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 )
 
 type fault struct{ text string }
@@ -2359,6 +2360,14 @@ func odd(n int) error {
 }
 func Even(n int) bool { return odd(n) != nil }
 func Fine(n int) bool { return odd(n/3) == nil }
+// Tagged and Sized are only looked into with the text and the length that they ask for.
+func Tagged(s string) bool { return strings.HasPrefix(s, "urn:") }
+func Sized(data []byte) (int, error) {
+	if len(data) != 16 {
+		return 0, errors.New("size")
+	}
+	return int(data[3]), nil
+}
 func Told(xs []string, n int) (int, error) {
 	if n > 3 {
 		return 0, fault{xs[n-4]}

@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 type Param struct {
@@ -947,9 +948,10 @@ func (p *project) each(do func(k *pkg, f *ast.File, d *ast.FuncDecl)) {
 	}
 }
 
-// hints are lists written as JSON, for a function that reads one: bytes by chance are hardly ever JSON.
+// hints are the texts and characters that the function compares with something and the lengths that it asks for, and lists
+// written as JSON for one that reads those: bytes by chance are hardly ever JSON.
 func hints(d *ast.FuncDecl) []string {
-	out := []string{}
+	texts, out := written(d), []string{}
 	ast.Inspect(d, func(n ast.Node) bool {
 		if s, ok := n.(*ast.SelectorExpr); !ok || s.Sel.Name != "Unmarshal" || asIdent(s.X) == nil || asIdent(s.X).Name != "json" || len(out) > 0 {
 			return true
@@ -970,6 +972,65 @@ func hints(d *ast.FuncDecl) []string {
 			}
 			hint, _ := json.Marshal(numbers)
 			out = append(out, string(hint))
+		}
+		return true
+	})
+	return append(out, texts...)
+}
+
+func written(d *ast.FuncDecl) []string {
+	out := []string{}
+	add := func(e ast.Expr, size bool) {
+		b, ok := ast.Unparen(e).(*ast.BasicLit)
+		if !ok || size != (b.Kind == token.INT) || len(out) > 20 {
+			return
+		}
+		hint := b.Value
+		if b.Kind == token.CHAR {
+			c, _, _, _ := strconv.UnquoteChar(b.Value[1:], '\'')
+			hint = strconv.Quote(string(c))
+		}
+		if b.Kind == token.INT {
+			n, err := strconv.ParseInt(b.Value, 0, 64)
+			if err != nil || n < 2 {
+				return
+			}
+			hint = strconv.FormatInt(n, 10)
+		} else {
+			text, err := strconv.Unquote(hint)
+			if err != nil || text == "" || len(text) > 40 || !utf8.ValidString(text) {
+				return
+			}
+			made, _ := json.Marshal(text)
+			hint = string(made)
+		}
+		if !slices.Contains(out, hint) {
+			out = append(out, hint)
+		}
+	}
+	length := func(e ast.Expr) bool {
+		c, ok := ast.Unparen(e).(*ast.CallExpr)
+		return ok && asIdent(c.Fun) != nil && asIdent(c.Fun).Name == "len"
+	}
+	ast.Inspect(d, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.BinaryExpr:
+			if n.Op.Precedence() == token.EQL.Precedence() {
+				add(n.Y, length(n.X))
+				add(n.X, length(n.Y))
+			}
+		case *ast.SwitchStmt:
+			for _, c := range n.Body.List {
+				for _, x := range c.(*ast.CaseClause).List {
+					add(x, n.Tag != nil && length(n.Tag))
+				}
+			}
+		case *ast.CallExpr:
+			if s, ok := n.Fun.(*ast.SelectorExpr); ok && asIdent(s.X) != nil && asIdent(s.X).Name == "strings" {
+				for _, x := range n.Args {
+					add(x, false)
+				}
+			}
 		}
 		return true
 	})
