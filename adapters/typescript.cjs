@@ -6,7 +6,7 @@
 const fs = require("node:fs"), path = require("node:path"), os = require("node:os")
 const { execFileSync } = require("node:child_process")
 const Module = require("node:module")
-const { uncurry } = require("./typescript_curried.cjs"), { uniter } = require("./typescript_iterators.cjs"), { lister } = require("./typescript_lists.cjs"), { unclass, namesOf } = require("./typescript_classes.cjs")
+const { uncurry } = require("./typescript_curried.cjs"), { uniter } = require("./typescript_iterators.cjs"), { lister } = require("./typescript_lists.cjs"), { either } = require("./typescript_either.cjs"), { unclass, namesOf } = require("./typescript_classes.cjs")
 
 const SKIP = new Set(["node_modules", "dist", "build", "coverage", "test", "tests", "__tests__", "vendor"])
 const GLOBALS_BY_MEMBER = new Set(["Math", "Object", "Array", "Number", "String", "JSON", "Symbol", "Reflect"])
@@ -221,8 +221,9 @@ function load(src, again) {
     const loose = attempt(() => unclass(ts, sf, used, parsed), () => ({ methods: new Map(), left: [] })), free = loose.methods.size ? changed(sf, loose.text) : sf
     classes.set(path.resolve(name), free === sf ? { ...loose, methods: new Map() } : loose)
     // Not methods: a function that one gives back sees what happens to its object later.
-    const one = attempt(() => uncurry(ts, free, (ts, s) => declaredIn(ts, s).filter(([x]) => !loose.methods.has(x)), parsed), () => ({ split: new Map() })), flat = one.split.size ? changed(free, one.text) : free
-    split.set(path.resolve(name), flat === free ? new Map() : one.split)
+    const both = attempt(() => either(ts, free, declaredIn, parsed), () => ({ found: new Set() })), taken = both.found.size ? changed(free, both.text) : free
+    const one = attempt(() => uncurry(ts, taken, (ts, s) => declaredIn(ts, s).filter(([x]) => !loose.methods.has(x)), parsed), () => ({ split: new Map() })), flat = one.split.size ? changed(taken, one.text) : taken
+    split.set(path.resolve(name), flat === taken ? new Map() : one.split)
     const whole = attempt(() => lister(ts, flat, declaredIn, parsed), () => ({ found: new Set() })), full = whole.found.size ? changed(flat, whole.text) : flat
     listed.set(path.resolve(name), full === flat ? new Set() : whole.found)
     const plain = attempt(() => uniter(ts, full, declaredIn), () => ({ found: new Map() })), last = plain.found.size ? changed(full, plain.text) : full

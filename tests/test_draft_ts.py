@@ -719,6 +719,44 @@ export function reached(o: any, path: string | string[]): boolean { let way; if 
 export function recased<T>(o: T): T { if (Array.isArray(o)) return o.map(x => recased(x)) as T; if (typeof o === "object" && o !== null && Object.getPrototypeOf(o) === Object.prototype) { const out: any = {} as T; for (const k of Object.keys(o)) out[k.toUpperCase()] = recased((o as any)[k]); return out } return o }
 '''
 
+# Functions that take the data first, or after everything else.
+EITHER = {
+    "purry.ts": r'''
+export function purry(fn: (...given: any) => unknown, args: IArguments | readonly unknown[], lazy?: unknown): unknown {
+  const missing = fn.length - args.length
+  if (missing === 0) {
+    return fn(...args)
+  }
+  if (missing === 1) return (data: unknown) => fn(data, ...args)
+  throw new Error("Wrong number of arguments")
+}
+''',
+    "last.ts": r'''
+import { purry } from "./purry"
+export function add(value: number, more: number): number;
+export function add(more: number): (value: number) => number;
+export function add(): unknown {
+  return purry(addTo, arguments)
+}
+const addTo = (value: number, more: number): number => value + more
+export function pieces<T>(data: readonly T[], size: number): T[][];
+export function pieces(size: number): <T>(data: readonly T[]) => T[][];
+export function pieces(...args: readonly unknown[]): unknown { return purry(inPieces, args) }
+function inPieces<T>(data: readonly T[], size: number): T[][] { if (size < 1) throw new RangeError("size"); const out: T[][] = []; for (let i = 0; i < data.length; i += Math.ceil(size)) out.push(data.slice(i, i + Math.ceil(size))); return out }
+export function shout(s: string): string;
+export function shout(): (s: string) => string;
+export function shout(): unknown { return purry(loud, arguments, loud) }
+const loud = (s: string) => s.toUpperCase()
+export function kept<T>(data: readonly T[], test: (x: T, i: number) => boolean): T[];
+export function kept<T>(test: (x: T, i: number) => boolean): (data: readonly T[]) => T[];
+export function kept(): unknown { return purry(keep, arguments) }
+const keep = <T>(data: readonly T[], test: (x: T, i: number) => boolean): T[] => data.filter(test)
+export function some(): unknown { return purry(join, arguments) }
+const join = (a: number[], sep = "-"): string => a.join(sep) // has a default, so its length is 1
+export function twice(n: number): number { return pieces([n, n], 1).length + add(n, n) }
+''',
+}
+
 # Functions that take an iterator.
 ITERATORS = r'''
 export function count<T>(source: Iterator<T>): number { let total = 0; let next = source.next(); while (!next.done) { total++; next = source.next() } return total }
@@ -1293,6 +1331,19 @@ export function twice(n: number): number { return n * 2 }
         self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
         text = (port / "src/things.blood").read_text()
         self.assertIn("pub fn renamed(o: Map<str, js.Value>, from: str, to: str) -> Map<str, js.Value>", text)
+
+    def test_the_data_first_or_last(self):
+        with tempfile.TemporaryDirectory() as d:
+            src, port = pathlib.Path(d) / "either", pathlib.Path(d) / "port"
+            src.mkdir()
+            for name, text in EITHER.items():
+                (src / name).write_text(text)
+            run("prime", src, port)
+            self.assertIn("10 of 10 unwritten functions drafted and matching the original", run("draft", port, "--seed", 5).stdout)
+            done = run("check", port, "--all", "--seed", 6).stdout
+            self.assertIn("10 painted, 0 differ", done)
+            self.assertRegex(done, r"· last\.some +can't be painted  depends on an unknown name arguments")
+            self.assertIn("pub fn pieces(data: Vec<f64>, size: f64) -> Vec<Vec<f64>> fails { paint.Raise } {\n    return last.in_pieces(data, size)?", (port / "src/last.blood").read_text())
 
     def test_iterators_as_arguments(self):
         port, out = self.draft("iters", ITERATORS, "--seed", 5)

@@ -232,6 +232,7 @@ every object has a place in a list in the generated `src/linked.blood`, so two n
 A function that is written where it is handed over stands by itself in the port. When it uses what is around it, what it is handed to gets a copy next to the caller, with that function called in it; it may not set a variable outside.
 What it changes in an array, `Map` or `Set` that it was handed is given back after its result, as in Python.
 A generic function is taken for `number`, for `string` where it makes keys, and for `Record<string, number>` where it asks for any object. A function that calls one with other types gets its own copy of it.
+A function that takes its data first or last, as with remeda's `purry(impl, arguments)`, is the one that takes it first.
 `unknown`, `any` and unions such as `string | string[]` are a `js.Value`, an enum of what JavaScript has. What it does with one of those is in the port's `src/anys.blood`, and anything that isn't sure traps, such as the text of a `Date`. An object that is made in a function can have any names, with any of these under them.
 An `Iterable` argument is a list, and so is an `Iterator` that is only read with `next()` or handed on once; one of a function's own is a list too, with everything that it gives, whether the function is a generator, returns an object with `next()` or
 passes on what `Iterator.from(..).map(..)` or another function makes. Its stub says so, and one that may never end stays out.
