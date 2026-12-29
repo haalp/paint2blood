@@ -41,7 +41,7 @@ def digits(x: float) -> str:
 
 
 def size(x: float) -> int:
-    return 0 if x == 0 else math.floor(math.log10(abs(x))) + 1
+    return math.floor(math.sin(x) * 10)
 '''
 
 

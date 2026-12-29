@@ -9,10 +9,10 @@ pub struct Node { pub k: str, pub v: str, pub a: Vec<Node> }
 pub struct Body { pub key: str, pub problem: str, pub body: Node }
 
 /// What a draft may do with floats. `tolerant`: the last digits may differ. `powers`: this machine's powers, exponentials and
-/// logarithms are the ones in libm.blood. `carries`: this Python's sum() carries along what it rounds off. `wide`: whole numbers that are
+/// logarithms are the ones in libm.blood, and `logs` the same for logarithms to 2 and 10. `carries`: this Python's sum() carries along what it rounds off. `wide`: whole numbers that are
 /// worked out have 128 bits, which only a draft that needs them is given.
 @derive(std.Json)
-pub struct Digits { pub tolerant: bool, pub powers: bool, pub carries: bool, pub wide: bool = false }
+pub struct Digits { pub tolerant: bool, pub powers: bool, pub carries: bool, pub wide: bool = false, pub logs: bool = false }
 
 /// The kind of such a number while a draft is being written, and what it is called in the end.
 const WIDE: str = "i128"
@@ -1498,6 +1498,7 @@ fn maths(name: str, a: Vec<Code>, digits: Digits) -> Code fails { Cannot } {
         if name == "fabs" { return code("std.f64.abs(${x.t})", "f64") }
         if name == "radians" { return loose("${tight(x)} * 0.017453292519943295", "f64") }
         if name == "degrees" { return loose("${tight(x)} * 57.29577951308232", "f64") }
+        if digits.logs && (name == "log2" || name == "log10") { return code("pylists.$name(${x.t})?", "f64") }
         for known in ["log", "log2", "log10", "exp", "asin", "acos", "sin", "cos", "tan", "atan", "sinh", "cosh", "tanh"] {
             if known != name { continue }
             if !digits.tolerant && !(digits.powers && (name == "log" || name == "exp")) { fail inexact("math.$name()") }

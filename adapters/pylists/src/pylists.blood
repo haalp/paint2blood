@@ -506,6 +506,16 @@ pub fn split_some(text: str, gap: str, most: i64) -> Vec<str> fails { paint.Rais
     out
 }
 
+/// math.log2 and math.log10, to the last digit of the C library that Python uses on Linux.
+pub fn log2(x: f64) -> f64 fails { paint.Raise } {
+    if x <= 0.0 { fail paint.Raise { kind: "ValueError" } }
+    libm.log2(x)
+}
+pub fn log10(x: f64) -> f64 fails { paint.Raise } {
+    if x <= 0.0 { fail paint.Raise { kind: "ValueError" } }
+    libm.log10(x)
+}
+
 /// A whole number that was kept as a float next to infinity. Past 2 ** 53 it may have been rounded.
 pub fn whole(x: f64) -> i64 fails { paint.Raise } {
     if std.f64.is_infinite(x) { fail paint.Raise { kind: "OverflowError" } }

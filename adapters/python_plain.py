@@ -208,6 +208,8 @@ class Plain(ast.NodeTransformer):
         if n.keywords or any(isinstance(x, ast.Starred) for x in n.args):
             return n
         made, how = None, self.member(n.func, "itertools")
+        if isinstance(n.func, ast.Attribute) and n.func.attr == "translate" and len(n.args) == 1:
+            made = self.translated(n.func.value, n.args[0])
         if self.member(n.func, "operator") and self.member(n.func, "operator") not in ("itemgetter", "attrgetter", "methodcaller"):
             made = self.applied(n.func, n.args)
         elif self.builtin(n.func, "map") and (len(n.args) > 2 or len(n.args) == 2 and self.member(n.args[0], "operator") in (*UNARY,)):
@@ -220,6 +222,22 @@ class Plain(ast.NodeTransformer):
             ends = [self.place(x) for x in n.args[1:]]
             made = ast.Subscript(n.args[0], ast.Slice(*(ends if len(ends) == 2 else [None, *ends])), ast.Load())
         return self.like(made, n) if made else n
+
+    def translated(self, text, table):
+        """text.translate(str.maketrans(old, new, gone)) as a comprehension, or None for any other table."""
+        if not isinstance(table, ast.Call) or not isinstance(table.func, ast.Attribute) or table.func.attr != "maketrans" or table.keywords or len(table.args) not in (2, 3) \
+                or not (self.builtin(table.func.value, "str") or ast.unparse(table.func.value) == ast.unparse(text)):
+            return None
+        old, new = table.args[0], table.args[1]
+        gone = table.args[2] if len(table.args) == 3 else None
+        if not all(isinstance(x, ast.Constant) and isinstance(x.value, str) for x in (old, new)) or len(old.value) != len(new.value) or gone is not None and not isinstance(gone, (ast.Constant, ast.Name, ast.Attribute)):
+            return None
+        name = self.fresh("char")
+        one = lambda: ast.Name(name, ast.Load())
+        pairs = dict(zip(old.value, new.value))
+        item = ast.Call(ast.Attribute(ast.Dict([ast.Constant(x) for x in pairs], [ast.Constant(x) for x in pairs.values()]), "get", ast.Load()), [one(), one()], []) if pairs else one()
+        over = ast.ListComp(item, [ast.comprehension(ast.Name(name, ast.Store()), text, [ast.Compare(one(), [ast.NotIn()], [gone])] if gone is not None else [], 0)])
+        return ast.Call(ast.Attribute(ast.Constant(""), "join", ast.Load()), [over], [])
 
     def place(self, x):
         """A place that islice() takes: none below 0."""

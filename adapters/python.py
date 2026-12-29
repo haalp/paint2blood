@@ -39,6 +39,9 @@ COMPARABLE = ("SupportsDunderLT", "SupportsDunderGT", "SupportsDunderLE", "Suppo
 
 # What digits() gets with glibc's functions, on a processor with fused multiplications.
 POWERS = "7b563025aca98ebd26cb6f73987f7a11b291cc975676fd4197e1d8a8e75ecd9f"
+# The same for logarithms to 2 and 10.
+LOGS = "aa0f0605b34c7ef7aca959ba142751dcdddd43700b3958320837358f8e6ad27a"
+
 
 class Types:
     """The kinds of annotations, with the dicts, tuples, literals and record classes of a whole project,
@@ -1430,6 +1433,16 @@ class Trees:
             if not self.types.functions[found[0]][found[1]].asked:
                 self.no(n, "a method that isn't called")
             return tree("own", ".".join(found), self.expr(n.value))
+        if isinstance(n, ast.Attribute) and n.attr == "__name__":
+            # x.__class__.__name__ and type(x).__name__, of an object of this project. A class below it has a kind of its own.
+            of = n.value.value if isinstance(n.value, ast.Attribute) and n.value.attr == "__class__" else \
+                n.value.args[0] if isinstance(n.value, ast.Call) and ast.unparse(n.value.func) == "type" and len(n.value.args) == 1 and "type" not in {*self.local, *self.functions, *self.names} else None
+            kind = self.guess.of(of) if of is not None else ""
+            made = self.types.class_in(kind) if kind and not kind.startswith("Option<") else None
+            if made:
+                return tree("str", made[1])
+            if kind in ("i64", "f64", "str", "bool"):
+                return tree("str", {"i64": "int", "f64": "float"}.get(kind, kind))
         if isinstance(n, ast.Attribute) and self.constant(n):
             return self.constant(n)
         if isinstance(n, ast.Attribute) and not (isinstance(n.value, ast.Name) and n.value.id not in self.local):
@@ -2275,12 +2288,13 @@ def digits():
     """Whether this machine's C library gives the powers, exponentials and logarithms of helpers/src/libm.blood, told by many
     of them at once, and whether this Python's sum() carries along what it rounds off."""
     import hashlib, struct
-    seen, state = hashlib.sha256(), 1
+    seen, logs, state = hashlib.sha256(), hashlib.sha256(), 1
     for _ in range(20000):
         state = state * 6364136223846793005 % 2 ** 64
         x, y = (state >> 32) / 2 ** 22, (state >> 20) % 4096 / 1024 - 2
         seen.update(struct.pack("<5d", math.pow(x, y), math.pow(x, 2.0), math.pow(x / 512, 0.5), math.exp(y * 5), math.log(x)))
-    print(json.dumps({"tolerant": False, "powers": seen.hexdigest() == POWERS, "carries": sum([1.0, 1e100, 1.0, -1e100]) == 2.0}))
+        logs.update(struct.pack("<4d", math.log2(x), math.log10(x), math.log2(1 + x / 2 ** 14), math.log10(float(state >> 50) + 1)))
+    print(json.dumps({"tolerant": False, "powers": seen.hexdigest() == POWERS, "logs": logs.hexdigest() == LOGS, "carries": sum([1.0, 1e100, 1.0, -1e100]) == 2.0}))
 
 
 def play(script, args, watching):

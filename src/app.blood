@@ -1067,7 +1067,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
         say("Every function already has a body.")?
         return
     }
-    let digits = draft.Digits { tolerant: p.tolerance > 0.0, powers: false, carries: false, wide: false }
+    let digits = draft.Digits { tolerant: p.tolerance > 0.0, powers: false, carries: false, wide: false, logs: false }
     if with_libm {
         let asked = adapter(p.language)?
         asked.push("digits")

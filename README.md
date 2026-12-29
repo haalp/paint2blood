@@ -177,7 +177,7 @@ Anyone can run it in a fork; [its runs](https://github.com/haalp/paint2blood/act
 "Matching" leaves out what matches only for smaller numbers, which `draft` counts apart. "Not checked" means too few usable inputs to tell; give those a domain in `paint.json` and run `check`. That second look
 found three: one in Python where the last digits of a sine decide a rounding, and two searches in Rust that take too long there.
 
-Floats have to match to the last digit. For `**`, `math.exp` and `math.log`, `draft` uses the same steps as the C library Python
+Floats have to match to the last digit. For `**`, `math.exp`, `math.log`, `math.log2` and `math.log10`, `draft` uses the same steps as the C library Python
 gets them from on Linux ([`libm.blood`](adapters/helpers/src/libm.blood): no difference in 18 million inputs), after testing that your machine's
 library gives those digits. If it doesn't, as with other C libraries, and for sines and the like, a Python function that only goes on calculating with them is compared within 1e-9 (relative
 above 1): its line starts with ▓ and says so, the last line of `draft` counts it apart, and `paint.json` has its name under `close`. Where the last digit could decide something else, as in `floor(log10(x))`, and
