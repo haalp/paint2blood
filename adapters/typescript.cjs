@@ -68,6 +68,9 @@ function withConstants(ts, sf, version) {
       const some = n.types.filter(x => !(ts.isTupleTypeNode(only(x)) && !only(x).elements.length))
       if (some.length === 1 && n.types.length > 1 && ts.isArrayTypeNode(only(some[0]))) by = text(some[0])
     }
+    // What is under a name that an object doesn't have is undefined anyway. Not for an argument, where that could be there.
+    const isParameter = x => ts.isParameter(x) || !!x.parent && ts.isTypeNode(x.parent) && isParameter(x.parent) || ts.isTypeNode(x) && !!x.parent && ts.isParameter(x.parent)
+    if (ts.isTypeReferenceNode(n) && n.typeName.getText(sf) === "Partial" && n.typeArguments?.length === 1 && /^Record<(PropertyKey|string|(keyof )?[A-Z]\w*)\s*,/.test(n.typeArguments[0].getText(sf)) && !isParameter(n)) by = text(n.typeArguments[0])
     if (ts.isVariableDeclaration(n) && n.initializer && ts.isBinaryExpression(bare(n.initializer)) && isGlobal(bare(n.initializer))) by = "globalThis"
     if (!by) return ts.forEachChild(n, visit)
     const at = ts.isVariableDeclaration(n) ? n.initializer : n, start = at.getStart(sf)
@@ -157,13 +160,21 @@ function withTypes(ts, sf, version, parsed, taken) {
     for (const t of f.typeParameters) if (keys.has(t.name.text) && !t.constraint) chosen.set(t.name.text, "string")
     for (let i = 0; i < f.typeParameters.length; i++) // one may ask for another that comes later
       for (const t of f.typeParameters) if (!chosen.get(t.name.text)) chosen.set(t.name.text, choose(t.constraint, chosen))
+    // One whose keys or values the types of the function name is an object.
+    const written = [...f.parameters.map(x => x.type), f.type, ...f.typeParameters.map(t => t.constraint)].filter(Boolean)
+    for (const t of f.typeParameters) {
+      const name = t.name.text, is = n => named(n, name), says = n => ts.isTypeOperatorNode(n) && n.operator === K.KeyOfKeyword && is(n.type) || named(n, /^(Partial|Pick|Omit)$/) && is(n.typeArguments?.[0]) || !!ts.forEachChild(n, says)
+      if (!["number", "unknown"].includes(chosen.get(name)) || t.constraint && !(ts.isTypeLiteralNode(t.constraint) && !t.constraint.members.length) || !written.some(says)) continue
+      chosen.set(name, OBJECT)
+      for (const k of f.typeParameters) if (k !== t && k.constraint && says(k.constraint)) chosen.set(k.name.text, "string")
+    }
     if ([...chosen.values()].includes(undefined)) return
     // An argument or a result that is all of its type, and nothing else, can be anything.
     const spots = new Map()
     const count = n => { if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName)) spots.set(n.typeName.text, (spots.get(n.typeName.text) ?? 0) + 1); ts.forEachChild(n, count) }
     for (const x of [...f.parameters.map(x => x.type), f.type]) if (x) count(x)
     const free = t => !t.constraint || ts.isTypeLiteralNode(t.constraint) && !t.constraint.members.length
-    for (const t of f.typeParameters) if (free(t) && spots.get(t.name.text) === 1 && [...f.parameters.map(x => x.type), f.type && ts.isParenthesizedTypeNode(f.type) ? f.type.type : f.type].some(x => x && named(x, t.name.text))) chosen.set(t.name.text, "unknown")
+    for (const t of f.typeParameters) if (chosen.get(t.name.text) !== OBJECT && free(t) && spots.get(t.name.text) === 1 && [...f.parameters.map(x => x.type), f.type && ts.isParenthesizedTypeNode(f.type) ? f.type.type : f.type].some(x => x && named(x, t.name.text))) chosen.set(t.name.text, "unknown")
     // The same goes for one that is asked what it is.
     const asked = n => {
       const x = ts.isTypeOfExpression(n) ? n.expression : ts.isCallExpression(n) && n.arguments.length === 1 && /^((Array\.)?isArray|isPlainObject)$/.test(n.expression.getText(sf)) ? n.arguments[0] : undefined
@@ -177,7 +188,7 @@ function withTypes(ts, sf, version, parsed, taken) {
     taken.set(`${path.resolve(sf.fileName)} ${name}`, chosen)
     const end = sf.text.indexOf(">", f.typeParameters.end) + 1, start = f.typeParameters.pos - 1
     edits.push([start, end, sf.text.slice(start, end).replace(/[^\n]/g, "")])
-    const isObject = n => chosen.get(n?.typeName?.text) === OBJECT
+    const isObject = n => chosen.get(n?.typeName?.text) === OBJECT || !!n && named(n, /^(Partial|Readonly|Required|Pick|Omit)$/) && isObject(n.typeArguments?.[0])
     const visit = n => {
       const by = n.getStart() < end ? undefined : ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && !n.typeArguments ? chosen.get(n.typeName.text)
         // What is made of such an object is one too, and T[K] is a number in it.
@@ -239,7 +250,7 @@ function load(src, again) {
     }
     const text = read(name)
     if (text === undefined) return
-    const first = parse(name, text, version), sf = given.has(path.resolve(name)) && /\bRegExp\(|\bglobalThis\b|\[\s*\]|\[[^\]]*\.\.\./.test(text) ? attempt(() => withConstants(ts, first, version), () => first) : first
+    const first = parse(name, text, version), sf = given.has(path.resolve(name)) && /\bRegExp\(|\bglobalThis\b|\[\s*\]|\[[^\]]*\.\.\.|\bPartial<Record</.test(text) ? attempt(() => withConstants(ts, first, version), () => first) : first
     if (!given.has(path.resolve(name))) return sf
     // As it stands when it can't be read any more after a change.
     const changed = (from, to) => { const next = ts.createSourceFile(name, to, version, true); return next.parseDiagnostics.length ? from : next }
@@ -311,6 +322,8 @@ function describeFunction(c, type) {
   const { ts, checker } = c.p, F = ts.TypeFlags, calls = type.getCallSignatures()
   if (calls.length !== 1 || type.getConstructSignatures().length || checker.getPropertiesOfType(type).length || calls[0].typeParameters?.length) return
   const simple = (t, result) => {
+    // One that may give undefined can be one that never does.
+    if (result && t.isUnion() && t.types.some(x => x.flags & F.Undefined)) t = checker.getNonNullableType(t)
     const parts = t.isUnion() ? t.types : [t]
     if (result && t.flags & F.Unknown) return "f64"
     if (parts.every(x => x.flags & F.NumberLike)) return "f64"
@@ -377,6 +390,11 @@ function someOf(p, types, depth = 0) {
   return `js.Value{${[...Object.keys(SIMPLEST).filter(x => found.has(x)).map(x => SIMPLEST[x]), ...(items.length ? [`Items{f0: Vec<${item}>}`] : []), ...(values.length ? [`Object{f0: Map<str, ${value}>}`] : []),
     ...(others.size ? [`Other{f0: str{${[...others].sort().map(x => JSON.stringify(x)).join(", ")}}}`] : [])].join(", ")}}`
 }
+/** What an object has under any name. `Record<PropertyKey, T>` says that for texts, numbers and symbols, which are all texts in a port. */
+function tableOf({ ts, checker }, type) {
+  const all = checker.getIndexInfosOfType(type), text = all.find(x => x.keyType.flags & ts.TypeFlags.String)
+  return text && all.every(x => x.type === text.type) ? [text] : all
+}
 /** Whether an argument is a key of an object and the function asks which type it has. Any other key is a string in a port. */
 function sortsKeys({ ts, checker }, f, x) {
   const type = checker.getTypeAtLocation(x)
@@ -441,7 +459,7 @@ function describeType(c, type, name) {
   if (type.getCallSignatures().length && (!c.result || c.field)) return describeFunction(c, type)
   const isClass = type.symbol?.flags & ts.SymbolFlags.Class && declared(type.symbol)
   const own = isClass ? c.p.classes.get(path.resolve(type.symbol.declarations[0].getSourceFile().fileName))?.known.get(type.symbol.name) : undefined
-  const fields = own ? own.map(x => checker.getPropertyOfType(type, x)) : checker.getPropertiesOfType(type), indexes = checker.getIndexInfosOfType(type)
+  const fields = own ? own.map(x => checker.getPropertyOfType(type, x)) : checker.getPropertiesOfType(type), indexes = tableOf(c.p, type)
   if (indexes.length === 1 && !fields.length) return table("dict", indexes[0].keyType, indexes[0].type)
   if (indexes.length || !fields.length || !fields.every(Boolean) || type.symbol?.flags & ts.SymbolFlags.Class && !own) return
   if (type.getCallSignatures().length || type.getConstructSignatures().length) return
@@ -1109,7 +1127,7 @@ function time(src, work) {
 }
 
 const trees = src => {
-  const whole = again => ({ ...load(src, again), signatureOf, changesOf, declarationOf, fieldsOf, rebinds, methodOf, describeFunction, fieldType, mixed, sortsKeys })
+  const whole = again => ({ ...load(src, again), signatureOf, changesOf, declarationOf, fieldsOf, rebinds, methodOf, describeFunction, fieldType, mixed, sortsKeys, tableOf })
   require("./typescript_trees.cjs").trees(whole(), whole)
 }
 

@@ -53,7 +53,7 @@ function kind(c, type) {
   }
   const [key, value] = library && /^(Readonly)?(Set|Map)$/.test(type.symbol.name) ? checker.getTypeArguments(type).map(t => kind(c, t)) : []
   if (key) return !["f64", "str"].includes(key) ? "" : type.symbol.name.endsWith("Set") ? `Set<${key}>` : held(value) ? `Map<${key}, ${value}>` : ""
-  const indexes = checker.getIndexInfosOfType(type)
+  const indexes = c.tableOf(c, type)
   if (indexes.length === 1 && indexes[0].keyType.flags & F.String && !checker.getPropertiesOfType(type).length) {
     const of = kind(c, indexes[0].type)
     return held(of) || of === "Any" ? `Dict<str, ${of}>` : ""
@@ -735,6 +735,13 @@ function lower(p, f, tools, linked = false) {
     return pattern && node("call", "regex.test", "bool", [...pattern.nodes, units(receiver(e.expression.expression))])
   }
   const isLogic = e => ts.isBinaryExpression(e) && [K.AmpersandAmpersandToken, K.BarBarToken].includes(e.operatorToken.kind)
+  /** x === null || x === undefined, in any order. */
+  const missingHere = s => {
+    const [l, r] = [strip(s.left), strip(s.right)], sides = [l, r].map(e => ts.isBinaryExpression(e) && e.operatorToken.kind === K.EqualsEqualsEqualsToken && ts.isIdentifier(strip(e.left)) && { name: strip(e.left), what: NOTHING(strip(e.right)) })
+    if (sides.some(x => !x) || sides[0].name.text !== sides[1].name.text || [...sides.map(x => x.what)].sort().join() !== "null,undefined") return
+    const n = maybe(sides[0].name)
+    return isOption(n.t) ? node("isnone", "", "bool", [n]) : n.t === "Any" ? any("is_nil", "bool", n) : undefined
+  }
   const objectHere = s => {
     const [l, r] = [strip(s.left), strip(s.right)], is = (e, kinds) => ts.isBinaryExpression(e) && kinds.includes(e.operatorToken.kind)
     for (const [a, b] of [[l, r], [r, l]]) {
@@ -751,6 +758,8 @@ function lower(p, f, tools, linked = false) {
     // typeof x === "object" && x !== null: both of null and undefined are no.
     const whole = isLogic(s) && s.operatorToken.kind === K.AmpersandAmpersandToken && objectHere(s)
     if (whole) return whole
+    const missing = isLogic(s) && s.operatorToken.kind === K.BarBarToken && missingHere(s)
+    if (missing) return missing
     if (isLogic(s)) {
       const or = s.operatorToken.kind === K.BarBarToken, left = condition(s.left), outer = pre
       if (!outer) return node(or ? "or" : "and", "", "bool", [left, condition(s.right)])
@@ -1218,6 +1227,10 @@ function lower(p, f, tools, linked = false) {
     }
     // Only the language itself has properties with a symbol for a name here.
     if (on === "Object" && name === "getOwnPropertyDescriptor" && args.length === 2 && /^Symbol\.\w+$/.test(args[1].getText()) && unboxed(args[0]).t === "Any") return any("described?", "Any", unboxed(args[0]))
+    if (on === "Object" && name === "fromEntries" && args.length === 1) {
+      const m = ex(args[0])
+      if (isMap(m.t) && pair(m.t)[0] === "str") return node("call", "map.copied", `Dict<str, ${pair(m.t)[1]}>`, [m])
+    }
     if (on === "Object" && args.length === 1 && ["keys", "getPrototypeOf", "getOwnPropertySymbols"].includes(name)) {
       const n = unboxed(args[0])
       if (name === "getOwnPropertySymbols") return n.t === "Any" ? any("symbols?", "Vec<Any>", n) : cannot("getOwnPropertySymbols")
@@ -1539,7 +1552,7 @@ function lower(p, f, tools, linked = false) {
     if (n.t !== "Any" || strip(e) === e) return n
     // `x as string`
     const known = foundIn(checker.getTypeAtLocation(e))
-    return UNWRAPPED[known] ? fit(n, known) : n
+    return UNWRAPPED[known] && known !== ANYTHING ? fit(n, known) : n
   }
   const worked = (e, mode = "") => {
     e = strip(e)
@@ -1561,7 +1574,8 @@ function lower(p, f, tools, linked = false) {
         // What the type says after a look at it.
         if (v.type === "Any") {
           const known = settledIn(s, e) || foundIn(t)
-          return mode !== "whole" && UNWRAPPED[known] ? fit(n, known) : n
+          // An object with anything in it is read as it is, without a copy.
+          return mode !== "whole" && UNWRAPPED[known] && known !== ANYTHING ? fit(n, known) : n
         }
         return isOption(v.type) && mode !== "maybe" && !nullable(e) && !(t.flags & (F.Any | F.Never)) ? node("must", "", inner(v.type), [n]) : n
       }

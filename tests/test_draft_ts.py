@@ -745,6 +745,26 @@ export const zip = <F extends IterableContainer, S extends IterableContainer>(fi
 ''',
 }
 
+# Objects as remeda's types say them.
+KEYED = {
+    "keys.ts": r'''
+export type EnumerableStringKeyOf<T> = `${Exclude<keyof T, symbol> & (number | string)}`;
+''',
+    "objects.ts": r'''
+import type { EnumerableStringKeyOf } from "./keys"
+type Mapped<T, V> = { -readonly [P in keyof T]: V };
+export const mapValues = <T extends Record<PropertyKey, unknown>, V>(data: T, mapper: (value: T[keyof T], key: EnumerableStringKeyOf<T>, data: T) => V): Record<string, V> => { const out: Record<string, V> = {}; for (const [key, value] of Object.entries(data)) out[key] = mapper(value as T[keyof T], key as EnumerableStringKeyOf<T>, data); return out }
+export const mapped = <T extends {}, V>(data: T, mapper: (value: T[keyof T], key: keyof T) => V): Mapped<T, V> => { const out: Partial<Record<keyof T, V>> = {}; for (const [key, value] of Object.entries(data)) out[key as keyof T] = mapper(value as T[keyof T], key as keyof T); return out as Mapped<T, V> }
+export const invert = (data: Readonly<Record<PropertyKey, PropertyKey>>): Record<PropertyKey, PropertyKey> => { const out: Record<PropertyKey, PropertyKey> = {}; for (const [key, value] of Object.entries(data)) out[value] = key; return out }
+export const pickBy = <T extends {}>(data: T, predicate: (value: T[keyof T], key: keyof T, data: T) => boolean): Partial<T> => { const out: Partial<T> = {}; for (const [key, value] of Object.entries(data)) if (predicate(value as T[keyof T], key as keyof T, data)) out[key as keyof T] = value as T[keyof T]; return out }
+export const omit = <T extends {}, K extends keyof T>(data: T, names: readonly K[]): Omit<T, K> => { const out: Partial<T> = { ...data }; for (const name of names) delete out[name]; return out as Omit<T, K> }
+export const pick = <T extends object, K extends keyof T>(data: T, names: readonly K[]): Pick<T, K> => { const out: Partial<Pick<T, K>> = {}; for (const name of names) if (name in data) out[name] = data[name]; return out as Pick<T, K> }
+export const countBy = <T>(data: readonly T[], by: (value: T, index: number, data: readonly T[]) => PropertyKey | undefined): Partial<Record<PropertyKey, number>> => { const out = new Map<PropertyKey, number>(); for (const [index, item] of data.entries()) { const k = by(item, index, data); if (k !== undefined) out.set(k, (out.get(k) ?? 0) + 1) } return Object.fromEntries(out) }
+export const prop = <T, K extends keyof T>(data: T, key: K): T[K] => data[key]
+export function isNullish<T>(data: T | null | undefined): data is null | undefined { return data === null || data === undefined }
+''',
+}
+
 # Functions that take the data first, or after everything else.
 EITHER = {
     "purry.ts": r'''
@@ -1097,7 +1117,8 @@ class DraftTypeScript(unittest.TestCase):
             pathlib.Path(d, "closed.ts").write_text(CLOSED)
             out = run("scan", d).stdout
             self.assertIn("closed.first: is generic", out)
-            self.assertIn("closed.read: is generic", out)
+            # The keys that it names say that it is an object.
+            self.assertIn("░ closed.read(Map<str, f64>, str) -> f64", out)
 
     def test_functions_that_give_back_a_function(self):
         port, out = self.draft("both", BOTH, "--seed", 5)
@@ -1371,6 +1392,21 @@ export function twice(n: number): number { return n * 2 }
             text = (port / "src/lists.blood").read_text()
             self.assertIn("pub fn chunk(data: Vec<f64>, size: f64) -> Vec<Vec<f64>>", text)
             self.assertIn("pub fn first_by(data: Vec<f64>) -> f64", text)
+
+    def test_objects_by_their_keys(self):
+        with tempfile.TemporaryDirectory() as d:
+            src, port = pathlib.Path(d) / "keyed", pathlib.Path(d) / "port"
+            src.mkdir()
+            for name, text in KEYED.items():
+                (src / name).write_text(text)
+            run("prime", src, port)
+            out = run("draft", port, "--seed", 5).stdout
+            for name in ["mapValues", "mapped", "invert", "pickBy", "omit", "pick", "countBy", "isNullish"]:
+                with self.subTest(name):
+                    self.assertRegex(out, rf"█ objects\.{name} +drafted")
+            self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+            text = (port / "src/objects.blood").read_text()
+            self.assertIn("pub fn invert(data: Map<str, str>) -> Map<str, str>", text)
 
     def test_the_data_first_or_last(self):
         with tempfile.TemporaryDirectory() as d:
