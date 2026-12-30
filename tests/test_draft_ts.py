@@ -765,6 +765,18 @@ export function isNullish<T>(data: T | null | undefined): data is null | undefin
 ''',
 }
 
+# What is asked of something that may be missing.
+ASKED = r'''
+export const capitalize = <T extends string>(data: T): Capitalize<T> => `${data[0]?.toUpperCase() ?? ""}${data.slice(1)}` as Capitalize<T>
+export function size(xs?: number[]): number { return xs?.length ?? -1 }
+export function names(xs: string[] | null): string[] { return xs?.map(x => x.trim()) ?? [] }
+export function lower(s: string | undefined): string | undefined { return s?.toLowerCase() }
+export function second(xs: string[]): string { return xs[1]?.slice(1) ?? xs.at(0)?.trim() ?? "none" }
+export function code(s: string, i: number): number { return s[i]?.charCodeAt(0) ?? -1 }
+export function longest(xs?: string[]): number { let n = 0; for (const x of xs ?? []) n = Math.max(n, x.length); return n + (xs?.join("").length ?? 0) }
+export function many(xs?: number[]): string { return (xs?.length ?? 0) > 2 ? "many" : "few" }
+'''
+
 # Functions that take the data first, or after everything else.
 EITHER = {
     "purry.ts": r'''
@@ -1417,6 +1429,11 @@ export function twice(n: number): number { return n * 2 }
             self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
             text = (port / "src/objects.blood").read_text()
             self.assertIn("pub fn invert(data: Map<str, str>) -> Map<str, str>", text)
+
+    def test_questions_to_what_may_be_missing(self):
+        port, out = self.draft("asked", ASKED, "--seed", 5)
+        self.assertIn("8 of 8 unwritten functions drafted and matching the original", out)
+        self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
 
     def test_the_data_first_or_last(self):
         with tempfile.TemporaryDirectory() as d:

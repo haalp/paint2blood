@@ -285,6 +285,30 @@ function lower(p, f, tools, linked = false) {
     return Object.assign(node("name", name, value.t), { hole: maybeHole(value) })
   }
 
+  /** The part of `a?.b.c()` with the last question mark, which all after it waits for. */
+  const asks = e => { while (e && ts.isOptionalChain(e) && !e.questionDotToken) e = strip(e.expression); return e?.questionDotToken ? e : undefined }
+  const there = new Set() // those whose value is known to be there
+  /** `a?.b.c()`: what it gives when `a` is there, and undefined otherwise. Nothing when `a` is something else than a value that may be missing. */
+  const whenThere = e => {
+    const by = ts.isOptionalChain(e) && asks(e)
+    if (!by || there.has(by) || ts.isCallExpression(by)) return
+    const before = pre?.length, count = temporaries
+    let on = maybe(by.expression)
+    if (!isOption(on.t) || isObject(inner(on.t)) || inner(on.t).startsWith("R:")) {
+      if (pre) pre.length = before
+      temporaries = count
+      return
+    }
+    if (!plain(on)) on = pre ? temporary("kept", on) : cannot("?. on something that may be missing")
+    there.add(by)
+    const n = sure(apart(() => ex(e, "maybe")))
+    there.delete(by)
+    if (n.t === "none") cannot("?. on something that may be missing")
+    if (n.t === "Any") return node("cond", "", "Any", [node("isnone", "", "bool", [on]), any("nothing", "Any"), n])
+    const t = isOption(n.t) ? n.t : `Option<${n.t}>`
+    return node("cond", "", t, [node("isnone", "", "bool", [on]), node("none", "", t), fit(n, t)])
+  }
+
   /** The value in another type. What can't be converted surely is refused. */
   const fit = (n, t) => {
     if (n.t === t || t === "?") return n
@@ -1059,7 +1083,7 @@ function lower(p, f, tools, linked = false) {
     if (name === "valueOf" && !args.length) { const n = maybe(on); if (n.t === "Any") return any("value_of", "Any", n) }
     if (e.questionDotToken || f.questionDotToken) {
       const n = maybe(on)
-      if (isOption(n.t)) cannot("?. on something that may be missing")
+      if (isOption(n.t) && !there.has(asks(e))) cannot("?. on something that may be missing")
     }
     const pattern = regex(on)
     if (pattern) {
@@ -1548,7 +1572,7 @@ function lower(p, f, tools, linked = false) {
     return node("tuple", "", t, e.elements.map((x, i) => fit(sure(ex(x)), parts[i])))
   }
   const ex = (e, mode = "") => {
-    const n = worked(e, mode)
+    const n = whenThere(strip(e)) ?? worked(e, mode)
     if (n.t !== "Any" || strip(e) === e) return n
     // `x as string`
     const known = foundIn(checker.getTypeAtLocation(e))
@@ -1701,7 +1725,7 @@ function lower(p, f, tools, linked = false) {
         return isOption(got.t) && !isObject(inner(got.t)) && mode !== "maybe" && !nullable(e) ? must(got) : got
       }
       if (e.name.text === "length") {
-        const n = e.questionDotToken ? maybe(on) : receiver(on)
+        const n = e.questionDotToken && !there.has(asks(e)) ? maybe(on) : receiver(on)
         if (isOption(n.t)) cannot("?. on something that may be missing")
         if (n.k === "str") return number(n.v.length)
         if (isVec(n.t) || isString(n.t)) return node("length", "", "f64", [n])

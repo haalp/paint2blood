@@ -435,7 +435,9 @@ fn fit(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     let from = n.a[0].t.clone()
     if n.t.starts_with("Option<") && !from.starts_with("Option<") {
         let to = inside(n.t)
-        return code(".Some(${if from == to { typed(n.a[0], mut m)? } else { "ecma.${conversion(from, to)?}(${expr(n.a[0], mut m)?.t})" }})")
+        let text = if from == to { typed(n.a[0], mut m)? } else { "ecma.${conversion(from, to)?}(${expr(n.a[0], mut m)?.t})" }
+        // A look at a string would last as long as what is made from it.
+        return code(".Some(${if from == "str" { text.replace("ecma.there(", "ecma.must(") } else { text }})")
     }
     if from == "str" && n.t == "text" { return units_of(n.a[0], mut m)? }
     let x = n.a[0].clone()
