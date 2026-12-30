@@ -91,6 +91,12 @@ def split(xs: list[int], most: int):
             buf = []
     if buf:
         yield buf
+
+
+def deeper(n: int) -> list[list[int]]:
+    if n % 31 == 0:
+        return [[n]]
+    return [[deeper(n % 31 - 1)[0][0] + 1]]  # the call is made once, not again for the length
 '''
 
 
@@ -103,7 +109,7 @@ class Handed(unittest.TestCase):
             run = lambda *args: subprocess.run([str(ROOT / "paint2blood"), *map(str, args)], capture_output=True, text=True).stdout
             run("prime", root / "lib", root / "port")
             out = run("draft", root / "port", "--seed", 3, "--cases", 100)
-            for name in ("runs", "renamed", "swapped", "table", "last", "split"):
+            for name in ("runs", "renamed", "swapped", "table", "last", "split", "deeper"):
                 self.assertRegex(out, rf"█ m.{name} ")
             for name in ("shared", "both"):  # these change the list under its other name
                 self.assertRegex(out, rf"░ m.{name} .*two names for")

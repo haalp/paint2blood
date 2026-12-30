@@ -2132,7 +2132,7 @@ fn plain(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
             let of = inside(on.kind, "Vec")
             if of.is_empty() || of == "?" { fail wrong("indexing", on) }
             // A row is looked into where it is, not copied first.
-            if on.place && of.starts_with("Vec<") { return Code { t: "${on.t}[py.position(${at.t}, ${on.t}.len())?]", kind: of, place: true, loose: false } }
+            if on.place && of.starts_with("Vec<") && in_a_name(n.a[0]) { return Code { t: "${on.t}[py.position(${at.t}, ${on.t}.len())?]", kind: of, place: true, loose: false } }
             if table(n.a[0]) && on.t.starts_with("py.") { return code("py.entry(${literal(on.t)}, ${at.t})?", of) }
             code("py.${if on.t.starts_with("[") { "entry" } else { "at" }}(${on.t}, ${at.t})?", of)
         },
@@ -3029,6 +3029,9 @@ fn is_place(n: Node) -> bool {
     if n.k == "field" { return is_place(n.a[0]) }
     n.k == "index" && is_place(n.a[0]) && (n.a[1].k == "name" || n.a[1].k == "int" || n.a[1].k == "str")
 }
+
+/// Whether this is a name or a place in one, which can be written twice without working anything out twice.
+fn in_a_name(n: Node) -> bool { n.k == "name" || (n.k == "field" || n.k == "index") && !n.a.is_empty() && in_a_name(n.a[0]) }
 
 /// Whether a name gets its value in this block before anything there reads it.
 fn settled(block: Node, name: str) -> bool {
