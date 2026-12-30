@@ -765,6 +765,17 @@ export function isNullish<T>(data: T | null | undefined): data is null | undefin
 ''',
 }
 
+# Lists of functions.
+CHECKS = r'''
+export const allPass = <T>(data: T, fns: readonly ((data: T) => boolean)[]): boolean => fns.every(fn => fn(data))
+export function anyPass(x: number, tests: ReadonlyArray<(x: number) => boolean>): boolean { for (const test of tests) if (test(x)) return true; return false }
+export function through(x: number, steps: Array<(x: number) => number>): number { let v = x; for (let i = 0; i < steps.length; i++) v = steps[i](v); return v }
+export function each(x: string, ways: ((x: string) => number)[]): number[] { return ways.map(way => way(x) + 1) }
+export function folded(x: number, steps: ((x: number) => number)[]): number { return steps.reduce((v, step) => step(v), x) }
+export function first(x: number, tests: ((x: number, i: number) => boolean)[]): number { return tests.findIndex((test, i) => test(x, i)) }
+export function none(x: number): boolean { return allPass(x, []) }
+'''
+
 # What is asked of something that may be missing.
 ASKED = r'''
 export const capitalize = <T extends string>(data: T): Capitalize<T> => `${data[0]?.toUpperCase() ?? ""}${data.slice(1)}` as Capitalize<T>
@@ -1434,6 +1445,12 @@ export function twice(n: number): number { return n * 2 }
         port, out = self.draft("asked", ASKED, "--seed", 5)
         self.assertIn("8 of 8 unwritten functions drafted and matching the original", out)
         self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+
+    def test_lists_of_functions(self):
+        port, out = self.draft("checks", CHECKS, "--seed", 5)
+        self.assertIn("6 of 7 unwritten functions drafted and matching the original, 1 drafted but not checked", out)
+        self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+        self.assertIn("pub fn all_pass(data: f64, fns: Vec<fn(f64) -> bool>) -> bool", (port / "src/checks.blood").read_text())
 
     def test_the_data_first_or_last(self):
         with tempfile.TemporaryDirectory() as d:

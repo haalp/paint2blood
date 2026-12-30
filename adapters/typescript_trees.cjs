@@ -562,7 +562,7 @@ function lower(p, f, tools, linked = false) {
   }
   const isFunction = t => t.startsWith("fn(")
   /** Its type, without the names of those that a test hands over. */
-  const handed = described => (/^(Option<)?fn\(/.test(described ?? "") ? described.replace(/\{[^}]*\}/, "") : "")
+  const handed = described => (/^(Option<)?(Vec<)?fn\(/.test(described ?? "") ? described.replace(/\{[^}]*\}/, "") : "")
   /** A function that was handed over, also one that may be missing: calling that throws a TypeError, but the types say it's there. */
   const theFunction = (v, how = "") => (isFunction(v.type) ? v : isOption(v.type) && isFunction(inner(v.type)) ? Object.assign(node("must", how, inner(v.type), [node("name", v.name, v.type)]), { type: inner(v.type) }) : undefined)
   /** A call to a function that was handed over, with no more than it takes. */
@@ -1069,6 +1069,11 @@ function lower(p, f, tools, linked = false) {
       if (f.text === "Array") return created(e, args)
       if (f.text === "structuredClone" && args.length === 1) return node("call", "copy", ex(args[0]).t, [ex(args[0])])
       cannot(`a call to ${f.text}`)
+    }
+    // One out of a list of functions. Past its end there is none to call.
+    if (ts.isElementAccessExpression(f) && !e.questionDotToken && !f.questionDotToken && /^(ReadonlyArray|Array)$/.test(checker.getTypeAtLocation(f.expression).symbol?.name)) {
+      const n = element(f, "maybe")
+      if (isOption(n.t) && isFunction(inner(n.t))) return callGiven(Object.assign(node("must", "called", inner(n.t), [n]), { type: inner(n.t) }), passed([...e.arguments]))
     }
     if (!ts.isPropertyAccessExpression(f)) cannot("a call to a computed function")
     const name = f.name.text, on = strip(f.expression)
