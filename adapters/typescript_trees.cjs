@@ -417,7 +417,7 @@ function lower(p, f, tools, linked = false) {
     }
     const at = num(e.argumentExpression)
     if (on.t === "Vec<Any>") return any("item", "Any", on, at)
-    if (isTuple(on.t)) return at.k === "num" && SIMPLE.includes(partsOf(on.t)[at.v]) ? node("part", at.v, partsOf(on.t)[at.v], [on]) : cannot("a tuple at a position that varies")
+    if (isTuple(on.t)) return at.k === "num" && [...SIMPLE, "Any"].includes(partsOf(on.t)[at.v]) ? node("part", at.v, partsOf(on.t)[at.v], [on]) : cannot("a tuple at a position that varies")
     if (isString(on.t)) {
       if (mode === "row" || mode === "num") mode = ""
       const i = strip(e.argumentExpression)
@@ -985,13 +985,13 @@ function lower(p, f, tools, linked = false) {
   /** A value that is there before something in an object changes. */
   const ready = n => (["name", "num", "bool", "str", "none"].includes(n.k) ? n : pre ? temporary("next", n) : cannot("a change to an object here"))
   const inObject = n => { while (n.k === "at") n = n.a[0]; return n.k === "get" }
-  const rooted = n => { while (n.k === "at" && n.v === "row") n = n.a[0]; if (n.k !== "name" && n.k !== "get" && !(n.k === "field" && held(n.a[0]))) cannot("a change to something without a name") }
+  const rooted = n => { while (n.k === "at" && n.v === "row" || n.k === "part") n = n.a[0]; if (n.k !== "name" && n.k !== "get" && !(n.k === "field" && held(n.a[0]))) cannot("a change to something without a name") }
   /** Make the variable behind a place wide enough for a value of type `t`. */
   const store = (e, t) => {
     e = strip(e)
     let wrap = t
     while (ts.isElementAccessExpression(e)) { wrap = `Vec<${wrap}>`; e = strip(e.expression) }
-    if (ts.isIdentifier(e) && variables.has(symbolOf(e))) widen(variables.get(symbolOf(e)), wrap)
+    if (ts.isIdentifier(e) && variables.has(symbolOf(e)) && !isTuple(variables.get(symbolOf(e)).type)) widen(variables.get(symbolOf(e)), wrap)
   }
   const assign = (target, value) => {
     const l = strip(target)
@@ -1796,7 +1796,7 @@ function lower(p, f, tools, linked = false) {
         const parts = from ? more : [...e.properties]
         if (!parts.length) return from ?? node("call", "map.new", ANYTHING)
         const names = parts.map(x => ts.isShorthandPropertyAssignment(x) || ts.isPropertyAssignment(x) && !ts.isComputedPropertyName(x.name) ? node("str", x.name.text, "str") : ts.isPropertyAssignment(x) ? propertyName(x.name.expression) : cannot("an object"))
-        const values = parts.map(x => (ts.isShorthandPropertyAssignment(x) ? shorthand(x.name) : nullable(x.initializer) ? maybe(x.initializer) : ex(x.initializer))).map(n => fit(sure(n), "Any"))
+        const values = parts.map(x => (ts.isShorthandPropertyAssignment(x) ? shorthand(x.name) : nullable(x.initializer) ? maybe(x.initializer) : whatIsThere(x.initializer) ?? ex(x.initializer))).map(n => fit(sure(n), "Any"))
         return any("made", ANYTHING, from ?? node("call", "map.new", ANYTHING), node("list", "", "Vec<str>", names), node("list", "", "Vec<Any>", values))
       }
       if ((isDict(of) || !of || !t) && e.properties.length === 1 && ts.isSpreadAssignment(e.properties[0])) {
@@ -1952,6 +1952,14 @@ function lower(p, f, tools, linked = false) {
       const x = values.get(name)
       return fit(sure(ts.isShorthandPropertyAssignment(x.parent) ? shorthand(x) : isOption(t) ? maybe(x) : ex(x)), t)
     }))
+  }
+  /** o[name] as a value of any type, which is undefined where there is none, whatever the types say. */
+  const whatIsThere = e => {
+    e = strip(e)
+    const on = ts.isElementAccessExpression(e) && ex(e.expression)
+    if (!on || !isDict(on.t) || pair(on.t)[1] === "Any") return
+    const found = node("call", "dict.get", `Option<${pair(on.t)[1]}>`, [on, propertyName(e.argumentExpression)])
+    return node("cond", "", "Any", [node("isnone", "", "bool", [found]), any("nothing", "Any"), wrapped(node("must", "", pair(on.t)[1], [found]))])
   }
   const anythings = new Set() // objects written in place that can have anything in them
   const shorthand = id => {
@@ -2157,6 +2165,22 @@ function lower(p, f, tools, linked = false) {
     if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(strip(e.expression)) && p.methodOf(p, strip(e.expression))) return simple(() => [node("run", "", "", [methodCall(e, true)])])
     if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression)) {
       const name = e.expression.name.text
+      // An ordinary property, but also under the name __proto__, which an assignment takes for something else.
+      if (e.expression.getText() === "Object.defineProperty" && e.arguments.length === 3 && ts.isObjectLiteralExpression(strip(e.arguments[2]))) return simple(() => {
+        const to = receiver(e.arguments[0]), all = new Map(strip(e.arguments[2]).properties.map(x => [x.name?.getText(), ts.isShorthandPropertyAssignment(x) ? x.name : x.initializer]))
+        if (!isDict(to.t) || to.k !== "name" || all.size !== 4 || !all.get("value") || !["configurable", "enumerable", "writable"].every(x => all.get(x)?.kind === K.TrueKeyword)) cannot("Object.defineProperty")
+        return [node("do", "dict.define", "", [to, propertyName(e.arguments[1]), fit(sure(ts.isShorthandPropertyAssignment(all.get("value").parent) ? shorthand(all.get("value")) : ex(all.get("value"))), pair(to.t)[1])])]
+      })
+      // out[test ? 0 : 1].push(x), where `out` is a tuple of lists.
+      const at = strip(e.expression.expression), which = name === "push" && ts.isElementAccessExpression(at) && strip(at.argumentExpression)
+      if (which && ts.isConditionalExpression(which) && [which.whenTrue, which.whenFalse].every(x => ts.isNumericLiteral(strip(x))) && ts.isIdentifier(strip(at.expression)) && isTuple(kindAt(at.expression))) return simple(() => {
+        const on = ex(at.expression), test = condition(which.condition), [a, b] = [which.whenTrue, which.whenFalse].map(x => {
+          const i = strip(x).text, t = partsOf(on.t)[i] ?? cannot("a tuple at a position that varies")
+          if (!isVec(t) || on.k !== "name") cannot("a tuple at a position that varies")
+          return node("block", "", "", [node("do", "push", "", [node("part", i, t, [on]), ...e.arguments.map(y => (ts.isSpreadElement(y) ? cannot("a tuple at a position that varies") : fit(sure(ex(y)), inner(t))))])])
+        })
+        return [node("if", "", "", [test, a, b])]
+      })
       if (e.expression.getText() === "Object.assign" && e.arguments.length > 1 && !e.arguments.some(ts.isSpreadElement)) return simple(() => {
         const to = receiver(e.arguments[0])
         if (to.t !== ANYTHING || to.k !== "name") cannot("Object.assign")

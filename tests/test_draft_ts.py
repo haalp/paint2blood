@@ -932,6 +932,20 @@ export function swapIndices(data: readonly number[], i: number, j: number): numb
 ''',
 }
 
+# More of what stands in such a library.
+BESIDE = r'''
+import { purry3 } from "./internal/byArity"
+export function swapProps(dataOrKey: object | PropertyKey, keyOrKey?: PropertyKey, key?: PropertyKey): unknown { return purry3(swapPropsImplementation, arguments.length, dataOrKey, keyOrKey, key) }
+const swapPropsImplementation = <T extends object>(data: T, key1: keyof T, key2: keyof T): Record<PropertyKey, unknown> => ({ ...data, [key1]: data[key2], [key2]: data[key1] })
+export const partition = <T>(data: readonly T[], predicate: (value: T, index: number, data: readonly T[]) => boolean): [T[], T[]] => { const out: [T[], T[]] = [[], []]; for (const [index, item] of data.entries()) { const matches = predicate(item, index, data); out[matches ? 0 : 1].push(item) } return out }
+export const fromEntries = (entries: readonly (readonly [PropertyKey, unknown])[]): Record<string, unknown> => { const out: Record<string, unknown> = {}; for (const entry of entries) out[entry[0] as string] = entry[1]; return out }
+export function fromKeys<K extends PropertyKey, V>(data: readonly K[], mapper: (item: K, index: number, data: readonly K[]) => V): Partial<Record<K, V>> {
+  const result: Partial<Record<K, V>> = {}
+  data.forEach((key, index) => { const value = mapper(key, index, data); if (key === "__proto__") { Object.defineProperty(result, "__proto__", { value, configurable: true, enumerable: true, writable: true }) } else { result[key] = value } })
+  return result
+}
+'''
+
 # What is asked of something that may be missing.
 ASKED = r'''
 export const capitalize = <T extends string>(data: T): Capitalize<T> => `${data[0]?.toUpperCase() ?? ""}${data.slice(1)}` as Capitalize<T>
@@ -1659,6 +1673,14 @@ export function twice(n: number): number { return n * 2 }
             text = (port / "src/forms.blood").read_text()
             self.assertIn("of the original; the form that takes its data last is left out\npub fn add(value: f64, addend: f64) -> f64", text)
             self.assertIn("by only tried with functions that don't contradict themselves\npub fn sort(", text)
+
+    def test_tuples_of_lists_and_names_that_are_defined(self):
+        with tempfile.TemporaryDirectory() as d:
+            port, out = self.forms(d, BESIDE)
+            for name in ["swapProps", "fromKeys", "partition", "fromEntries"]:
+                with self.subTest(name):
+                    self.assertRegex(out, rf"█ forms\.{name} +drafted")
+            self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
 
     def test_lists_of_functions(self):
         port, out = self.draft("checks", CHECKS, "--seed", 5)

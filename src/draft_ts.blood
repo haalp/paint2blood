@@ -468,6 +468,7 @@ fn place(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
         let on = place(n.a[0], mut m)?
         return "$on[ecma.${by(n.a[1])}row(${expr(n.a[1], mut m)?.t}, $on.len())?]"
     }
+    if n.k == "part" { return "${place(n.a[0], mut m)?}.${n.v}" }
     fail cannot("a change to something without a name")
 }
 
@@ -628,6 +629,7 @@ fn keyed_change(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
     let on = place(n.a[0], mut m)?
     let of = n.a[0].t.clone()
     if n.v.ends_with(".clear") { return "$on.clear()\n" }
+    if n.v == "dict.define" { return "$on.insert(${owned(n.a[1], mut m)?}, ${owned(n.a[2], mut m)?})\n" }
     if n.v == "dict.merge" { return "ecma.merge_own(mut $on, ${expr(n.a[1], mut m)?.t})\n" }
     let out = ""
     let given: Vec<str> = []
@@ -1056,7 +1058,7 @@ pub fn root(n: Node) -> str {
     // The arrays in a field are one variable, whichever object has them.
     if n.k == "get" { return "${n.a[0].t}.${n.v}" }
     if n.k == "field" && n.a[0].k == "name" { return "${n.a[0].v}.${n.v}" }
-    if n.k == "at" || n.k == "lend" { root(n.a[0]) } else { "" }
+    if n.k == "at" || n.k == "lend" || n.k == "part" { root(n.a[0]) } else { "" }
 }
 /// The same without the field of an object that has a name: while a part of it changes, nothing else of it can be read.
 fn base(n: Node) -> str {
