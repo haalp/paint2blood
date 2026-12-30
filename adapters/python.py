@@ -14,6 +14,7 @@ profile SRC SCRIPT ARG...   run a script, and print how long the functions under
 observe SRC [SCRIPT ARG...]   run a script, or else the doctests under SRC, and print the types that functions without annotations were used with
 """
 import ast, builtins, collections, contextlib, copy, dis, functools, importlib, importlib.util, inspect, itertools, json, math, os, pathlib, re, signal, string, sys, textwrap, time
+import python_reach
 from python_classes import Fields, Guess, add_methods, all_merged, clear, is_static, with_parent
 from python_typed import add_stubs, examples, names_of, results
 from python_given import FUNCTIONS, kind_of
@@ -1859,6 +1860,7 @@ def modules(src, skipped, paths=None):
         homes = homes_of(names, package, package_of(root)[1])
         # nothing_given = object()
         made = [n for n in parsed.body if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name) and ast.unparse(n.value) == "object()"]
+        homes.loaded = parsed.body
         homes.marks = {n.targets[0].id for n in made if sum(isinstance(x, ast.Name) and x.id == n.targets[0].id and not isinstance(x.ctx, ast.Load) for x in ast.walk(parsed)) == 1}
         for n in functions.values():
             # A cache only makes a function faster.
@@ -1965,7 +1967,7 @@ def facts(src, observed=None):
     project = list(modules(src, skipped))
     types = Types(project, observed and json.loads(pathlib.Path(observed).read_text(encoding="utf-8")))
     add_methods(project, types)
-    changes = Changes(project, types, shape)
+    changes, reached = Changes(project, types, shape), python_reach.reaching(project, types)
     for module, imports, functions, variables, *_ in project:
         for name, node in functions.items():
             key, about = f"{module}.{name}", None
@@ -1975,6 +1977,8 @@ def facts(src, observed=None):
             except Exception as error:
                 about = {"module": module, "name": name, "line": node.lineno, "trouble": FAILED.get(key) or failure_of(error), "lines": node.end_lineno - node.lineno + 1,
                          "params": [], "returns": "", "uses": [], "method": hasattr(node, "method")}
+            if (module, name) in reached:
+                about["uses"].insert(0, {"what": "reaches", "name": reached[module, name], "origin": ""})
             found.append(about)
     json.dump({"root": str(root_of(src)), "functions": found, "skipped": skipped}, sys.stdout)
 
@@ -2002,6 +2006,7 @@ def find_modules(root):
     sys.path.insert(0, str(above))
     if PACKAGE:
         sys.path.append(root)
+    python_reach.guard(root)
 
 
 def bring(module):
@@ -2222,6 +2227,7 @@ def run(root, work, wired=None):
         args = [build(k, v) for (_, k), v in zip(params, request["args"])]
         sys.setrecursionlimit(frames() + 1000)  # the usual limit, all of it for this function
         before = [json.dumps(flat(k, v)) for (_, k), v in zip(params, args)]
+        python_reach.stopped.clear()
         try:
             value = call(*args)
             back = [(k, v) for (name, k), v in zip(params, args) if name in changed]
@@ -2243,6 +2249,8 @@ def run(root, work, wired=None):
             for (name, _), v in zip(params, args):
                 if name in changed and any(id(x) in of for x in inside(v)):
                     reply = json.dumps({"shares": name})
+        if python_reach.stopped:
+            reply = json.dumps({"skip": f"it {python_reach.stopped[0]}"})
         for (name, k), v, sent in zip(params, args, before):
             if name not in changed and not same_text(k, v, sent):
                 reply = json.dumps({"changes": name})
@@ -2834,10 +2842,20 @@ def observe(src, script=None, *args):
         import doctest
         find_modules(str(root_of(src)))
         process = os.getpid()
+        reached = python_reach.reaching(project, types)
+        # An example runs only when no name in it leads outside, also when that is the function of another example.
+        methods, away = {name.split(".")[1] for _, name in reached if "." in name}, {}
+        for module, _, _, _, _, _, _, homes_ in project:
+            brought = {x for x in homes_ if {types.find(module, ast.Name(x), types.functions), types.find(module, ast.Name(x), types.classes)} & set(reached)}
+            away[module] = methods | brought | {name for home, name in reached if home == module}
+        finder, runner = doctest.DocTestFinder(), doctest.DocTestRunner(verbose=False)
         with Watch(wanted, looked):
             for module in paths:
                 try:
-                    doctest.testmod(bring(module))
+                    for test in finder.find(bring(module)):
+                        names = {x for e in test.examples for x in re.findall(r"\w+", e.source)}
+                        if test.examples and not names & away[module]:
+                            runner.run(test)
                 except (Exception, SystemExit) as error:
                     skipped.append(f"{module}: {type(error).__name__}: {error}".replace("\n", " "))
                 if os.getpid() != process:

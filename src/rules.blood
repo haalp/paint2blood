@@ -109,6 +109,19 @@ fn library(language: str) -> Library {
     }
 }
 
+/// What a function does outside of the program, itself or through others. It is never run then.
+fn reach_problem(f: Function) -> str {
+    for u in f.uses {
+        if u.what == "reaches" { return u.name.clone() }
+        if u.what != "module" { continue }
+        for (names, what) in [("net net/http net/smtp net/rpc http https http2 dgram tls node:net node:http node:https node:http2 node:dgram node:tls std::net", "reaches the network"),
+            ("os/exec child_process node:child_process std::process", "starts or stops processes"), ("fs fs/promises node:fs node:fs/promises std::fs", "reads or writes files")] {
+            if words(names).contains(u.origin) { return "$what through ${u.origin}" }
+        }
+    }
+    ""
+}
+
 fn signature_problem(f: Function) -> str {
     if !f.trouble.is_empty() { return f.trouble.clone() }
     for p in f.params {
@@ -188,7 +201,8 @@ pub fn judge(facts: Facts, language: str) -> Vec<Item> {
     let at: Map<str, u64> = Map.new()
     let named: Map<str, str> = Map.new()
     for f in facts.functions {
-        let reason = signature_problem(f)
+        let reason = reach_problem(f)
+        if reason.is_empty() { reason = signature_problem(f) }
         // The original is built with it, and what it is handed there is known.
         if f.guest && reason.is_empty() { reason = "is from another crate" }
         let aside = language == "rust" && !reason.is_empty() && (reason == "is from another crate" || f.trouble.is_empty() || f.trouble == "is generic" || f.trouble == "changes its arguments" || (f.trouble.starts_with("makes ") && f.trouble.ends_with("whose type has no equal in Blood"))) && body_problem(f, lib).is_empty()

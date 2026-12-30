@@ -249,6 +249,12 @@ fn stored_types(config: std.json.Value) -> str fails { Stop } {
     types.encode()
 }
 
+/// Why no function is left. Those in `before` were fine by their source, so that scan doesn't say it.
+fn nothing(items: Vec<rules.Item>, before: Vec<str>) -> str {
+    for i in items { if before.contains(i.key) { return "nothing to paint; ${i.key}: ${i.reason}" } }
+    "nothing to paint; scan shows why"
+}
+
 /// `types` is "" to go on with those the port has.
 fn start(src: str, port: str, language: str, types: str, scratch: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { std.sys.IoError, std.json.Bad, std.Malformed, Stop } {
@@ -257,9 +263,10 @@ fn start(src: str, port: str, language: str, types: str, scratch: str) needs { s
     let found = facts(src, language, known, scratch)?
     let items = rules.judge(found, language)
     rules.refuse(mut items, prime.clashes(items))
-    if paintable(items).len() > 0 { prepare(mut items, language, found.root, scratch)? }
+    let before = [i.key.clone() for i in paintable(items)]
+    if before.len() > 0 { prepare(mut items, language, found.root, scratch)? }
     let ready = paintable(items)
-    if ready.is_empty() { fail Stop { message: "nothing to paint; scan shows why" } }
+    if ready.is_empty() { fail Stop { message: nothing(items, before) } }
     let added = prime.write_port(port, ready)?
     if config is .Object { keys, values } {
         if known != stored_types(config)? {
@@ -467,9 +474,10 @@ fn open_port(port: str) -> Project needs { std.sys.Host }
     let found = facts(origin, language, stored_types(config)?, scratch)?
     let items = rules.judge(found, language)
     rules.refuse(mut items, prime.clashes(items))
-    if paintable(items).len() > 0 { prepare(mut items, language, found.root, scratch)? }
+    let before = [i.key.clone() for i in paintable(items)]
+    if before.len() > 0 { prepare(mut items, language, found.root, scratch)? }
     let ready = paintable(items)
-    if ready.is_empty() { fail Stop { message: "nothing to paint; scan shows why" } }
+    if ready.is_empty() { fail Stop { message: nothing(items, before) } }
     let domains = config.get("domains") ?? .Null
     check_domains(domains, ready)?
     let tolerance = (config.get("tolerance") ?? .Null).as_f64() ?? 0.0
@@ -1279,6 +1287,8 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     let unchecked: u64 = 0
     let within: u64 = 0
     let nearly: u64 = 0
+    // Those that match for calls without some of their arguments.
+    let fewer: Set<str> = Set.new()
     for r in rows {
         if !d.bodies.contains(r.key) { continue }
         if r.status == .Wrong { drop_draft(mut d, tried.items, r.key, "translated, but it differs: ${r.detail}") }
@@ -1287,7 +1297,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     }
     for r in rows {
         if !d.bodies.contains(r.key) { continue }
-        if narrowed.contains(r.key) { within += 1 } else if r.status == .Painted && r.detail.contains(CLOSE) { nearly += 1 } else if r.status == .Painted { checked += 1 } else { unchecked += 1 }
+        if narrowed.contains(r.key) { within += 1 } else if r.status == .Painted && ![i.key.clone() for i in tried.items if i.key == r.key && !i.f.without.is_empty()].is_empty() { let _new = fewer.insert(r.key.clone()) } else if r.status == .Painted && r.detail.contains(CLOSE) { nearly += 1 } else if r.status == .Painted { checked += 1 } else { unchecked += 1 }
         d.notes.insert(r.key.clone(), if r.status == .Painted { "drafted, ${r.detail}" } else { "drafted, not checked: ${r.detail}" })
     }
     if d.bodies.len() > 0 {
@@ -1324,13 +1334,13 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
     }
     for i in p.items {
         if d.notes.lookup(i.key) is .Some(note) {
-            let mark = if note.starts_with("drafted, only") || note.contains(CLOSE) && !note.starts_with("drafted, not") { "▓" } else if note.starts_with("drafted, not") { "▒" } else if note.starts_with("drafted,") { "█" } else { "░" }
+            let mark = if fewer.contains(i.key) || note.starts_with("drafted, only") || note.contains(CLOSE) && !note.starts_with("drafted, not") { "▓" } else if note.starts_with("drafted, not") { "▒" } else if note.starts_with("drafted,") { "█" } else { "░" }
             say("$mark ${pad(i.key, 32)} $note${if note.starts_with("drafted,") { also_typed(p.items, i.key) } else { "" }}")?
         }
     }
     let took = ""
     took.push_f64((std.sys.Clock.now() - began).to_f64() / 1_000_000_000.0, 1)
-    say("\n$checked of ${d.waiting.len()} unwritten functions drafted and matching the original, ${if within > 0 { "$within matching only for the smaller numbers that are in paint.json now, " } else { "" }}${if nearly > 0 { "$nearly matching with floats that differ in the last digits at most, " } else { "" }}$unchecked drafted but not checked, ${d.waiting.len() - checked - within - nearly - unchecked} left as stubs. Seed $seed, ${took}s.\nRun check to redraw the map.")?
+    say("\n$checked of ${d.waiting.len()} unwritten functions drafted and matching the original, ${if within > 0 { "$within matching only for the smaller numbers that are in paint.json now, " } else { "" }}${if fewer.len() > 0 { "${fewer.len()} matching only for calls without some optional arguments, " } else { "" }}${if nearly > 0 { "$nearly matching with floats that differ in the last digits at most, " } else { "" }}$unchecked drafted but not checked, ${d.waiting.len() - checked - within - fewer.len() - nearly - unchecked} left as stubs. Seed $seed, ${took}s.\nRun check to redraw the map.")?
 }
 
 fn number(args: Vec<str>, i: u64) -> u64 fails { Stop } {

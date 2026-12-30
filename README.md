@@ -174,7 +174,7 @@ Anyone can run it in a fork; [its runs](https://github.com/haalp/paint2blood/act
 | [jpvanhal/inflection](https://github.com/jpvanhal/inflection) at `1d1699d` | 13 | 12 | 7 | 0 |
 | [python-humanize/humanize](https://github.com/python-humanize/humanize) at `5455ef8` | 36 | 6 | 3 | 0 |
 
-"Matching" leaves out what matches only for smaller numbers, which `draft` counts apart. "Not checked" means too few usable inputs to tell; give those a domain in `paint.json` and run `check`. That second look
+"Matching" leaves out what matches only for smaller numbers and what matches only for calls without some optional arguments, which `draft` counts apart. "Not checked" means too few usable inputs to tell; give those a domain in `paint.json` and run `check`. That second look
 found two that take too long there: the adjugate of a matrix in Python and a search in Rust.
 
 Floats have to match to the last digit. For `**`, `math.exp`, `math.log`, `math.log2` and `math.log10`, `draft` uses the same steps as the C library Python
@@ -183,7 +183,7 @@ library gives those digits. If it doesn't, as with other C libraries, and for si
 above 1): its line starts with ▓ and says so, the last line of `draft` counts it apart, and `paint.json` has its name under `close`. Where the last digit could decide something else, as in `floor(log10(x))`, and
 in the other languages, a function is left out unless `paint.json` sets a `tolerance`. Sums follow your Python, as 3.12 and later round them better. A function inside another is written next to it, with its cache if it has one; when its types aren't written, its calls tell. A `deque` is a list, so taking from its front costs more.
 A function that takes a function, as in `Callable[[int], bool]`, is tried with a few small ones, the same on both sides. `*args` is a list and keyword-only arguments are ordinary ones in the port; a function with `**kwargs` stays out.
-A generator, or a function that returns an iterator, becomes one that gives a list of everything, and its stub says so; `wire` leaves it alone, and one that may never end stays out. So does a result of `tuple[T, ...]`, or of iterators inside a tuple or list. An optional argument that has no counterpart in Blood, such as `too_short: Exception | None = None`, is left out when nothing in the project gives it: the stub says `only for calls without too_short`, all comparisons leave it out too, and `wire` doesn't use such a port.
+A generator, or a function that returns an iterator, becomes one that gives a list of everything, and its stub says so; `wire` leaves it alone, and one that may never end stays out. So does a result of `tuple[T, ...]`, or of iterators inside a tuple or list. An optional argument that has no counterpart in Blood, such as `too_short: Exception | None = None`, is left out when nothing in the project gives it: the stub says `only for calls without too_short`, its line in `draft` starts with ▓ and isn't counted as matching, all comparisons leave it out too, and `wire` doesn't use such a port.
 Regular expressions run on a small engine of their own ([`pyre.blood`](adapters/pylists/src/pyre.blood)), which stops at what it doesn't know; `re.VERBOSE`, atomic groups and conditions
 in a pattern are left out. The nodes of
 trees and linked lists, classes with `left: Node | None` or the like, are kept in one list, and a reference is a place in it. Functions that read such a structure, build one or change
@@ -432,6 +432,8 @@ There is no sandbox, so only use it on code that you would run yourself. [SECURI
 
 - **It builds and runs your project.** Use it only on code you trust.
 - "Pure" is a guess from the source. `scan` misses side effects hidden behind other objects.
+- A function that reaches the network, starts processes or writes files, itself or through others of the project, is refused by `scan` with that as the reason, and no command runs it; `types --doctests` leaves
+  out the examples that name one. For Python, whatever `scan` misses is stopped when it tries to, also while a module is loaded, except in a script that you give to `types` or `worth`.
 - Matching on sampled inputs isn't a proof.
 - Rust functions are copied out with the constants, types and functions of the crate that they use. One that needs more is set aside, with the compiler's reason. Types of other crates are read where Cargo has already put them: run `cargo fetch` first. Nothing is downloaded, and the functions of those crates aren't counted. One with a build script isn't read.
 - `draft` writes only simple functions. A Go string that isn't UTF-8, or half of a surrogate pair in TypeScript, can't be a Blood `str`, so a port traps there.

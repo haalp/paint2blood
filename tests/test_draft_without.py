@@ -86,10 +86,11 @@ class Without(unittest.TestCase):
             run = lambda *args: subprocess.run([str(ROOT / "paint2blood"), *map(str, args)], capture_output=True, text=True).stdout
             run("prime", root / "lib", root / "port")
             out = run("draft", root / "port", "--seed", 3, "--cases", 100)
-            for name in ("one", "middle", "first", "tribonacci", "coded", "rest", "pairs", "digits", "rising", "bits"):
+            for name in ("tribonacci", "coded", "rest", "pairs", "digits", "rising", "bits"):
                 self.assertRegex(out, rf"█ m.{name} ")
             for name, gone in (("one", "wrong"), ("middle", "wrong"), ("first", "default")):
-                self.assertRegex(out, rf"m.{name} .*for calls without {gone}")
+                self.assertRegex(out, rf"▓ m.{name} .*for calls without {gone}")
+            self.assertIn("7 of 10 unwritten functions drafted and matching the original, 3 matching only for calls without some optional arguments, 0 drafted but not checked, 0 left as stubs", out)
             self.assertNotIn("m.asked", out)  # another function gives it what has no counterpart
             self.assertIn("only for calls without wrong", (root / "port/src/m.blood").read_text())
             self.assertIn(" 0 differ", run("check", root / "port", "--seed", 101, "--cases", 300))
