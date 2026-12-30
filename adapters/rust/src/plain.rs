@@ -71,9 +71,12 @@ fn traits(file: &File) -> (Traits, Parts) {
     // `impl<T: Primitive> Pixel for Rgb<T>` is there for an `Rgb<u8>`. One can need another.
     // A struct says what it is, and an enum can be many things. No trait has the name of a keyword.
     out.insert("enum".into(), file.items.iter().filter_map(|i| if let Item::Enum(e) = i { Some(e.ident.to_string()) } else { None }).collect());
-    let mut parts = Parts(HashMap::new(), file.items.iter().filter_map(|i| if let Item::Type(t) = i { matches!(&*t.ty, Type::Path(TypePath { qself: Some(_), .. })).then(|| (t.ident.to_string(), t.clone())) } else { None }).collect());
+    let mut parts = Parts(HashMap::new(), file.items.iter().filter_map(|i| if let Item::Type(t) = i { matches!(&*t.ty, Type::Path(TypePath { qself: Some(_), .. })).then(|| (t.ident.to_string(), t.clone())) } else { None }).collect(), HashMap::new());
     for i in &file.items {
         let Item::Impl(i @ ItemImpl { trait_: Some(_), .. }) = i else { continue };
+        if let Some((of, names)) = parameters(&i.self_ty).filter(|(_, names)| names.iter().all(|n| i.generics.type_params().any(|p| p.ident == n))) {
+            for x in &i.items { if let ImplItem::Type(x) = x { let mut t = x.ty.clone(); Written(&i.self_ty).visit_type_mut(&mut t); parts.2.insert(format!("{of}::{}", x.ident), (names.clone(), t)); } }
+        }
         if !i.generics.params.is_empty() || arguments(&i.self_ty).is_empty() && !matches!(&*i.self_ty, Type::Path(p) if p.path.get_ident().is_some()) { continue }
         for x in &i.items { if let ImplItem::Type(x) = x { let mut t = x.ty.clone(); Written(&i.self_ty).visit_type_mut(&mut t); parts.0.insert(format!("{}::{}", i.self_ty.to_token_stream(), x.ident), t); } }
     }
@@ -100,7 +103,9 @@ fn traits(file: &File) -> (Traits, Parts) {
 
 /// The types that belong to others: `<Rgb<u8>>::Part` is `u8`.
 /// The others are names for such types: `type Part<I> = <<I as View>::Dot as Dot>::Part;`.
-struct Parts(HashMap<String, Type>, HashMap<String, ItemType>);
+///
+/// And what a generic type gives for any arguments, by the names of its parameters: `T` for `Rgb<T>`.
+struct Parts(HashMap<String, Type>, HashMap<String, ItemType>, HashMap<String, (Vec<String>, Type)>);
 
 struct Put<'a>(&'a Parts);
 
@@ -112,6 +117,15 @@ impl VisitMut for Put<'_> {
         let (Some(first), Some(last)) = (path.segments.first(), path.segments.last()) else { return };
         let of = match qself { Some(q) => q.ty.to_token_stream().to_string(), None if path.segments.len() == 2 && first.arguments.is_none() => first.ident.to_string(), None => String::new() };
         if let Some(to) = self.0.0.get(&format!("{of}::{}", last.ident)) { *t = to.clone(); return }
+        if let Some(q) = qself {
+            let given = arguments(&q.ty);
+            if let Some((names, to)) = self.0.2.get(&format!("{}::{}", type_name(&q.ty), last.ident)).filter(|x| x.0.len() == given.len()) {
+                let mut to = to.clone();
+                Named(&names.iter().cloned().zip(given.into_iter().cloned()).collect()).visit_type_mut(&mut to);
+                *t = to;
+                return;
+            }
+        }
         let Some(other) = self.0.1.get(&last.ident.to_string()).filter(|a| of.is_empty() && path.segments.len() == 1 && a.generics.type_params().count() == given.len() && !given.is_empty()) else { return };
         let mut to = (*other.ty).clone();
         Named(&other.generics.type_params().map(|p| p.ident.to_string()).zip(given).collect()).visit_type_mut(&mut to);
@@ -673,6 +687,15 @@ fn settle_types(file: &mut File, traits: &Traits, everywhere: &dyn Fn(&str) -> O
         made.insert(name.to_string(), Made { item: item.clone(), args: own.iter().map(|n| all[n].clone()).collect(), of: name.to_string(), used: found, impls: vec![] });
         names.insert(name.to_string(), all);
     }
+    // One that is taken for something with itself in it, also through others, would have no end.
+    let leads: HashMap<String, HashSet<String>> = made.iter().map(|(n, m)| { let mut all = HashSet::new(); m.args.iter().for_each(|t| link::words(t.to_token_stream(), &mut all)); (n.clone(), all) }).collect();
+    let round = |n: &String| {
+        let (mut seen, mut left) = (HashSet::new(), vec![n.clone()]);
+        while let Some(x) = left.pop() { for y in leads.get(&x).into_iter().flatten() { if y == n { return true } if seen.insert(y.clone()) { left.push(y.clone()) } } }
+        false
+    };
+    made.retain(|n, _| !round(n));
+    names.retain(|n, _| made.contains_key(n));
     if made.is_empty() { return (made, HashMap::new()) }
     let mut whole = HashMap::new();
     for (at, item) in file.items.iter_mut().enumerate() {
@@ -1374,6 +1397,7 @@ pub fn plain(file: &mut File, name: &str, text: &str, linked: &mut link::Linked,
     let mut aliases = Aliases::of(file);
     if !aliases.1.is_empty() { aliases.visit_file_mut(file) }
     let (own, parts) = traits(file);
+    if !parts.2.is_empty() { Put(&parts).visit_file_mut(file) }
     let (lifetimes, lasting) = settle_lifetimes(file);
     let (mut made, mut whole) = settle_types(file, &own, &|n| args.get(linked.homes.get(n).unwrap_or(&format!("{name}.{n}"))).cloned());
     if !made.is_empty() { Taken(&made).visit_file_mut(file) }

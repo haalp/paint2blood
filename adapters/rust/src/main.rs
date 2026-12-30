@@ -322,6 +322,8 @@ struct Module {
     name: String,
     /// It is from another crate, which isn't what is being ported.
     guest: bool,
+    /// The crates that the project names and whose source isn't there, with the names of their packages.
+    absent: HashMap<String, String>,
     text: String,
     file: File,
     /// The functions that change their arguments, which are read as giving them back.
@@ -390,8 +392,13 @@ fn load(src: &str) -> (Vec<Module>, Vec<String>) {
     // What the project depends on is read as well when it is there, in a workspace: its types can be in signatures here.
     let mut crates = vec![(String::new(), root.to_path_buf(), files, build)];
     let mut at = 0;
+    let mut absent = HashMap::new();
+    // The outermost folder with a Cargo.toml is that of the project.
+    let near = crates[0].1.ancestors().filter(|d| d.join("Cargo.toml").exists()).last().unwrap_or(root).to_path_buf();
     while at < crates.len() {
-        for (name, dir, features) in crates[at].3.neighbours(&crates[at].1) {
+        // Those that a dependency has itself aren't the project's.
+        if at > 0 && !crates[at].1.starts_with(&near) { at += 1; continue }
+        for (name, dir, features) in crates[at].3.neighbours(&crates[at].1, &mut absent) {
             if crates.iter().any(|c| c.0 == name || c.1 == dir) { continue }
             let mut files = vec![];
             rust_files(&dir, &mut files);
@@ -468,7 +475,7 @@ fn load(src: &str) -> (Vec<Module>, Vec<String>) {
             for a in all { if !seen.contains(&a) { seen.push(a) } }
         }
     }
-    let mut out: Vec<Module> = project.names().iter().map(|s| Module { name: s.name.clone(), guest: !s.krate.is_empty(), text: String::new(), file: File { shebang: None, attrs: vec![], items: vec![] }, changes: HashMap::new(),
+    let mut out: Vec<Module> = project.names().iter().map(|s| Module { name: s.name.clone(), absent: absent.clone(), guest: !s.krate.is_empty(), text: String::new(), file: File { shebang: None, attrs: vec![], items: vec![] }, changes: HashMap::new(),
         methods: HashMap::new(), made: HashMap::new(), lifetimes: HashMap::new(), constants: HashMap::new(), generic: HashMap::new(), linked: Default::default(), macros: macros.clone() }).collect();
     left = (0..out.len()).filter(|n| !guests.contains(n)).collect();
     seen.clear();
@@ -489,7 +496,7 @@ fn load(src: &str) -> (Vec<Module>, Vec<String>) {
             Err(why) => { if s.krate.is_empty() { skipped.push(format!("{}: {why}", s.name)) } continue }
         };
         leads(&linked, &mut left, &mut seen);
-        out[n] = Module { name: s.name.clone(), guest: !s.krate.is_empty(), text: s.text.clone(), file, changes, methods, made, lifetimes, constants, generic, linked, macros: macros.clone() };
+        out[n] = Module { name: s.name.clone(), absent: absent.clone(), guest: !s.krate.is_empty(), text: s.text.clone(), file, changes, methods, made, lifetimes, constants, generic, linked, macros: macros.clone() };
     }
     (out, skipped)
 }
@@ -961,6 +968,12 @@ fn describe(m: &Module, s: &Scope, f: &ItemFn) -> Value {
     let how = if all.iter().all(|n| filled(n)) { "makes" } else { "uses" };
     let unseen = all.into_iter().filter(|n| how == "makes" || !filled(n)).min().map(|n| format!("{how} {n}, whose type has no equal in Blood")).unwrap_or_default();
     if trouble.is_empty() { trouble = &unseen }
+    // What it is handed or gives back could be read, if only it was there.
+    let mut words = HashSet::new();
+    link::words(f.sig.to_token_stream(), &mut words);
+    let from = |n: &String| s.imports.get(n).map_or(n.as_str(), |p| p.trim_start_matches("::").split("::").next().unwrap()).to_string();
+    let missing = words.iter().filter_map(|n| m.absent.get(&from(n))).min().map(|n| format!("needs the source of `{n}`; run cargo fetch")).unwrap_or_default();
+    if !missing.is_empty() { trouble = &missing }
     let output = m.changes.get(&f.sig.ident.to_string()).and_then(|c| c.output.clone()).or(match &f.sig.output { ReturnType::Type(_, t) => Some((**t).clone()), _ => None });
     let faults = output.iter().filter(|t| ok_type(t).is_some()).filter_map(|t| arguments(t).get(1).map(|e| type_name(e))).filter(|n| s.types.contains(n)).collect();
     let mut uses = Uses { scope: s, local: local.0, data: !mentions(f, s).is_empty(), named: mentions(f, s), faults, out: vec![] };
@@ -1015,12 +1028,23 @@ fn untold(m: &Module, f: &ItemFn, why: &str) -> Value {
 
 fn facts(src: &str) {
     let (modules, skipped) = load(src);
-    let mut out = vec![];
-    for m in modules.iter().filter(|m| !m.guest) {
-        match guarded(|| scope(m)) {
-            Ok(s) => out.extend(m.functions().map(|f| guarded(|| describe(m, &s, f)).unwrap_or_else(|why| untold(m, f, &why)))),
-            Err(why) => out.extend(m.functions().map(|f| untold(m, f, &why))),
-        }
+    let scopes: Vec<std::cell::OnceCell<std::result::Result<Scope, String>>> = modules.iter().map(|_| Default::default()).collect();
+    let told = |n: usize, f: &ItemFn| match scopes[n].get_or_init(|| guarded(|| scope(&modules[n]))) {
+        Ok(s) => guarded(|| describe(&modules[n], s, f)).unwrap_or_else(|why| untold(&modules[n], f, &why)),
+        Err(why) => untold(&modules[n], f, why),
+    };
+    let mut out: Vec<Value> = modules.iter().enumerate().filter(|(_, m)| !m.guest).flat_map(|(n, m)| m.functions().map(move |f| (n, f))).map(|(n, f)| told(n, f)).collect();
+    // What those call in other crates is told too, as it has to be as pure as they are.
+    let mut others: HashMap<String, (usize, &ItemFn)> = modules.iter().enumerate().filter(|(_, m)| m.guest).flat_map(|(n, m)| m.functions().map(move |f| (format!("{}.{}", m.name, f.sig.ident), (n, f)))).collect();
+    let mut at = 0;
+    while at < out.len() && !others.is_empty() {
+        let home = out[at]["module"].as_str().unwrap_or("").to_string();
+        let calls: Vec<String> = out[at]["uses"].as_array().into_iter().flatten().filter(|u| u["what"] == "function").map(|u| {
+            let origin = u["origin"].as_str().filter(|o| !o.is_empty()).unwrap_or(&home);
+            format!("{origin}.{}", u["name"].as_str().unwrap_or(""))
+        }).collect();
+        for c in calls { if let Some((n, f)) = others.remove(&c) { let mut one = told(n, f); one["guest"] = json!(true); out.push(one) } }
+        at += 1;
     }
     println!("{}", json!({"root": src, "functions": out, "skipped": skipped}));
 }
@@ -1192,6 +1216,20 @@ fn or_missing(sig: &Signature, whole: &impl ToTokens) -> String {
     format!("{}{MISSING}{}", whole.to_token_stream(), quote::quote!(#sig { crate::p2b::missing() }))
 }
 
+/// A function, or an implementation with one, in the form that only says that it's missing. Those that call it still build.
+fn only_said(text: &str) -> Option<String> {
+    let missing = |sig: &Signature| Some(format!("{}\n", or_missing(sig, &quote::quote!()).split_once(MISSING)?.1));
+    match syn::parse_str(text).ok()? {
+        Item::Fn(f) => Some(format!("pub {}", missing(&f.sig)?)),
+        Item::Impl(i) => {
+            let [ImplItem::Fn(f)] = &i.items[..] else { return None };
+            let head = ItemImpl { items: vec![], ..i.clone() }.to_token_stream().to_string();
+            Some(format!("{} pub {} }}\n", head.trim_end().strip_suffix('}')?, missing(&f.sig)?.trim_end()))
+        }
+        _ => None,
+    }
+}
+
 /// Whether a key is that of what a trait asks for.
 fn is_ask(key: &str) -> bool { key.starts_with('#') && key.contains(".trait ") && key.contains(": ") }
 
@@ -1322,6 +1360,11 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
                 if gone { key.push('!') }
                 text = if gone { missing } else { as_is }.to_string();
             }
+            if what.starts_with("method ") && dropped.contains(&key) {
+                let Some(missing) = only_said(&text) else { continue };
+                key.push('!');
+                text = missing;
+            }
             if dropped.contains(&key) { continue }
             let start = on.lines(&out) + 1;
             out += text.trim_end();
@@ -1343,7 +1386,13 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
             };
             if !wanted.contains(&key) {
                 // Others may call it.
-                let key = format!("#{key}");
+                let mut key = format!("#{key}");
+                let mut text = text;
+                if dropped.contains(&key) && !is_test(&f.attrs) {
+                    let Some(missing) = only_said(&text) else { continue };
+                    key.push('!');
+                    text = missing;
+                }
                 if !dropped.contains(&key) && !is_test(&f.attrs) {
                     out += &text;
                     places.push((key, start, on.lines(&out)));

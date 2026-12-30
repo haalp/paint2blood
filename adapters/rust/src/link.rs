@@ -574,6 +574,10 @@ impl Short<'_> {
     }
 }
 
+fn moved(q: &mut Option<QSelf>, before: usize, after: usize) {
+    if let Some(q) = q { if q.position > 0 { q.position = (q.position + after).saturating_sub(before) } }
+}
+
 impl VisitMut for Short<'_> {
     /// `W: Write` tells which of the two it is.
     fn visit_trait_bound_mut(&mut self, b: &mut TraitBound) {
@@ -636,6 +640,18 @@ impl VisitMut for Short<'_> {
             if self.changed { m.tokens = new }
         }
         self.changed |= before;
+    }
+
+    /// `<Self as Deref>::Target`: what is in front of the `>` can get longer or shorter.
+    fn visit_type_path_mut(&mut self, t: &mut TypePath) {
+        let before = t.path.segments.len();
+        visit_mut::visit_type_path_mut(self, t);
+        moved(&mut t.qself, before, t.path.segments.len());
+    }
+    fn visit_expr_path_mut(&mut self, e: &mut ExprPath) {
+        let before = e.path.segments.len();
+        visit_mut::visit_expr_path_mut(self, e);
+        moved(&mut e.qself, before, e.path.segments.len());
     }
 
     fn visit_path_mut(&mut self, p: &mut Path0) {

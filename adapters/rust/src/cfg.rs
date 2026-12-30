@@ -4,6 +4,39 @@ use syn::visit_mut::{self, VisitMut};
 
 pub struct Build { pub features: HashSet<String> }
 
+/// The source of a crate from where Cargo keeps what it fetched: the version in the project's Cargo.lock, or without one
+/// the newest that fits what is asked for. `Some(None)` is one that is there and can't be read here.
+fn registered(name: &str, asked: &str, dir: &Path) -> Option<Option<PathBuf>> {
+    let home = std::env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cargo")))?;
+    let numbers = |v: &str| -> Vec<u64> { v.split(['.', '-', '+']).map_while(|n| n.trim().parse().ok()).take(3).collect() };
+    let locked: Vec<String> = dir.ancestors().find_map(|d| std::fs::read_to_string(d.join("Cargo.lock")).ok()).map(|t| t.split("[[package]]").filter(|p| p.contains(&format!("name = \"{name}\"\n")))
+        .filter_map(|p| p.split("version = \"").nth(1)?.split('"').next().map(String::from)).collect()).unwrap_or_default();
+    let want = numbers(asked.trim_start_matches(['^', '=', '~', ' ']));
+    // `0.25.8` fits 0.25.10 and not 0.26.0: the first number that isn't 0 stays.
+    let stays = want.iter().position(|n| *n > 0).map_or(want.len(), |i| i + 1);
+    let fits = |v: &[u64]| v.len() == 3 && v[..stays.min(3)] == want[..stays] && *v >= want[..];
+    let mut all: Vec<(Vec<u64>, PathBuf)> = std::fs::read_dir(home.join("registry/src")).ok()?.flatten().filter_map(|r| std::fs::read_dir(r.path()).ok()).flatten().flatten().filter_map(|e| {
+        let file = e.file_name().into_string().ok()?;
+        let version = file.strip_prefix(name)?.strip_prefix('-')?.to_string();
+        let v = numbers(&version);
+        (version.starts_with(|c: char| c.is_ascii_digit()) && fits(&v) && !version.contains('-') && (locked.is_empty() || locked.contains(&version))).then(|| (v, e.path()))
+    }).collect();
+    all.sort();
+    let (_, path) = all.pop()?;
+    // What a build script decides isn't known, and a macro that is a program isn't run.
+    let text = std::fs::read_to_string(path.join("Cargo.toml")).ok()?;
+    if path.join("build.rs").exists() || text.contains("proc-macro = true") || !path.join("src/lib.rs").exists() { return Some(None) }
+    // One on top of something that can only be there once, such as a library of the system or a pool of threads, isn't pure.
+    let folder = path.parent()?;
+    let linked = text.split("\n[dependencies.").skip(1).map(|t| t.split("\n[").next().unwrap_or("")).filter(|t| !t.contains("optional = true")).filter_map(|t| t.split(']').next()).any(|name| {
+        std::fs::read_dir(folder).is_ok_and(|all| all.flatten().any(|e| {
+            e.file_name().to_str().and_then(|f| f.strip_prefix(name)).and_then(|f| f.strip_prefix('-')).is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+                && std::fs::read_to_string(e.path().join("Cargo.toml")).is_ok_and(|t| t.contains("\nlinks = "))
+        }))
+    });
+    Some((!linked).then(|| path.join("src")))
+}
+
 impl Build {
     /// The default features of the crate that `src` belongs to.
     pub fn of(src: &Path) -> Build { Build::with(src, vec!["default".to_string()]) }
@@ -33,9 +66,10 @@ impl Build {
         Build { features }
     }
 
-    /// The crates next to the one that `src` belongs to that it depends on: how they are called here, where they are, and
-    /// the features that they have then.
-    pub fn neighbours(&self, src: &Path) -> Vec<(String, PathBuf, Vec<String>)> {
+    /// The crates that the one that `src` belongs to depends on: how they are called here, where they are, and the features
+    /// that they have then. Those next to it are read, and those that Cargo has on this machine; nothing is fetched. The
+    /// names of those that aren't there go to `absent`, with that of the package.
+    pub fn neighbours(&self, src: &Path, absent: &mut HashMap<String, String>) -> Vec<(String, PathBuf, Vec<String>)> {
         let Some((dir, text)) = src.ancestors().find_map(|d| std::fs::read_to_string(d.join("Cargo.toml")).ok().map(|t| (d, t))) else { return vec![] };
         let quoted = |s: &str| s.split('"').skip(1).step_by(2).map(String::from).collect::<Vec<_>>();
         let mut found: Vec<(String, String)> = vec![];
@@ -49,11 +83,20 @@ impl Build {
         }
         found.into_iter().filter_map(|(name, says)| {
             let after = |key: &str| says.split(key).nth(1).and_then(|r| r.trim_start().strip_prefix('=')).map(str::to_string);
-            let path = quoted(&after("path")?).first()?.clone();
+            let path = after("path").and_then(|p| quoted(&p).first().map(|p| dir.join(p).join("src")));
+            let given = |key: &str| after(key).and_then(|r| quoted(&r).first().cloned());
+            // One that is only there with a feature that this build doesn't have.
+            if path.is_none() && after("optional").is_some_and(|r| r.trim_start().starts_with("true")) && !self.features.contains(&name) && !self.features.contains(&format!("dep:{name}")) { return None }
+            let path = path.or_else(|| {
+                let package = given("package").unwrap_or(name.clone());
+                let found = registered(&package, &given("version").or_else(|| quoted(&says).first().cloned().filter(|_| !says.contains('{'))).unwrap_or_default(), dir);
+                if found.is_none() { absent.insert(name.replace('-', "_"), package); }
+                found.flatten()
+            })?;
             let mut features = if after("default-features").is_some_and(|r| r.trim_start().starts_with("false")) { vec![] } else { vec!["default".to_string()] };
             if let Some(all) = after(" features").or_else(|| after(",features")) { features.extend(quoted(all.split(']').next()?)) }
             features.extend(self.features.iter().filter_map(|f| f.split_once('/').filter(|(n, _)| n.trim_end_matches('?') == name).map(|(_, f)| f.to_string())));
-            Some((name.replace('-', "_"), dir.join(path).join("src"), features))
+            Some((name.replace('-', "_"), path, features))
         }).filter(|(_, dir, _)| dir.is_dir()).collect()
     }
 

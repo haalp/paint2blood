@@ -51,6 +51,8 @@ pub struct Function {
     pub inside: bool = false,
     /// Only functions of the same file can call it.
     pub local: bool = false,
+    /// It is from another crate: only looked at for those that call it, and never listed or counted.
+    pub guest: bool = false,
     /// Whether it leads to a function that calls itself, so that it matters how deep it is. No adapter says this.
     pub counts: bool = false,
 }
@@ -188,7 +190,8 @@ pub fn judge(facts: Facts, language: str) -> Vec<Item> {
     for f in facts.functions {
         let reason = signature_problem(f)
         // The original is built with it, and what it is handed there is known.
-        let aside = language == "rust" && !reason.is_empty() && (f.trouble.is_empty() || f.trouble == "is generic" || f.trouble == "changes its arguments" || (f.trouble.starts_with("makes ") && f.trouble.ends_with("whose type has no equal in Blood"))) && body_problem(f, lib).is_empty()
+        if f.guest && reason.is_empty() { reason = "is from another crate" }
+        let aside = language == "rust" && !reason.is_empty() && (reason == "is from another crate" || f.trouble.is_empty() || f.trouble == "is generic" || f.trouble == "changes its arguments" || (f.trouble.starts_with("makes ") && f.trouble.ends_with("whose type has no equal in Blood"))) && body_problem(f, lib).is_empty()
         if reason.is_empty() { reason = record_problem(f, mut named) }
         if reason.is_empty() { reason = body_problem(f, lib) }
         let key = "${f.module}.${f.name}"
@@ -214,7 +217,10 @@ pub fn judge(facts: Facts, language: str) -> Vec<Item> {
             for h in items[j].f.hints.clone() { if items[i].f.hints.len() < 60 && !items[i].f.hints.contains(h) { items[i].f.hints.push(h.clone()) } }
         }
     }
-    [items[i].clone() for i in order]
+    let outside: Set<str> = Set.new()
+    for i in items { if i.f.guest { let _new = outside.insert(i.key.clone()) } }
+    if outside.is_empty() { return [items[i].clone() for i in order] }
+    [Item { calls: [c.clone() for c in items[i].calls if !outside.contains(c)], ..items[i].clone() } for i in order if !items[i].f.guest]
 }
 
 /// Mark every function that leads to one that calls itself, directly or through others. `inside` are those with such a

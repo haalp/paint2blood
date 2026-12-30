@@ -433,7 +433,7 @@ There is no sandbox, so only use it on code that you would run yourself. [SECURI
 - **It builds and runs your project.** Use it only on code you trust.
 - "Pure" is a guess from the source. `scan` misses side effects hidden behind other objects.
 - Matching on sampled inputs isn't a proof.
-- Rust functions are copied out with the constants, types and functions of the crate that they use. One that needs more is set aside, with the compiler's reason.
+- Rust functions are copied out with the constants, types and functions of the crate that they use. One that needs more is set aside, with the compiler's reason. Types of other crates are read where Cargo has already put them: run `cargo fetch` first. Nothing is downloaded, and the functions of those crates aren't counted. One with a build script isn't read.
 - `draft` writes only simple functions. A Go string that isn't UTF-8, or half of a surrogate pair in TypeScript, can't be a Blood `str`, so a port traps there.
 - Blood is pre-alpha and changes often. This was tested with 0.0.27 on Linux x86-64. The tool builds with the Blood you have, and a
   new port names that version. A later Blood may refuse a port that names an older one: raise `toolchain` in its `package.blood`.

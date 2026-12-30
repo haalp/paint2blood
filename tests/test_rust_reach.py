@@ -1,5 +1,5 @@
 """What the Rust adapter takes besides plain data: python3 -m unittest tests.test_rust_reach. They need blood and cargo on PATH."""
-import pathlib, re, subprocess, tempfile, unittest
+import os, pathlib, re, subprocess, tempfile, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -190,6 +190,50 @@ tiny-shape = { path = "../shape", version = "0.1", features = ["named"] }
 pub fn width(s: &Span) -> usize { s.end.saturating_sub(s.start) + s.name.len() }
 pub fn called(s: &tiny_shape::span::Span) -> String { format!("{}!", s.name) }
 pub fn mapped(n: usize) -> usize { tiny_shape::double(n) + 1 }
+""",
+}
+
+# A crate that uses types of others that Cargo has fetched, in several versions, and of one that it hasn't.
+KEPT = {
+    "home/registry/src/index/dots-1.2.3/Cargo.toml": '[package]\nname = "dots"\nversion = "1.2.3"\nedition = "2021"\n',
+    "home/registry/src/index/dots-1.2.3/src/lib.rs": """use std::ops::Deref;
+
+pub trait Part: Copy { fn most() -> Self; }
+impl Part for u8 { fn most() -> u8 { 255 } }
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dot { pub x: u32, pub y: u32 }
+impl Dot { pub fn turned(&self) -> Dot { Dot { x: self.y, y: self.x } } }
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Grid<T> { pub side: u32, pub all: Vec<T> }
+impl<T: Part> Deref for Grid<T> { type Target = [T]; fn deref(&self) -> &<Self as Deref>::Target { &self.all } }
+""",
+    "home/registry/src/index/dots-2.0.0/Cargo.toml": '[package]\nname = "dots"\nversion = "2.0.0"\nedition = "2021"\n',
+    "home/registry/src/index/dots-2.0.0/src/lib.rs": "pub struct Dot;\n",
+    "home/registry/src/index/scripted-0.3.1/Cargo.toml": '[package]\nname = "scripted"\nversion = "0.3.1"\nedition = "2021"\n',
+    "home/registry/src/index/scripted-0.3.1/build.rs": "fn main() {}\n",
+    "home/registry/src/index/scripted-0.3.1/src/lib.rs": "pub struct Done { pub n: u8 }\n",
+    "user/Cargo.toml": """[package]
+name = "user"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+dots = "1.2"
+scripted = "0.3"
+far-away = { version = "1", default-features = false }
+""",
+    "user/src/lib.rs": """use dots::{Dot, Grid};
+use far_away::Star;
+
+pub fn wide(d: &Dot) -> u32 { d.x.max(d.y) }
+pub fn top(g: &Grid<u8>) -> u8 { g.iter().copied().max().unwrap_or(0) }
+pub fn turn(d: &Dot) -> Dot { d.turned() }
+pub fn plain(n: u32) -> u32 { n / 2 }
+pub fn far(s: &Star) -> u32 { s.n }
+pub fn first(s: far_away::Sky) -> u32 { s.n }
+pub fn scripted(d: &scripted::Done) -> u8 { d.n }
 """,
 }
 
@@ -555,8 +599,8 @@ GOING_PORT = {
 }
 
 
-def run(*args):
-    return subprocess.run([ROOT / "paint2blood", *map(str, args)], capture_output=True, text=True, timeout=1800)
+def run(*args, **env):
+    return subprocess.run([ROOT / "paint2blood", *map(str, args)], capture_output=True, text=True, timeout=1800, env={**os.environ, **env})
 
 
 class RustReach(unittest.TestCase):
@@ -596,14 +640,39 @@ class RustReach(unittest.TestCase):
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
                 (root / path).write_text(text)
             said = run("scan", root / "user/src").stdout
-            # What is called over there would have to be ported too.
-            self.assertIn("lib.mapped: depends on tiny_shape/lib.double", said)
+            self.assertIn("lib.mapped(u64) -> u64", said)
             self.assertIn("lib.width(tiny_shape_span.Span) -> u64", said)
-            self.assertIn("2 of 3 functions can be painted", said)
+            # What is called over there isn't one of the project's own.
+            self.assertNotIn("double", said)
+            self.assertIn("3 of 3 functions can be painted", said)
             done = run("prime", root / "user/src", root / "port")
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             done = run("draft", root / "port", "--seed", 5)
-            self.assertIn("2 of 2 unwritten functions drafted and matching the original", done.stdout, done.stdout + done.stderr)
+            self.assertIn("2 of 3 unwritten functions drafted and matching the original", done.stdout, done.stdout + done.stderr)
+
+    def test_types_of_crates_that_cargo_has(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            for path, text in KEPT.items():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(text)
+            # The adapter is built with the real one.
+            run("scan", root / "home/registry/src/index/dots-1.2.3/src")
+            home = str(root / "home")
+            said = run("scan", root / "user/src", CARGO_HOME=home).stdout
+            self.assertIn("lib.wide(dots_lib.Dot) -> u32", said)
+            self.assertIn("lib.top(dots_lib.Grid) -> u8", said)
+            self.assertIn("lib.far: needs the source of `far-away`; run cargo fetch", said)
+            self.assertIn("lib.first: needs the source of `far-away`; run cargo fetch", said)
+            # This one is there, and what its build script does isn't known.
+            self.assertRegex(said, r"lib.scripted: (?!needs the source)")
+            self.assertNotIn("turned", said)
+            self.assertIn("4 of 7 functions can be painted", said)
+            done = run("prime", root / "user/src", root / "port", CARGO_HOME=home)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertIn("4 stubs", done.stdout)
+            done = run("draft", root / "port", "--seed", 5, CARGO_HOME=home)
+            self.assertIn("2 of 4 unwritten functions drafted and matching the original", done.stdout, done.stdout + done.stderr)
 
     def test_a_generic_type_that_others_use(self): self.all_drafted(APART)
 
