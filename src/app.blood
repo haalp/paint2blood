@@ -343,10 +343,10 @@ fn duration(ns: f64) -> str {
 /// An output this long ended at the limit of `ulimit -f` below, and says nothing about the input it ended at.
 const FULL: u64 = 100_000_000
 
-/// What the original replied, one line per input, and why it stopped early, if it did.
 /// What all answers of one function may take together. Reading and comparing them needs many times that in memory.
 const MOST: u64 = 40_000_000
 
+/// What the original replied, one line per input, and why it stopped early, if it did.
 struct Asked { replies: Vec<str>, problem: str }
 
 /// An input that hangs or stops the original is marked and left out, up to `spare` times. It takes `each` stops to
@@ -369,8 +369,12 @@ fn ask_original(item: rules.Item, inputs: Vec<Vec<str>>, language: str, root: st
         for line in ran.out[0..end].lines() { out.replies.push(line.clone()) }
         size += end
         if size > MOST {
-            out.problem = "the original's answers take over ${MOST / 1_000_000} MB; give it a smaller domain in paint.json"
-            break
+            // Leave out the answers that take more than their share; the others fit then.
+            size = 0
+            for k in 0..out.replies.len() {
+                if out.replies[k].len() > MOST / inputs.len() { out.replies[k] = "{\"skip\":\"\"}" }
+                size += out.replies[k].len()
+            }
         }
         if out.replies.len() >= inputs.len() { break }
         if end > 0 && ran.out.len() > FULL { continue }

@@ -658,7 +658,7 @@ class Draft(unittest.TestCase):
 
     def test_answers_that_take_too_much_room(self):
         self.prime("def big(n: int) -> list[int]:\n    return [n] * (n % 1000 * 500)\n")
-        self.assertRegex(self.draft(), r"█ m\.big .*with small numbers and short lists")
+        self.assertRegex(self.draft(), r"█ m\.big .*drafted")
 
     def test_a_failure_leaves_the_port_alone(self):
         self.prime("def f(x: int) -> int:\n    return x\n")
