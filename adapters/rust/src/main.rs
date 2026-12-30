@@ -719,7 +719,9 @@ fn scope(m: &Module) -> Scope {
         if i.trait_.as_ref().is_some_and(|(_, t, _)| t.segments.last().is_some_and(|s| s.ident == "Clone")) { continue }
         // What is only there for some of a generic type is told apart when it is called.
         if s.data.contains_key(&type_name(&i.self_ty)) && !i.generics.params.iter().any(|g| matches!(g, GenericParam::Type(_))) {
-            s.methods.extend(i.items.iter().filter_map(|x| if let ImplItem::Fn(f) = x { Some(f.sig.ident.to_string()) } else { None }));
+            // One of a trait that the type's own method hides stays there for `Trait::name(x)`: `x.name()` is the other.
+            let hidden = |n: &str| i.trait_.is_some() && m.methods.get(&format!("{}_{n}", type_name(&i.self_ty))).is_some_and(|x| !x.of_trait);
+            s.methods.extend(i.items.iter().filter_map(|x| if let ImplItem::Fn(f) = x { Some(f.sig.ident.to_string()) } else { None }).filter(|n| !hidden(n)));
         }
     }
     s

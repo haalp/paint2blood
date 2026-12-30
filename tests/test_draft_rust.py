@@ -1235,6 +1235,12 @@ pub fn thirds(xs: &mut [u8]) { for p in xs.as_chunks_mut::<3>().0 { p.swap(0, 2)
 pub struct One<T>(pub [T; 1]);
 impl Flip for One<u8> { fn flip(&mut self) { self.0[0] = 255 - self.0[0] } fn mix(&mut self, other: &One<u8>) { self.0[0] /= 2; self.0[0] += other.0[0] / 2 } }
 impl One<u8> { pub fn flip(&mut self) { Flip::flip(self); self.0[0] /= 3 } pub fn mix(&mut self, other: &One<u8>) { Flip::mix(self, other) } }
+pub trait Dated { fn year(&self) -> i32; }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Day { n: i32 }
+impl Dated for Day { fn year(&self) -> i32 { self.year() } }
+impl Day { pub const fn year(&self) -> i32 { self.n / 365 } }
+pub fn after(d: &Day) -> i32 { d.year() / 2 + 1 }
 """
 
 CRASH = r"""pub trait Strange { fn strange(&self) -> i64; }
@@ -1676,8 +1682,8 @@ pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_al
 
     def test_traits_that_change_and_powers_of_f32(self):
         port, out = self.draft("small", SMALL, "--seed", 5)
-        self.assertIn("10 of 10 unwritten functions drafted and matching", out)
-        self.assertIn("10 painted, 0 differ", run("check", port, "--all", "--seed", 6).stdout)
+        self.assertIn("12 of 12 unwritten functions drafted and matching", out)
+        self.assertIn("12 painted, 0 differ", run("check", port, "--all", "--seed", 6).stdout)
 
     def test_a_compiler_that_crashes_on_a_copy(self):
         self.assertIn("Wrote 5 stubs", self.primed_with(None)[0])
