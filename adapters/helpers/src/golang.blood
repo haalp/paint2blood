@@ -337,6 +337,20 @@ pub fn lower_rune(c: i32) -> i32 { if std.text.Char.check(c.to_u32()) is .Some(x
     c }
 pub fn upper_rune(c: i32) -> i32 { if std.text.Char.check(c.to_u32()) is .Some(x) { if !recent(x) { return std.text.upper_char(x).to_i32() } }
     c }
+/// The next character that is the same but for upper and lower case, in a circle: unicode.SimpleFold.
+pub fn fold(c: i32) -> i32 {
+    for (from, to) in FOLDS { if from == c { return to } }
+    let low = lower_rune(c)
+    if low != c { low } else { upper_rune(c) }
+}
+/// Those with more than one other form.
+const FOLDS: [(i32, i32); 44] = [(107, 8490), (115, 383), (223, 7838), (229, 8491), (304, 304), (305, 305), (452, 453), (455, 456), (458, 459), (497, 498), (912, 8147), (931, 962), (944, 8163), (946, 976), (949, 1013), (952, 977), (953, 8126), (954, 1008), (956, 181), (960, 982), (961, 1009), (962, 963), (966, 981), (969, 8486), (977, 1012), (1012, 920), (1074, 7296), (1076, 7297), (1086, 7298), (1089, 7299), (1090, 7300), (1098, 7302), (1123, 7303), (7300, 7301), (7777, 7835), (8126, 837), (8147, 912), (8163, 944), (8486, 937), (8490, 75), (8491, 197), (42571, 7304), (64261, 64262), (64262, 64261)]
+pub fn title_rune(c: i32) -> i32 {
+    for (from, to, by) in TITLES { if c >= from && c <= to { return upper_rune(c) + by } }
+    upper_rune(c)
+}
+/// Where the form for a title isn't the upper case.
+const TITLES: [(i32, i32, i32); 4] = [(452, 460, 1), (497, 499, 1), (4304, 4346, -3008), (4349, 4351, -3008)]
 pub fn is_space(c: i32) -> bool { if std.text.Char.check(c.to_u32()) is .Some(x) { std.text.is_whitespace(x) } else { false } }
 
 /// x as a fraction from 0.5 up to 1 and a power of two, for a finite x that isn't 0.

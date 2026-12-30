@@ -2557,6 +2557,21 @@ func sum(xs []int) (t int) {
 	return t
 }
 
+func cut(s string, at int) (string, int, error) {
+	if at < 0 || at > 5 {
+		return "", 0, odd
+	}
+	return s, at * 2, nil
+}
+func Kept(s string, n int) (string, int, bool) {
+	t, twice, err := cut(s, n)
+	twice++
+	if twice > 6 {
+		_, _, err = cut(s, twice)
+	}
+	return t, twice, err == nil
+}
+
 func at(s string, c byte) int {
 	for i := range len(s) {
 		if s[i] == c {

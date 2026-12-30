@@ -4,7 +4,7 @@
 They can't be read where they are: the module is called std there, and only that may import what is internal. Everything stays as it
 is written but for these: imports of the internal packages lead to the copies, what assembly does is done by Go's own version for
 other processors, the few functions that only the runtime has are written out, and where unsafe reads the bits of a float or takes
-bytes for a text, that is done by math and by a copy."""
+bytes for a text, that is done by math and by a copy. A strings.Builder doesn't look whether it was copied."""
 import pathlib, re, shutil, sys
 
 PACKAGES = """bytes cmp container/heap container/list container/ring encoding/ascii85 encoding/base32 encoding/base64 encoding/csv
@@ -16,8 +16,8 @@ LEFT_OUT = re.compile(r"_test\.go$|_native\.go$|index_(?!generic)\w+\.go$|bits_e
 RUNTIME = {
     "internal/bytealg/bytealg.go": [(r'(?s)import \(.*?\n\)\n', ""), (r"(?s)// Offsets into internal/cpu.*?\n\)\n", ""),
                                     (r"func MakeNoZero\(n int\) \[\]byte", "func MakeNoZero(n int) []byte { return make([]byte, n) }")],
-    "strings/builder.go": [(r'\t"internal/abi"\n', ""), (r"\(\*Builder\)\(abi\.NoEscape\(unsafe\.Pointer\(b\)\)\)", "b"),
-                           (r"unsafe\.String\(unsafe\.SliceData\(b\.buf\), len\(b\.buf\)\)", "string(b.buf)"), (r'\t"unsafe"\n', "")],
+    "strings/builder.go": [(r'\t"internal/abi"\n', ""), (r"\taddr \*Builder .*\n\n", ""), (r"(?s)// copyCheck implements.*?\n}\n", ""), (r"\tb\.copyCheck\(\)\n", ""),
+                           (r"\tb\.addr = nil\n", ""), (r"unsafe\.String\(unsafe\.SliceData\(b\.buf\), len\(b\.buf\)\)", "string(b.buf)"), (r'\t"unsafe"\n', "")],
     "internal/stringslite/strings.go": [(r"unsafe\.String\(&b\[0\], len\(b\)\)", "string(b)"), (r'\t"unsafe"\n', "")],
     "internal/strconv/deps.go": [(r'"unsafe"', '"math"')] + [(rf"return \*\(\*{t}\)\(unsafe\.Pointer\(&{x}\)\)", f"return math.{f}({x})") for t, x, f in (
         ("float64", "b", "Float64frombits"), ("float32", "b", "Float32frombits"), ("uint64", "f", "Float64bits"), ("uint32", "f", "Float32bits"))],

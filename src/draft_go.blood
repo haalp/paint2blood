@@ -87,6 +87,18 @@ fn zero(t: str, m: Maker) -> str fails { draft.Cannot } {
     if floating(t) { return "0.0" }
     if t == "bool" || t == "error" { return "false" }
     if t == "str" { return "\"\"" }
+    if t.starts_with("(") {
+        let parts: Vec<str> = []
+        let (deep, from) = (0i64, 1u64)
+        for i in 1..t.len() {
+            let c = t.byte(i)
+            if (c == ',' && deep == 0) || i + 1 == t.len() {
+                parts.push(typed_zero(t[from..i].trim().clone(), m)?)
+                from = i + 1
+            } else if c == '<' || c == '(' { deep += 1 } else if c == '>' || c == ')' { deep -= 1 }
+        }
+        return "(${std.text.join(parts, ", ")})"
+    }
     if t.starts_with("pointer ") { return zero(t[8..t.len()], m)? }
     if t.starts_with("maybe ") || t.starts_with("Option<") { return ".None" }
     if t.starts_with("link ") { return "0" }
@@ -472,6 +484,8 @@ fn library(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         "strings.ToUpper" => "upper",
         "unicode.ToLower" => "lower_rune",
         "unicode.ToUpper" => "upper_rune",
+        "unicode.ToTitle" => "title_rune",
+        "unicode.SimpleFold" => "fold",
         "unicode.IsSpace" => "is_space",
         "strconv.Atoi, _" => "atoi_anyway",
         "math.Max" => "larger",

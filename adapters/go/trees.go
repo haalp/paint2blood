@@ -1723,6 +1723,9 @@ func (m *maker) assigned(s *ast.AssignStmt) Node {
 	if len(s.Lhs) == 2 && len(s.Rhs) == 1 {
 		return m.pair(s)
 	}
+	if call, ok := ast.Unparen(s.Rhs[0]).(*ast.CallExpr); ok && len(s.Rhs) == 1 && isErrorType(m.lhsType(s.Lhs[len(s.Lhs)-1])) {
+		return m.caught(call, s.Lhs[:len(s.Lhs)-1], s.Lhs[len(s.Lhs)-1], s.Tok)
+	}
 	if len(s.Lhs) != len(s.Rhs) {
 		no("several results at once")
 	}

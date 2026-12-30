@@ -332,7 +332,22 @@ func (m *maker) caught(call *ast.CallExpr, values []ast.Expr, failed ast.Expr, t
 		no("a result kept although its error is ignored")
 	}
 	if strings.HasPrefix(value.T, "(") && value.T != "()" {
-		no("several results beside an error that is kept")
+		all := node("skip", "", "")
+		targets := []Node{}
+		for _, x := range values {
+			targets = append(targets, m.target(x, tok))
+		}
+		if slices.ContainsFunc(targets, func(x Node) bool { return x.K != "skip" }) {
+			if f == nil || m.c.p.beside(m.c, m.c.bodies[f]) != "0" {
+				no("a result kept although its error is ignored")
+			}
+			all = node("new", m.fresh("got"), value.T)
+		}
+		made := node("caught", "", value.T, to, all, value)
+		if all.K == "skip" {
+			return made
+		}
+		return node("seq", "", "", made, node("split", "", value.T, append([]Node{node("name", all.V, value.T)}, targets...)...))
 	}
 	into := node("skip", "", "")
 	if len(values) > 0 {
