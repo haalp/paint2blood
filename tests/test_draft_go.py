@@ -2905,6 +2905,65 @@ func Text(s string) (n int, ok bool) {
 }
 '''
 
+TABLES = r'''package tables
+
+import "unsafe"
+
+type info struct {
+	bits uint
+	bias int
+}
+
+var (
+	small = info{23, -127}
+	large = info{52, -1023}
+	table = []uint16{3, 8, 9, 40, 1000}
+)
+
+func size(x int, of *info) int {
+	if of == &small {
+		return x
+	}
+	return x<<(of.bits&7) + of.bias
+}
+func Size(x int, b bool) int {
+	if b {
+		return size(x, &small)
+	}
+	return size(x, &large)
+}
+
+type steps uint64
+
+func one[T ~int | ~uint64](b bool) T {
+	if b {
+		return 1
+	}
+	return 0
+}
+func (s steps) half() steps { return s/2 | one[steps](s%2 != 0) }
+func Half(x uint64) uint64  { return uint64(steps(x).half()) + uint64(one[int](x > 5)) }
+
+func Wide[F float32 | float64](m int) int { return m * int(unsafe.Sizeof(F(0))) }
+func Eight(m int) int {
+	type F = float64
+	return Wide[F](m) + Wide[float32](m)
+}
+func find[S ~[]E, E ~uint16 | ~uint32](s S, v E) (int, bool) {
+	for i := range s {
+		if s[i] >= v {
+			return i, s[i] == v
+		}
+	}
+	return len(s), false
+}
+func Known(x int) (int, bool) {
+	v, all := uint16(x&1023), table
+	i, ok := find(all, v)
+	return i + len(all), ok
+}
+'''
+
 UNNIL = r'''package unnil
 
 type box struct{ xs []int }
@@ -3106,6 +3165,9 @@ class DraftGo(unittest.TestCase):
 
     def test_jumps_and_what_only_bodies_have(self):
         self.drafts_all("jumps", JUMPS)
+
+    def test_tables_and_types_that_are_named(self):
+        self.drafts_all("tables", TABLES)
 
     def test_which_error_it_is(self):
         # Those that get an error, or give one of their own type, are only part of the others.

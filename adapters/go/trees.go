@@ -55,6 +55,7 @@ type checker struct {
 	// Every function's declaration, and whether it appends to its arguments once that is known.
 	bodies  map[*types.Func]*ast.FuncDecl
 	growing map[*types.Func]bool
+	readers map[*types.Var]bool // see onlyRead
 	// The numbers of errors, see which.go, and whether one may hold another and something looks into that.
 	codes          map[string]int64
 	wraps, unwraps bool
@@ -474,6 +475,11 @@ func (m *maker) expr(e ast.Expr) Node {
 				return node("not", "", "bool", same)
 			}
 			return same
+		}
+		if e.Op == token.EQL || e.Op == token.NEQ {
+			if made, ok := m.isTable(e); ok {
+				return made
+			}
 		}
 		for i, x := range []ast.Expr{e.X, e.Y} {
 			if other := []ast.Expr{e.Y, e.X}[i]; m.c.info.Types[x].IsNil() {

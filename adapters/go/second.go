@@ -19,7 +19,7 @@ func (p *project) seconds(c *checker) bool {
 				if !ok {
 					return true
 				}
-				x, _ := indexed(ast.Unparen(call.Fun))
+				x, spelled := indexed(ast.Unparen(call.Fun))
 				id := named(x)
 				if id == nil {
 					return true
@@ -33,7 +33,14 @@ func (p *project) seconds(c *checker) bool {
 				if s.Variadic() || s.Params().Len() != len(call.Args) || at.home == nil || at.home.chosen[at.d] == "" {
 					return true
 				}
-				fits, given := true, []types.Type{}
+				fits, given, first := spelled == nil, []types.Type{}, []types.Type{}
+				for _, e := range spelled { // F[int](x), for a type that wasn't chosen
+					t := c.spelled(e)
+					if t == nil {
+						return true
+					}
+					first = append(first, t)
+				}
 				for i, a := range call.Args {
 					t := c.info.TypeOf(a)
 					if t == nil {
@@ -45,7 +52,7 @@ func (p *project) seconds(c *checker) bool {
 				if fits {
 					return true
 				}
-				if name := p.second(c, at, given); name != "" {
+				if name := p.second(c, k, at, first, given); name != "" {
 					id.Name, call.Fun, found = name, x, true
 				}
 				return true
@@ -55,8 +62,29 @@ func (p *project) seconds(c *checker) bool {
 	return found
 }
 
+// spelled is the type that an expression names, also where a call that doesn't fit kept the checker from noting it.
+func (c *checker) spelled(e ast.Expr) types.Type {
+	if tv := c.info.Types[e]; tv.IsType() {
+		return types.Unalias(tv.Type)
+	}
+	switch e := e.(type) {
+	case *ast.Ident:
+		if o, ok := c.info.Uses[e].(*types.TypeName); ok {
+			return types.Unalias(o.Type())
+		}
+		if o, ok := types.Universe.Lookup(e.Name).(*types.TypeName); ok {
+			return o.Type()
+		}
+	case *ast.ArrayType:
+		if of := c.spelled(e.Elt); of != nil && e.Len == nil {
+			return types.NewSlice(of)
+		}
+	}
+	return nil
+}
+
 // second is the name of the function for these arguments, or "".
-func (p *project) second(c *checker, at method, given []types.Type) string {
+func (p *project) second(c *checker, from *pkg, at method, first, given []types.Type) string {
 	file, err := parser.ParseFile(p.fset, p.fset.Position(at.d.Pos()).Filename, nil, parser.SkipObjectResolution)
 	if err != nil {
 		return ""
@@ -85,6 +113,15 @@ func (p *project) second(c *checker, at method, given []types.Type) string {
 		}
 	}
 	i := 0
+	for _, f := range d.Type.TypeParams.List {
+		for _, n := range f.Names {
+			if i < len(first) {
+				to[n.Name] = first[i]
+			}
+			i++
+		}
+	}
+	i = 0
 	for _, x := range d.Type.Params.List {
 		for range max(1, len(x.Names)) {
 			set(x.Type, given[i])
@@ -111,16 +148,25 @@ func (p *project) second(c *checker, at method, given []types.Type) string {
 	}
 	for _, f := range d.Type.TypeParams.List {
 		for _, n := range f.Names {
-			if to[n.Name] == nil || !ok || strings.Contains(to[n.Name].String(), ".") {
-				return "" // a type of its own may not be known there
+			if to[n.Name] == nil || !ok {
+				return ""
 			}
-			e, err := parser.ParseExpr(to[n.Name].String())
+			text := types.TypeString(to[n.Name], func(p *types.Package) string {
+				if from == at.home {
+					return ""
+				}
+				return "elsewhere"
+			})
+			if strings.Contains(text, ".") {
+				return "" // a type that isn't known there
+			}
+			e, err := parser.ParseExpr(text)
 			if err != nil || !simply(e) {
 				return ""
 			}
 			exprs[n.Name] = e
-			for _, r := range to[n.Name].String() {
-				if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			for _, r := range text {
+				if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
 					name += string(r)
 				} else {
 					name += "_"

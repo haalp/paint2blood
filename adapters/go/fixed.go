@@ -6,6 +6,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"strings"
 )
 
 // steady finds those of the project's packages, and what each is set to.
@@ -143,16 +144,32 @@ func (c *checker) reads(e ast.Expr, above []ast.Node) bool {
 			g, ok := c.info.Uses[n.Sel].(*types.Func)
 			return ok && !isPointerType(g.Type().(*types.Signature).Recv().Type()) && !refers(whole)
 		case *ast.AssignStmt:
-			for _, x := range n.Lhs {
+			for i, x := range n.Lhs {
 				if x == e {
 					return false
+				}
+				// Another name for it, which is only read too.
+				if len(n.Lhs) == len(n.Rhs) && n.Rhs[i] == e && n.Tok == token.DEFINE && asIdent(x) != nil && refers(whole) {
+					v, _ := c.info.Defs[asIdent(x)].(*types.Var)
+					return v != nil && c.onlyRead(above[0], v)
 				}
 			}
 			return !refers(whole)
 		case *ast.IncDecStmt, *ast.SliceExpr:
 			return false
 		case *ast.UnaryExpr:
-			return n.Op != token.AND
+			if n.Op != token.AND || i == 0 {
+				return n.Op != token.AND
+			}
+			switch up := above[i-1].(type) {
+			case *ast.CallExpr: // a function that only looks at what it points to
+				return c.handedToRead(up, n)
+			case *ast.BinaryExpr:
+				return up.Op == token.EQL || up.Op == token.NEQ
+			}
+			return false
+		case *ast.BinaryExpr:
+			return n.Op == token.EQL || n.Op == token.NEQ || !refers(whole)
 		case *ast.RangeStmt:
 			if n.X != e {
 				return false
@@ -170,11 +187,116 @@ func (c *checker) reads(e ast.Expr, above []ast.Node) bool {
 			if id, ok := ast.Unparen(n.Fun).(*ast.Ident); ok && c.info.Types[id].IsBuiltin() && (id.Name == "len" || id.Name == "cap") {
 				return true
 			}
-			return !refers(whole)
+			return !refers(whole) || c.handedToRead(n, e)
 		}
 		return !refers(whole)
 	}
 	return false
+}
+
+// handedToRead: this argument goes to a function of the project that only reads it.
+func (c *checker) handedToRead(call *ast.CallExpr, e ast.Expr) bool {
+	to, args := (&leads{c: c}).called(call)
+	if to == nil {
+		return false
+	}
+	given := c.given(to)
+	for i, x := range args {
+		if x == e && i < len(given) {
+			v, _ := given[i].(*types.Var)
+			return v != nil && c.onlyRead(to, v)
+		}
+	}
+	return false
+}
+
+// onlyRead: nothing in there changes the variable or what it leads to, or keeps it.
+func (c *checker) onlyRead(where ast.Node, v *types.Var) bool {
+	if known, ok := c.readers[v]; ok {
+		return known
+	}
+	if c.readers == nil {
+		c.readers = map[*types.Var]bool{}
+	}
+	c.readers[v] = true // for recursion
+	ok, above := true, []ast.Node{}
+	ast.Inspect(where, func(n ast.Node) bool {
+		if n == nil {
+			above = above[:len(above)-1]
+			return true
+		}
+		if id, is := n.(*ast.Ident); is && c.info.Uses[id] == v && !c.reads(id, above) {
+			ok = false
+		}
+		above = append(above, n)
+		return true
+	})
+	c.readers[v] = ok
+	return ok
+}
+
+// isTable reads p == &table, where every pointer of that type leads to a table: then it's the same one when it holds the same.
+func (m *maker) isTable(e *ast.BinaryExpr) (Node, bool) {
+	for i, x := range []ast.Expr{e.X, e.Y} {
+		u, ok := ast.Unparen(x).(*ast.UnaryExpr)
+		if !ok || u.Op != token.AND || asIdent(u.X) == nil {
+			continue
+		}
+		v, _ := m.c.info.Uses[asIdent(u.X)].(*types.Var)
+		if v == nil || m.c.p.steady(m.c)[v] == nil || !m.c.onlyTables(v.Type()) {
+			continue
+		}
+		other := m.expr([]ast.Expr{e.Y, e.X}[i])
+		if !strings.HasPrefix(other.T, "pointer struct") {
+			return Node{}, false
+		}
+		return node("cmp", e.Op.String(), "bool", other, m.expr(u.X)), true
+	}
+	return Node{}, false
+}
+
+// onlyTables: a type of the package's own, of which nothing but tables that all differ is ever pointed to.
+func (c *checker) onlyTables(t types.Type) bool {
+	named, ok := types.Unalias(t).(*types.Named)
+	if !ok || named.Obj().Exported() {
+		return false
+	}
+	fine, seen := true, map[string]bool{}
+	for v, value := range c.p.steady(c) {
+		if types.Identical(v.Type(), named) {
+			parts := ""
+			if made, ok := value.(*ast.CompositeLit); ok {
+				for _, x := range made.Elts {
+					if at := c.info.Types[x].Value; at != nil {
+						parts += at.ExactString() + " "
+					} else {
+						fine = false
+					}
+				}
+			}
+			fine = fine && parts != "" && !seen[parts]
+			seen[parts] = true
+		}
+	}
+	for _, k := range c.p.pkgs {
+		for _, f := range k.files {
+			ast.Inspect(f, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.UnaryExpr:
+					if n.Op == token.AND && c.info.TypeOf(n.X) != nil && types.Identical(c.info.TypeOf(n.X), named) {
+						id := asIdent(ast.Unparen(n.X))
+						fine = fine && id != nil && c.info.Uses[id] != nil && c.p.steady(c)[c.info.Uses[id]] != nil
+					}
+				case *ast.CallExpr:
+					if id := asIdent(n.Fun); id != nil && id.Name == "new" && len(n.Args) == 1 && c.info.TypeOf(n.Args[0]) != nil && types.Identical(c.info.TypeOf(n.Args[0]), named) {
+						fine = false
+					}
+				}
+				return fine
+			})
+		}
+	}
+	return fine
 }
 
 // inserts: all that this method does is to set the keys that it is given to one fixed value, so that the order of such

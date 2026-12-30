@@ -851,6 +851,9 @@ func (p *project) look(c *checker, k *pkg, f *ast.File, d *ast.FuncDecl, gives m
 		case *ast.IncDecStmt:
 			written(n.X)
 		case *ast.CallExpr:
+			if c.info.Types[n].Value != nil {
+				return false // a constant, such as unsafe.Sizeof(x)
+			}
 			at.handsOn(n, func(h handed) {
 				h.whole = own(h.from, h.x)
 				found.handed = append(found.handed, h)
