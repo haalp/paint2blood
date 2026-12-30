@@ -371,6 +371,7 @@ type project struct {
 	checked    *checker
 	besides    map[*ast.FuncDecl]string
 	tables     map[types.Object]ast.Expr // the variables that nothing changes
+	nils       map[*types.Var]bool       // the lists in structs that are compared with nil, see nils.go
 	looked     int                       // how often those were looked for
 	extra      map[*ast.FuncDecl]bool    // generic functions for a second type, see second.go
 	failed     map[*ast.FuncDecl]string  // what this adapter can't handle, and why
@@ -1160,6 +1161,10 @@ func __p2bDecode(raw []byte, v __reflect.Value) error {
 				field = __reflect.ValueOf(own[i]).Elem()
 			} else if !field.CanSet() { // of another package, which doesn't export it
 				field = __reflect.NewAt(field.Type(), __unsafe.Pointer(field.UnsafeAddr())).Elem()
+			}
+			name, _, _ := __strings.Cut(v.Type().Name(), "[")
+			if string(fields[v.Type().Field(i).Name]) == "[]" && __p2bNil[v.Type().PkgPath()+" "+name+"."+v.Type().Field(i).Name] {
+				continue
 			}
 			if err := __p2bDecode(fields[v.Type().Field(i).Name], field); err != nil {
 				return err

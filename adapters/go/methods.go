@@ -426,6 +426,6 @@ func (p *project) setters(k *pkg) string {
 	if cases != "" {
 		cases = "\tswitch x := x.(type) {\n" + cases + "\t}\n"
 	}
-	return "\n// __p2bFields has a pointer to each field of a struct of this package, also of those that reflection can't set.\n" +
+	return p.nilFields() + "\n// __p2bFields has a pointer to each field of a struct of this package, also of those that reflection can't set.\n" +
 		"func __p2bFields(x any) []any {\n" + cases + "\treturn nil\n}\n"
 }

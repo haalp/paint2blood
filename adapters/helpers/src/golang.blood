@@ -986,6 +986,12 @@ fn exactly(x: f64, decimals: u64) -> str {
 }
 /// encoding/json, which also writes what HTML would read as its own in another way.
 pub fn json(text: str) -> Vec<u8> { std.bytes.of_str(text) }
+/// A list for a place where an empty one stands for nil. One that is empty and yet not nil can't be told from that.
+pub fn some<T: Clone>(xs: [T]) -> Vec<T> {
+    assert !xs.is_empty()
+    part_from(xs, 0)
+}
+
 fn json_space(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }
 fn json_digits(data: [u8], from: u64) -> u64 {
     let i = from

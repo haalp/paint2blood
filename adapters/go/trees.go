@@ -223,6 +223,7 @@ type maker struct {
 	depth   int
 	late    *types.Var                // a named result that the first statement sets
 	first   *[]Node                   // the package's tables that the function reads, or nil in one that is written inside
+	strip   []*types.Var              // the arguments to hold as bytes, see stripped
 	outer   bool                      // it is the function itself that is read, not one inside or a copy
 	copying []*ast.FuncDecl           // the functions that are being copied, one for the other
 	bytes   map[types.Object]bool     // texts that are held as bytes, in the copy of a function that takes those
@@ -498,6 +499,9 @@ func (m *maker) expr(e ast.Expr) Node {
 						}
 						return node("not", "", "bool", there)
 					}
+				}
+				if m.asks(other) {
+					return node("cmp", e.Op.String(), "bool", node("call", "len", "i64", m.expr(other)), number(0))
 				}
 				no("a comparison with nil")
 			}
@@ -1821,6 +1825,9 @@ func (m *maker) assigned(s *ast.AssignStmt) Node {
 		targets = append(targets, m.target(s.Lhs[i], s.Tok))
 	}
 	for i := range targets {
+		if v := m.c.listField(s.Lhs[i]); v != nil {
+			values[i] = m.filled(v, s.Lhs[i], s.Rhs[i], values[i])
+		}
 		targets[i], values[i] = m.fitted(s.Lhs[i], targets[i], values[i])
 	}
 	if len(targets) == 1 {
@@ -2012,8 +2019,18 @@ func (m *maker) body(d *ast.FuncDecl) (made Node, problem string) {
 	m.settled(d)
 	m.firmly(d)
 	m.lifted(d)
+	held := []Node{}
+	for _, v := range m.strip {
+		name := m.fresh(v.Name() + "_bytes")
+		held = append(held, node("set", "", "", node("new", name, list), asBytes(node("name", m.name(v), "str"))))
+		m.names[v] = name
+		if m.bytes == nil {
+			m.bytes = map[types.Object]bool{}
+		}
+		m.bytes[v] = true
+	}
 	made = m.whole(signature, d.Body)
-	made.A = append(*m.first, made.A...)
+	made.A = append(append(*m.first, held...), made.A...)
 	return made, ""
 }
 
@@ -2128,7 +2145,14 @@ func trees(src string) {
 		m := start()
 		made, problem, changes, gives, takes := node("block", "", ""), "", []string{}, "", []string{}
 		p.try(d, func() {
-			made, problem = m.body(d)
+			if all := m.stripped(d); len(all) > 0 {
+				m.strip = all
+				made, problem = m.body(d)
+			}
+			if len(m.strip) == 0 || problem != "" {
+				m = start()
+				made, problem = m.body(d)
+			}
 			as, jumps := d.Body, []string{"a jump to a label", "a label", "a break out of a switch", "fallthrough"}
 			if slices.Contains(jumps, problem) {
 				m = start()

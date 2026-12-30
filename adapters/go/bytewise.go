@@ -4,6 +4,7 @@ package main
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 	"maps"
 	"slices"
@@ -132,4 +133,36 @@ func partOf(n Node) Node {
 		return asText(n)
 	}
 	return n
+}
+
+// stripped are the texts among the arguments that a loop takes bytes off, one by one: for .. { s = s[1:] }.
+func (m *maker) stripped(d *ast.FuncDecl) []*types.Var {
+	out := []*types.Var{}
+	given := m.c.given(d)
+	look := func(n ast.Node) bool {
+		s, ok := n.(*ast.AssignStmt)
+		if !ok || len(s.Lhs) != 1 || len(s.Rhs) != 1 || s.Tok != token.ASSIGN || asIdent(s.Lhs[0]) == nil {
+			return true
+		}
+		v, _ := m.c.info.Uses[asIdent(s.Lhs[0])].(*types.Var)
+		x, ok := ast.Unparen(s.Rhs[0]).(*ast.SliceExpr)
+		if !ok || v == nil || asIdent(x.X) == nil || m.c.info.Uses[asIdent(x.X)] != v || m.c.blood(v.Type()) != "str" || slices.Contains(out, v) || !slices.Contains(given, types.Object(v)) {
+			return true
+		}
+		last, _ := x.High.(*ast.BinaryExpr)
+		if x.High == nil && m.c.info.Types[x.Low].Value != nil || x.Low == nil && last != nil && last.Op == token.SUB && m.c.info.Types[last.Y].Value != nil {
+			out = append(out, v)
+		}
+		return true
+	}
+	ast.Inspect(d.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.ForStmt:
+			ast.Inspect(n.Body, look)
+		case *ast.RangeStmt:
+			ast.Inspect(n.Body, look)
+		}
+		return true
+	})
+	return out
 }

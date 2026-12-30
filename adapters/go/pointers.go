@@ -632,7 +632,7 @@ func (m *maker) structure(e *ast.CompositeLit, k string) Node {
 			parts = append(parts, node("part", f.Name(), t, node("zero", "", t)))
 			return
 		}
-		parts = append(parts, node("part", f.Name(), t, m.value(value, t)))
+		parts = append(parts, node("part", f.Name(), t, m.filled(f, nil, value, m.value(value, t))))
 	}
 	for i, x := range e.Elts {
 		f, value := (*types.Var)(nil), x

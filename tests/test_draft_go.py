@@ -2617,6 +2617,50 @@ func twice[T string | []byte](s T, c byte) int { return where(s, c) + where(s[le
 func InText(s string) int                      { return twice(s, 'a') }
 func InBytes(b []byte) int                     { return twice(b, 7) }
 
+func Stripped(s string, low byte) string {
+	for len(s) > 0 && s[0] >= low {
+		s = s[1:]
+	}
+	for len(s) > 0 && s[len(s)-1] >= low {
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
+// lazy copies the text only when something else is put in: until then its list is nil.
+type lazy struct {
+	text string
+	buf  []byte
+	size int
+}
+
+func (l *lazy) put(c byte) {
+	if l.buf == nil {
+		if l.size < len(l.text) && l.text[l.size] == c {
+			l.size++
+			return
+		}
+		l.buf = make([]byte, len(l.text)+1)
+		copy(l.buf, l.text[:l.size])
+	}
+	l.buf[l.size] = c
+	l.size++
+}
+func Swapped(s string, a, b byte) (string, bool) {
+	l := lazy{text: s}
+	for i := range len(s) {
+		if s[i] == a%128 {
+			l.put(b % 128)
+		} else {
+			l.put(s[i])
+		}
+	}
+	if l.buf == nil {
+		return s, false
+	}
+	return string(l.buf[:l.size]), true
+}
+
 func at(s string, c byte) int {
 	for i := range len(s) {
 		if s[i] == c {

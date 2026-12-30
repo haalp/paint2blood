@@ -42,6 +42,8 @@ struct Maker {
     /// The functions written inside this one, by their name in the tree.
     inner: Map<str, str>,
     module: str,
+    /// An argument has the name of the module, so its functions are called by theirs alone.
+    bare: bool,
 }
 
 fn code(t: str) -> Code { Code { t: t.clone(), place: false, loose: false } }
@@ -534,6 +536,7 @@ fn library(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
         let made = as_json(x.t, t)?
         return code(if name.ends_with(", both") { "(golang.json($made), false)" } else { "golang.sure((golang.json($made), false))?" })
     }
+    if name == "golang.some" { return code("golang.some($all)") }
     if name == "encoding/json.Unmarshal" { return code("golang.json_ints($all)") }
     let how = match reading { "strconv.Atoi" => "atoi", "strconv.ParseInt" => "parse_int", "strconv.ParseUint" => "parse_uint", "strconv.ParseBool" => "parse_bool", "strconv.ParseFloat" => "parse_float", _ => "" }
     if !how.is_empty() {
@@ -785,7 +788,9 @@ fn expr(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
                     continue }
                 given.push("${if x.k == "lend" { "mut ${place(x.a[0], mut m)?}" } else { expr(x, mut m)?.t }}")
             }
-            code("${prime.module_namespace(f.module)}.${prime.function_name(f.name)}${if within { "" } else if heap { "_linked" } else if changes { "_in_place" } else { "" }}(${std.text.join(given, ", ")})?")
+            // An argument may have the name of the module.
+            let of = if m.bare && f.module == m.module { "" } else { "${prime.module_namespace(f.module)}." }
+            code("$of${prime.function_name(f.name)}${if within { "" } else if heap { "_linked" } else if changes { "_in_place" } else { "" }}(${std.text.join(given, ", ")})?")
         },
         "fn" => code(n.v),
         "apply" => {
@@ -1563,7 +1568,8 @@ pub fn body(item: rules.Item, whole: rules.Function, tree: Body, known: Map<str,
     if keys && (leaves_nil(n) || { let some = false
         for f in tree.inner { if leaves_nil(f) { some = true } }
         some }) { fail cannot("a map that may be nil") }
-    let m = Maker { known: known.clone(), records: records.clone(), ends: [], temporaries: 0, wraps: false, locals: Set.new(), empties: !keys, inner, module: item.f.module.clone() }
+    let m = Maker { known: known.clone(), records: records.clone(), ends: [], temporaries: 0, wraps: false, locals: Set.new(), empties: !keys, inner, module: item.f.module.clone(), bare: false }
+    for p in item.f.params { if prime.function_name(p.name) == prime.module_namespace(item.f.module) { m.bare = true } }
     let head = ""
     let out = ""
     for i in 0..item.f.params.len() {
