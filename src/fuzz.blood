@@ -531,6 +531,40 @@ pub fn lived(items: Vec<rules.Item>, kind: str, replies: Vec<str>) -> Lived fail
     out
 }
 
+/// Up to `count` distinct argument lists of very small values: numbers up to 3, lists that are mostly of one length, and texts of a few
+/// letters with characters among those. They pass checks that others hardly ever do, such as that three things fit together.
+pub fn tiny(item: rules.Item, count: u64, seed: u64) -> Vec<Vec<str>> {
+    let own = seed
+    for b in std.bytes.of_str(item.key) { own = std.rand.splitmix_mix(own ^ b.to_u64()) }
+    let rng = std.rand.seeded(own ^ 3)
+    let texts: Vec<str> = ["\"a\"", "\"b\"", "\"ab\"", "\"ba\"", "\"abc\"", "\"\""]
+    for h in item.f.hints { if h.starts_with("\"") { texts.push(h.clone()) } }
+    let seen: Set<str> = Set.new()
+    let out: Vec<Vec<str>> = []
+    for n in 0..count * 4 {
+        if out.len() == count { break }
+        let size = between(mut rng, 0, 4)
+        let least = if n % 3 == 0 { 0u64 } else { size }
+        let args: Vec<str> = []
+        for p in item.f.params {
+            // The bytes of a text that the original looks for, and what may come after it.
+            if p.kind == "Vec<u8>" && n % 2 == 0 {
+                let text = (std.json.Value.parse(texts[rng.below(texts.len())]) ?? .Null).as_str() ?? ""
+                let items = ["$b" for b in std.bytes.of_str(text)]
+                for _i in 0..rng.below(4) { items.push("${between(mut rng, 97, 99)}") }
+                args.push("[${std.text.join(items, ", ")}]")
+                continue
+            }
+            let range = if p.kind == "i32" || p.kind == "u8" || p.kind == "Vec<u8>" { "[97, 99]" } else { "[0, 3]" }
+            let domain = std.json.Value.parse("{\"range\": $range, \"whole\": true, \"length\": [$least, $size], \"only\": true, \"hints\": [${std.text.join(texts, ", ")}]}") ?? .Null
+            let at = PAST + rng.below(40)
+            args.push(sample(kinds.read(p.kind), mut rng, domain, at))
+        }
+        if seen.insert(std.text.join(args, ", ")) { out.push(args) }
+    }
+    out
+}
+
 /// Up to `count` distinct argument lists with objects that their class made. One that only the class calls gets what it was called with.
 pub fn reached(item: rules.Item, made: Map<str, Lived>, domains: std.json.Value, count: u64, seed: u64, small: bool) -> Vec<Vec<str>> {
     let own = seed

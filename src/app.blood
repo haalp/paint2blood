@@ -614,6 +614,14 @@ fn compare(p: Project, o: Options, seed: u64, mut timings: str, mut speeds: Vec<
             }
             tried = again
         }
+        if p.language == "go" && tried.row.status == .Weak && !item.f.params.is_empty() && (p.domains.get(item.key) ?? .Null).is_null() {
+            let fewer = fuzz.tiny(item, o.cases, seed)
+            let again = attempt(p, o, binary, item, fewer, ask_original(item, fewer, p.language, p.root, p.scratch, std.num.min(o.timeout, 3), 4, 40)?)?
+            if again.row.status == .Painted || again.row.status == .Wrong {
+                tried = again
+                small = true
+            }
+        }
         let Tried { row, inputs, wants, gots, .. } = tried
         if small && row.status == .Painted { row.detail.push(", with small numbers and short lists") }
         if o.bench && row.status == .Painted {
