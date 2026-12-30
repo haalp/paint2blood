@@ -5,12 +5,13 @@ HERE=os.path.dirname(os.path.abspath(__file__))
 P=[]
 for r in json.load(open(HERE+'/../bench/coverage/projects.json')):
     lang=r['name'].split('-')[0]; at=f"{SOURCES}/{r['name']}"
+    # Go's standard library: bench/coverage/gostd.py makes the folder that was measured out of src.
     drafts=sorted(glob.glob(f"{OUT}/{r['name']}/*.draft.txt"))
     if drafts and not os.path.exists(at):
         subprocess.run(['git','init','-q',at],check=True); subprocess.run(['git','-C',at,'fetch','-q','--depth','1','https://github.com/'+r['repository'],r['commit']],check=True); subprocess.run(['git','-C',at,'checkout','-q','FETCH_HEAD'],check=True)
     for d in drafts:
         part=os.path.basename(d)[:-10]; inside='/'.join(x for x in (r['folder'].strip('.'),part if r['split'] else '') if x)
-        P.append((d[:-10],f'{at}/{inside}'.rstrip('/'),lang,r['repository'],f"https://github.com/{r['repository']}/blob/{r['commit']}/{inside}".rstrip('/'),part if r['split'] else ''))
+        P.append((d[:-10],f'{at}/{inside}'.rstrip('/'),lang,r['repository'],f"https://github.com/{r['repository']}/blob/{r['commit']}/{'src' if r['repository']=='golang/go' else inside}".rstrip('/'),part if r['split'] else ''))
 snake=lambda n:re.sub(r'(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])','_',n).lower()
 files={}
 def text(p):
