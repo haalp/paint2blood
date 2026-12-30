@@ -1,6 +1,7 @@
 """The fields of plain Python classes and what is in them, and their methods as functions, for python.py."""
 import ast, copy
 from python_changes import FAILED, careful, is_path
+from python_without import leave_out
 
 FORBIDDEN = {"__new__", "__setattr__", "__getattr__", "__getattribute__", "__delattr__", "__get__", "__set__", "__init_subclass__", "__del__"}
 # Methods of a kind of their own that become functions like any other.
@@ -765,6 +766,7 @@ def add_methods(project, types, every=False):
                     made, lost.name, lost.method, lost.decorator_list, lost.asked, lost.first = lost, function_name(name, n.name), n.name, [], False, n.lineno
                 if made:
                     functions[made.name] = made
+    leave_out(project, types)
     # What one yields may come from another.
     while any([careful(module, node.name, node, lambda: gather(types, module, node)) for module, _, functions, *_ in project for node in functions.values()]):
         types.results.clear()

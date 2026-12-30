@@ -110,6 +110,18 @@ class Library(ast.NodeTransformer):
         if self.built(n, "map") and len(n.args) == 2 and isinstance(n.args[0], ast.Name) and n.args[0].id in ("any", "all") and n.args[0].id not in self.own | self.others:
             x = self.fresh("each")
             return one(f"[{n.args[0].id}({x}) for {x} in OVER]", n, OVER=n.args[1])
+        if self.is_call(n, "zip_longest") and len(n.args) == 2 and set(named) <= {"fillvalue"} and not any(isinstance(x, ast.Starred) for x in n.args):
+            made = one("list(list(A), list(B), OTHER)", n, A=n.args[0], B=n.args[1], OTHER=named.get("fillvalue", ast.Constant(None)))
+            made.longest = True
+            return made
+        if self.built(n, "zip") and len(n.args) == 2 and not named:
+            for k in (0, 1):
+                over, rest = n.args[k], n.args[1 - k]
+                if self.is_call(over, "cycle") and len(over.args) == 1 and isinstance(over.args[0], ast.Name) and isinstance(rest, ast.Name):
+                    # zip(cycle(key), text)
+                    i = self.fresh("i")
+                    n.args[k] = one(f"[OVER[{i} % len(OVER)] for {i} in range(len(REST) if OVER else 0)]", n, OVER=over.args[0], REST=rest)
+                    return n
         if self.of(n.func, "math") == "sumprod" and not named and (len(n.args) == 2 and not any(isinstance(x, ast.Starred) for x in n.args)
                                                                    or len(n.args) == 1 and isinstance(n.args[0], ast.Starred) and self.is_call(n.args[0].value, "tee") and len(n.args[0].value.args) == 1):
             both = n.args if len(n.args) == 2 else [n.args[0].value.args[0]] * 2
@@ -214,6 +226,16 @@ class Library(ast.NodeTransformer):
             # The set may grow on the way.
             n.body = [*filled("if ITEM in SET:\n    continue", n, ITEM=ast.Name(n.target.id, ast.Load()), SET=n.iter.args[0].value), *n.body]
             n.iter = n.iter.args[1]
+        if isinstance(n, (ast.Assign, ast.Return)) and n.value:
+            # What takewhile() looks at twice gets a name.
+            found = [x for x in ast.walk(n.value) if (self.is_call(x, "takewhile") or self.is_call(x, "dropwhile")) and len(x.args) == 2]
+            inner = {id(y) for x in ast.walk(n.value) if isinstance(x, (ast.Lambda, ast.IfExp, ast.BoolOp)) for y in ast.walk(x)} \
+                | {id(y) for x in ast.walk(n.value) if isinstance(x, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) for y in ast.walk(x) if not any(y is z for z in ast.walk(x.generators[0].iter))}
+            if len(found) == 1 and id(found[0]) not in inner and isinstance(found[0].args[1], ast.Call) and self.built(found[0].args[1], "zip") | self.built(found[0].args[1], "map") | self.built(found[0].args[1], "range"):
+                name = self.fresh("items")
+                before = filled(f"{name} = list(OVER)", n, OVER=found[0].args[1])
+                found[0].args[1] = ast.copy_location(ast.Name(name, ast.Load()), n)
+                return [*before, n]
         if isinstance(n, ast.For):
             made = self.fed(n)
             if made:

@@ -252,6 +252,12 @@ pub fn float(a: Int) -> f64 fails { paint.Raise } {
     if std.f64.is_infinite(out) { fail paint.Raise { kind: "OverflowError" } }
     if a.below { -out } else { out }
 }
+/// math.prod(xs)
+pub fn product(xs: Vec<i64>) -> Int {
+    let out = Int.of(1)
+    for x in xs { out = out.mul(Int.of_signed(x)) }
+    out
+}
 /// abs(a)
 pub fn size(a: Int) -> Int { made(false, a.digits.clone()) }
 /// `a / b`, rounded once.

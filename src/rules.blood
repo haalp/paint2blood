@@ -36,6 +36,8 @@ pub struct Function {
     pub typed: str = "",
     /// The original gives its values one by one. The port gives a list of all of them.
     pub listed: bool = false,
+    /// Optional arguments that the port doesn't have: it is only for calls without them.
+    pub without: Vec<str> = [],
     /// What a stub says of how the original is taken.
     pub note: str = "",
     /// The argument that is the original's *args, and those that it only takes by name.

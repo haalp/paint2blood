@@ -1210,6 +1210,8 @@ class Trees:
             self.no(n, n.unclear)
         if hasattr(n, "grouped"):
             return tree("call", "grouped", *map(self.expr, n.args))
+        if hasattr(n, "longest"):
+            return tree("call", "longest", *map(self.expr, n.args))
         if hasattr(n, "sumprod"):
             return tree("call", "sumprod", *map(self.expr, n.args))
         if hasattr(n, "strict"):
@@ -1855,6 +1857,13 @@ def modules(src, skipped, paths=None):
                         constants.pop(name, None)
         package = module.split(".") if parts[-1] == "__init__" and len(parts) > 1 else list(parts[:-1])
         homes = homes_of(names, package, package_of(root)[1])
+        # nothing_given = object()
+        made = [n for n in parsed.body if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name) and ast.unparse(n.value) == "object()"]
+        homes.marks = {n.targets[0].id for n in made if sum(isinstance(x, ast.Name) and x.id == n.targets[0].id and not isinstance(x.ctx, ast.Load) for x in ast.walk(parsed)) == 1}
+        for n in functions.values():
+            # A cache only makes a function faster.
+            n.decorator_list = [d for d in n.decorator_list if not (isinstance(d, (ast.Name, ast.Attribute)) or isinstance(d, ast.Call) and all(isinstance(x, ast.Constant) for x in [*d.args, *(k.value for k in d.keywords)]))
+                                or not caches(d.func if isinstance(d, ast.Call) else d, homes)]
         classes = {n.name: n for n in parsed.body if isinstance(n, ast.ClassDef)}
         if path.with_suffix(".pyi").is_file():
             try:
@@ -1870,6 +1879,12 @@ def modules(src, skipped, paths=None):
                     with contextlib.suppress(Exception):
                         simplify(node, homes, {*functions, *classes, *variables})
         yield module, imports, functions, variables, constants, names, classes, homes
+
+
+def caches(n, homes):
+    if isinstance(n, ast.Name):
+        return homes.get(n.id) in (("functools", "lru_cache"), ("functools", "cache"))
+    return isinstance(n.value, ast.Name) and homes.get(n.value.id) == ("functools", "") and n.attr in ("lru_cache", "cache")
 
 
 def homes_of(names, package, whole):
@@ -1940,7 +1955,7 @@ def described(module, name, node, imports, variables, functions, types, changes)
     return {"module": module, "name": name, "line": node.lineno, "trouble": trouble,
                   "lines": node.end_lineno - node.lineno + 1, "params": params,
                   "changes": changes.names[key], "gives": changes.gives[key],
-                  "returns": combined(returns, key, changes), "either": types.either, "typed": " and ".join(sources), "method": hasattr(node, "method"), "anew": makes_new(node, returns, changes.names[key]), "listed": getattr(node, "listed", False) or getattr(node, "rows", False),
+                  "returns": combined(returns, key, changes), "either": types.either, "typed": " and ".join(sources), "method": hasattr(node, "method"), "anew": makes_new(node, returns, changes.names[key]), "listed": getattr(node, "listed", False) or getattr(node, "rows", False), "without": getattr(node, "without", []),
                   "rest": getattr(node, "spread", ("", []))[0], "named": getattr(node, "spread", ("", []))[1],
                   "uses": uses(node, {p["name"]: p["kind"] for p in params}, imports, variables, functions, module, types, changes)}
 

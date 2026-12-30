@@ -1394,6 +1394,14 @@ fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
         if listed(name, a) is .Some(c) { return c }
         fail Cannot { why: "$name() with these arguments" }
     }
+    if name == "longest" && a.len() == 3 {
+        let all: Vec<str> = ["${owned(a[0])}", "${owned(a[1])}"]
+        if a[0].kind == a[1].kind && a[0].kind == "Vec<${a[2].kind}>" { return code("pylists.longest([${std.text.join(all, ", ")}], ${a[2].t})", "Vec<${a[0].kind}>") }
+        if a[0].kind == a[1].kind && a[0].kind.starts_with("Vec<") && a[2].kind == "none" {
+            let some: Vec<str> = ["[Option.Some(x.clone()) for x in ${x.t}]" for x in [a[0].clone(), a[1].clone()]]
+            return code("pylists.longest([${std.text.join(some, ", ")}], .None)", "Vec<Vec<Option<${inside(a[0].kind, "Vec")}>>>")
+        }
+    }
     if name == "sumprod" && a[0].kind == "Vec<i64>" && a[1].kind == a[0].kind { return code("pylists.sumprod(${a[0].t}, ${a[1].t})?", "i64") }
     if name == "grouped" && (hashes(inside(a[1].kind, "Vec")) || a[1].kind == "Vec<bool>") {
         let (of, key) = (inside(a[0].kind, "Vec"), inside(a[1].kind, "Vec"))
@@ -1405,7 +1413,7 @@ fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
     if name == "sized" { return code("pylists.sized(${fit(a[0], "i64")?.t})?", "i64") }
     if name == "len" && count == 1 && n.a[0].k != "list" && is_tuple(a[0].kind) { return after(a[0], "${parts_of(a[0].kind, "(").len()}", "i64", mut m) }
     if name == "math.prod" && count == 1 && (a[0].kind == "Vec<i64>" || a[0].kind == "Vec<f64>") {
-        if m.digits.wide && a[0].kind == "Vec<i64>" { fail Cannot { why: "math.prod() with 128 bits" } }
+        if m.digits.wide && a[0].kind == "Vec<i64>" { return code("wides.product(${a[0].t})", WIDE) }
         return code("pylists.product_of${if a[0].kind == "Vec<f64>" { "_floats" } else { "" }}(${a[0].t})", inside(a[0].kind, "Vec"))
     }
     if name.starts_with("math.") { return maths(name[5..name.len()], a, m.digits)? }
@@ -1727,6 +1735,7 @@ fn method(n: Node, mut m: Maker) -> Code fails { Cannot } {
         }
     }
     let on = sure(expr(row(n.a[0]), "", mut m)?)?
+    if on.kind == "i64" && n.v == "bit_length" && n.a.len() == 1 { return code("pylists.bit_length(${on.t})", "i64") }
     if on.kind == "Map<?>" && n.v == "get" && n.a.len() == 3 {
         // What it gives without the key says what it holds.
         let (key, value) = (expr(n.a[1], "", mut m)?.kind.clone(), expr(n.a[2], "", mut m)?.kind.clone())

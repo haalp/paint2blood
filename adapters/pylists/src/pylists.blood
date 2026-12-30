@@ -24,6 +24,24 @@ pub fn sumprod(a: Vec<i64>, b: Vec<i64>) -> i64 fails { paint.Raise } {
     out
 }
 
+/// n.bit_length()
+pub fn bit_length(n: i64) -> i64 {
+    let left = if n < 0 { (-(n + 1)).to_u64() + 1 } else { n.to_u64() }
+    let out: i64 = 0
+    while left > 0 {
+        left /= 2
+        out += 1
+    }
+    out
+}
+
+/// zip_longest(), with what comes in the place of items that aren't there.
+pub fn longest<T: Clone>(rows: Vec<Vec<T>>, other: T) -> Vec<Vec<T>> {
+    let size: u64 = 0
+    for r in rows { size = std.num.max(size, r.len()) }
+    [[if i < r.len() { r[i].clone() } else { other.clone() } for r in rows] for i in 0..size]
+}
+
 /// xs.index(x, start)
 pub fn index_from<T: Eq>(xs: Vec<T>, x: T, start: i64) -> i64 fails { paint.Raise } {
     let first = if start < 0 { std.num.max(start + xs.len().to_i64(), 0) } else { start }
