@@ -570,7 +570,7 @@ fn compare(p: Project, o: Options, seed: u64, mut timings: str, mut speeds: Vec<
         let near = fuzz.wants_near(item, p.domains.get(item.key) ?? .Null)
         let made = live(p, item, seed, near, mut lives)?
         let own: Vec<Vec<str>> = if made.is_empty() { [] } else { fuzz.reached(item, made, p.domains, o.cases, seed, near) }
-        let inputs = fuzz.cases(item, p.domains.get(item.key) ?? .Null, o.cases, seed)
+        let inputs = fuzz.cases(item, p.domains.get(item.key) ?? .Null, o.cases, seed, 0, p.language == "typescript")
         let enough = own.len() >= ENOUGH || (own.len() > 0 && own.len() >= o.cases)
         // Half of the inputs have any values in the fields, and half are objects that the class makes.
         if near && !own.is_empty() { inputs = own.clone() }
@@ -581,7 +581,7 @@ fn compare(p: Project, o: Options, seed: u64, mut timings: str, mut speeds: Vec<
         for most in [20u64, 8] {
             // Other inputs may go without a method that isn't there, which changes nothing about these.
             if asked.problem.is_empty() || item.f.params.is_empty() || enough || verdict.lacking(asked.replies)? { break }
-            let fewer = fuzz.cases(item, p.domains.get(item.key) ?? .Null, o.cases, seed, most)
+            let fewer = fuzz.cases(item, p.domains.get(item.key) ?? .Null, o.cases, seed, most, p.language == "typescript")
             let again = ask_original(item, fewer, p.language, p.root, p.scratch, std.num.min(o.timeout, 3), 4, 40)?
             if again.problem.is_empty() {
                 inputs = fewer

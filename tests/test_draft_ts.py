@@ -1411,7 +1411,7 @@ export function twice(n: number): number { return n * 2 }
                 (src / name).write_text(text)
             run("prime", src, port)
             out = run("draft", port, "--seed", 5).stdout
-            for name in ["mapValues", "mapped", "invert", "pickBy", "omit", "pick", "countBy", "isNullish"]:
+            for name in ["mapValues", "mapped", "invert", "pickBy", "omit", "pick", "prop", "countBy", "isNullish"]:
                 with self.subTest(name):
                     self.assertRegex(out, rf"█ objects\.{name} +drafted")
             self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)

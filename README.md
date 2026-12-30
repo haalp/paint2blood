@@ -370,7 +370,7 @@ Blood from another language costs extra and isn't included. For larger pieces of
 
 - `check` runs the current original each time, so a change there shows up as a difference.
 - Inputs come from the types: edge cases first, then random values with a new seed every run. A third of those fit each other: lists of
-  one length, and numbers that are places in them. A name or a path that TypeScript looks for in a value of any type is often one that is there. For Rust, some are made from the texts and numbers in the original's own source.
+  one length, and numbers that are places in them. A name or a path that TypeScript looks for in an object or a value of any type is often one that is there. For Rust, some are made from the texts and numbers in the original's own source.
 - A method of a class would mostly get objects that the class never has, such as a heap out of order. So in TypeScript every other input starts from one that the
   original makes itself: its constructor is called, and then up to 12 of its methods that change it, picked at random, with random arguments. The object after each step is an
   input for any method. A `private` or `protected` method gets what it was called with on the way. When a method differs only on objects that the class doesn't make, it counts as a match, and its line

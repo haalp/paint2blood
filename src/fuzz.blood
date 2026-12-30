@@ -573,12 +573,12 @@ fn way(mut rng: std.rand.Rng, value: std.json.Value) -> Vec<std.json.Value> {
             v = items.at(i) ?? .Null
             continue
         }
-        if ((v.get("Object") ?? .Null).get("f0") ?? .Null) is .Object { keys, values } {
-            if keys.len() == 0 { break }
-            let i = rng.below(keys.len())
-            out.push(.Str(keys[i].clone()))
-            v = values[i].clone()
-        } else { break }
+        // An object is a list of names with their values.
+        let pairs = (v.get("Object") ?? .Null).get("f0") ?? .Null
+        if pairs.len() == 0 { break }
+        let pair = pairs.at(rng.below(pairs.len())) ?? .Null
+        out.push(pair.at(0) ?? .Null)
+        v = pair.at(1) ?? .Null
     }
     out
 }
@@ -600,8 +600,8 @@ fn way_text(mut rng: std.rand.Rng, k: kinds.Kind, kind: str, steps: Vec<std.json
 }
 
 /// Up to `count` distinct argument lists. `most` is above 0 for an original that takes too long or stops on ordinary
-/// inputs: no number is larger, and lists are short.
-pub fn cases(item: rules.Item, domains: std.json.Value, count: u64, seed: u64, most: u64 = 0) -> Vec<Vec<str>> {
+/// inputs: no number is larger, and lists are short. `present`: a text after an object is often a name that it has, and so is a text in a list.
+pub fn cases(item: rules.Item, domains: std.json.Value, count: u64, seed: u64, most: u64 = 0, present: bool = false) -> Vec<Vec<str>> {
     let own = seed
     for b in std.bytes.of_str(item.key) { own = std.rand.splitmix_mix(own ^ b.to_u64()) }
     let rng = std.rand.seeded(own)
@@ -633,6 +633,16 @@ pub fn cases(item: rules.Item, domains: std.json.Value, count: u64, seed: u64, m
                 let steps = way(mut ways, std.json.Value.parse(args[on]) ?? .Null)
                 let text = way_text(mut ways, types[1 - on], key.kind, steps)
                 if !steps.is_empty() && !text.is_empty() { args[1 - on] = text }
+            }
+            // The same for data[key], where the object has one type of values.
+            if present && types[0].shape == .Table {
+                let pairs = std.json.Value.parse(args[0]) ?? .Null
+                for i in 1..args.len() {
+                    let listed = kinds.blood(types[i]) == "Vec<str>"
+                    if pairs.len() == 0 || !(listed || kinds.blood(types[i]) == "str") || !(domains.get(item.f.params[i].name) ?? .Null).is_null() { continue }
+                    let names = [((pairs.at(ways.below(pairs.len())) ?? .Null).at(0) ?? .Null).encode() for _k in 0..(if listed { 1 + ways.below(3) } else { 1 })]
+                    args[i] = if listed { "[${std.text.join(names, ", ")}]" } else { names[0].clone() }
+                }
             }
         }
         if seen.insert(std.text.join(args, ", ")) { chosen.push(args) }
