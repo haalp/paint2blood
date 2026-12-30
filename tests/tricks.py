@@ -265,7 +265,7 @@ def own_rows(n: int) -> list[list[int]]:
     return a
 
 
-def bad_grow(n: int) -> int:
+def grow(n: int) -> int:
     a = [n % 5]
     for x in a:
         if x < 5:

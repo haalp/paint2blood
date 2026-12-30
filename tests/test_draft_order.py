@@ -347,7 +347,7 @@ def order(a: int, n: int) -> int:
     return -1
 
 def kept(n: int) -> int:
-    return (1 << abs(n)) % 7
+    return 1 if 2 ** -abs(n) < 1 else 0
 
 def greedy(n: int) -> list[int]:
     return [n] * (10 ** 12) if n > 5 else [n]
