@@ -221,6 +221,10 @@ func (m *maker) alike(a, b ast.Expr) bool {
 		y, ok := b.(*ast.Ident)
 		return ok && m.c.info.ObjectOf(x) != nil && m.c.info.ObjectOf(x) == m.c.info.ObjectOf(y)
 	}
+	if x, ok := a.(*ast.CallExpr); ok { // len(x)
+		y, is := b.(*ast.CallExpr)
+		return is && len(x.Args) == 1 && len(y.Args) == 1 && asIdent(x.Fun) != nil && asIdent(x.Fun).Name == "len" && m.c.info.Types[x.Fun].IsBuiltin() && m.alike(x.Fun, y.Fun) && m.alike(x.Args[0], y.Args[0])
+	}
 	x, ok := a.(*ast.SelectorExpr)
 	y, is := b.(*ast.SelectorExpr)
 	return ok && is && x.Sel.Name == y.Sel.Name && m.alike(x.X, y.X)

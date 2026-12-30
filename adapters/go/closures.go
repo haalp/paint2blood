@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -211,6 +212,98 @@ func (m *maker) handed(e ast.Expr) (Node, bool) {
 		no("a function value")
 	}
 	return node("closure", strings.Join(names, " "), made.T, made), true
+}
+
+// possible does something that may turn out to have no translation.
+func (m *maker) possible(do func()) (ok bool) {
+	count := len(*m.lifts)
+	defer func() {
+		if why := recover(); why != nil {
+			if _, is := why.(untranslatable); !is {
+				panic(why)
+			}
+			*m.lifts = (*m.lifts)[:count]
+			ok = false
+		}
+	}()
+	do()
+	return true
+}
+
+// carried is a call of a copy of the function that has the functions in it that it is handed, when those use what is around them
+// or are the project's own: sort.Search(n, func(i int) bool { return xs[i] >= x }).
+func (m *maker) carried(d *ast.FuncDecl, e *ast.CallExpr) (Node, bool) {
+	f := m.c.info.Defs[d.Name].Type().(*types.Signature)
+	if d.Recv != nil || m.depth >= 3 || f.Variadic() || f.Params().Len() != len(e.Args) || len(m.c.p.changed(d)) > 0 || f.Results().Len() == 0 || failing(m.function(e)) {
+		return Node{}, false
+	}
+	inside := map[int]*inner{}
+	for i, x := range e.Args {
+		x = ast.Unparen(x)
+		if _, ok := m.typeOf(x).Underlying().(*types.Signature); !ok {
+			continue
+		}
+		plain := false
+		if m.possible(func() { _, plain = m.handed(x) }) && plain {
+			continue
+		}
+		if id := asIdent(x); id != nil && m.inners[m.c.info.ObjectOf(id)] != nil {
+			inside[i] = m.inners[m.c.info.ObjectOf(id)]
+		} else if lit, ok := x.(*ast.FuncLit); ok {
+			inside[i] = &inner{name: m.fresh("part"), lit: lit}
+			m.around(inside[i])
+		} else if id := named(x); id != nil {
+			g, ok := m.c.info.Uses[id].(*types.Func)
+			if !ok || m.c.bodies[g] == nil || m.c.bodies[g].Recv != nil || failing(g) || len(m.c.p.changed(m.c.bodies[g])) > 0 {
+				continue
+			}
+			lit := &ast.FuncLit{Type: m.c.bodies[g].Type, Body: m.c.bodies[g].Body}
+			m.c.info.Types[lit] = types.TypeAndValue{Type: g.Type()}
+			inside[i] = &inner{name: m.fresh(g.Name()), lit: lit, sets: map[*types.Var]bool{}}
+		}
+		if inside[i] != nil && len(inside[i].sets) > 0 {
+			return Node{}, false
+		}
+	}
+	if len(inside) == 0 {
+		return Node{}, false
+	}
+	made := Node{}
+	return made, m.possible(func() {
+		sub := *m
+		sub.first, sub.early = nil, nil
+		sub.decl, sub.depth, sub.void, sub.split = d, m.depth+1, map[types.Object]bool{}, nil
+		sub.late, sub.picks, sub.mixed, sub.bytes = nil, nil, map[types.Object]bool{}, nil
+		sub.inners = map[types.Object]*inner{}
+		sub.names, sub.firm = maps.Clone(m.names), maps.Clone(m.firm)
+		vars, given, uses, called := []*types.Var{}, []Node{}, []*types.Var{}, map[types.Object]*inner{}
+		for i := range f.Params().Len() {
+			v := f.Params().At(i)
+			delete(sub.names, v)
+			if inside[i] != nil {
+				called[v] = inside[i]
+				for _, x := range inside[i].uses {
+					if !slices.Contains(uses, x) {
+						uses = append(uses, x)
+					}
+				}
+				continue
+			}
+			if isPointerType(v.Type()) {
+				no("a function value beside a pointer")
+			}
+			vars, given = append(vars, v), append(given, m.one(e.Args[i]))
+		}
+		sub.settled(d)
+		sub.firmly(d)
+		sub.lifted(d)
+		for v, g := range called {
+			sub.inners[v] = g
+		}
+		lit := &ast.FuncLit{Type: d.Type, Body: d.Body}
+		m.c.info.Types[lit] = types.TypeAndValue{Type: types.NewSignatureType(nil, nil, nil, types.NewTuple(vars...), f.Results(), false)}
+		made = sub.callInner(&inner{name: m.fresh(d.Name.Name + "_with"), lit: lit, sets: map[*types.Var]bool{}, uses: uses}, given)
+	})
 }
 
 // named is the name at the end of a.b.c, or nil.

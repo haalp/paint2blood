@@ -885,6 +885,10 @@ func (m *maker) call(e *ast.CallExpr) Node {
 		}
 		before := m.split
 		m.split = nil
+		if made, ok := m.carried(d, e); ok {
+			m.split = before
+			return made
+		}
 		args := m.arguments(e, d)
 		apart := m.split
 		m.split = before

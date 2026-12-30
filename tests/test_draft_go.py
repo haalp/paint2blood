@@ -2516,6 +2516,36 @@ func Bytes(b, to []byte, s string, i int) (n int, at int) {
 	return n + utf8.RuneCount(b), at
 }
 
+func search(n int, f func(int) bool) int {
+	i, j := 0, n
+	for i < j {
+		h := (i + j) / 2
+		if !f(h) {
+			i = h + 1
+		} else {
+			j = h
+		}
+	}
+	return i
+}
+func Place(xs []int, x int) int { return search(len(xs), func(i int) bool { return xs[i] >= x }) }
+
+func double(x int) int { return 2 * x }
+func each(xs []int, f func(int) int, g func(x, i int) int) (out []int) {
+	for i, x := range xs {
+		out = append(out, g(f(x), i))
+	}
+	return out
+}
+func Changed(xs []int, by int) []int {
+	return each(xs, double, func(x, i int) int {
+		if i == 0 {
+			return by
+		}
+		return x + by*len(xs)
+	})
+}
+
 func at(s string, c byte) int {
 	for i := range len(s) {
 		if s[i] == c {
