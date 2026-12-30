@@ -1,5 +1,5 @@
 """Types that the source itself leaves out, for python.py: from a .pyi file next to a module, and from the examples in docstrings."""
-import ast, doctest
+import ast, math, doctest
 from python_changes import defaults_of, given_to
 
 ALIKE = ("typing", "typing_extensions", "collections.abc")
@@ -14,6 +14,9 @@ def names_of(parsed):
             names.update({x.asname or x.name: (x.name, "") for x in n.names})
         elif isinstance(n, ast.ImportFrom):
             names.update({x.asname or x.name: ("." * n.level + (n.module or ""), x.name) for x in n.names})
+        elif isinstance(n, ast.Try) and len(n.body) == 1 and isinstance(n.body[0], ast.ImportFrom) and n.body[0].module == "math" and hasattr(math, n.body[0].names[0].name):
+            # try: from math import sumprod, with something else for an older Python
+            names.update({x.asname or x.name: ("math", x.name) for x in n.body[0].names[:1]})
     return names
 
 

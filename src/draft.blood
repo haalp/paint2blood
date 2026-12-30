@@ -1063,7 +1063,7 @@ fn arithmetic(op: str, left: Code, right: Code, power: str, digits: Digits) -> C
     if op == "+" && a.kind == "Vec<?>" && b.kind.starts_with("Vec<") { a = fit(a, b.kind)? }
     if op == "+" && b.kind == "Vec<?>" && a.kind.starts_with("Vec<") { b = fit(b, a.kind)? }
     if op == "+" && a.kind.starts_with("Vec<") && a.kind == b.kind { return code("py.added(${a.t}, ${b.t})", a.kind) }
-    if op == "*" && a.kind.starts_with("Vec<") && a.kind != "Vec<?>" && b.kind == "i64" { return code("py.repeated(${a.t}, ${b.t})", a.kind) }
+    if op == "*" && a.kind.starts_with("Vec<") && a.kind != "Vec<?>" && b.kind == "i64" { return code("py.repeated${if a.t.starts_with("[") && !a.t.contains(" for ") { "<${inside(a.kind, "Vec")}>" } else { "" }}(${a.t}, ${b.t})", a.kind) }
     if a.kind == "bool" { a = fit(a, "i64")? }
     if b.kind == "bool" { b = fit(b, "i64")? }
     if !number(a.kind) { fail wrong(op, a) }
@@ -1356,6 +1356,8 @@ fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
         let c = broad(n.a[0], "", mut m)?
         if c.kind == WIDE { return if name == "str" { code("wides.text(${c.t})?", "str") } else if name == "int" { c } else { code("wides.size(${c.t})", WIDE) } }
     }
+    // A tuple of any length is a list here.
+    if name == "tuple" && count == 1 { return call(Node { v: "list", ..n.clone() }, mut m)? }
     if m.digits.wide && count == 1 && name == "sum" && (n.a[0].k == "lazy" || n.a[0].k == "comp") {
         if wide_sum(if n.a[0].k == "lazy" { n.a[0].a[0].clone() } else { n.a[0].clone() }, mut m)? is .Some(c) { return c }
     }
@@ -1392,6 +1394,12 @@ fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
         if listed(name, a) is .Some(c) { return c }
         fail Cannot { why: "$name() with these arguments" }
     }
+    if name == "sumprod" && a[0].kind == "Vec<i64>" && a[1].kind == a[0].kind { return code("pylists.sumprod(${a[0].t}, ${a[1].t})?", "i64") }
+    if name == "grouped" && (hashes(inside(a[1].kind, "Vec")) || a[1].kind == "Vec<bool>") {
+        let (of, key) = (inside(a[0].kind, "Vec"), inside(a[1].kind, "Vec"))
+        return code("pylists.grouped(${a[0].t}, ${a[1].t})", "Vec<($key, Vec<$of>)>")
+    }
+    if name == "columns_strict" && a[0].kind.starts_with("Vec<Vec<") { return code("pylists.columns_strict(${a[0].t})?", a[0].kind) }
     if name == "row_text" && is_shown(a[0].kind) && a[0].kind.starts_with("Vec<") { return code("pylists.row_text(${a[0].t})", "str") }
     if name == "known" { return code("pylists.known(${a[0].t}, ${a[1].t})?", a[1].kind) }
     if name == "sized" { return code("pylists.sized(${fit(a[0], "i64")?.t})?", "i64") }
@@ -1799,6 +1807,7 @@ fn method(n: Node, mut m: Maker) -> Code fails { Cannot } {
     let of = inside(on.kind, "Vec")
     if is_shown(of) {
         if count == 1 && n.v == "count" { return code("py.count_of(${on.t}, ${fit(a[0], of)?.t})", "i64") }
+            if n.v == "index" && count == 2 && a[1].kind == "i64" { return code("pylists.index_from(${on.t}, ${fit(a[0], of)?.t}, ${a[1].t})?", "i64") }
         if count == 1 && n.v == "index" { return code("py.index_of(${on.t}, ${fit(a[0], of)?.t})?", "i64") }
         if count == 0 && n.v == "copy" && !holds(of) { return code(owned(on), on.kind) }
     }
@@ -2435,10 +2444,17 @@ fn returned(n: Node, name: str, core: str) -> str {
 }
 
 /// The type of a list, dict or set by what is added to it later, when that is clear already.
+/// The type of a value, also of a name that gets its value further on.
+fn kind_ahead(n: Node, mut m: Maker) -> str fails { Cannot } {
+    let values: Vec<Node> = []
+    if n.k == "name" && m.kinds.lookup(n.v).is_none() && values_of(m.tree, n.v, mut values) && values.len() == 1 { return expr(values[0], "", mut m)?.kind.clone() }
+    expr(n, "", mut m)?.kind.clone()
+}
+
 fn appended(n: Node, name: str, mut m: Maker) -> str {
     let on = !n.a.is_empty() && n.a[0].k == "name" && n.a[0].v == name
     let kind = try {
-        if on && n.k == "method" && (n.v == "append" || n.v == "add" || n.v == "heappush") && n.a.len() == 2 { "${if n.v == "add" { "Set" } else { "Vec" }}<${expr(n.a[1], "", mut m)?.kind}>" }
+        if on && n.k == "method" && (n.v == "append" || n.v == "add" || n.v == "heappush") && n.a.len() == 2 { "${if n.v == "add" { "Set" } else { "Vec" }}<${kind_ahead(n.a[1], mut m)?}>" }
         else if on && n.k == "set" && (m.kinds.lookup(name) ?? "") == "Option<?>" && n.a[1].k != "none" {
             let to = expr(n.a[1], "", mut m)?.kind
             maybe(to)
@@ -3081,6 +3097,12 @@ fn unordered(over: Node, mut m: Maker) -> Node {
     if is_set(of) && !of.contains("?") { Node { k: "free", v: "", a: [over.clone()] } } else { over.clone() }
 }
 
+/// What a loop goes over without the sizes in it, which are taken once.
+fn without_sizes(n: Node) -> Node {
+    if n.k == "call" && n.v == "len" { return Node { k: "int", v: "0", a: [] } }
+    Node { a: [without_sizes(x) for x in n.a], ..n.clone() }
+}
+
 fn for_loop(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
     let gap = pad(depth)
     let over = n.a[0].clone()
@@ -3090,7 +3112,7 @@ fn for_loop(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
     let rebound = false
     let growing = false
     if !ranged && !made_new(over) {
-        for r in held_by(over) {
+        for r in held_by(without_sizes(over)) {
             if holds(m.kinds.lookup(r) ?? "") && mutated(n.a[1], r, false) && stays(n.a[1], r, field_of(over, r), over.k == "index" || over.k == "method" && over.v == "missing") {
                 rebound = true
                 continue

@@ -1208,6 +1208,12 @@ class Trees:
     def expr(self, n):
         if hasattr(n, "unclear"):
             self.no(n, n.unclear)
+        if hasattr(n, "grouped"):
+            return tree("call", "grouped", *map(self.expr, n.args))
+        if hasattr(n, "sumprod"):
+            return tree("call", "sumprod", *map(self.expr, n.args))
+        if hasattr(n, "strict"):
+            return tree("call", "columns_strict", self.expr(n.args[0].value))
         if hasattr(n, "row_text"):
             return tree("call", "row_text", self.expr(ast.copy_location(ast.Call(ast.Name("list", ast.Load()), n.args, []), n)))
         if hasattr(n, "known"):
@@ -1934,7 +1940,7 @@ def described(module, name, node, imports, variables, functions, types, changes)
     return {"module": module, "name": name, "line": node.lineno, "trouble": trouble,
                   "lines": node.end_lineno - node.lineno + 1, "params": params,
                   "changes": changes.names[key], "gives": changes.gives[key],
-                  "returns": combined(returns, key, changes), "either": types.either, "typed": " and ".join(sources), "method": hasattr(node, "method"), "anew": makes_new(node, returns, changes.names[key]), "listed": getattr(node, "listed", False),
+                  "returns": combined(returns, key, changes), "either": types.either, "typed": " and ".join(sources), "method": hasattr(node, "method"), "anew": makes_new(node, returns, changes.names[key]), "listed": getattr(node, "listed", False) or getattr(node, "rows", False),
                   "rest": getattr(node, "spread", ("", []))[0], "named": getattr(node, "spread", ("", []))[1],
                   "uses": uses(node, {p["name"]: p["kind"] for p in params}, imports, variables, functions, module, types, changes)}
 
@@ -2053,13 +2059,20 @@ def all_of(over):
     return out
 
 
+def all_inside(v):
+    """A result with a list for each iterator in it, each read as soon as it is there."""
+    if hasattr(v, "__next__"):
+        return all_of(map(all_inside, v))
+    return type(v)(map(all_inside, v)) if type(v) in (list, tuple) else v
+
+
 def called(work, request):
     """The original, with all its arguments in order, and with a list of everything for the iterator that some give."""
     found = original(request)
     about = json.loads(pathlib.Path(work, "kinds.json").read_text())[f"{request['module']}.{request['name']}"]
-    if about["listed"] and not inspect.isgeneratorfunction(inspect.unwrap(found)):
+    if about["listed"]:
         given = found
-        found = functools.wraps(given)(lambda *args, **named: all_of(given(*args, **named)))
+        found = functools.wraps(given)(lambda *args, **named: all_inside(given(*args, **named)))
     if not about["rest"] and not about["named"]:
         return found
     names, apart = [name for name, _ in about["params"]], {about["rest"], *about["named"]}

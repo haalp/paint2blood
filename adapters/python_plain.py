@@ -2,6 +2,7 @@
 import ast, builtins, copy
 from python_before import prepare
 from python_changes import is_new
+from python_itertools import in_words
 
 BINARY = {"add": ast.Add, "sub": ast.Sub, "mul": ast.Mult, "truediv": ast.Div, "floordiv": ast.FloorDiv, "mod": ast.Mod, "pow": ast.Pow,
           "xor": ast.BitXor, "and_": ast.BitAnd, "or_": ast.BitOr, "lshift": ast.LShift, "rshift": ast.RShift, "concat": ast.Add}
@@ -260,6 +261,8 @@ class Plain(ast.NodeTransformer):
             made = self.each(n.args[0], n.args[1].args, "map")
         elif how in ("filterfalse", "takewhile", "dropwhile") and len(n.args) == 2:
             made = self.each(n.args[0], n.args[1], how)
+        elif how == "islice" and len(n.args) == 4 and isinstance(n.args[0], ast.Name) and n.args[0].id not in self.iterators:
+            made = ast.Subscript(n.args[0], ast.Slice(*map(self.place, n.args[1:])), ast.Load())
         elif how == "islice" and len(n.args) in (2, 3) and isinstance(n.args[0], ast.Name) and n.args[0].id not in self.iterators:
             ends = [self.place(x) for x in n.args[1:]]
             made = ast.Subscript(n.args[0], ast.Slice(*(ends if len(ends) == 2 else [None, *ends])), ast.Load())
@@ -314,6 +317,9 @@ class Steps(ast.NodeTransformer):
         for x in ast.walk(n):
             if isinstance(x, ast.Call) and len(x.args) == 1 and not x.keywords and isinstance(x.func, ast.Name) and x.func.id in ("list", "tuple", "sum") and self.is_it(x.args[0]):
                 found.append(x)
+            if isinstance(x, ast.Call) and len(x.args) == 1 and not x.keywords and isinstance(x.func, ast.Name) and x.func.id in ("list", "tuple") and isinstance(x.args[0], ast.Call) \
+                    and ast.unparse(x.args[0].func) in ("islice", "itertools.islice") and len(x.args[0].args) == 2 and self.is_it(x.args[0].args[0]) and isinstance(x.args[0].args[1], (ast.Name, ast.Constant)):
+                found.append(x)
             if isinstance(x, ast.YieldFrom) and self.is_it(x.value):
                 found.append(x)
         return found[0] if len(found) == 1 and sum(map(self.is_it, ast.walk(n))) == 1 else None
@@ -323,6 +329,12 @@ class Steps(ast.NodeTransformer):
         return n
 
     def visit_Try(self, n):
+        first = n.body[0]
+        if len(n.body) == 1 and isinstance(first, ast.Assign) and self.asks(first.value) and len(first.value.args) == 1 and len(n.handlers) == 1 and not n.orelse and not n.finalbody \
+                and isinstance(n.handlers[0].type, ast.Name) and n.handlers[0].type.id == "StopIteration" and not any(map(self.is_it, (x for y in n.handlers[0].body for x in ast.walk(y)))):
+            made = self.parse("if AT < len(ITEMS):\n    x = ITEMS[AT]\n    AT += 1\nelse:\n    pass", n)[0]
+            made.body[0].targets, made.orelse = first.targets, n.handlers[0].body
+            return made
         self.fine = self.fine and not any(map(self.is_it, ast.walk(n)))  # what ends it may be caught
         return n
 
@@ -351,9 +363,22 @@ class Steps(ast.NodeTransformer):
                 made[0].body[0].targets = n.targets
                 made[0].orelse[0].targets, made[0].orelse[0].value = copy.deepcopy(n.targets), value.args[1]
             return made
+        if isinstance(n, ast.Expr) and self.asks(value) and len(value.args) == 2 and isinstance(value.args[1], ast.Constant):
+            return self.parse("if AT < len(ITEMS):\n    AT += 1", n)
         taken = self.rest(n) if any(map(self.is_it, ast.walk(n))) else None
+        if taken is None and isinstance(n, ast.Return) and sum(map(self.is_it, ast.walk(n))) == 1 and not any(map(self.asks, ast.walk(n))):
+            part = self.parse("ITEMS[AT:]", n)[0].value  # nothing comes after it
+            name = self.name
+            class Put(ast.NodeTransformer):
+                def visit_Name(self, x):
+                    return part if x.id == name else x
+            return Put().visit(n)
         if taken is None:
             return self.generic_visit(n)
+        if isinstance(taken, ast.Call) and isinstance(taken.args[0], ast.Call):
+            most = ast.unparse(taken.args[0].args[1])
+            taken.args = [self.parse(f"ITEMS[AT:AT + {most}]", n)[0].value]
+            return [*self.parse(f"if {most} < 0:\n    raise ValueError()", n), n, *([] if isinstance(n, ast.Return) else self.parse(f"AT = min(AT + {most}, len(ITEMS))", n))]
         part = self.parse("ITEMS[AT:]", n)[0].value
         if isinstance(taken, ast.YieldFrom):
             taken.value = part
@@ -362,6 +387,11 @@ class Steps(ast.NodeTransformer):
         return n if isinstance(n, ast.Return) else [n, *self.parse("AT = len(ITEMS)", n)]
 
     visit_Assign = visit_Expr = visit_Return = visit_AugAssign = simple
+
+
+def names_in_front(body):
+    """The names that these statements give a value, each in its own right."""
+    return {n.targets[0].id for n in body if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)}
 
 
 def with_steps(node, homes, others):
@@ -374,7 +404,7 @@ def with_steps(node, homes, others):
         if {"iter", "next", "len", "list"} & ({x.id for x in names_in(node, (ast.Store,))} | set(homes) | set(others)) or not isinstance(over, ast.Name) \
                 or sum(x.id == name for x in names_in(node, (ast.Store, ast.Del))) != 1 or sum(x.id == name for x in names_in(node, ast.Load)) < 2 \
                 or any(isinstance(x, (ast.Lambda, ast.FunctionDef, ast.GeneratorExp)) for y in node.body for x in ast.walk(y)) \
-                or any(isinstance(x, ast.Attribute) and isinstance(x.value, ast.Name) and x.value.id == over.id for x in ast.walk(node)) or any(x.id == over.id for x in names_in(node, (ast.Store, ast.Del))):
+                or any(isinstance(x, ast.Attribute) and isinstance(x.value, ast.Name) and x.value.id == over.id for x in ast.walk(node)) or sum(x.id == over.id for x in names_in(node, (ast.Store, ast.Del))) > (over.id in names_in_front(node.body[:at])):
             continue
         steps = Steps(name, names, any(isinstance(x, (ast.Yield, ast.YieldFrom)) for x in ast.walk(node)))
         rest = []
@@ -467,7 +497,7 @@ def let_go(node):
                 fine = fine and (up.func.id in READS or isinstance(to, ast.Assign) and [ast.unparse(t) for t in to.targets] == [name])
             else:
                 fine = fine and (isinstance(up, (ast.Return, ast.Compare)) or isinstance(up, ast.Attribute) and isinstance(parents[id(up)], ast.Call) and parents[id(up)].func is up
-                                 or isinstance(up, ast.Subscript) and up.value is x or isinstance(up, (ast.For, ast.comprehension)) and up.iter is x or isinstance(up, (ast.If, ast.While, ast.UnaryOp)))
+                                 or isinstance(up, ast.Subscript) and up.value is x or isinstance(up, (ast.For, ast.comprehension)) and up.iter is x or isinstance(up, (ast.If, ast.While, ast.UnaryOp)) or isinstance(up, ast.BoolOp) and isinstance(parents[id(up)], (ast.If, ast.While)))
         if not fine or not given or not stores:
             continue
         own = [isinstance(n.value, ast.Call) and isinstance(n.value.func, ast.Name) and all(isinstance(x, ast.Name) and x.id == name or isinstance(x, (ast.Constant, ast.BinOp)) for x in n.value.args)
@@ -502,6 +532,7 @@ def let_go(node):
 
 def simplify(node, homes, others):
     """Rewrite a function, before anything else looks at it."""
+    in_words(node, homes, others)
     prepare(node)
     let_go(node)
     with_steps(node, homes, others)

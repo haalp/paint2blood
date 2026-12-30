@@ -552,12 +552,31 @@ def is_iterator(types, module, n):
     return any(types.comes_from(module, n.func, ("itertools",), x) for x in ITERATORS["itertools"]) or ast.unparse(n.func) == "chain.from_iterable" or ast.unparse(n.func) == "itertools.chain.from_iterable"
 
 
+def rows(types, module, text, inner=False):
+    """An annotation with a list for each tuple of any length, and for each iterator inside something else, or None when it has none of those."""
+    if not isinstance(text, ast.Subscript):
+        return None
+    items = text.slice.elts if isinstance(text.slice, ast.Tuple) else [text.slice]
+    many = isinstance(text.slice, ast.Tuple) and len(items) == 2 and isinstance(items[1], ast.Constant) and items[1].value is ... \
+        and (types.comes_from(module, text.value, ("typing",), "Tuple") or ast.unparse(text.value) == "tuple")
+    lazy = inner and any(types.comes_from(module, text.value, ("typing", "collections.abc"), x) for x in ("Iterator", "Iterable"))
+    made = [rows(types, module, x, True) for x in (items[:1] if many else items)]
+    if not many and not lazy and not any(made):
+        return None
+    new = [y or x for x, y in zip(items, made)]
+    return ast.copy_location(ast.Subscript(ast.Name("list", ast.Load()) if many or lazy else text.value, new[0] if len(new) == 1 else ast.Tuple(new, ast.Load()), ast.Load()), text)
+
+
 def gather(types, module, node):
     """Make a function that yields, or that returns an iterator, one that gives a list of all of it. Whether it did."""
     if hasattr(node, "method") or getattr(node, "listed", False) or not isinstance(node, ast.FunctionDef) or node.decorator_list or node.args.vararg or node.args.kwarg or node.args.kwonlyargs:
         return False
     if "list" in types.functions[module] or "list" in types.homes[module] or any(isinstance(n, ast.arg) and n.arg == "list" for n in ast.walk(node)):
         return False
+    text = rows(types, module, node.returns)
+    if text:
+        text.stub = getattr(node.returns, "stub", "")
+        node.returns, node.rows = text, True
     key, text = f"{module}.{node.name}", node.returns
     learned, source = types.observed.get(key, {}).get("return"), "paint2blood types"
     if not learned:

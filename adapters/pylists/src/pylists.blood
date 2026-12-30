@@ -2,6 +2,35 @@
 /// Python's itertools for drafts, as lists. `draft` copies this next to py.blood where a draft uses it.
 namespace pylists
 
+/// zip(*rows, strict=True)
+pub fn columns_strict<T: Clone>(rows: [Vec<T>]) -> Vec<Vec<T>> fails { paint.Raise } {
+    for r in rows { if r.len() != rows[0].len() { fail paint.Raise { kind: "ValueError" } } }
+    columns(rows)
+}
+/// groupby(): each key with the items next to each other that have it.
+pub fn grouped<K: Eq + Clone, T: Clone>(xs: Vec<T>, keys: Vec<K>) -> Vec<(K, Vec<T>)> {
+    let out: Vec<(K, Vec<T>)> = []
+    for i in 0..xs.len() {
+        if i > 0 && keys[i] == keys[i - 1] { out[out.len() - 1].1.push(xs[i].clone()) } else { out.push((keys[i].clone(), [xs[i].clone()])) }
+    }
+    out
+}
+
+/// math.sumprod()
+pub fn sumprod(a: Vec<i64>, b: Vec<i64>) -> i64 fails { paint.Raise } {
+    if a.len() != b.len() { fail paint.Raise { kind: "ValueError" } }
+    let out: i64 = 0
+    for i in 0..a.len() { out += a[i] * b[i] }
+    out
+}
+
+/// xs.index(x, start)
+pub fn index_from<T: Eq>(xs: Vec<T>, x: T, start: i64) -> i64 fails { paint.Raise } {
+    let first = if start < 0 { std.num.max(start + xs.len().to_i64(), 0) } else { start }
+    for i in first..xs.len().to_i64() { if xs[i.to_u64()] == x { return i } }
+    fail paint.Raise { kind: "ValueError" }
+}
+
 /// zip(*rows): the first of every row, then the second of every row, as far as the shortest goes.
 pub fn columns<T: Clone>(rows: [Vec<T>]) -> Vec<Vec<T>> {
     let out: Vec<Vec<T>> = []
