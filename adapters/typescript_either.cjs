@@ -4,6 +4,9 @@
 "use strict"
 const path = require("path")
 
+/** What the language itself may do in such a function, with what it gives. */
+const BUILT_IN = { "Object.keys": "string[]", "Object.values": "unknown[]", "Object.entries": "[string, unknown][]" }
+
 /** The file with such functions written like that, and their names. `declared` gives the functions of a statement, and `parsed` a file of the project. Lines keep their numbers. */
 function either(ts, sf, declared, parsed) {
   const edits = [], found = new Set(), K = ts.SyntaxKind, printer = ts.createPrinter({ removeComments: true })
@@ -30,12 +33,15 @@ function either(ts, sf, declared, parsed) {
    */
   const follow = (f, file, names, impl, deep) => {
     if (deep > 4) return
+    /** Whether `e` names the one that does the work. */
+    const isImpl = e => (impl.called ? e.getText(file) === impl.called && file === sf : ts.isIdentifier(e) && !known.has(e.text) && file === sf && (here.get(e.text) ?? lookUp(e.text, sf)[0]) === impl)
     const known = new Map(names), count = impl.parameters.length
     const same = (a, b) => (a && b && "is" in a && "is" in b ? a.is === b.is : undefined)
     const value = e => {
       e = strip(e)
       if (ts.isNumericLiteral(e)) return { is: Number(e.text) }
-      if (ts.isIdentifier(e)) return known.get(e.text) ?? (deep === 0 && e.text === "arguments" ? { all: true } : here.get(e.text) === impl && file === sf ? { impl: true } : undefined)
+      if (ts.isIdentifier(e)) return known.get(e.text) ?? (deep === 0 && e.text === "arguments" ? { all: true } : isImpl(e) ? { impl: true } : undefined)
+      if (isImpl(e)) return { impl: true }
       if (ts.isPropertyAccessExpression(e) && e.name.text === "length") { const on = value(e.expression); return on?.all ? { is: count } : on?.impl ? { is: lengthOf(impl) } : undefined }
       if (ts.isPrefixUnaryExpression(e)) { const x = value(e.operand); return !x || !("is" in x) ? undefined : e.operator === K.ExclamationToken ? { is: !x.is } : e.operator === K.MinusToken ? { is: -x.is } : undefined }
       if (ts.isConditionalExpression(e)) { const c = value(e.condition); return c && "is" in c ? value(c.is ? e.whenTrue : e.whenFalse) : undefined }
@@ -45,7 +51,7 @@ function either(ts, sf, declared, parsed) {
           // The data isn't a function, and what is given isn't undefined, where the types of `impl` say so.
           const what = /^[!=]==?$/.test(how) && (ts.isTypeOfExpression(a) && ts.isStringLiteralLike(b) && b.text === "function" ? value(a.expression) : ts.isIdentifier(b) && b.text === "undefined" ? value(a) : undefined)
           if (!what || !("given" in what)) continue
-          const x = impl.parameters[what.given], type = x.type?.getText(sf) ?? ""
+          const x = impl.parameters[what.given], type = x.type?.getText() ?? ""
           const never = ts.isTypeOfExpression(a) ? !/=>|\b(unknown|any|Function|\w+(Callback|Function))\b/.test(type) : !x.questionToken && !x.initializer && !/\b(undefined|unknown|any)\b/.test(type)
           return never ? { is: how[0] === "!" } : undefined
         }
@@ -58,7 +64,7 @@ function either(ts, sf, declared, parsed) {
       }
       if (!ts.isCallExpression(e) || e.questionDotToken) return
       const on = strip(e.expression)
-      if (ts.isPropertyAccessExpression(on)) {
+      if (ts.isPropertyAccessExpression(on) && !isImpl(on)) {
         const all = value(on.expression)?.impl && on.name.text === "apply" && e.arguments.length === 2 ? e.arguments[1] : on.getText(file) === "Reflect.apply" && e.arguments.length === 3 && value(e.arguments[0])?.impl ? e.arguments[2] : undefined
         return all && value(all)?.all ? { done: true } : undefined
       }
@@ -102,16 +108,29 @@ function either(ts, sf, declared, parsed) {
     const rest = f.parameters.length === 1 && f.parameters[0].dotDotDotToken
     // One that says itself what it gives needs no other types.
     if (f.type && f.type.kind !== K.UnknownKeyword || !f.parameters.every(x => ts.isIdentifier(x.name) && !x.initializer && (rest || !x.dotDotDotToken))) continue
-    const mentioned = new Set(), look = n => { if (ts.isIdentifier(n)) mentioned.add(n.text); ts.forEachChild(n, look) }
+    const mentioned = new Set(), look = n => { if (ts.isIdentifier(n)) mentioned.add(n.text); else if (ts.isPropertyAccessExpression(n) && BUILT_IN[n.getText(sf)]) mentioned.add(n.getText(sf)); ts.forEachChild(n, look) }
     look(f.body)
     for (const by of mentioned) {
-      const impl = here.get(by)
-      if (!impl || impl === f || impl.asteriskToken || !impl.parameters.length || !impl.parameters.every(x => ts.isIdentifier(x.name) && x.type && !x.dotDotDotToken)) continue
+      const [impl, from] = BUILT_IN[by] ? [{ called: by, parameters: [{}] }, sf] : lookUp(by, sf)
+      if (!impl || impl === f || impl.asteriskToken || !impl.parameters.length || !impl.called && !impl.parameters.every(x => x.type && !x.dotDotDotToken)) continue
+      // The types of one from another file have to say something here too.
+      const own = new Set((impl.typeParameters ?? []).map(t => t.name.text)), known = n => !(ts.isTypeReferenceNode(n) && !own.has(n.typeName.getText(from)) && !/^(Array|ReadonlyArray|Record|Map|Set|ReadonlyMap|ReadonlySet|PropertyKey|Partial|Readonly)$/.test(n.typeName.getText(from))) && !ts.forEachChild(n, c => !known(c))
+      if (from !== sf && ![...impl.parameters.map(x => x.type), impl.type, ...(impl.typeParameters ?? [])].every(n => !n || known(n))) continue
       if (!rest && f.parameters.length && f.parameters.length < impl.parameters.length) continue
       const names = f.parameters.map((x, i) => [x.name.text, rest ? { all: true } : { given: i }])
       if (!follow(f, sf, names, impl, 0)?.done) continue
-      const flat = n => printer.printNode(ts.EmitHint.Unspecified, n, sf).replace(/\s*\n\s*/g, " "), start = f.name.end, end = f.body.end
-      edits.push([start, end, `${impl.typeParameters ? `<${impl.typeParameters.map(flat).join(", ")}>` : ""}(${impl.parameters.map(flat).join(", ")})${impl.type ? `: ${flat(impl.type)}` : ""} { return ${by}(${impl.parameters.map(x => x.name.text).join(", ")}) }${sf.text.slice(start, end).replace(/[^\n]/g, "")}`])
+      if (impl.called) {
+        edits.push([f.name.end, f.body.end, `(data: object): ${BUILT_IN[by]} { return ${by}(data) }${sf.text.slice(f.name.end, f.body.end).replace(/[^\n]/g, "")}`])
+        found.add(name)
+        break
+      }
+      const flat = n => printer.printNode(ts.EmitHint.Unspecified, n, from).replace(/\s*\n\s*/g, " "), start = f.name.end, end = f.body.end
+      const back = impl.type ? `: ${flat(impl.type)}` : "", types = impl.typeParameters ? `<${impl.typeParameters.map(flat).join(", ")}>` : "", lines = sf.text.slice(start, end).replace(/[^\n]/g, "")
+      // An object without a name for its type is of another type for each function that says so, so there the work is done in place.
+      const inPlace = from === sf && impl.parameters.some(x => !ts.isIdentifier(x.name) || ts.isTypeLiteralNode(x.type))
+      const does = inPlace ? ts.isBlock(impl.body) ? flat(impl.body) : `{ return ${flat(impl.body)} }` : `{ return ${by}(${impl.parameters.map((x, i) => (ts.isIdentifier(x.name) ? x.name.text : `arg${i}`)).join(", ")}) }`
+      const takes = impl.parameters.map((x, i) => (inPlace || ts.isIdentifier(x.name) ? flat(x) : `arg${i}${x.questionToken ? "?" : ""}: ${flat(x.type)}${x.initializer ? ` = ${flat(x.initializer)}` : ""}`))
+      edits.push([start, end, `${types}(${takes.join(", ")})${back} ${does}${lines}`])
       found.add(name)
       break
     }

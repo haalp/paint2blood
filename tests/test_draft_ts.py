@@ -976,6 +976,30 @@ export function partition<T>(data: readonly T[], is: (value: T, index: number, d
 export function mapped(data: Record<string, unknown>, by: (value: unknown, key: string, data: Record<string, unknown>) => unknown): Record<string, unknown> { const out: Record<string, unknown> = {}; for (const [k, v] of Object.entries(data)) out[k] = by(v, k, data); return out }
 '''
 
+# Such forms of what the language does itself, of what takes its arguments apart, and of what another file has.
+ELSEWHERE = {
+    "internal/by.ts": r'''
+type First<R> = (...given: any) => R
+export const purry1 = <R>(first: First<R>, count: number, data: unknown): R | First<R> => count >= 1 ? first(data) : first
+export const purry2 = <R>(first: First<R>, count: number, a: unknown, b: unknown): R | First<R> => count >= 2 ? first(a, b) : (data: unknown) => first(data, a)
+''',
+    "internal/equal.ts": r'''
+type Hidden = number
+export function closeTo(data: number, other: number): boolean { return Math.abs(data - other) < 1 }
+export function hiddenOne(data: Hidden, other: Hidden): boolean { return data === other }
+''',
+    "e.ts": r'''
+import { purry1, purry2 } from "./internal/by"
+import { closeTo, hiddenOne } from "./internal/equal"
+export function keys(data?: object): unknown { return purry1(Object.keys, arguments.length, data) }
+export function values(data?: object): unknown { return purry1(Object.values, arguments.length, data) }
+export function clamp(dataOrLimits: number | { readonly min?: number; readonly max?: number }, limits?: { readonly min?: number; readonly max?: number }): unknown { return purry2(clampImplementation, arguments.length, dataOrLimits, limits) }
+const clampImplementation = (data: number, { min, max }: { readonly min?: number; readonly max?: number }): number => min !== undefined && data < min ? min : max !== undefined && data > max ? max : data
+export function close(a: number, b?: number): unknown { return purry2(closeTo, arguments.length, a, b) }
+export function hidden(a: number, b?: number): unknown { return purry2(hiddenOne, arguments.length, a, b) }
+''',
+}
+
 # What is asked of something that may be missing.
 ASKED = r'''
 export const capitalize = <T extends string>(data: T): Capitalize<T> => `${data[0]?.toUpperCase() ?? ""}${data.slice(1)}` as Capitalize<T>
@@ -1718,6 +1742,22 @@ export function twice(n: number): number { return n * 2 }
         self.assertRegex(out, r"░ waiting\.unique +can't translate a Set of such values")
         self.assertIn(" 1 left as stubs", out)
         self.assertIn("23 painted, 0 differ", run("check", port, "--seed", 6).stdout)
+
+    def test_forms_of_what_is_elsewhere(self):
+        with tempfile.TemporaryDirectory() as d:
+            src, port = pathlib.Path(d) / "elsewhere", pathlib.Path(d) / "port"
+            for name, text in ELSEWHERE.items():
+                (src / name).parent.mkdir(parents=True, exist_ok=True)
+                (src / name).write_text(text)
+            run("prime", src, port)
+            out = run("draft", port, "--seed", 5).stdout
+            for name in ["keys", "values", "clamp", "close"]:
+                with self.subTest(name):
+                    self.assertRegex(out, rf"█ e\.{name} +drafted")
+            done = run("check", port, "--all", "--seed", 6).stdout
+            self.assertIn(" 0 differ", done)
+            # Its type has a name that only the other file knows.
+            self.assertRegex(done, r"· e\.hidden +can't be painted")
 
     def test_lists_of_functions(self):
         port, out = self.draft("checks", CHECKS, "--seed", 5)
