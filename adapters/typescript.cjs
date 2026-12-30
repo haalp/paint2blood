@@ -41,7 +41,7 @@ function sources(src) {
     for (const e of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
       const at = path.join(dir, e.name)
       if (e.isDirectory()) { if (!e.name.startsWith(".") && !SKIP.has(e.name)) walk(at) }
-      else if (/\.[cm]?tsx?$/.test(e.name) && !/\.d\.[cm]?ts$|\.(test|spec|config)\.[cm]?tsx?$/.test(e.name)) out.push(at)
+      else if (/\.[cm]?tsx?$/.test(e.name) && !/\.d\.[cm]?ts$|\.(test|spec|config|bench)(-\w+)?\.[cm]?tsx?$/.test(e.name)) out.push(at)
     }
   }
   walk(src)
