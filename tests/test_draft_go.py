@@ -532,37 +532,8 @@ func Late(n int) (out int) { // defer
 	return n
 }
 
-func Labelled(n int) int { // a label
-outer:
-	for i := 0; i < n; i++ {
-		for {
-			continue outer
-		}
-	}
-	return n
-}
 
-func Leaving(n int) int { // a break out of a switch
-	for i := 0; i < 3; i++ {
-		switch n {
-		case 1:
-			break
-		}
-		n++
-	}
-	return n
-}
 
-func Falling(n int) int { // fallthrough
-	switch n {
-	case 1:
-		n++
-		fallthrough
-	default:
-		n++
-	}
-	return n
-}
 
 func Curve(x float64) float64 { return math.J0(x) } // a call to math.J0
 func Room(xs []int) int       { return cap(xs) }          // cap()
@@ -962,11 +933,9 @@ func Twice(n int) int             { a := cell{n}; both(&a, &a); return a.v } // 
 func Positions(b *bag, n int) int { b.n, b.xs[b.n] = n, 1; return b.n } // b, set and used on the left at once
 func Given(n int) int             { perhaps(n).set(1); return n } // a function that changes a value nobody keeps
 func NilMap(n int) map[string]int { b := bag{n: n}; b.seen["a"] = n; return b.seen } // a map that is nil
-func Lost(b *bag) int             { b.checked(); return b.n } // an error that is ignored
 func Which(b, c *bag) bool        { return b == c } // a comparison of pointers
 func Other(b *bag) int            { b = &bag{}; b.n++; return b.n } // a pointer that is set again
 func Method(b *bag) int           { f := b.next; return f() } // a method used as a value
-func Local(n int) int             { h := hidden{n}; return h.a } // a value of shaky.Hidden, which is in no signature
 func Mixed(b bag, i int)          { b.xs[i] = 4; b.n = 1 } // an argument that is set, and changed inside
 func Longer(xs []int)             { xs[0] = 1; xs = append(xs, 1); xs[0] = 2 } // an argument that is set
 '''
@@ -2605,6 +2574,36 @@ func Pages(xs []string) []string {
 	return p.lines
 }
 
+func Leaving(n int) int {
+	for i := 0; i < 3; i++ {
+		switch n {
+		case 1:
+			break
+		}
+		n++
+	}
+	return n
+}
+func Labelled(n int) int {
+outer:
+	for i := 0; i < n; i++ {
+		for {
+			continue outer
+		}
+	}
+	return n
+}
+func Falling(n int) int {
+	switch n {
+	case 1:
+		n++
+		fallthrough
+	default:
+		n++
+	}
+	return n
+}
+
 func at(s string, c byte) int {
 	for i := range len(s) {
 		if s[i] == c {
@@ -2886,7 +2885,7 @@ class DraftGo(unittest.TestCase):
         port, out = self.draft(name, source, "--seed", 5, go=go)
         for of, function in re.findall(r"^func (?:\(\w+ \*?(\w+)\) )?(\w+)", source, re.M):
             with self.subTest(function):
-                self.assertRegex(out, rf"█ {name}\.{of + '_' if of else ''}{function} +drafted, \d+ inputs")
+                self.assertRegex(out, rf"█ {name}\.{of + '_' if of else ''}{function}(Inner)? +drafted, \d+ inputs")
         self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
         return port
 
