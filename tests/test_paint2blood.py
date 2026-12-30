@@ -697,10 +697,13 @@ class Scan(unittest.TestCase):
             root = pathlib.Path(d, "src")
             root.mkdir()
             (root / "go.mod").write_text("module m\n\ngo 1.21\n")
-            (root / "a.go").write_text("package m\n\nfunc Twice(n int) int { return n * 2 }\n\nfunc twice(n int) int { return n + n }\n")
+            (root / "a.go").write_text("package m\n\nfunc Twice(n int) int { return n * 2 }\n\nfunc twice(n int) int { return n + n }\n\n"
+                                       "func HTTPGet(n int) int { return n }\n\nfunc HttpGet(n int) int { return n + 1 }\n")
             done = run("prime", root, pathlib.Path(d, "port"))
             self.assertEqual(done.returncode, 0, done.stderr)
-            self.assertIn("gets the same Blood name as", run("scan", root).stdout)
+            out = run("scan", root).stdout
+            self.assertIn("░ m.twiceInner(i64) -> i64\n", out)  # the one that isn't exported
+            self.assertIn("gets the same Blood name as", out)
 
     @unittest.skipUnless(shutil.which("go"), "needs go")
     def test_files_behind_build_tags_are_left_out(self):
