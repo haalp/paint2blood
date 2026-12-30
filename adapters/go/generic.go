@@ -5,6 +5,7 @@ package main
 import (
 	"go/ast"
 	"reflect"
+	"strings"
 )
 
 // settle takes each generic type for one type, and its methods too.
@@ -99,7 +100,8 @@ func (p *project) plain() {
 					}
 					here += p.spell(k, f, g, map[string]string{})
 				}
-				if "["+here+"]" != spelled {
+				// The last ones can be left out: Grow[S](s, n) for a Grow[S, E].
+				if "["+here+"]" != spelled && !strings.HasPrefix(spelled, "["+here+", ") {
 					return e
 				}
 				return x

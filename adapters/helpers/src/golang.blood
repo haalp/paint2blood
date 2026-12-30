@@ -706,6 +706,34 @@ pub fn last_rune(s: str) -> (i32, i64) {
     if all.is_empty() { return (0xFFFD, 0) }
     (all[all.len() - 1], rune_len(all[all.len() - 1]))
 }
+pub fn is_rune(c: i32) -> bool { c >= 0 && c <= 0x10FFFF && (c < 0xD800 || c > 0xDFFF) }
+/// The first character of bytes that may be no text: 0xFFFD of length 1 for one that is broken.
+pub fn first_rune_of(b: [u8]) -> (i32, i64) {
+    if b.is_empty() { return (0xFFFD, 0) }
+    let c = b[0].to_i32()
+    if c < 0x80 { return (c, 1) }
+    let more: u64 = if c >= 0xC2 && c < 0xE0 { 1 } else if c >= 0xE0 && c < 0xF0 { 2 } else if c >= 0xF0 && c < 0xF5 { 3 } else { 0 }
+    if more == 0 || b.len() <= more { return (0xFFFD, 1) }
+    let out = if more == 1 { c - 0xC0 } else if more == 2 { c - 0xE0 } else { c - 0xF0 }
+    for i in 1..more + 1 {
+        if b[i] < 0x80 || b[i] > 0xBF { return (0xFFFD, 1) }
+        out = out * 64 + b[i].to_i32() - 0x80
+    }
+    let least = if more == 1 { 0x80 } else if more == 2 { 0x800 } else { 0x10000 }
+    if out < least || !is_rune(out) { return (0xFFFD, 1) }
+    (out, more.to_i64() + 1)
+}
+pub fn last_rune_of(b: [u8]) -> (i32, i64) {
+    for size in 1..5 {
+        if size > b.len() { break }
+        let from = b.len() - size
+        if b[from] >= 0x80 && b[from] <= 0xBF { continue }
+        let (c, length) = first_rune_of(b[from..b.len()])
+        if length.to_u64() == size { return (c, length) }
+        break
+    }
+    (0xFFFD, if b.is_empty() { 0 } else { 1 })
+}
 pub fn is_control(c: i32) -> bool { (c >= 0 && c < 32) || (c >= 127 && c < 160) }
 
 pub fn infinity(sign: i64) -> f64 { if sign >= 0 { std.f64.INFINITY } else { -std.f64.INFINITY } }

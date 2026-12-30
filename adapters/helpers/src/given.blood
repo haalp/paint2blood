@@ -80,3 +80,9 @@ pub fn f64_f64_f64_f64_least(x: f64, y: f64, z: f64) -> f64 { if x < y { x } els
 pub fn f64_f64_f64_bool_less(x: f64, y: f64, z: f64) -> bool { x < y }
 pub fn f64_f64_f64_bool_near(x: f64, y: f64, z: f64) -> bool { x - y < 5.0 && z < 9.0 }
 pub fn f64_f64_f64_str_size(x: f64, y: f64, z: f64) -> str { if x < z { "b" } else { "2" } }
+pub fn i32_bool_letter(x: i32) -> bool { (x >= 97 && x <= 122) || (x >= 65 && x <= 90) }
+pub fn i32_bool_space(x: i32) -> bool { x == 32 || x == 9 || x == 10 }
+pub fn i32_bool_low(x: i32) -> bool { x < 100 }
+pub fn i32_i32_upper(x: i32) -> i32 { if x >= 97 && x <= 122 { x - 32 } else { x } }
+pub fn i32_i32_next(x: i32) -> i32 { if x == 0x10FFFF || x == 0xD7FF { x } else { x + 1 } }
+pub fn i32_i32_drop(x: i32) -> i32 { if x < 110 { -1 } else { x } }

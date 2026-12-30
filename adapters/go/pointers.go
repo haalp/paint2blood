@@ -538,6 +538,12 @@ func (m *maker) arguments(e *ast.CallExpr, d *ast.FuncDecl) []Node {
 	}
 	for _, x := range e.Args {
 		i := len(out)
+		if i < len(wanted) && strings.HasPrefix(wanted[i], "fn(") {
+			if made, ok := m.handed(x); ok {
+				out = append(out, made)
+				continue
+			}
+		}
 		if i < len(wanted) && isLink(wanted[i]) {
 			out = append(out, m.value(x, wanted[i]))
 			continue

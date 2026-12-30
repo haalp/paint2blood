@@ -206,7 +206,11 @@ func (l *leads) of(e ast.Expr) lead {
 				return lead{}
 			}
 			out := l.of(e.Args[0])
-			of, ok := l.c.info.TypeOf(e).Underlying().(*types.Slice)
+			t := l.c.info.TypeOf(e)
+			if t == nil {
+				return lead{all(e.Args), all(e.Args)}
+			}
+			of, ok := t.Underlying().(*types.Slice)
 			if !ok || refers(of.Elem()) {
 				out.has |= all(e.Args[1:])
 			}

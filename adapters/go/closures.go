@@ -166,6 +166,72 @@ func (m *maker) around(f *inner) {
 	})
 }
 
+// handed is a function value for a function of the project: one that only gives a value, or one of the library.
+func (m *maker) handed(e ast.Expr) (Node, bool) {
+	e = ast.Unparen(e)
+	s, ok := m.typeOf(e).Underlying().(*types.Signature)
+	if !ok {
+		return Node{}, false
+	}
+	names, given := []string{}, []Node{}
+	for v := range s.Params().Variables() {
+		names = append(names, m.fresh("x"))
+		given = append(given, node("name", names[len(names)-1], m.c.blood(v.Type())))
+	}
+	made := Node{}
+	if lit, ok := e.(*ast.FuncLit); ok {
+		back := (*ast.ReturnStmt)(nil)
+		if len(lit.Body.List) == 1 {
+			back, _ = lit.Body.List[0].(*ast.ReturnStmt)
+		}
+		if back == nil || len(back.Results) != 1 {
+			return Node{}, false
+		}
+		if (&inner{lit: lit}).holds(m) { // a fn(T) -> R of Blood can't
+			no("a function value that uses what is around it")
+		}
+		for i, v := 0, 0; i < len(lit.Type.Params.List); i++ {
+			for _, id := range lit.Type.Params.List[i].Names {
+				if o := m.c.info.Defs[id]; o != nil {
+					m.names[o] = names[v]
+				}
+				v++
+			}
+		}
+		early := m.early
+		m.early = nil
+		made = m.one(back.Results[0])
+		m.early = early
+	} else if g, ok := m.c.info.Uses[named(e)].(*types.Func); ok && g.Type().(*types.Signature).Recv() == nil && m.c.bodies[g] == nil {
+		made = m.passed(e, given...)
+	} else {
+		return Node{}, false
+	}
+	if works(made) {
+		no("a function value")
+	}
+	return node("closure", strings.Join(names, " "), made.T, made), true
+}
+
+// named is the name at the end of a.b.c, or nil.
+func named(e ast.Expr) *ast.Ident {
+	if s, ok := e.(*ast.SelectorExpr); ok {
+		return s.Sel
+	}
+	return asIdent(e)
+}
+
+// works: this calls a function of the project, which may fail, or changes something.
+func works(n Node) bool {
+	return strings.HasPrefix(n.K, "own") || changing(n) || slices.ContainsFunc(n.A, works)
+}
+
+// holds: it uses a variable of the function around it.
+func (f *inner) holds(m *maker) bool {
+	m.around(f)
+	return len(f.uses) > 0 || len(f.sets) > 0
+}
+
 func asIdent(e ast.Expr) *ast.Ident {
 	id, _ := e.(*ast.Ident)
 	return id

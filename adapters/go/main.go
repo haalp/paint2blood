@@ -135,6 +135,8 @@ var given = map[string]string{
 	"fn(i64, i64) -> bool": `"less", "more"`,
 	"fn(i64) -> bool":      `"even", "above"`,
 	"fn(i64) -> i64":       `"half", "bowl", "down"`,
+	"fn(i32) -> bool":      `"letter", "space", "low"`,
+	"fn(i32) -> i32":       `"upper", "next", "drop"`,
 	"fn(f64) -> f64":       `"half", "bowl", "down", "hill"`,
 }
 
@@ -144,7 +146,7 @@ func (p *project) function(k *pkg, f *ast.File, t *ast.FuncType) string {
 	add := func(list *ast.FieldList) bool {
 		for _, x := range list.List {
 			id, ok := x.Type.(*ast.Ident)
-			if !ok || k.types[id.Name] != nil || id.Name != "int" && id.Name != "float64" && id.Name != "bool" {
+			if !ok || k.types[id.Name] != nil || id.Name != "int" && id.Name != "float64" && id.Name != "bool" && id.Name != "rune" {
 				return false
 			}
 			for range max(1, len(x.Names)) {
@@ -880,8 +882,8 @@ func (p *project) look(c *checker, k *pkg, f *ast.File, d *ast.FuncDecl, gives m
 		case *ast.SelectorExpr:
 			if x, ok := n.X.(*ast.Ident); ok && !local[x.Name] && imports[x.Name] != "" {
 				path := imports[x.Name]
-				if of := p.imported(path); of != nil && (of.types[n.Sel.Name] != nil || of.errors[n.Sel.Name] || p.steadily(c, n.Sel)) {
-					return false // a type touches nothing, and an error only says that something failed
+				if of := p.imported(path); of != nil && (of.types[n.Sel.Name] != nil || of.constants[n.Sel.Name] || of.errors[n.Sel.Name] || p.steadily(c, n.Sel)) {
+					return false // a type or constant touches nothing, and an error only says that something failed
 				}
 				if path == "unsafe" {
 					note("unsafe", "", "")
@@ -1173,6 +1175,12 @@ var __p2bGiven = map[string][]any{
 	"\"more\"": {func(x, y int) bool { return x > y }},
 	"\"even\"": {func(x int) bool { return x%2 == 0 }},
 	"\"above\"": {func(x int) bool { return x > 3 }},
+	"\"letter\"": {func(x rune) bool { return x >= 'a' && x <= 'z' || x >= 'A' && x <= 'Z' }},
+	"\"space\"": {func(x rune) bool { return x == ' ' || x == '\t' || x == '\n' }},
+	"\"low\"": {func(x rune) bool { return x < 100 }},
+	"\"upper\"": {func(x rune) rune { if x >= 'a' && x <= 'z' { return x - 32 }; return x }},
+	"\"next\"": {func(x rune) rune { if x == 0x10FFFF || x == 0xD7FF { return x }; return x + 1 }},
+	"\"drop\"": {func(x rune) rune { if x < 'n' { return -1 }; return x }},
 	"\"half\"": {func(x int) int { return x / 2 }, func(x float64) float64 { return x / 2 }},
 	"\"bowl\"": {func(x int) int { return x*x - 2 }, func(x float64) float64 { return float64(x*x) - 2 }},
 	"\"hill\"": {func(x float64) float64 { return 1.5 - float64((x-1)*(x-1)) }},

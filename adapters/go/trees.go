@@ -221,6 +221,7 @@ type maker struct {
 	late    *types.Var                // a named result that the first statement sets
 	first   *[]Node                   // the package's tables that the function reads, or nil in one that is written inside
 	early   *[]Node                   // what goes before the statement that is being read
+	counted ast.Expr                  // the first thing that the statement works out: n = copy(xs, ys)
 	once    map[types.Object]ast.Expr // what a variable is set to that is never set again
 }
 
@@ -436,6 +437,19 @@ func (m *maker) expr(e ast.Expr) Node {
 		}
 		return node(k, "", m.kind(e), m.expr(e.X))
 	case *ast.BinaryExpr:
+		if a, b := m.bytesOf(e.X), m.bytesOf(e.Y); (a != nil || b != nil) && (e.Op == token.EQL || e.Op == token.NEQ) { // string(a) == string(b)
+			side := func(list, text ast.Expr) Node {
+				if list == nil {
+					return node("convert", "", "Vec<u8>", m.one(text))
+				}
+				return m.one(list)
+			}
+			same := node("call", "bytes.Equal", "bool", side(a, e.X), side(b, e.Y))
+			if e.Op == token.NEQ {
+				return node("not", "", "bool", same)
+			}
+			return same
+		}
 		for i, x := range []ast.Expr{e.X, e.Y} {
 			if other := []ast.Expr{e.Y, e.X}[i]; m.c.info.Types[x].IsNil() {
 				if t := m.c.blood(m.typeOf(other)); isLink(t) {
@@ -492,7 +506,7 @@ func (m *maker) expr(e ast.Expr) Node {
 		}
 		return node("index", "", m.kind(e), m.expr(e.X), m.expr(e.Index))
 	case *ast.SliceExpr:
-		if e.Slice3 {
+		if e.Slice3 && !m.alike(e.Max, e.High) {
 			if v := m.c.info.Types[e.Max].Value; v != nil && v.ExactString() == "0" && refers(m.typeOf(e.X)) {
 				return node("zero", "", m.kind(e)) // xs[:0:0] has no memory of its own
 			}
@@ -501,7 +515,11 @@ func (m *maker) expr(e ast.Expr) Node {
 				no("a slice with a capacity")
 			}
 		}
-		return node("slice", "", m.kind(e), m.expr(e.X), m.maybe(e.Low), m.maybe(e.High))
+		how := ""
+		if e.Slice3 {
+			how = "capped"
+		}
+		return node("slice", how, m.kind(e), m.expr(e.X), m.maybe(e.Low), m.maybe(e.High))
 	case *ast.CompositeLit:
 		return m.composite(e)
 	case *ast.CallExpr:
@@ -562,6 +580,9 @@ func (m *maker) composite(e *ast.CompositeLit) Node {
 		}
 		return node("set of", "", k, parts...)
 	}
+	if len(e.Elts) > 0 && !strings.HasPrefix(k, "Map<") && slices.ContainsFunc(e.Elts, func(x ast.Expr) bool { _, keyed := x.(*ast.KeyValueExpr); return keyed }) {
+		return node("list", "", k, m.placed(e, inner)...)
+	}
 	for _, x := range e.Elts {
 		pair, keyed := x.(*ast.KeyValueExpr)
 		if keyed != strings.HasPrefix(k, "Map<") {
@@ -585,12 +606,57 @@ func (m *maker) composite(e *ast.CompositeLit) Node {
 	return node("list", "", k, parts...)
 }
 
+// placed are the values of a list that says where they are, as in [8]int{2: 1, 4}.
+func (m *maker) placed(e *ast.CompositeLit, inner string) []Node {
+	out := []Node{}
+	if a, ok := m.typeOf(e).Underlying().(*types.Array); ok {
+		if a.Len() > 512 {
+			no("a literal with positions")
+		}
+		out = make([]Node, a.Len())
+	}
+	at := 0
+	for _, x := range e.Elts {
+		if pair, ok := x.(*ast.KeyValueExpr); ok {
+			v := m.c.info.Types[pair.Key].Value
+			n, exact := int64(0), false
+			if v != nil {
+				n, exact = constant.Int64Val(constant.ToInt(v))
+			}
+			if !exact || n > 512 {
+				no("a literal with positions")
+			}
+			at, x = int(n), pair.Value
+		}
+		for at >= len(out) {
+			out = append(out, Node{})
+		}
+		out[at] = m.value(x, inner)
+		at++
+	}
+	for i := range out {
+		if out[i].K == "" {
+			out[i] = node("zero", "", inner)
+		}
+	}
+	return out
+}
+
 func (m *maker) all(es []ast.Expr) []Node {
 	out := []Node{}
 	for _, e := range es {
 		out = append(out, m.one(e))
 	}
 	return out
+}
+
+// bytesOf is the list of bytes in string(bytes), or nil.
+func (m *maker) bytesOf(e ast.Expr) ast.Expr {
+	c, ok := ast.Unparen(e).(*ast.CallExpr)
+	if !ok || len(c.Args) != 1 || m.c.info.Types[e].Value != nil || !m.c.info.Types[c.Fun].IsType() || m.c.blood(m.typeOf(c)) != "str" || m.c.blood(m.typeOf(c.Args[0])) != "Vec<u8>" {
+		return nil
+	}
+	return c.Args[0]
 }
 
 // function is the declared function a call goes to, or nil.
@@ -724,7 +790,18 @@ func (m *maker) call(e *ast.CallExpr) Node {
 				no("cap()")
 			}
 			name = "len"
-		case "panic", "copy", "delete", "clear":
+		case "copy":
+			if m.early == nil || m.counted != e {
+				no("copy() inside an expression")
+			}
+			to, from := m.one(e.Args[0]), m.one(e.Args[1])
+			if changing(to) || changing(from) {
+				no("copy() inside an expression")
+			}
+			count := m.fresh("count")
+			*m.early = append(*m.early, node("set", "", "", node("new", count, "i64"), node("call", "min", "i64", node("call", "len", "i64", to), node("call", "len", "i64", from))), node("do", "copy", "", to, from))
+			return node("name", count, "i64")
+		case "panic", "delete", "clear":
 			no("%s() inside an expression", name)
 		case "append":
 			if e.Ellipsis.IsValid() {
@@ -1338,9 +1415,19 @@ func (m *maker) statement(s ast.Stmt) Node {
 	before := m.early
 	defer func() { m.early = before }()
 	m.early = nil
-	switch s.(type) {
-	case *ast.ExprStmt, *ast.AssignStmt, *ast.ReturnStmt:
+	switch s := s.(type) {
+	case *ast.ExprStmt:
 		m.early = &[]Node{}
+	case *ast.AssignStmt:
+		m.early = &[]Node{}
+		if len(s.Rhs) == 1 && (asIdent(s.Lhs[0]) != nil || m.harmless(s.Lhs[0])) {
+			m.counted = s.Rhs[0]
+		}
+	case *ast.ReturnStmt:
+		m.early = &[]Node{}
+		if len(s.Results) > 0 && !slices.ContainsFunc(s.Results[1:], func(x ast.Expr) bool { return !m.c.info.Types[x].IsNil() && m.c.info.Types[x].Value == nil }) {
+			m.counted = s.Results[0]
+		}
 	}
 	made := m.stated(s)
 	if m.early == nil {

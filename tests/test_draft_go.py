@@ -2400,6 +2400,72 @@ func Told(xs []string, n int) (int, error) {
 }
 '''
 
+BYTES = r'''package signs
+
+import (
+	"cmp"
+	"math/bits"
+	"unicode"
+	"unicode/utf8"
+)
+
+var kinds = [8]int{2: 7, 1, 6: 9}
+
+func Kind(i int) int              { more := [4]int{3: 1}; return kinds[i&7] + more[i&3] }
+func Same(a, b []byte) bool       { return string(a) == string(b) }
+func Other(a []byte) bool         { return string(a) != string(a[:len(a)/2]) }
+func Under(a, b int) bool         { return cmp.Less(a, b) }
+func First(b []byte) (rune, int)  { return utf8.DecodeRune(b) }
+func Last(b []byte) (rune, int)   { return utf8.DecodeLastRune(b) }
+func Rune(c rune) bool            { return utf8.ValidRune(c) }
+func Kept(xs []int, i int) []int  { return append(xs[:i:i], 5) }
+
+func Put(to []byte, s string) (int, byte) {
+	n := copy(to[1:], s)
+	n += copy(to, "ab")
+	return n, to[0]
+}
+
+func Magic(b []byte) bool         { return len(b) >= 2 && string(b[:2]) == "ab" }
+func Wide(a, b uint) (uint, uint) { return bits.Mul(a*a, b*b) }
+func Add(b []byte, c rune) []byte { return utf8.AppendRune(append([]byte{}, b...), c) }
+
+func where(s []rune, test func(rune) bool) int {
+	for i, c := range s {
+		if test(c) {
+			return i
+		}
+	}
+	return -1
+}
+func Blank(s string) int        { return where([]rune(s), unicode.IsSpace) }
+func At(s string) int           { return where([]rune(s), func(x rune) bool { return x == 'a' || x > 200 }) }
+
+// All gives those characters that the test takes, changed.
+func All(s string, test func(rune) bool, change func(rune) rune) string {
+	out := []rune{}
+	for _, c := range s {
+		if test(c) {
+			out = append(out, change(c))
+		}
+	}
+	return string(out)
+}
+
+// Woven takes one letter of a and one of b in turn: that is hardly ever so by chance.
+func Woven(a, b, c string) bool {
+	if len(a) != len(b) || len(a) == 0 || len(c) != 2*len(a) {
+		return false
+	}
+	for i := range a {
+		if c[2*i] != a[i] || c[2*i+1] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+'''
+
 UNREAD = r'''package unread
 
 import "encoding/json"
@@ -2568,6 +2634,9 @@ class DraftGo(unittest.TestCase):
     def test_errors_and_json_that_is_read(self):
         self.drafts_all("read", READ)
         self.refuses_all("unread", UNREAD)
+
+    def test_bytes_and_characters(self):
+        self.drafts_all("signs", BYTES)
 
     def test_a_function_that_the_adapter_fails_on(self):
         with tempfile.TemporaryDirectory() as d:

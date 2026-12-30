@@ -72,6 +72,15 @@ func (m *maker) special(e *ast.CallExpr, f *types.Func, t string) (Node, bool) {
 		if format, first := m.format(e.Args[0]); format != "" && !slices.ContainsFunc(e.Args[1:], func(x ast.Expr) bool { return ownFormat(m.typeOf(x)) }) {
 			return node("call", name, t, append(append([]Node{node("const", format, "str")}, first...), m.all(e.Args[1:])...)...), true
 		}
+	case "math/bits.Mul", "math/bits.Add":
+		return node("call", name+"64", t, m.all(e.Args)...), true
+	case "unicode/utf8.AppendRune":
+		return node("call", "append...", t, m.one(e.Args[0]), node("convert", "", "str", m.one(e.Args[1]))), true
+	case "cmp.Less":
+		if of := m.c.blood(m.typeOf(e.Args[0])); of == "f64" || of == "f32" || of == "" {
+			break
+		}
+		return node("cmp", "<", "bool", m.one(e.Args[0]), m.one(e.Args[1])), true
 	case "encoding/json.Marshal":
 		of := e.Args[0]
 		if u, ok := ast.Unparen(of).(*ast.UnaryExpr); ok && u.Op == token.AND && asIdent(u.X) != nil {

@@ -127,7 +127,7 @@ fn sources(n: draft_go.Node) -> Vec<str> {
 
 fn partial(n: draft_go.Node) -> bool {
     // A function may give back a part of what it was given.
-    if n.k == "slice" || reworks(n) || (n.k.starts_with("own") && !n.s.contains("whole") && !sources(n).is_empty()) { return true }
+    if (n.k == "slice" && n.v != "capped") || reworks(n) || (n.k.starts_with("own") && !n.s.contains("whole") && !sources(n).is_empty()) { return true }
     adds(n) && partial(n.a[0])
 }
 
