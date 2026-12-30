@@ -1,5 +1,8 @@
 name: check
-on: [push, pull_request]
+# Tags and the branches of pull requests are checked already, as main or as the pull request.
+on:
+  push: { branches: [main, night] }
+  pull_request:
 permissions:
   contents: read
 jobs:
