@@ -788,6 +788,48 @@ export function pair(x: unknown, n: number): [unknown, number] { return [x, n] }
 export function anything(o: Record<string, unknown>): number { let n = 0; for (const [k, v] of Object.entries(o)) if (typeof v === "string") n += k.length; return n }
 '''
 
+# The same with a helper that does it in another way.
+PURRY = {
+    "internal/purry.ts": r'''
+import { purryFromLazy } from "./lazy"
+type StrictFunction = (...args: any) => unknown
+export function purry(fn: StrictFunction, args: IArguments | readonly unknown[], lazy?: unknown): unknown {
+  // TODO: once there are only arrays, this can go.
+  const diff = fn.length - args.length
+  if (diff === 0) {
+    // @ts-expect-error [ts2556] -- the number of arguments is right here
+    return fn(...(args as Iterable<unknown>))
+  }
+
+  if (diff === 1) return purryFromLazy(fn, args, lazy)
+  throw new Error("Wrong number of arguments")
+}
+export const byCase = (fn: StrictFunction, args: IArguments): unknown => { switch (fn.length - args.length) { case 0: return fn.apply(undefined, args as any); case 1: return (x: unknown) => fn(x, ...args); default: throw new Error("no") } }
+export function through(fn: StrictFunction, args: IArguments): unknown { return args.length >= fn.length ? purry(fn, args) : (x: unknown) => fn(x, ...args) }
+export function wrong(fn: StrictFunction, args: IArguments): unknown { if (fn.length !== args.length) return fn(...args); return (x: unknown) => fn(x, ...args) }
+''',
+    "internal/lazy.ts": r'''
+export const purryFromLazy = (fn: (...args: any) => unknown, args: IArguments | readonly unknown[], lazy: unknown) => { const call = (data: unknown) => fn(data, ...args); return Object.assign(call, { lazy }) }
+''',
+    "last.ts": r'''
+import { byCase, purry, through, wrong } from "./internal/purry"
+export function add(value: number, more: number): number
+export function add(more: number): (value: number) => number
+export function add(): unknown {
+  return purry(addImplementation, arguments)
+}
+const addImplementation = (value: number, more: number): number => value + more
+export function doubled(): unknown { return purry(double, arguments, lazyDouble) }
+const double = (xs: readonly number[]): number[] => xs.map(x => x * 2)
+const lazyDouble = () => (x: number) => ({ done: false, next: x * 2 })
+export function less(...args: readonly unknown[]): unknown { return byCase(minus, args as any) }
+export function more(): unknown { return byCase(minus, arguments) }
+const minus = (a: number, b: number): number => a - b
+export function by(): unknown { return through(minus, arguments) }
+export function never(): unknown { return wrong(minus, arguments) }
+''',
+}
+
 # What is asked of something that may be missing.
 ASKED = r'''
 export const capitalize = <T extends string>(data: T): Capitalize<T> => `${data[0]?.toUpperCase() ?? ""}${data.slice(1)}` as Capitalize<T>
@@ -1457,6 +1499,21 @@ export function twice(n: number): number { return n * 2 }
         port, out = self.draft("asked", ASKED, "--seed", 5)
         self.assertIn("8 of 8 unwritten functions drafted and matching the original", out)
         self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+
+    def test_helpers_that_call_with_all_arguments(self):
+        with tempfile.TemporaryDirectory() as d:
+            src, port = pathlib.Path(d) / "purry", pathlib.Path(d) / "port"
+            for name, text in PURRY.items():
+                (src / name).parent.mkdir(parents=True, exist_ok=True)
+                (src / name).write_text(text)
+            run("prime", src, port)
+            out = run("draft", port, "--seed", 5).stdout
+            for name in ["add", "doubled", "more", "by"]:
+                with self.subTest(name):
+                    self.assertRegex(out, rf"█ last\.{name} +drafted")
+            done = run("check", port, "--all", "--seed", 6).stdout
+            self.assertIn(" 0 differ", done)
+            self.assertRegex(done, r"· last\.never +can't be painted  depends on an unknown name arguments")
 
     def test_lists_of_functions(self):
         port, out = self.draft("checks", CHECKS, "--seed", 5)

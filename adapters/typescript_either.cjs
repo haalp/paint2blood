@@ -8,19 +8,85 @@ function either(ts, sf, declared, parsed) {
   const edits = [], found = new Set(), K = ts.SyntaxKind
   const functionsOf = file => new Map(file.statements.flatMap(s => declared(ts, s)))
   const here = functionsOf(sf)
-  /** Whether a function calls its first argument with all of its second, when those are as many as it takes. */
-  const calls = name => {
-    let file = sf, called = name
-    for (const s of sf.statements) {
-      const x = ts.isImportDeclaration(s) && s.moduleSpecifier.text.startsWith(".") && s.importClause?.namedBindings?.elements?.find(x => x.name.text === name)
-      if (x) [file, called] = [parsed(path.resolve(path.dirname(sf.fileName), s.moduleSpecifier.text.replace(/\.[cm]?[jt]sx?$/, ""))), (x.propertyName ?? x.name).text]
+  const strip = e => (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e) || ts.isTypeAssertionExpression(e) ? strip(e.expression) : e)
+  /** A function by its name in a file, also when that has it from another: the function and its file. */
+  const lookUp = (name, file, deep = 0) => {
+    const own = functionsOf(file).get(name)
+    if (own || deep > 5) return [own, file]
+    for (const s of file.statements) {
+      if (!(ts.isImportDeclaration(s) || ts.isExportDeclaration(s)) || !s.moduleSpecifier?.text.startsWith(".")) continue
+      const x = (s.importClause?.namedBindings ?? s.exportClause)?.elements?.find(x => x.name.text === name), next = parsed(path.resolve(path.dirname(file.fileName), s.moduleSpecifier.text.replace(/\.[cm]?[jt]sx?$/, "")))
+      if (x && next) return lookUp((x.propertyName ?? x.name).text, next, deep + 1)
     }
-    const f = file && functionsOf(file).get(called), [fn, args] = f?.parameters.map(x => x.name.getText(file)) ?? []
-    if (!args || !ts.isBlock(f.body)) return false
-    const body = f.body.getText(file).replace(/\s+/g, "")
-    // const diff = fn.length - args.length; if (diff === 0) return fn(...args)
-    const [, diff] = new RegExp(`const(\\w+)=${fn}\\.length-${args}\\.length`).exec(body) ?? []
-    return [diff && `${diff}===0`, `${args}.length===${fn}.length`, `${fn}.length===${args}.length`].some(x => x && [`if(${x})return${fn}(...${args})`, `if(${x}){return${fn}(...${args})`].some(y => body.includes(y)))
+    return []
+  }
+  /** Whether a function calls its first argument with all of its second, when those are as many as it takes. Its body is gone through as it would run then. */
+  const calls = (name, from = sf, deep = 0) => {
+    const [f, file] = lookUp(name, from)
+    if (!f || deep > 3 || f.parameters.length < 2 || !f.parameters.slice(0, 2).every(x => ts.isIdentifier(x.name) && !x.dotDotDotToken)) return false
+    const [fn, args] = f.parameters.map(x => x.name.getText(file)), known = new Map(), is = (e, name) => ts.isIdentifier(strip(e)) && strip(e).text === name
+    /** A number or yes and no, or undefined when it can't be told. Both lengths are 5. */
+    const value = e => {
+      e = strip(e)
+      if (ts.isNumericLiteral(e)) return Number(e.text)
+      if (ts.isIdentifier(e)) return known.get(e.text)
+      if (ts.isPropertyAccessExpression(e)) return e.name.text === "length" && (is(e.expression, fn) || is(e.expression, args)) ? 5 : undefined
+      if (ts.isPrefixUnaryExpression(e)) { const x = value(e.operand); return x === undefined ? x : e.operator === K.ExclamationToken ? !x : e.operator === K.MinusToken ? -x : undefined }
+      if (!ts.isBinaryExpression(e)) return
+      const [a, b] = [value(e.left), value(e.right)]
+      if (a === undefined || b === undefined) return
+      switch (e.operatorToken.getText(file)) {
+        case "-": return a - b
+        case "+": return a + b
+        case "===": case "==": return a === b
+        case "!==": case "!=": return a !== b
+        case "<": return a < b
+        case ">": return a > b
+        case "<=": return a <= b
+        case ">=": return a >= b
+        case "&&": return a && b
+        case "||": return a || b
+      }
+    }
+    /** Whether a result is `fn(...args)`, or that of another function like this one. */
+    const whole = e => {
+      e = e && strip(e)
+      if (!e) return false
+      if (ts.isConditionalExpression(e)) { const c = value(e.condition); return c !== undefined && whole(c ? e.whenTrue : e.whenFalse) }
+      if (!ts.isCallExpression(e) || e.questionDotToken) return false
+      const on = strip(e.expression), given = e.arguments
+      if (is(on, fn)) return given.length === 1 && ts.isSpreadElement(given[0]) && is(given[0].expression, args)
+      if (ts.isPropertyAccessExpression(on)) return is(on.expression, fn) && on.name.text === "apply" && given.length === 2 && is(given[1], args) || on.getText(file) === "Reflect.apply" && is(given[0], fn) && is(given[2], args)
+      return ts.isIdentifier(on) && given.length > 1 && is(given[0], fn) && is(given[1], args) && calls(on.text, file, deep + 1)
+    }
+    const ends = n => ts.isReturnStatement(n) || ts.isThrowStatement(n) || !ts.isFunctionLike(n) && !!ts.forEachChild(n, ends)
+    /** true or false when these end the function, undefined when it goes on after them. */
+    const run = list => {
+      for (const s of list) {
+        if (ts.isReturnStatement(s)) return whole(s.expression)
+        if (ts.isThrowStatement(s)) return false
+        if (ts.isVariableStatement(s)) { for (const d of s.declarationList.declarations) if (ts.isIdentifier(d.name) && d.initializer && s.declarationList.flags & ts.NodeFlags.Const) known.set(d.name.text, value(d.initializer)); continue }
+        if (ts.isBlock(s)) { const end = run(s.statements); if (end !== undefined) return end; continue }
+        if (ts.isIfStatement(s)) {
+          const c = value(s.expression)
+          if (c === undefined) { if (ends(s)) return false; continue }
+          const by = c ? s.thenStatement : s.elseStatement, end = by && run([by])
+          if (end !== undefined) return end
+          continue
+        }
+        if (ts.isSwitchStatement(s)) {
+          const on = value(s.expression), at = s.caseBlock.clauses.findIndex(c => ts.isCaseClause(c) && value(c.expression) === on)
+          if (on === undefined) return false
+          const end = at < 0 ? undefined : run(s.caseBlock.clauses.slice(at).flatMap(c => [...c.statements]))
+          if (end !== undefined) return end
+          if (ends(s)) return false
+          continue
+        }
+        if (ts.isFunctionDeclaration(s) || ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s) || ts.isEmptyStatement(s)) continue
+        return false
+      }
+    }
+    return ts.isBlock(f.body) ? run(f.body.statements) === true : whole(f.body)
   }
   for (const [name, f] of here) {
     if (!ts.isFunctionDeclaration(f) || f.body.statements.length !== 1 || !ts.isReturnStatement(f.body.statements[0])) continue
