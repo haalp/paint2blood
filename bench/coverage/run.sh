@@ -11,6 +11,8 @@ mkdir -p "$out"
 git init -q "$out/source"
 git -C "$out/source" fetch -q --depth 1 "https://github.com/$repository" "$commit"
 git -C "$out/source" checkout -q FETCH_HEAD
+# The standard library of Go can only be read as a module of its own.
+[ "$repository" != golang/go ] || python3 "$(dirname "$tool")/bench/coverage/gostd.py" "$out/source/src" "$out/source/$folder"
 cd "$out/source/$folder"
 "$tool" scan . > "$out/scan.txt"
 parts=.
