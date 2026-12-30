@@ -1229,6 +1229,8 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
     }).collect();
     // The types that functions are handed or give, whose compile errors belong to all of those functions.
     let mut passed: HashMap<(usize, String), Vec<String>> = HashMap::new();
+    // Those that something is handed, to be cloned for it; an error may hold what can't be.
+    let mut handed: HashSet<(usize, String)> = HashSet::new();
     let (mut others, mut cloned): (std::collections::BTreeMap<String, (usize, String, Vec<String>)>, HashSet<(usize, String)>) = Default::default();
     for (n, s) in &scopes {
         let m = &modules[*n];
@@ -1237,7 +1239,10 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
             if !wanted.contains(&key) { continue }
             let mut of = mentions(f, s);
             if let Some(x) = m.methods.get(&f.sig.ident.to_string()) { of.extend(mentions(&Ident::new(&x.of, proc_macro2::Span::call_site()), s)) }
+            let mut taken = mentions(&f.sig.inputs, s);
+            if let Some(x) = m.methods.get(&f.sig.ident.to_string()) { taken.extend(mentions(&Ident::new(&x.of, proc_macro2::Span::call_site()), s)) }
             for name in of {
+                let is_taken = taken.contains(&name);
                 if let Some(x) = m.made.get(&name).filter(|x| x.of != name) {
                     // One of a generic type's other forms: it is read and written once, whoever has it.
                     let base = m.linked.brought.iter().find(|b| b.0 == x.of).map_or((*n, x.of.clone()), |b| (b.1, b.2.clone()));
@@ -1246,7 +1251,8 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
                     continue;
                 }
                 let home = m.linked.brought.iter().find(|b| b.0 == name).map_or((*n, name), |b| (b.1, b.2.clone()));
-                passed.entry(home).or_default().push(key.clone());
+                if is_taken { handed.insert(home.clone()); }
+                passed.entry(home).or_default().push(if is_taken { key.clone() } else { format!("~{key}") });
             }
         }
     }
@@ -1286,12 +1292,12 @@ fn assemble(modules: &[Module], wanted: &HashSet<String>, dropped: &HashSet<Stri
                     let users = passed.get(&(n, name.clone())).filter(|_| s.data.contains_key(&name));
                     let start = on.lines(&out) + 1;
                     let Some(users) = users else { extras.push((format!("type {name}"), copied(m.linked.types.get(&name).unwrap_or(item), cloned.contains(&(n, name.clone())) && !m.clones(&name)))); continue };
-                    out += &copied(m.linked.types.get(&name).unwrap_or(item), !m.clones(&name));
+                    out += &copied(m.linked.types.get(&name).unwrap_or(item), handed.contains(&(n, name.clone())) && !m.clones(&name));
                     let from = glued.lines(&glue) + 1;
                     glue += &encoding(&s.data[&name], &ns, s);
                     for k in users {
                         places.push((k.clone(), start, on.lines(&out)));
-                        glue_places.push((k.clone(), from, glued.lines(&glue)));
+                        glue_places.push((k.trim_start_matches('~').into(), from, glued.lines(&glue)));
                     }
                 }
                 _ => {}
@@ -1565,6 +1571,10 @@ fn prepare(src: &str, work: &str) {
             free.dedup();
             if !free.is_empty() { dropped.extend(free.into_iter().cloned()); continue }
             for (k, _, _) in places.iter().filter(|(_, from, to)| (*from..=*to).contains(line)) {
+                // One that isn't handed the type has no need of its Clone.
+                let k = match k.strip_prefix('~') { Some(_) if message.contains(": Clone` is not satisfied") => continue, Some(k) => &k.to_string(), None => k };
+                // What a trait has no more can't be in an implementation, in no form.
+                if k.contains(".impl ") && message.contains("is not a member of trait") { dropped.insert(k.trim_end_matches('!').into()); dropped.insert(format!("{}!", k.trim_end_matches('!'))); continue }
                 if k.starts_with('#') { dropped.insert(k.clone()); }
                 // An implementation needs all of its methods, if only by name.
                 if let Some((whole, _)) = k.strip_suffix('!').and_then(|k| k.rsplit_once('.')).filter(|(k, _)| k.contains(".impl ")) { dropped.insert(whole.into()); }

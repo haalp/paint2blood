@@ -899,11 +899,28 @@ impl Walk<'_> {
                 let Ok(all) = m.mac.parse_body_with(punctuated::Punctuated::<Expr, Token![,]>::parse_terminated) else { return no("format!") };
                 all.into_iter().skip(1).map(|e| if let Expr::Assign(x) = e { *x.right } else { e }).collect()
             }
+            // `Why::new(kind)` that only fills in a value.
+            Expr::Call(c) if self.only_fills(&c.func) => c.args.iter().cloned().collect(),
             e => return Ok(vec![self.expr(e)?]),
         };
         let mut out = vec![];
         for p in &parts { out.extend(self.effects(p)?) }
         Ok(out)
+    }
+
+    /// Whether a function of the project does nothing but put what it is handed in a struct.
+    fn only_fills(&self, f: &Expr) -> bool {
+        fn plain(e: &Expr) -> bool {
+            match e {
+                Expr::Struct(s) => s.rest.is_none() && s.fields.iter().all(|f| plain(&f.expr)),
+                Expr::Path(_) | Expr::Lit(_) => true,
+                _ => false,
+            }
+        }
+        let Expr::Path(p) = f else { return false };
+        let parts: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+        let name = match &parts[..] { [name] => name.clone(), [of, name] => self.own_name(of, name), _ => return false };
+        functions(self.file).any(|f| f.sig.ident == name && matches!(&f.block.stmts[..], [Stmt::Expr(e @ Expr::Struct(_), None)] if plain(e)))
     }
 
     fn silent(e: &Expr) -> Out<()> { if Self::quiet(e) { Ok(()) } else { no("an error whose value is worked out") } }

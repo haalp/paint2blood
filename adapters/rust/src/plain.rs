@@ -731,6 +731,13 @@ impl Aliases {
     }
 }
 
+/// Puts lifetimes in the place of others.
+struct Lasts(HashMap<Lifetime, Lifetime>);
+
+impl VisitMut for Lasts {
+    fn visit_lifetime_mut(&mut self, l: &mut Lifetime) { if let Some(to) = self.0.get(l) { *l = to.clone() } }
+}
+
 impl VisitMut for Aliases {
     fn visit_type_mut(&mut self, t: &mut Type) {
         visit_mut::visit_type_mut(self, t);
@@ -742,6 +749,10 @@ impl VisitMut for Aliases {
         if given.len() != names.len() { return }
         let all = names.into_iter().zip(given.into_iter().cloned()).collect();
         let mut to = (*alias.ty).clone();
+        // `Seen<'_, T>` for `type Seen<'a, T> = View<&'a [T]>`.
+        let lasts: Vec<Lifetime> = match &p.path.segments[0].arguments { PathArguments::AngleBracketed(a) => a.args.iter().filter_map(|a| if let GenericArgument::Lifetime(l) = a { Some(l.clone()) } else { None }).collect(), _ => vec![] };
+        let own: Vec<Lifetime> = alias.generics.lifetimes().map(|l| l.lifetime.clone()).collect();
+        Lasts(own.into_iter().enumerate().map(|(i, l)| (l, lasts.get(i).cloned().unwrap_or(parse_quote!('_)))).collect()).visit_type_mut(&mut to);
         Named(&all).visit_type_mut(&mut to);
         *t = to;
         // It may have been another such name.
