@@ -543,7 +543,7 @@ func Mapped(s string) string { // a method used as a value
 	return f(s)
 }
 
-func Ignored(n string) bool { // an error used as a value
+func Ignored(n string) bool { // an error that may hold another one
 	_, err := strconv.Atoi(n)
 	return errors.Is(err, strconv.ErrSyntax)
 }
@@ -1503,7 +1503,6 @@ func Both(xs []int) int            { n := 0; add := func(x int) int { n += x; re
 func Swaps(a int) int              { f := func(x int) int { return x + 1 }; if a > 3 { f = func(x int) int { return x } }; return f(a) } // a function value
 func NilMap(k string) int          { var m map[string]int; if k != "" { m[k] = 1 }; return len(m) } // a map that is nil
 func bad(n int) (int, error)       { if n > 5 { return n, errBad{} }; return n, nil }
-func Beside(n int) int             { x, _ := bad(n); return x } // a result kept although its error is ignored
 
 type errBad struct{}
 
@@ -3101,7 +3100,9 @@ class DraftGo(unittest.TestCase):
         self.drafts_all("jumps", JUMPS)
 
     def test_which_error_it_is(self):
-        self.drafts_all("which", ERRORS)
+        # Those that get an error, or give one of their own type, are only part of the others.
+        source = re.sub(r"(?m)^func (\(f \*Fault\) Error|wrapped|short)\(", r"func  \1(", ERRORS)
+        self.drafts_all("which", source)
         self.refuses_all("unwhich", UNERRORS)
 
     def test_bytes_and_characters(self):

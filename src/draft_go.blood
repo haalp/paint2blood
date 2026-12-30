@@ -1513,11 +1513,13 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
             if n.v == "sort" && !floating(element(n.a[0].t)) { return "$gap$on.sort()\n" }
             if n.v == "copy" {
                 let from = expr(n.a[1], mut m)?.t
+                let whole = raw(n.a[1], mut m)?
                 if root(n.a[1]) == root(n.a[0]) {
                     let held = fresh("held", mut m)
-                    return "${gap}let $held = ${owned(expr(n.a[1], mut m)?, n.a[1].t)}\n${gap}golang.copy(mut $on, $held)\n"
+                    let kept = if whole.is_empty() { owned(expr(n.a[1], mut m)?, n.a[1].t) } else { "golang.part_from($whole, 0)" }
+                    if whole.is_empty() && n.a[1].t == "str" { kept = "std.bytes.of_str($kept)" }
+                    return "${gap}let $held = $kept\n${gap}golang.copy(mut $on, $held)\n"
                 }
-                let whole = raw(n.a[1], mut m)?
                 if !whole.is_empty() { return "${gap}golang.copy(mut $on, $whole)\n" }
                 return "${gap}golang.copy(mut $on, ${if n.a[1].t == "str" { "std.bytes.of_str($from)" } else { from }})\n"
             }
