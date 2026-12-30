@@ -368,6 +368,12 @@ pub fn same_table<K: Clone + std.Eq + std.Hash, V: Clone + std.Eq>(a: Map<K, V>,
     true
 }
 
+/// The value of a name that may not have one yet.
+pub fn known<T: Clone>(has: bool, value: T) -> T fails { paint.Raise } {
+    if !has { fail paint.Raise { kind: "UnboundLocalError" } }
+    value.clone()
+}
+
 /// What len() gives for a number from a __len__.
 pub fn sized(n: i64) -> i64 fails { paint.Raise } {
     if n < 0 { fail paint.Raise { kind: "ValueError" } }

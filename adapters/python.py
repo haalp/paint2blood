@@ -1208,6 +1208,8 @@ class Trees:
     def expr(self, n):
         if hasattr(n, "unclear"):
             self.no(n, n.unclear)
+        if hasattr(n, "known"):
+            return tree("call", "known", tree("name", n.known), tree("name", n.id))
         if hasattr(n, "sized"):
             return tree("call", "sized", self.expr(n.args[0]))
         if isinstance(n, ast.Constant):
@@ -1269,7 +1271,7 @@ class Trees:
                     spec = x.format_spec.values if x.format_spec else []
                     if x.conversion == -1 and len(spec) in (2, 3) and isinstance(spec[0], ast.Constant) and spec[0].value == "0" and isinstance(spec[1], ast.FormattedValue) \
                             and all(isinstance(v, ast.Constant) and v.value in ("b", "o", "x", "X", "d") for v in spec[2:]):
-                        parts.append(tree("method", "zfill", tree("shown", "".join(v.value for v in spec[2:]), self.expr(x.value)), self.expr(spec[1].value)))
+                        parts.append(tree("method", "zfill", tree("shown", "".join(v.value for v in spec[2:]), self.expr(x.value)), tree("call", "sized", self.expr(spec[1].value))))
                         continue
                     if x.conversion in (114, 115) and not spec:
                         parts.append(self.expr(ast.copy_location(ast.Call(ast.Name("repr" if x.conversion == 114 else "str", ast.Load()), [x.value], []), x)))
@@ -1372,6 +1374,8 @@ class Trees:
                     return tree("call", known + "_length", self.expr(n.args[0]))
                 if known == "format" and len(n.args) == 2 and isinstance(n.args[1], ast.Constant) and n.args[1].value:
                     return self.format(n, self.expr(n.args[0]), str(n.args[1].value))
+                if known == "format" and len(n.args) == 2 and isinstance(n.args[1], ast.JoinedStr):
+                    return self.expr(ast.copy_location(ast.JoinedStr([ast.FormattedValue(n.args[0], -1, n.args[1])]), n))
                 if known == "round" and set(named) == {"ndigits"} and len(n.args) == 1:
                     return self.expr(ast.copy_location(ast.Call(n.func, [n.args[0], named["ndigits"]], []), n))
                 if known == "enumerate" and set(named) == {"start"} and len(n.args) == 1:

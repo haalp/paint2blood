@@ -1,5 +1,6 @@
 """Calls to Python's library in words that `draft` knows: operator, itertools and functions with a name of their own, for python.py."""
 import ast, builtins, copy
+from python_before import prepare
 from python_changes import is_new
 
 BINARY = {"add": ast.Add, "sub": ast.Sub, "mul": ast.Mult, "truediv": ast.Div, "floordiv": ast.FloorDiv, "mod": ast.Mod, "pow": ast.Pow,
@@ -222,6 +223,12 @@ class Plain(ast.NodeTransformer):
         if n.keywords or any(isinstance(x, ast.Starred) for x in n.args):
             return n
         made, how = None, self.member(n.func, "itertools")
+        if isinstance(n.func, ast.Attribute) and n.func.attr in ("startswith", "endswith") and len(n.args) == 2 and isinstance(n.func.value, ast.Name) and isinstance(n.args[1], (ast.Name, ast.Constant)):
+            # text.startswith(word, at)
+            on, at = n.func.value, n.args[1]
+            rest = ast.Subscript(on, ast.Slice(at, None, None), ast.Load())
+            return self.like(ast.BoolOp(ast.And(), [ast.Compare(at, [ast.LtE()], [ast.Call(ast.Name("len", ast.Load()), [on], [])]),
+                                                    ast.Call(ast.Attribute(rest, n.func.attr, ast.Load()), [n.args[0]], [])]), n)
         if isinstance(n.func, ast.Attribute) and n.func.attr == "translate" and len(n.args) == 1:
             made = self.translated(n.func.value, n.args[0])
         if self.member(n.func, "operator") and self.member(n.func, "operator") not in ("itemgetter", "attrgetter", "methodcaller"):
@@ -474,6 +481,7 @@ def let_go(node):
 
 def simplify(node, homes, others):
     """Rewrite a function, before anything else looks at it."""
+    prepare(node)
     let_go(node)
     with_steps(node, homes, others)
     made = Plain(node, homes, others)
