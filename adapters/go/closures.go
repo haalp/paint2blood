@@ -406,7 +406,6 @@ func (m *maker) lift(f *inner) {
 	}
 	f.busy = true
 	sub := *m
-	sub.first = nil
 	sub.outer = false
 	sub.results, sub.fails, sub.breaks, sub.nonnil = nil, false, []string{""}, map[types.Object]bool{}
 	s := m.typeOf(f.lit).(*types.Signature)
@@ -452,7 +451,12 @@ func (m *maker) lift(f *inner) {
 	if gives == "" {
 		no("a function inside whose result has no known type")
 	}
+	sub.first, sub.names = &[]Node{}, maps.Clone(m.names)
+	for v := range m.c.p.steady(m.c) { // it has its own tables
+		delete(sub.names, v)
+	}
 	body := sub.whole(s, f.lit.Body)
+	body.A = append(*sub.first, body.A...)
 	heap := ""
 	if f.heap(m) {
 		heap = "heap"

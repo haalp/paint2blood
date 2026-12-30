@@ -13,6 +13,9 @@ import (
 // innermost is the label of a break that leaves the loop around it, also from inside a switch.
 const innermost = "^"
 
+// jumping are the reasons that lead here.
+var jumping = []string{"a jump to a label", "a label", "a break out of a switch", "fallthrough"}
+
 // frame is a loop, or what is made one so that a break can leave it: `for { ...; break }`.
 type frame struct {
 	label  string // of the original, or that a goto leads to

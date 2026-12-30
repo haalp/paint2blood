@@ -10,6 +10,9 @@ struct Seen {
     /// A variable kept in another and not used again: nothing is shared unless it shared before.
     moves: Vec<(str, str)>,
     written: Set<str>,
+    /// What x[i] = .. was set in: the variable and the type of that list. `loose` are those that are changed in other ways.
+    levels: Vec<(str, str)>,
+    loose: Set<str>,
     grown: Set<str>,
     /// Variables that hold only a part, so growing them writes into the rest.
     parts: Set<str>,
@@ -45,13 +48,40 @@ fn outside(to: draft_go.Node, s: Seen) -> bool {
 }
 
 /// Notes such a change, and tells whether it is one.
+/// Setting x[i] changes a list of one type: only what may hold such a list can see that.
+fn wrote(to: draft_go.Node, mut s: Seen) {
+    s.written.insert(root(to))
+    s.levels.push((root(to), to.a[0].t.clone()))
+}
+
+/// Whether one of these may see what was set in `name`: not where they are lists of something else.
+fn seen_by(name: str, all: Vec<str>, s: Seen) -> bool {
+    if s.loose.contains(name) || s.params.contains(name) { return true }
+    for l in s.levels {
+        if l.0 != name { continue }
+        for x in all {
+            let types = s.types.lookup(x) ?? ""
+            if x == name { continue }
+            if types.is_empty() || types.contains("struct") || types.contains("link") || types.contains(l.1) { return true }
+        }
+    }
+    false
+}
+
+/// Whether only the list itself is set, and not the lists in it.
+fn outermost(name: str, s: Seen) -> bool {
+    if s.loose.contains(name) { return false }
+    for l in s.levels { if l.0 == name && (s.types.lookup(name) ?? "") != "${l.1};" { return false } }
+    true
+}
+
 fn mark(to: draft_go.Node, mut s: Seen) -> bool {
     if !outside(to, s) { return false }
-    if to.k == "index" { s.written.insert(root(to)) }
+    if to.k == "index" { wrote(to, mut s) }
     let at = to.clone()
     while at.k == "field" {
         at = at.a[0].clone()
-        if at.k == "index" { s.written.insert(root(to)) }
+        if at.k == "index" { wrote(at, mut s) }
     }
     note_reached(to, mut s)
     true
@@ -218,6 +248,7 @@ fn appends(n: draft_go.Node, kept: bool, last: Option<draft_go.Node>, mut s: See
         // It may put any slice that it is given behind a link, and set, cut and grow those there.
         let r = draft_go.HEAP.clone()
         s.written.insert(r.clone())
+        s.loose.insert(r.clone())
         s.grown.insert(r.clone())
         s.parts.insert(r.clone())
         for j in 0..n.a.len() { let x = n.a[j].clone()
@@ -239,6 +270,7 @@ fn appends(n: draft_go.Node, kept: bool, last: Option<draft_go.Node>, mut s: See
             for t in all.split("|") { s.reached.push((r.clone(), t.clone())) }
         } else {
             s.written.insert(r.clone())
+            s.loose.insert(r.clone())
             s.grown.insert(r.clone())
             s.parts.insert(r.clone())
         }
@@ -246,6 +278,7 @@ fn appends(n: draft_go.Node, kept: bool, last: Option<draft_go.Node>, mut s: See
     }
     if reworks(n) { for r in sources(n.a[0]) {
         s.written.insert(r.clone())
+        s.loose.insert(r.clone())
         s.grown.insert(r.clone())
     } }
     if (adds(n) && !kept) || n.k == "own!" {
@@ -375,6 +408,7 @@ fn walk(n: draft_go.Node, mut s: Seen) fails { draft.Cannot } {
         },
         "do" => {
             s.written.insert(root(n.a[0]))
+            s.loose.insert(root(n.a[0]))
             if n.v == "copy" && refers(draft_go.element(n.a[0].t)) { for r in sources(n.a[1]) { s.pairs.push((root(n.a[0]), r.clone())) } }
             for x in n.a { appends(x, false, .None, mut s)? }
         },
@@ -444,7 +478,7 @@ fn group(name: str, pairs: Vec<(str, str)>) -> Vec<str> {
 pub fn check(tree: draft_go.Node, params: Vec<str>, changes: Vec<str>) fails { draft.Cannot } {
     let s = Seen {
         pointers: Set.new(), reached: [], types: Map.new(),
-        pairs: [], loops: [], moves: [], written: Set.new(), grown: Set.new(), parts: Set.new(), params: params.clone(), single: once_only(tree, params), declared: Map.new(), later: [],
+        pairs: [], loops: [], moves: [], written: Set.new(), levels: [], loose: Set.new(), grown: Set.new(), parts: Set.new(), params: params.clone(), single: once_only(tree, params), declared: Map.new(), later: [],
     }
     note_pointers(tree, mut s)
     for name in changes { s.pointers.insert(name.clone()) }
@@ -473,7 +507,7 @@ pub fn check(tree: draft_go.Node, params: Vec<str>, changes: Vec<str>) fails { d
         s.loops = rest
     }
     for p in s.pairs {
-        if p.0 == p.1 && (s.written.contains(p.0) || s.grown.contains(p.0)) { fail draft.Cannot { why: "parts of ${p.0} that share memory and change" } }
+        if p.0 == p.1 && ((s.written.contains(p.0) && !outermost(p.0, s)) || s.grown.contains(p.0)) { fail draft.Cannot { why: "parts of ${p.0} that share memory and change" } }
     }
     let done: Set<str> = Set.new()
     for (name, t) in s.reached {
@@ -495,7 +529,7 @@ pub fn check(tree: draft_go.Node, params: Vec<str>, changes: Vec<str>) fails { d
             if s.params.contains(x) && !changes.contains(x) { given = true }
         }
         let shared = all.len() > 1 || given
-        if s.written.contains(name) && shared && !(all.len() == 1 && !refers_param(tree, name)) {
+        if s.written.contains(name) && shared && seen_by(name, all, s) && !(all.len() == 1 && !refers_param(tree, name)) {
             fail draft.Cannot { why: "slices that share memory and change: ${std.text.join(all, ", ")}" }
         }
         if grown > 1 || (grown == 1 && parts && shared) {

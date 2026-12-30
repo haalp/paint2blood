@@ -2933,6 +2933,25 @@ func Size(x int, b bool) int {
 	return size(x, &large)
 }
 
+type digits struct {
+	d [20]byte
+	n int
+}
+
+func (a *digits) set(x int) {
+	for x > 0 {
+		a.d[a.n] = byte(x % 10)
+		a.n++
+		x /= 10
+	}
+}
+func Digits(x int) (int, int) {
+	a, b := new(digits), digits{n: 2}
+	a.set(x)
+	b.set(x)
+	return a.n + int(a.d[0]), int(b.d[2]) + len(b.d)
+}
+
 type steps uint64
 
 func one[T ~int | ~uint64](b bool) T {

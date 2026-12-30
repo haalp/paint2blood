@@ -338,6 +338,9 @@ func (m *maker) kind(e ast.Expr) string {
 	if k := m.c.blood(t); k != "" {
 		return k
 	}
+	if b, ok := t.Underlying().(*types.Basic); ok && b.Kind() == types.Uintptr {
+		return "u64" // the size of something
+	}
 	no("a value of type %s", types.TypeString(t, func(p *types.Package) string { return p.Name() }))
 	return ""
 }
@@ -777,6 +780,48 @@ func (m *maker) passes(d *ast.FuncDecl, from map[types.Object]bool, depth int) b
 		})
 	}
 	return ok
+}
+
+// regrows reads `if cap(x)-len(x) < n { y := make([]T, len(x), ..); copy(y, x); x = y }`, which leaves what is in x as it is.
+func (m *maker) regrows(s *ast.IfStmt) bool {
+	if s.Init != nil || s.Else != nil || len(s.Body.List) != 3 || !m.harmless2(s.Cond) {
+		return false
+	}
+	made, ok := s.Body.List[0].(*ast.AssignStmt)
+	if !ok || made.Tok != token.DEFINE || len(made.Lhs) != 1 {
+		return false
+	}
+	call, ok := made.Rhs[0].(*ast.CallExpr)
+	if !ok || asIdent(call.Fun) == nil || asIdent(call.Fun).Name != "make" || !m.c.info.Types[call.Fun].IsBuiltin() || len(call.Args) != 3 {
+		return false
+	}
+	size, ok := call.Args[1].(*ast.CallExpr)
+	if !ok || asIdent(size.Fun) == nil || asIdent(size.Fun).Name != "len" || !m.c.info.Types[size.Fun].IsBuiltin() {
+		return false
+	}
+	x, y := size.Args[0], made.Lhs[0]
+	does, ok := s.Body.List[1].(*ast.ExprStmt)
+	if !ok {
+		return false
+	}
+	copies, ok := does.X.(*ast.CallExpr)
+	if !ok || asIdent(copies.Fun) == nil || asIdent(copies.Fun).Name != "copy" || !m.alike(copies.Args[0], y) || !m.alike(copies.Args[1], x) {
+		return false
+	}
+	back, ok := s.Body.List[2].(*ast.AssignStmt)
+	return ok && back.Tok == token.ASSIGN && len(back.Lhs) == 1 && m.alike(back.Lhs[0], x) && m.alike(back.Rhs[0], y)
+}
+
+// harmless2: the same as harmless, where cap() is asked too.
+func (m *maker) harmless2(e ast.Expr) bool {
+	b, ok := ast.Unparen(e).(*ast.BinaryExpr)
+	if ok {
+		return b.Op != token.QUO && b.Op != token.REM && m.harmless2(b.X) && m.harmless2(b.Y)
+	}
+	if c, ok := ast.Unparen(e).(*ast.CallExpr); ok && asIdent(c.Fun) != nil && asIdent(c.Fun).Name == "cap" && m.c.info.Types[c.Fun].IsBuiltin() {
+		return m.harmless(c.Args[0])
+	}
+	return m.harmless(e)
 }
 
 // room: the function only makes a list of this length.
@@ -1431,13 +1476,23 @@ func (m *maker) returned(s *ast.ReturnStmt) Node {
 		// The error is only known when this runs.
 		test := m.flag(s.Results[count])
 		test.T = "bool"
-		for _, x := range s.Results[:count] {
-			if !m.harmless(x) {
-				no("a value that may panic beside an error")
-			}
-		}
 		plain := *s
 		plain.Results = append(slices.Clone(s.Results[:count]), ast.NewIdent("nil"))
+		for i, x := range s.Results[:count] {
+			if m.harmless(x) {
+				continue
+			}
+			// It is worked out before, also when there is an error.
+			t := m.c.blood(m.results[i].Type())
+			if m.early == nil || refers(m.results[i].Type()) || t == "" {
+				no("a value that may panic beside an error")
+			}
+			id, v := ast.NewIdent("kept"), types.NewVar(x.Pos(), nil, "kept", m.results[i].Type())
+			m.c.info.Uses[id], m.c.info.Types[id] = v, types.TypeAndValue{Type: v.Type()}
+			value := m.one(x)
+			*m.early = append(*m.early, node("set", "", "", node("new", m.name(v), t), value))
+			plain.Results[i] = id
+		}
 		m.c.info.Types[plain.Results[count]] = nilValue
 		return node("block", "", "", node("if", "", "", test, node("block", "", "", node("fail", "error", "")), node("block", "", "")), m.returned(&plain))
 	}
@@ -1614,7 +1669,7 @@ func (m *maker) stated(s ast.Stmt) Node {
 		}
 		return node(s.Tok.String(), "", "")
 	case *ast.IfStmt:
-		if m.fillsNil(s) {
+		if m.fillsNil(s) || m.regrows(s) {
 			return node("seq", "", "")
 		}
 		if s.Init != nil {
@@ -2159,8 +2214,8 @@ func trees(src string) {
 				m = start()
 				made, problem = m.body(d)
 			}
-			as, jumps := d.Body, []string{"a jump to a label", "a label", "a break out of a switch", "fallthrough"}
-			if slices.Contains(jumps, problem) {
+			as := d.Body
+			if slices.Contains(jumping, problem) {
 				m = start()
 				made, problem = m.straight(d)
 				d.Body = as
@@ -2168,7 +2223,7 @@ func trees(src string) {
 			if problem != "" && m.tellsErrors(d) {
 				m = start()
 				again, why := m.decided(d, false)
-				if slices.Contains(jumps, why) {
+				if slices.Contains(jumping, why) {
 					m = start()
 					again, why = m.decided(d, true)
 					d.Body = as

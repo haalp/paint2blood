@@ -1405,7 +1405,13 @@ fn grows(n: Node) -> bool {
 fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
     let gap = pad(depth)
     if n.k == "run" || n.k == "return" || n.k == "set" { if lent_out(n) is .Some(at) { return pointed_out(n, at, depth, mut m)? } }
-    if n.k == "run" || (n.k == "set" && n.a[0].k == "new") { if lent_part(n) is .Some(lent) { return put_back(n, lent, depth, mut m)? } }
+    if n.k == "run" || n.k == "split" || ((n.k == "set" || n.k == "change") && (n.a[0].k == "new" || n.a[0].k == "name")) {
+        if lent_part(n) is .Some(lent) {
+            let on = root(lent.a[0])
+            for t in targets(n) { if t.k != "new" && t.k != "skip" && (t.k != "name" || t.v == on) { fail cannot("a change inside ${lent.a[0].t}, and of $on") } }
+            return put_back(n, lent, depth, mut m)?
+        }
+    }
     if (n.k == "set" || n.k == "change" || n.k == "do") && !n.a.is_empty() {
         if in_value(n.a[0]) is .Some(at) { return taken_out(n, at, depth, mut m)? }
         if n.k == "do" && n.a[0].k == "index" && n.a[0].a[0].t.starts_with("Map<") { return taken_out(n, n.a[0], depth, mut m)? }

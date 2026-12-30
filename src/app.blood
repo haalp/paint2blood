@@ -798,8 +798,13 @@ fn plainer(i: rules.Item) -> rules.Item {
     out
 }
 
+fn arrays(k: kinds.Kind) -> str {
+    if kinds.fixed(k) is .Some(size) { if k.shape == .List { return "Array<$size,${arrays(k.parts[0])}>" } }
+    kinds.blood(k)
+}
+
 /// The fields of every record in the signatures, by its Blood name.
-fn record_fields(items: Vec<rules.Item>) -> Map<str, Vec<(str, str)>> {
+fn record_fields(items: Vec<rules.Item>, go: bool) -> Map<str, Vec<(str, str)>> {
     let found: Vec<kinds.Kind> = []
     for i in items {
         for p in i.f.params { kinds.records(kinds.read(p.kind), mut found) }
@@ -807,7 +812,8 @@ fn record_fields(items: Vec<rules.Item>) -> Map<str, Vec<(str, str)>> {
         for t in i.f.within { kinds.records(kinds.read(t), mut found) }
     }
     let out: Map<str, Vec<(str, str)>> = Map.new()
-    for r in found { out.insert(kinds.record_name(r.name), [(r.names[n].clone(), kinds.blood(r.parts[n])) for n in 0..r.names.len()]) }
+    // An array of Go has its length also when nothing is in it yet.
+    for r in found { out.insert(kinds.record_name(r.name), [(r.names[n].clone(), if go { arrays(r.parts[n]) } else { kinds.blood(r.parts[n]) }) for n in 0..r.names.len()]) }
     out
 }
 
@@ -1139,7 +1145,7 @@ fn draft_port(port: str, o: Options, temporary: str) needs { std.sys.Host }
         digits = std.json.decode<draft.Digits>(told.out)?
         digits.tolerant = p.tolerance > 0.0
     }
-    let records = record_fields(paintable(p.items))
+    let records = record_fields(paintable(p.items), go)
     let runes = if go || helper == "ecma" { std.sys.Fs.read_text("${env_or("PAINT2BLOOD_HOME", ".")}/adapters/helpers/src/runes.blood")? } else { "" }
     let linked = if helper != "rust" { links.file(paintable(p.items), typescript) } else { "" }
     if !linked.is_empty() && go {

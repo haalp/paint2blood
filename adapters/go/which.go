@@ -39,12 +39,12 @@ func (c *checker) errorful(f *types.Func) bool {
 }
 
 // decided reads the body again with errors as numbers.
-func (m *maker) decided(d *ast.FuncDecl, jumping bool) (made Node, problem string) {
+func (m *maker) decided(d *ast.FuncDecl, jumps bool) (made Node, problem string) {
 	coded = true
 	m.c.wraps, m.c.unwraps = false, false
 	defer func() { coded = false }()
 	m.outer = true
-	if jumping {
+	if jumps {
 		made, problem = m.straight(d)
 	} else {
 		made, problem = m.body(d)
@@ -227,7 +227,7 @@ func (m *maker) gave(s *ast.ReturnStmt, give func([]Node) Node) Node {
 		}
 		values, back = values[:count], values[count]
 	} else if len(s.Results) == 1 && count > 0 { // return f()
-		call := m.one(s.Results[0])
+		call := m.expr(s.Results[0])
 		parts := []Node{call}
 		for _, v := range m.results {
 			name := m.fresh("got")
@@ -314,7 +314,7 @@ func (m *maker) asked(e *ast.CallExpr, f *types.Func) (Node, bool) {
 func (m *maker) copied(d *ast.FuncDecl, e *ast.CallExpr, how string) Node {
 	f := m.c.info.Defs[d.Name].(*types.Func)
 	s := f.Type().(*types.Signature)
-	if m.depth >= 4 || s.Variadic() || len(m.c.p.changed(d)) > 0 || m.c.inHeap(f) || s.Results().Len() == 0 || slices.Contains(m.copying, d) {
+	if m.depth >= 8 || s.Variadic() || len(m.c.p.changed(d)) > 0 || m.c.inHeap(f) || s.Results().Len() == 0 || slices.Contains(m.copying, d) {
 		no("a call to %s, whose error has to be known", f.Name())
 	}
 	before := m.split
@@ -344,5 +344,29 @@ func (m *maker) copied(d *ast.FuncDecl, e *ast.CallExpr, how string) Node {
 	sub.lifted(d)
 	lit := &ast.FuncLit{Type: d.Type, Body: d.Body}
 	m.c.info.Types[lit] = types.TypeAndValue{Type: types.NewSignatureType(nil, nil, nil, types.NewTuple(vars...), s.Results(), false)}
-	return sub.callInner(&inner{name: m.fresh(d.Name.Name + how), lit: lit, sets: map[*types.Var]bool{}}, given)
+	made, why := Node{}, ""
+	try := func() {
+		defer func() {
+			if x := recover(); x != nil {
+				text, ok := x.(untranslatable)
+				if !ok {
+					panic(x)
+				}
+				why = string(text)
+			}
+		}()
+		made = sub.callInner(&inner{name: m.fresh(d.Name.Name + how), lit: lit, sets: map[*types.Var]bool{}}, given)
+	}
+	count := len(*m.lifts)
+	if try(); slices.Contains(jumping, why) {
+		*m.lifts, why = (*m.lifts)[:count], ""
+		straight := &ast.FuncLit{Type: d.Type, Body: sub.straightened(d)}
+		m.c.info.Types[straight] = m.c.info.Types[lit]
+		lit = straight
+		try()
+	}
+	if why != "" {
+		no("%s", why)
+	}
+	return made
 }
