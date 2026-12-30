@@ -830,6 +830,29 @@ export function never(): unknown { return wrong(minus, arguments) }
 ''',
 }
 
+# Functions that hand on what they don't know, and numbers that could be a bigint.
+HANDED_ON = {
+    "types.ts": r'''
+export type IterableContainer<T = unknown> = readonly T[] | readonly []
+export type ArrayCallback<T extends IterableContainer = IterableContainer, V = unknown> = (value: T[number], index: number, data: T) => V
+export type ObjectCallback<V = unknown> = (value: unknown, key: string, data: Record<string, unknown>) => V
+export type IsEqualFunction = (data: unknown, other: unknown) => boolean
+''',
+    "on.ts": r'''
+import type { ArrayCallback, IterableContainer, IsEqualFunction, ObjectCallback } from "./types"
+export const filter = (data: IterableContainer, predicate: ArrayCallback<IterableContainer, boolean>): unknown[] => data.filter(predicate)
+export const map = (data: readonly unknown[], mapper: ArrayCallback<readonly unknown[]>): unknown[] => { const out: unknown[] = []; for (const [index, item] of data.entries()) out.push(mapper(item, index, data)); return out }
+export const countBy = (data: IterableContainer, by: ArrayCallback<IterableContainer, PropertyKey | undefined>): Record<PropertyKey, number> => { const out: Record<PropertyKey, number> = {}; for (const [index, item] of data.entries()) { const key = by(item, index, data); if (key !== undefined) out[key] = (out[key] ?? 0) + 1 } return out }
+export const find = (data: IterableContainer, predicate: (value: unknown, index: number, data: IterableContainer) => boolean): unknown => { for (let i = 0; i < data.length; i++) if (predicate(data[i], i, data)) return data[i]; return undefined }
+export const pickBy = (data: Record<string, unknown>, predicate: ObjectCallback<boolean>): Record<string, unknown> => { const out: Record<string, unknown> = {}; for (const [key, value] of Object.entries(data)) if (predicate(value, key, data)) out[key] = value; return out }
+export const without = (data: readonly unknown[], other: readonly unknown[], isEqual: IsEqualFunction): unknown[] => data.filter(x => other.every(y => !isEqual(x, y)))
+export const typed = (data: readonly unknown[], test: (value: unknown) => boolean): number => data.filter(x => typeof x === "string" && test(x)).length
+export function add(a: bigint | number, b: number | bigint): bigint | number { return (a as number) + (b as number) }
+export function total(xs: IterableContainer<bigint> | IterableContainer<number>): number | bigint { let out: number | bigint = 0; for (const x of xs as readonly number[]) out = (out as number) + x; return out }
+export function big(xs: readonly bigint[]): bigint { return xs[0]! }
+''',
+}
+
 # What is asked of something that may be missing.
 ASKED = r'''
 export const capitalize = <T extends string>(data: T): Capitalize<T> => `${data[0]?.toUpperCase() ?? ""}${data.slice(1)}` as Capitalize<T>
@@ -1514,6 +1537,20 @@ export function twice(n: number): number { return n * 2 }
             done = run("check", port, "--all", "--seed", 6).stdout
             self.assertIn(" 0 differ", done)
             self.assertRegex(done, r"· last\.never +can't be painted  depends on an unknown name arguments")
+
+    def test_what_is_only_handed_on_is_a_number(self):
+        with tempfile.TemporaryDirectory() as d:
+            src, port = pathlib.Path(d) / "on", pathlib.Path(d) / "port"
+            src.mkdir()
+            for name, text in HANDED_ON.items():
+                (src / name).write_text(text)
+            run("prime", src, port)
+            self.assertIn("8 of 8 unwritten functions drafted and matching the original", run("draft", port, "--seed", 5).stdout)
+            done = run("check", port, "--all", "--seed", 6).stdout
+            self.assertIn("8 painted, 0 differ", done)
+            # This one asks what it has.
+            self.assertRegex(done, r"· on\.typed +can't be painted  argument test has an unsupported type: \(value: unknown\) => boolean")
+            self.assertRegex(done, r"· on\.big +can't be painted")
 
     def test_lists_of_functions(self):
         port, out = self.draft("checks", CHECKS, "--seed", 5)

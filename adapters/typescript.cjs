@@ -69,6 +69,11 @@ function withConstants(ts, sf, version) {
       if (some.length === 1 && n.types.length > 1 && ts.isArrayTypeNode(only(some[0]))) by = text(some[0])
     }
     // What is under a name that an object doesn't have is undefined anyway. Not for an argument, where that could be there.
+    // A bigint isn't taken, so of `number | bigint` the number is, and of lists of either those of numbers.
+    if (ts.isUnionTypeNode(n) && !by && /\bbigint\b/.test(text(n))) {
+      const rest = n.types.filter(x => !/\bbigint\b/.test(text(x))), big = n.types.filter(x => !rest.includes(x))
+      if (big.every(x => rest.some(y => text(y) === text(x).replace(/\bbigint\b/g, "number")))) by = rest.map(text).join(" | ")
+    }
     const isParameter = x => ts.isParameter(x) || !!x.parent && ts.isTypeNode(x.parent) && isParameter(x.parent) || ts.isTypeNode(x) && !!x.parent && ts.isParameter(x.parent)
     if (ts.isTypeReferenceNode(n) && n.typeName.getText(sf) === "Partial" && n.typeArguments?.length === 1 && /^Record<(PropertyKey|string|(keyof )?[A-Z]\w*)\s*,/.test(n.typeArguments[0].getText(sf)) && !isParameter(n)) by = text(n.typeArguments[0])
     if (ts.isVariableDeclaration(n) && n.initializer && ts.isBinaryExpression(bare(n.initializer)) && isGlobal(bare(n.initializer))) by = "globalThis"
@@ -201,9 +206,45 @@ function withTypes(ts, sf, version, parsed, taken) {
     }
     visit(f)
   }
+  /** Whether a name stands for a list, `IterableContainer`. */
+  const isList = name => { const d = typeOf(name)[0]; return !!d && (ts.isUnionTypeNode(d.type) ? d.type.types : [d.type]).every(n => ts.isArrayTypeNode(ts.isTypeOperatorNode(n) ? n.type : n) || ts.isTupleTypeNode(ts.isTypeOperatorNode(n) ? n.type : n)) }
+  const flat = n => n.getText().replace(/\s+/g, " ")
+  const numbers = text => text.replace(/\b([A-Z]\w*)\b(?!\s*<)/g, (name, x) => (isList(x) ? "readonly number[]" : name)).replace(/\bunknown\b/g, "number")
+  /** A function that hands what it doesn't know to one that it is given is taken for numbers, as a generic one is, unless it asks what it has. */
+  const loosen = f => {
+    const given = new Map()
+    for (const x of f.parameters) {
+      let type = x.type
+      while (type && ts.isParenthesizedTypeNode(type)) type = type.type
+      if (!type) continue
+      let text = "", made = type
+      if (ts.isFunctionTypeNode(type)) text = flat(type)
+      else if (ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName)) {
+        const [d] = typeOf(type.typeName.text)
+        made = d?.type
+        while (made && ts.isParenthesizedTypeNode(made)) made = made.type
+        if (!made || !ts.isFunctionTypeNode(made)) continue
+        const by = new Map((d.typeParameters ?? []).map((t, i) => [t.name.text, type.typeArguments?.[i] ? flat(type.typeArguments[i]) : t.default ? flat(t.default) : "unknown"]))
+        text = flat(made).replace(/\b[A-Z]\w*\b/g, name => (by.has(name) ? `(${by.get(name)})` : name))
+      } else continue
+      if (made.parameters.length && numbers(text.slice(0, text.lastIndexOf("=>"))) !== text.slice(0, text.lastIndexOf("=>"))) given.set(type, numbers(text))
+    }
+    if (!given.size) return
+    const asks = n => ts.isTypeOfExpression(n) || ts.isBinaryExpression(n) && n.operatorToken.kind === K.InstanceOfKeyword || ts.isCallExpression(n) && /^(Array\.)?is[A-Z]/.test(n.expression.getText()) && !f.parameters.some(x => x.name.getText() === n.expression.getText()) || !!ts.forEachChild(n, asks)
+    if (asks(f.body)) return
+    const visit = n => {
+      // One that may also find nothing.
+      if (n === f.type && n.kind === K.UnknownKeyword) return void edits.push([n.getStart(), n.end, ts.isArrowFunction(f) ? "(number | undefined)" : "number | undefined"])
+      if (given.has(n)) return void edits.push([n.getStart(), n.end, given.get(n)])
+      if (n.kind === K.UnknownKeyword) return void edits.push([n.getStart(), n.end, "number"])
+      if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && !n.typeArguments && isList(n.typeName.text)) return void edits.push([n.getStart(), n.end, "readonly number[]"])
+      ts.forEachChild(n, visit)
+    }
+    visit(f)
+  }
   for (const [name, f] of sf.statements.flatMap(s => declaredIn(ts, s))) {
     const before = edits.length
-    if (f.typeParameters) attempt(() => settle(name, f), () => { edits.length = before })
+    attempt(() => (f.typeParameters ? settle(name, f) : loosen(f)), () => { edits.length = before })
   }
   if (!edits.length) return sf
   let text = sf.text
@@ -250,7 +291,7 @@ function load(src, again) {
     }
     const text = read(name)
     if (text === undefined) return
-    const first = parse(name, text, version), sf = given.has(path.resolve(name)) && /\bRegExp\(|\bglobalThis\b|\[\s*\]|\[[^\]]*\.\.\.|\bPartial<Record</.test(text) ? attempt(() => withConstants(ts, first, version), () => first) : first
+    const first = parse(name, text, version), sf = given.has(path.resolve(name)) && /\bRegExp\(|\bglobalThis\b|\[\s*\]|\[[^\]]*\.\.\.|\bPartial<Record<|\bbigint\b/.test(text) ? attempt(() => withConstants(ts, first, version), () => first) : first
     if (!given.has(path.resolve(name))) return sf
     // As it stands when it can't be read any more after a change.
     const changed = (from, to) => { const next = ts.createSourceFile(name, to, version, true); return next.parseDiagnostics.length ? from : next }

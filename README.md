@@ -233,6 +233,7 @@ A list of functions is one of those simple ones. A function that is written wher
 What it changes in an array, `Map` or `Set` that it was handed is given back after its result, as in Python.
 A generic function is taken for `number`, for `string` where it makes keys, and for `Record<string, number>` where it asks for any object. A function that calls one with other types gets its own copy of it.
 When its types name the keys of such a type, `keyof T`, that is a `Record<string, number>` too, and `Record<PropertyKey, T>` is a `Record<string, T>`.
+So is a function that hands `unknown` values to one that it is given, unless it asks what they are. Of `number | bigint` only the number is taken.
 A list that is never empty, `[T, ...T[]]`, is a list, and so is one under a name of the project, `T extends IterableContainer`.
 A function that takes its data first or last, as with remeda's `purry(impl, arguments)`, is the one that takes it first.
 `unknown`, `any` and unions such as `string | string[]` are a `js.Value`, an enum of what JavaScript has. What it does with one of those is in the port's `src/anys.blood`, and anything that isn't sure traps, such as the text of a `Date`. An object that is made in a function can have any names, with any of these under them.
