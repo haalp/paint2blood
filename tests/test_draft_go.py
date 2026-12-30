@@ -2933,6 +2933,52 @@ func Size(x int, b bool) int {
 	return size(x, &large)
 }
 
+// Split gives parts of one list, which nothing writes into.
+func Split(xs []int, by int) [][]int {
+	count := 1
+	for _, x := range xs {
+		if x == by {
+			count++
+		}
+	}
+	out := make([][]int, count)
+	at := 0
+	for i := 0; i < len(xs); {
+		if xs[i] == by {
+			out[at] = xs[:i:i]
+			at++
+			xs = xs[i+1:]
+			i = 0
+			continue
+		}
+		i++
+	}
+	out[at] = xs
+	return out[:at+1]
+}
+func Lines(b []byte) [][]byte {
+	out := [][]byte{}
+	from := 0
+	for i, c := range b {
+		if c%16 == 0 {
+			out = append(out, b[from:i])
+			from = i + 1
+		}
+	}
+	return append(out, b[from:])
+}
+
+func Printed(x float64, how byte, size int) string {
+	switch size {
+	case 32, 64:
+		if how == 'f' {
+			return "f"
+		}
+		return "other"
+	}
+	panic("size")
+}
+
 type digits struct {
 	d [20]byte
 	n int
@@ -2981,6 +3027,13 @@ func Known(x int) (int, bool) {
 	i, ok := find(all, v)
 	return i + len(all), ok
 }
+'''
+
+TORN = r'''package torn
+
+func Torn(n int) int  { xs := []int{1, 2, 3, 4}; a := make([][]int, 2); a[0] = xs[:2]; xs[0] = n; return a[0][0] } // slices that share memory and change: xs, a
+func Inner(n int) int { xs := []int{1, 2, 3, 4}; a := make([][]int, 2); a[0] = xs[:2]; a[0][0] = n; return xs[0] } // slices that share memory and change: a, xs
+func Twice(n int) int { xs := []int{1, 2, 3, 4}; a := make([][]int, 2); a[0], a[1] = xs[:3], xs[1:]; a[1][0] = n; return a[0][1] } // slices that share memory and change: a, xs
 '''
 
 UNNIL = r'''package unnil
@@ -3187,6 +3240,7 @@ class DraftGo(unittest.TestCase):
 
     def test_tables_and_types_that_are_named(self):
         self.drafts_all("tables", TABLES)
+        self.refuses_all("torn", TORN)
 
     def test_which_error_it_is(self):
         # Those that get an error, or give one of their own type, are only part of the others.
