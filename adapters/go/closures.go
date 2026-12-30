@@ -325,6 +325,9 @@ func (m *maker) lift(f *inner) {
 		if k == "" || k == "error" {
 			no("a function inside with something of type %s", v.Type())
 		}
+		if m.bytes[v] {
+			k = list
+		}
 		params = append(params, node("param", name, k))
 	}
 	params = append(params, f.given...)

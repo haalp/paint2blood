@@ -220,6 +220,7 @@ type maker struct {
 	depth   int
 	late    *types.Var                // a named result that the first statement sets
 	first   *[]Node                   // the package's tables that the function reads, or nil in one that is written inside
+	bytes   map[types.Object]bool     // texts that are held as bytes, in the copy of a function that takes those
 	early   *[]Node                   // what goes before the statement that is being read
 	counted ast.Expr                  // the first thing that the statement works out: n = copy(xs, ys)
 	once    map[types.Object]ast.Expr // what a variable is set to that is never set again
@@ -415,6 +416,9 @@ func (m *maker) expr(e ast.Expr) Node {
 				return node("zero", "", m.kind(e))
 			}
 			k := m.kind(e)
+			if m.bytes[o] {
+				return asText(node("name", m.name(o), list))
+			}
 			if k == "error" {
 				no("an error used as a value")
 			}
@@ -494,7 +498,11 @@ func (m *maker) expr(e ast.Expr) Node {
 		case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
 			k = "cmp"
 		}
-		return node(k, e.Op.String(), m.kind(e), m.expr(e.X), m.expr(e.Y))
+		x, y := m.expr(e.X), m.expr(e.Y)
+		if same, ok := compared(e.Op.String(), x, y); ok {
+			return same
+		}
+		return node(k, e.Op.String(), m.kind(e), x, y)
 	case *ast.IndexExpr:
 		if m.picks != nil && m.alike(e.X, m.picks.list) {
 			if id := asIdent(e.Index); id != nil && m.picks.names[m.c.info.ObjectOf(id)] != "" {
@@ -504,7 +512,7 @@ func (m *maker) expr(e ast.Expr) Node {
 		if strings.HasPrefix(m.kind(e.X), "Set<") {
 			no("a value of a set")
 		}
-		return node("index", "", m.kind(e), m.expr(e.X), m.expr(e.Index))
+		return partOf(node("index", "", m.kind(e), m.expr(e.X), m.expr(e.Index)))
 	case *ast.SliceExpr:
 		if e.Slice3 && !m.alike(e.Max, e.High) {
 			if v := m.c.info.Types[e.Max].Value; v != nil && v.ExactString() == "0" && refers(m.typeOf(e.X)) {
@@ -519,7 +527,7 @@ func (m *maker) expr(e ast.Expr) Node {
 		if e.Slice3 {
 			how = "capped"
 		}
-		return node("slice", how, m.kind(e), m.expr(e.X), m.maybe(e.Low), m.maybe(e.High))
+		return partOf(node("slice", how, m.kind(e), m.expr(e.X), m.maybe(e.Low), m.maybe(e.High)))
 	case *ast.CompositeLit:
 		return m.composite(e)
 	case *ast.CallExpr:
@@ -880,6 +888,9 @@ func (m *maker) call(e *ast.CallExpr) Node {
 		args := m.arguments(e, d)
 		apart := m.split
 		m.split = before
+		if made, ok := m.bytewise(d, args); ok && apart == nil {
+			return made
+		}
 		if last := len(inputs(d)) - 1; signature.Variadic() && !e.Ellipsis.IsValid() {
 			of := m.c.blood(signature.Params().At(signature.Params().Len() - 1).Type())
 			if of == "" {
@@ -1732,6 +1743,9 @@ func (m *maker) assigned(s *ast.AssignStmt) Node {
 	}
 	for i := range s.Lhs {
 		targets = append(targets, m.target(s.Lhs[i], s.Tok))
+	}
+	for i := range targets {
+		targets[i], values[i] = m.fitted(s.Lhs[i], targets[i], values[i])
 	}
 	if len(targets) == 1 {
 		return node("set", "", "", targets[0], values[0])

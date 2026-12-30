@@ -2516,6 +2516,22 @@ func Bytes(b, to []byte, s string, i int) (n int, at int) {
 	return n + utf8.RuneCount(b), at
 }
 
+func at(s string, c byte) int {
+	for i := range len(s) {
+		if s[i] == c {
+			return i
+		}
+	}
+	return -1
+}
+func starts(s, with string) bool { return len(s) >= len(with) && s[:len(with)] == with }
+func ends(s, with string) bool   { return starts(s[max(0, len(s)-len(with)):], with) }
+
+// After works on parts that begin inside a character.
+func After(s string, i int, c byte) (int, bool, bool) {
+	return at(s[i:], c), starts(s[i:], s[i+1:]), ends(s, s[i:])
+}
+
 func Even(xs []int) (int, error) {
 	if len(xs) == 0 {
 		return 0, short
