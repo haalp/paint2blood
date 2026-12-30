@@ -656,6 +656,10 @@ class Draft(unittest.TestCase):
         self.assertRegex(out, r"▒ m\.slow .*not checked: the original took over 2s")
         self.assertIn("0 of 2 unwritten functions drafted and matching the original, 2 drafted but not checked", out)
 
+    def test_answers_that_take_too_much_room(self):
+        self.prime("def big(n: int) -> list[int]:\n    return [n] * (n % 1000 * 500)\n")
+        self.assertRegex(self.draft(), r"█ m\.big .*with small numbers and short lists")
+
     def test_a_failure_leaves_the_port_alone(self):
         self.prime("def f(x: int) -> int:\n    return x\n")
         (self.port / "src/extra.blood").write_text("namespace extra\n\npub fn broken( {\n")

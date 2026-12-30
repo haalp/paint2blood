@@ -344,6 +344,9 @@ fn duration(ns: f64) -> str {
 const FULL: u64 = 100_000_000
 
 /// What the original replied, one line per input, and why it stopped early, if it did.
+/// What all answers of one function may take together. Reading and comparing them needs many times that in memory.
+const MOST: u64 = 40_000_000
+
 struct Asked { replies: Vec<str>, problem: str }
 
 /// An input that hangs or stops the original is marked and left out, up to `spare` times. It takes `each` stops to
@@ -355,6 +358,7 @@ fn ask_original(item: rules.Item, inputs: Vec<Vec<str>>, language: str, root: st
     let argv = ready(language)?
     for a in ["run", root.clone(), "$scratch/original"] { argv.push(a.clone()) }
     let out = Asked { replies: [], problem: "" }
+    let size: u64 = 0
     let stops: u64 = 0
     let stopped: u64 = 0
     while true {
@@ -363,6 +367,11 @@ fn ask_original(item: rules.Item, inputs: Vec<Vec<str>>, language: str, root: st
         // Only whole lines count.
         let end = match std.bytes.rfind_byte(ran.out, '\n') { .Some(at) => at + 1, .None => 0 }
         for line in ran.out[0..end].lines() { out.replies.push(line.clone()) }
+        size += end
+        if size > MOST {
+            out.problem = "the original's answers take over ${MOST / 1_000_000} MB; give it a smaller domain in paint.json"
+            break
+        }
         if out.replies.len() >= inputs.len() { break }
         if end > 0 && ran.out.len() > FULL { continue }
         if ran.timed_out { stops += 1 } else { stopped += 1 }
