@@ -14,6 +14,12 @@ git -C "$out/source" checkout -q FETCH_HEAD
 # The standard library of Go can only be read as a module of its own.
 [ "$repository" != golang/go ] || python3 "$(dirname "$tool")/bench/coverage/gostd.py" "$out/source/src" "$out/source/$folder"
 cd "$out/source/$folder"
+# Types from the crates that a Rust project uses can be read when Cargo has them. The versions stay with the results.
+case $name in rust-*)
+  cargo fetch -q > "$out/fetch.txt" 2>&1 || true
+  lock=$(cargo locate-project --workspace --message-format plain 2>/dev/null || true)
+  [ ! -f "${lock%.toml}.lock" ] || cp "${lock%.toml}.lock" "$out/lock.txt" ;;
+esac
 "$tool" scan . > "$out/scan.txt"
 parts=.
 [ -z "${SPLIT:-}" ] || parts=$(find . -mindepth 1 -maxdepth 1 -type d ! -name '.*' | sort)
