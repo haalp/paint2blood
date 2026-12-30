@@ -216,6 +216,12 @@ pub fn shown(t: str) -> str {
             return shown("${t[0..at]}u64${t[end..t.len()]}")
         }
     }
+    if t.starts_with("(") && t.contains("Any") {
+        let within: str = t[1..t.len() - 1].clone()
+        let parts: Vec<str> = []
+        for x in std.text.split(within, ", ") { parts.push(shown(x)) }
+        return "(${std.text.join(parts, ", ")})"
+    }
     if t == "text" { return "Vec<u16>" }
     if t == "Any" { return "js.Value" }
     if t == "Proto" { return "str" }
@@ -595,6 +601,7 @@ fn key(of: str, n: Node, mut m: Maker) -> str fails { draft.Cannot } {
 fn keyed(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     let of = if n.a.is_empty() { "" } else { n.a[0].t.clone() }
     if n.v == "map.new" { return code(if n.t.starts_with("Set<") { "Set.new()" } else { "Map.new()" }) }
+    if n.v == "dict.of" { return code("ecma.of_entries(${expr(n.a[0], mut m)?.t})") }
     if n.v == "map.copied" { return code("${tight(expr(n.a[0], mut m)?)}.clone()") }
     if n.v == "set.of" { return code("ecma.set_of${if numeric(n.t) { "_numbers" } else { "" }}(${array(n.a[0], mut m)?})") }
     let on = tight(expr(n.a[0], mut m)?)

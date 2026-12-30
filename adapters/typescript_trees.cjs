@@ -42,7 +42,7 @@ function kind(c, type) {
   }
   if (checker.isTupleType(type)) {
     const parts = checker.getTypeArguments(type).map(t => kind(c, t))
-    return parts.length > 1 && parts.every(held) && type.target.elementFlags.every(f => f === ts.ElementFlags.Required) ? `(${parts.join(", ")})` : ""
+    return parts.length > 1 && parts.every(t => held(t) || t === "Any") && type.target.elementFlags.every(f => f === ts.ElementFlags.Required) ? `(${parts.join(", ")})` : ""
   }
   if (!(type.flags & F.Object)) return ""
   if (c.mixed(c, type)) return "Any"
@@ -517,6 +517,17 @@ function lower(p, f, tools, linked = false) {
     if (e.parameters.length > given.length) cannot("a callback that takes more arguments")
     if (e.modifiers?.length || e.asteriskToken) cannot("an async callback")
     const names = e.parameters.map((x, i) => {
+      // ([key, value]) => ..: the parts of a tuple by their places.
+      if (ts.isArrayBindingPattern(x.name) && isTuple(given[i]) && !x.dotDotDotToken && !x.initializer) {
+        const v = { name: `item_${++temporaries}_`, t: given[i] }, parts = partsOf(given[i])
+        x.name.elements.forEach((y, k) => {
+          if (ts.isOmittedExpression(y)) return
+          const s = ts.isIdentifier(y.name) && !y.initializer && !y.dotDotDotToken && parts[k] ? checker.getSymbolAtLocation(y.name) : cannot("a callback with such parameters")
+          if (writtenIn(e.body, s)) cannot("a callback that changes its parameters")
+          stands.set(s, node("part", String(k), parts[k], [node("name", v.name, v.t)]))
+        })
+        return v
+      }
       if (!ts.isIdentifier(x.name) || x.initializer || x.dotDotDotToken) cannot("a callback with such parameters")
       const v = declare(x.name, given[i])
       return { name: v.name, t: v.type }
@@ -1256,8 +1267,17 @@ function lower(p, f, tools, linked = false) {
     }
     // Only the language itself has properties with a symbol for a name here.
     if (on === "Object" && name === "getOwnPropertyDescriptor" && args.length === 2 && /^Symbol\.\w+$/.test(args[1].getText()) && unboxed(args[0]).t === "Any") return any("described?", "Any", unboxed(args[0]))
+    // Each name with its value.
+    if (on === "Object" && name === "entries" && args.length === 1) {
+      let o = unboxed(args[0])
+      if (o.t !== "Any" && !isDict(o.t)) cannot("Object.entries")
+      if (o.k !== "name") o = pre ? temporary("object", o) : cannot("Object.entries")
+      const key = node("name", `key_${++temporaries}_`, "str"), value = o.t === "Any" ? any("property?", "Any", o, key) : entry(o, key), t = `(str, ${value.t})`
+      return node("each", "map", `Vec<${t}>`, [o.t === "Any" ? any("keys?", "Vec<str>", o) : itemsOf(o, "keys"), key, node("skip"), node("tuple", "", t, [key, value])])
+    }
     if (on === "Object" && name === "fromEntries" && args.length === 1) {
       const m = ex(args[0])
+      if (/^Vec<\(str, [^(]+\)>$/.test(m.t)) return node("call", "dict.of", `Dict<str, ${partsOf(inner(m.t))[1]}>`, [m])
       if (isMap(m.t) && pair(m.t)[0] === "str") return node("call", "map.copied", `Dict<str, ${pair(m.t)[1]}>`, [m])
     }
     if (on === "Object" && args.length === 1 && ["keys", "getPrototypeOf", "getOwnPropertySymbols"].includes(name)) {
@@ -1774,8 +1794,8 @@ function lower(p, f, tools, linked = false) {
       cannot("an object")
     }
     if (ts.isArrayLiteralExpression(e)) {
-      const wanted = checker.getContextualType(e), of = wanted ? kindOf(wanted) : ""
-      if (isTuple(of)) return tuple(e, of)
+      const wanted = checker.getContextualType(e), of = wanted ? kindOf(wanted) : "", pairs = of || !wanted ? "" : kind(p, wanted)
+      if (isTuple(of) || isTuple(pairs)) return tuple(e, of || pairs)
       const n = list(e.elements)
       const t = n.t.includes("?") ? kindAt(e) : ""
       return t && !t.includes("never") ? fit(n, t) : n
@@ -1945,7 +1965,7 @@ function lower(p, f, tools, linked = false) {
     if (!ts.isCallExpression(e) || !ts.isPropertyAccessExpression(e.expression) || e.expression.name.text !== "entries") return
     const on = strip(e.expression.expression)
     if (isMap(kindAt(on)) && !e.arguments.length) return on
-    if (ts.isIdentifier(on) && on.text === "Object" && !variables.has(symbolOf(on)) && e.arguments.length === 1 && isDict(kindAt(strip(e.arguments[0])))) return strip(e.arguments[0])
+    if (ts.isIdentifier(on) && on.text === "Object" && !variables.has(symbolOf(on)) && e.arguments.length === 1 && isDict(kindAt(strip(e.arguments[0])) || variables.get(symbolOf(strip(e.arguments[0])))?.type || "")) return strip(e.arguments[0])
   }
   const names = (pattern, types) => pattern.elements.map((x, i) => (ts.isOmittedExpression(x) ? undefined :
     ts.isBindingElement(x) && ts.isIdentifier(x.name) && !x.initializer && !x.dotDotDotToken && types[i] ? declare(x.name, types[i]) : cannot("a destructuring loop")))
@@ -2013,7 +2033,7 @@ function lower(p, f, tools, linked = false) {
     if (m.k !== "name") cannot("a loop over a map without a name")
     const [k, v] = names(pattern, [key, value])
     const at = k ?? { name: `key_${++temporaries}_`, type: key }
-    const start = v ? [node("let", v.name, v.type, [fit(node("must", "", value, [node("call", isDict(m.t) ? "dict.get" : "map.get", `Option<${value}>`, [m, node("name", at.name, key)])]), v.type)])] : []
+    const start = v ? [node("let", v.name, v.type, [fit(isDict(m.t) && value === "Any" ? entry(m, node("name", at.name, key)) : node("must", "", value, [node("call", isDict(m.t) ? "dict.get" : "map.get", `Option<${value}>`, [m, node("name", at.name, key)])]), v.type)])] : []
     const does = inLoop(() => body(inside))
     return [node("for", "", "", [itemsOf(m, "keys"), node("name", at.name, at.type), node("skip"), node("block", "", "", [...start, does])])]
   })
@@ -2079,8 +2099,8 @@ function lower(p, f, tools, linked = false) {
       if (ts.isArrayBindingPattern(name)) {
         const keyed = entriesOf(over)
         if (keyed) return entryLoop(keyed, name, s.statement)
-        const each = ts.isCallExpression(over) ? "" : kindAt(over)
-        if (isVec(each) && isTuple(inner(each)) && partsOf(inner(each)).every(t => SIMPLE.includes(t))) return tupleLoop(over, name, s.statement)
+        const each = ts.isCallExpression(over) ? "" : kindAt(over) || variables.get(symbolOf(over))?.type || ""
+        if (isVec(each) && isTuple(inner(each)) && partsOf(inner(each)).every(t => SIMPLE.includes(t) || t === "Any")) return tupleLoop(over, name, s.statement)
         // for (const [i, x] of xs.entries())
         if (!ts.isCallExpression(over) || !ts.isPropertyAccessExpression(over.expression) || over.expression.name.text !== "entries" || name.elements.length !== 2) cannot("a destructuring loop")
         over = over.expression.expression

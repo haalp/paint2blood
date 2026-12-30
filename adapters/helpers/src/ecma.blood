@@ -247,6 +247,12 @@ pub fn give_own<V>(mut o: Map<str, V>, move k: str, move v: V) {
     assert k != "__proto__"
     o.insert(k, v)
 }
+/// Object.fromEntries(pairs)
+pub fn of_entries<V: Clone>(pairs: Vec<(str, V)>) -> Map<str, V> {
+    let out: Map<str, V> = Map.new()
+    for p in pairs { out.insert(p.0.clone(), p.1.clone()) }
+    out
+}
 /// Object.assign(o, from)
 pub fn merge_own<V: Clone>(mut o: Map<str, V>, from: Map<str, V>) {
     for k in object_keys(from) { if from.lookup(k) is .Some(v) { put_own(mut o, k, v.clone()) } }

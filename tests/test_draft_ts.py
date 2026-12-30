@@ -776,6 +776,18 @@ export function first(x: number, tests: ((x: number, i: number) => boolean)[]): 
 export function none(x: number): boolean { return allPass(x, []) }
 '''
 
+# Names with their values, in pairs.
+PAIRS = r'''
+export const toEntries = <T extends {}>(data: T): [string, unknown][] => Object.entries(data)
+export const fromEntries = (entries: readonly (readonly [PropertyKey, unknown])[]): Record<string, unknown> => { const out: Record<string, unknown> = {}; for (const [key, value] of entries) out[key as string] = value; return out }
+export function numbers(o: Record<string, number>): [string, number][] { return Object.entries(o) }
+export function back(xs: [string, number][]): Record<string, number> { return Object.fromEntries(xs) }
+export function doubled(o: Record<string, number>): Record<string, number> { return Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v * 2])) }
+export function large(o: Record<string, number>): string[] { return Object.entries(o).filter(([, v]) => v > 3).map(([k]) => k) }
+export function pair(x: unknown, n: number): [unknown, number] { return [x, n] }
+export function anything(o: Record<string, unknown>): number { let n = 0; for (const [k, v] of Object.entries(o)) if (typeof v === "string") n += k.length; return n }
+'''
+
 # What is asked of something that may be missing.
 ASKED = r'''
 export const capitalize = <T extends string>(data: T): Capitalize<T> => `${data[0]?.toUpperCase() ?? ""}${data.slice(1)}` as Capitalize<T>
@@ -1451,6 +1463,13 @@ export function twice(n: number): number { return n * 2 }
         self.assertIn("6 of 7 unwritten functions drafted and matching the original, 1 drafted but not checked", out)
         self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
         self.assertIn("pub fn all_pass(data: f64, fns: Vec<fn(f64) -> bool>) -> bool", (port / "src/checks.blood").read_text())
+
+    def test_pairs_of_names_and_values(self):
+        port, out = self.draft("pairs", PAIRS, "--seed", 5)
+        self.assertIn("8 of 8 unwritten functions drafted and matching the original", out)
+        self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+        text = (port / "src/pairs.blood").read_text()
+        self.assertIn("pub fn to_entries(data: js.Value) -> Vec<(str, js.Value)>", text)
 
     def test_the_data_first_or_last(self):
         with tempfile.TemporaryDirectory() as d:
