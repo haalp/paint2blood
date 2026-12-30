@@ -946,6 +946,36 @@ export function fromKeys<K extends PropertyKey, V>(data: readonly K[], mapper: (
 }
 '''
 
+# What libraries for lists and objects are made of.
+WAITING = r'''
+type List<T = unknown> = readonly T[] | readonly []
+type Callback<T extends List = List, V = unknown> = (value: T[number], index: number, data: T) => V
+export function countBy<T>(data: readonly T[], by: (value: T, index: number, data: readonly T[]) => PropertyKey | undefined): Record<PropertyKey, number> { const out: Record<PropertyKey, number> = Object.create(null); for (const [index, item] of data.entries()) { const key = by(item, index, data); if (key !== undefined) out[key] = (out[key] ?? 0) + 1 } return out }
+export const groupBy = <T>(data: readonly T[], by: (value: T, index: number, data: readonly T[]) => PropertyKey | undefined): Partial<Record<PropertyKey, T[]>> => { const out: Partial<Record<PropertyKey, T[]>> = Object.create(null); for (let index = 0; index < data.length; index++) { const item = data[index]!; const key = by(item, index, data); if (key !== undefined) { const items = out[key]; if (items === undefined) out[key] = [item]; else items.push(item) } } Object.setPrototypeOf(out, Object.prototype); return out }
+export function intersection<T>(data: readonly T[], other: readonly T[]): T[] { const left = new Map<T, number>(); for (const x of other) left.set(x, (left.get(x) ?? 0) + 1); return data.filter(x => { const n = left.get(x); if (n === undefined || n === 0) return false; left.set(x, n - 1); return true }) }
+export function uniqueBy<T, K>(data: readonly T[], by: (item: T, index: number, data: readonly T[]) => K): T[] { const seen = new Set(); const out: T[] = []; for (const [i, item] of data.entries()) { const key = by(item, i, data); if (!seen.has(key)) { seen.add(key); out.push(item) } } return out }
+export const isIncludedIn = <T>(data: T, container: readonly T[]): boolean => new Set(container).has(data)
+export function unique(data: List): unknown[] { return [...new Set(data)] }
+export const join = (data: List, glue: string): string => data.join(glue)
+export function chunk<T>(data: readonly T[], size: number): T[][] { if (size < 1) throw new RangeError("size"); const n = Math.ceil(size); const out = new Array<T[]>(Math.ceil(data.length / n)); for (let i = 0; i < out.length; i += 1) out[i] = data.slice(i * n, (i + 1) * n); return out }
+export const flat = (data: List, depth?: number): unknown[] => depth === undefined ? data.flat() : data.flat(depth)
+export const first = <T>([item]: readonly T[]): T | undefined => item
+export const omit = <T extends object, K extends keyof T>(data: T, names: readonly K[]): Omit<T, K> => { const { ...out } = data; for (const name of names) delete out[name]; return out }
+export function isCase(data: string, { least = 2 }: { readonly least?: number } = {}): boolean { return data.length >= least }
+export function withPrecision(value: number, precision: number): number { const [n, exponent] = value.toString().split("e"); const moved = Math.round(Number(`${n}e${(exponent === undefined ? 0 : Number(exponent)) + precision}`)); const [m, e] = moved.toString().split("e"); return Number(`${m}e${(e === undefined ? 0 : Number(e)) - precision}`) }
+export const isStrictEqual = (data: unknown, other: unknown): boolean => data === other || Object.is(data, other)
+export function isEmptyish(data: unknown): boolean { if (data === undefined || data === null || data === "") return true; if (typeof data !== "object") return false; if ("length" in data && typeof data.length === "number") return data.length === 0; if ("size" in data && typeof data.size === "number") return data.size === 0; for (const _ in data) return false; return true }
+export const mergeAll = (list: readonly object[]): object => { let out = {}; for (const x of list) out = { ...out, ...x }; return out }
+export const objOf = <T, K extends string>(value: T, key: K): { [k in K]: T } => ({ [key]: value }) as { [k in K]: T }
+export function median(data: readonly number[]): number | undefined { if (data.length === 0) return undefined; const sorted = [...data].sort((a, b) => a - b); if (sorted.length % 2 !== 0) return sorted[(sorted.length - 1) / 2]; const at = sorted.length / 2; return (sorted[at]! + sorted[at - 1]!) / 2 }
+export function zip(first: List, second: List): [unknown, unknown][] { return first.length < second.length ? first.map((x, i) => [x, second[i]]) : second.map((x, i) => [first[i], x]) }
+export const splice = (items: List, start: number, count: number, more: readonly unknown[]): unknown[] => { const out = [...items]; out.splice(start, count, ...more); return out }
+export const sliceString = (data: string, from: number, to?: number): string => data.slice(from, to)
+export function swapProps<T extends object>(data: T, a: keyof T, b: keyof T): Record<PropertyKey, unknown> { const { [a]: x, [b]: y } = data; return { ...data, [a]: y, [b]: x } }
+export function partition<T>(data: readonly T[], is: (value: T, index: number, data: readonly T[]) => boolean): [T[], T[]] { const out: [T[], T[]] = [[], []]; for (const [index, item] of data.entries()) { const at = is(item, index, data) ? 0 : 1; out[at].push(item) } return out }
+export function mapped(data: Record<string, unknown>, by: (value: unknown, key: string, data: Record<string, unknown>) => unknown): Record<string, unknown> { const out: Record<string, unknown> = {}; for (const [k, v] of Object.entries(data)) out[k] = by(v, k, data); return out }
+'''
+
 # What is asked of something that may be missing.
 ASKED = r'''
 export const capitalize = <T extends string>(data: T): Capitalize<T> => `${data[0]?.toUpperCase() ?? ""}${data.slice(1)}` as Capitalize<T>
@@ -1638,11 +1668,12 @@ export function twice(n: number): number { return n * 2 }
             for name, text in HANDED_ON.items():
                 (src / name).write_text(text)
             run("prime", src, port)
-            self.assertIn("8 of 8 unwritten functions drafted and matching the original", run("draft", port, "--seed", 5).stdout)
+            out = run("draft", port, "--seed", 5).stdout
+            self.assertIn("8 of 9 unwritten functions drafted and matching the original", out)
+            # This one asks what it has, and hands on texts.
+            self.assertRegex(out, r"░ on\.typed +can't translate str used as f64")
             done = run("check", port, "--all", "--seed", 6).stdout
             self.assertIn("8 painted, 0 differ", done)
-            # This one asks what it has.
-            self.assertRegex(done, r"· on\.typed +can't be painted  argument test has an unsupported type: \(value: unknown\) => boolean")
             self.assertRegex(done, r"· on\.big +can't be painted")
 
     def test_objects_with_a_few_names_more(self):
@@ -1681,6 +1712,12 @@ export function twice(n: number): number { return n * 2 }
                 with self.subTest(name):
                     self.assertRegex(out, rf"█ forms\.{name} +drafted")
             self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+
+    def test_what_libraries_are_made_of(self):
+        port, out = self.draft("waiting", WAITING, "--seed", 5)
+        self.assertRegex(out, r"░ waiting\.unique +can't translate a Set of such values")
+        self.assertIn(" 1 left as stubs", out)
+        self.assertIn("23 painted, 0 differ", run("check", port, "--seed", 6).stdout)
 
     def test_lists_of_functions(self):
         port, out = self.draft("checks", CHECKS, "--seed", 5)

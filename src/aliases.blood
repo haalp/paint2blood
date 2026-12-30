@@ -161,7 +161,8 @@ fn inside(n: draft_ts.Node, mut s: Seen) fails { draft.Cannot } {
     if n.k == "lend" && n.t.starts_with("R:") { s.changed.push("${draft_ts.root(n)}.*:0") }
     if n.k == "lend" { for k in 0..depth(n.t) { s.changed.push("${draft_ts.root(n)}:$k") } }
     if n.k == "inner" { if s.inner.lookup(n.v) is .Some(f) { for i in 0..n.a.len() { if n.a[i].k != "lend" { keep(f.a[i + 1].v, 0, n.a[i], n, mut s) } } } }
-    if n.k == "call" && n.v == "filled" && depth(n.a[1].t) > 0 { fail cannot("fill() with an array") }
+    // Empty lists that are all given something else before anything looks at them share nothing.
+    if n.k == "call" && n.v == "filled" && depth(n.a[1].t) > 0 && !(n.a[1].k == "list" && n.a[1].a.is_empty()) { fail cannot("fill() with an array") }
     if n.k == "each" {
         over(n.a[0], n.a[3], s)?
         if n.a[1].k == "name" {

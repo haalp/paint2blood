@@ -258,6 +258,14 @@ const SHARED: [str; 185] = [
     "multiline", "source", "sticky", "unicode", "compile", "test", "unicodeSets", "message", "then", "catch", "finally", "byteLength",
     "maxByteLength", "resizable", "resize", "transfer", "transferToFixedLength", "detached", "BYTES_PER_ELEMENT", "buffer", "byteOffset", "subarray",
 ]
+/// Whether `name` could be one of those for this value. A plain object only has the first few.
+fn may_share(v: js.Value, name: str) -> bool {
+    if v is .Object { .. } {
+        for i in 0..12 { if SHARED[i] == name { return true } }
+        return false
+    }
+    is_shared(name)
+}
 fn is_shared(name: str) -> bool {
     for x in SHARED { if x == name { return true } }
     false
@@ -309,7 +317,8 @@ pub fn property(v: js.Value, name: str) -> js.Value fails { paint.Raise } {
     if is_nil(v) { fail paint.Raise { kind: "TypeError" } }
     assert !is_prototype(v)
     if v is .Object { f0 } { if f0.lookup(name) is .Some(x) { return x.clone() } }
-    assert !is_shared(name)
+    if name == "size" && has_size(v) { return of_number(0.0) }
+    assert name == "size" || !may_share(v, name)
     let i = place(name)
     match v {
         .Text { f0 } => {
@@ -348,6 +357,25 @@ pub fn keys(v: js.Value) -> Vec<str> fails { paint.Raise } {
         .Text { f0 } => ["$i" for i in 0..ecma.units(f0).len()],
         _ => [],
     }
+}
+/// xs.join(gap)
+pub fn join(xs: Vec<js.Value>, gap: str) -> str { std.text.join([if is_nil(x) { "" } else { to_text(x) } for x in xs], gap) }
+/// xs.flat(depth)
+pub fn flat(xs: Vec<js.Value>, depth: f64) -> Vec<js.Value> {
+    let out: Vec<js.Value> = []
+    for x in xs { if x is .Items { f0 } { if depth >= 1.0 { for y in flat(f0, depth - 1.0) { out.push(y.clone()) } } else { out.push(x.clone()) } } else { out.push(x.clone()) } }
+    out
+}
+/// Object.is(a, b), where they are never the same object.
+pub fn same(a: js.Value, b: js.Value) -> bool {
+    if a is .Number { f0 } { if b is .Number { f0: y } { return ecma.same_value(f0, y) } }
+    strict(a, b)
+}
+/// { ...o, ...more }
+pub fn merged(o: Map<str, js.Value>, more: Map<str, js.Value>) -> Map<str, js.Value> {
+    let out = o.clone()
+    ecma.merge_own(mut out, more)
+    out
 }
 /// Object.values(v)
 pub fn values(v: js.Value) -> Vec<js.Value> fails { paint.Raise } {
@@ -400,17 +428,19 @@ pub fn symbols(v: js.Value) -> Vec<js.Value> fails { paint.Raise } {
     assert !is_prototype(v)
     []
 }
+/// An empty Map or Set, which are all that a port has.
+fn has_size(v: js.Value) -> bool { if v is .Other { f0 } { f0 == "Map" || f0 == "Set" } else { false } }
 /// name in v
 pub fn has(v: js.Value, name: str) -> bool fails { paint.Raise } {
     if !is_object(v) && !is_type(v, "function") { fail paint.Raise { kind: "TypeError" } }
-    if has_own(v, name)? { return true }
-    assert !is_shared(name)
+    if has_own(v, name)? || (name == "size" && has_size(v)) { return true }
+    assert name == "size" || !may_share(v, name)
     false
 }
 /// name in Object(v)
 pub fn boxed_has(v: js.Value, name: str) -> bool fails { paint.Raise } {
     if is_object(v) || is_type(v, "function") { return has(v, name)? }
-    if has_own(v, name)? { return true }
-    assert !is_shared(name)
+    if has_own(v, name)? || (name == "size" && has_size(v)) { return true }
+    assert name == "size" || !may_share(v, name)
     false
 }

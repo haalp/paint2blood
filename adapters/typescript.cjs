@@ -53,8 +53,37 @@ function withConstants(ts, sf, version) {
   const edits = [], bare = e => (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) ? bare(e.expression) : e)
   const isGlobal = e => ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.BarBarToken
     ? isGlobal(bare(e.left)) : /^typeof globalThis === (['"])object\1 && globalThis$/.test(e.getText(sf))
+  /** What names a pattern gives to parts of `on`, as declarations, and what is left for `...rest`; nothing when one has a default or a pattern in it. */
+  const parts = (pattern, on) => {
+    const out = [], said = x => x.getText(sf), gone = []
+    for (const [i, x] of pattern.elements.entries()) {
+      if (ts.isOmittedExpression(x)) continue
+      if (!ts.isIdentifier(x.name) || x.initializer) return
+      if (ts.isArrayBindingPattern(pattern)) { out.push(`${said(x.name)} = ${on}${x.dotDotDotToken ? `.slice(${i})` : `[${i}]`}`); continue }
+      if (x.dotDotDotToken) { out.push(`${said(x.name)} = { ...${on} }`); gone.push(...pattern.elements.filter(y => y !== x).map(y => `delete ${said(x.name)}${place(y)}`)); continue }
+      if (x.propertyName && ts.isComputedPropertyName(x.propertyName) && !ts.isIdentifier(x.propertyName.expression) && !ts.isStringLiteralLike(x.propertyName.expression)) return
+      out.push(`${said(x.name)} = ${on}${place(x)}`)
+    }
+    return out.length ? `const ${out.join(", ")};${gone.map(x => ` ${x};`).join("")}` : undefined
+  }
+  const place = x => (!x.propertyName ? `.${x.name.text}` : ts.isComputedPropertyName(x.propertyName) ? `[${x.propertyName.expression.getText(sf)}]` : ts.isIdentifier(x.propertyName) ? `.${x.propertyName.text}` : `[${x.propertyName.getText(sf)}]`)
   const visit = n => {
     let by
+    // const { [key]: value, ...rest } = data
+    if (ts.isVariableStatement(n) && n.declarationList.flags & ts.NodeFlags.Const && n.declarationList.declarations.length === 1) {
+      const d = n.declarationList.declarations[0]
+      if (ts.isObjectBindingPattern(d.name) && !d.type && d.initializer && ts.isIdentifier(d.initializer) && d.name.elements.some(x => x.dotDotDotToken || x.propertyName && ts.isComputedPropertyName(x.propertyName))) by = parts(d.name, d.initializer.text)
+    }
+    // A function that takes its list apart where it gets it.
+    if (ts.isFunctionLike(n) && n.body && !n.parameters.some(x => /^arg\d/.test(x.name.getText(sf))) && n.parameters.some(x => ts.isArrayBindingPattern(x.name) && x.type && !x.initializer && !x.dotDotDotToken)) {
+      const all = n.parameters.map((x, i) => (ts.isArrayBindingPattern(x.name) && x.type && !x.initializer && !x.dotDotDotToken ? [x, i, parts(x.name, `arg${i}`)] : [])).filter(x => x.length)
+      if (all.every(x => x[2])) {
+        for (const [x, i] of all) edits.push([x.name.getStart(sf), x.name.end, `arg${i}`])
+        const first = all.map(x => x[2]).join(" "), start = n.body.getStart(sf)
+        if (ts.isBlock(n.body)) edits.push([start + 1, start + 1, ` ${first}`])
+        else edits.push([start, start, `{ ${first} return `], [n.body.end, n.body.end, " }"])
+      }
+    }
     if (ts.isNewExpression(n) && n.expression.getText(sf) === "RegExp" && [1, 2].includes(n.arguments?.length) && n.arguments.every(ts.isStringLiteralLike)) {
       try { by = String(new RegExp(...n.arguments.map(x => x.text))) } catch {}
     }
@@ -84,7 +113,7 @@ function withConstants(ts, sf, version) {
   visit(sf)
   if (!edits.length) return sf
   let text = sf.text
-  for (const [from, to, by] of edits.reverse()) text = text.slice(0, from) + by + text.slice(to)
+  for (const [from, to, by] of edits.sort((a, b) => b[0] - a[0] || b[1] - a[1])) text = text.slice(0, from) + by + text.slice(to)
   return ts.createSourceFile(sf.fileName, text, version, true)
 }
 
@@ -293,7 +322,7 @@ function load(src, again) {
     }
     const text = read(name)
     if (text === undefined) return
-    const first = parse(name, text, version), sf = given.has(path.resolve(name)) && /\bRegExp\(|\bglobalThis\b|\[\s*\]|\[[^\]]*\.\.\.|\bPartial<Record<|\bbigint\b/.test(text) ? attempt(() => withConstants(ts, first, version), () => first) : first
+    const first = parse(name, text, version), sf = given.has(path.resolve(name)) && /\bRegExp\(|\bglobalThis\b|\[\s*\]|\[[^\]]*\.\.\.|\bPartial<Record<|\bbigint\b|\bconst\s*\{|[(,]\s*\[/.test(text) ? attempt(() => withConstants(ts, first, version), () => first) : first
     if (!given.has(path.resolve(name))) return sf
     // As it stands when it can't be read any more after a change.
     const changed = (from, to) => { const next = ts.createSourceFile(name, to, version, true); return next.parseDiagnostics.length ? from : next }
@@ -373,7 +402,7 @@ function describeFunction(c, type) {
     if (result && t.isUnion() && t.types.some(x => x.flags & F.Undefined)) t = checker.getNonNullableType(t)
     const parts = t.isUnion() ? t.types : [t]
     // Not one that gives nothing: no result shows whether it was called with the right values.
-    if (result && t.flags & F.Unknown) return "f64"
+    if (t.flags & F.Unknown) return "f64"
     if (parts.every(x => x.flags & F.NumberLike)) return "f64"
     if (parts.every(x => x.flags & F.BooleanLike)) return "bool"
     // The key of an object
