@@ -1799,10 +1799,14 @@ func (m *maker) effect(s *ast.ExprStmt) Node {
 		return node("run", "", "", m.expr(call))
 	}
 	if f != nil && m.c.bodies[f] != nil {
-		if failing(f) {
+		value := m.expr(call)
+		if !failing(f) {
+			return node("run", "", "", value)
+		}
+		if value.K != "own" && value.K != "own!" {
 			no("an error that is ignored")
 		}
-		return node("run", "", "", m.expr(call))
+		return node("caught", "", value.T, node("skip", "", ""), node("skip", "", ""), value)
 	}
 	if f != nil {
 		if made, ok := m.sorts(call, f.FullName()); ok {

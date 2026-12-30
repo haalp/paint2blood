@@ -2572,6 +2572,24 @@ func Kept(s string, n int) (string, int, bool) {
 	return t, twice, err == nil
 }
 
+type page struct{ lines []string }
+
+func (p *page) Write(line string) (int, error) {
+	if len(line) > 6 {
+		p.lines = append(p.lines, "")
+		return 0, odd
+	}
+	p.lines = append(p.lines, line)
+	return len(line), nil
+}
+func Pages(xs []string) []string {
+	var p page
+	for _, x := range xs {
+		p.Write(x)
+	}
+	return p.lines
+}
+
 func at(s string, c byte) int {
 	for i := range len(s) {
 		if s[i] == c {
