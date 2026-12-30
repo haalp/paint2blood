@@ -870,6 +870,13 @@ function describe(p, f) {
     trouble: f.failed, params: signatureOf(p, f).params.map(x => ({ name: x.name, kind: "" })), returns: "", uses: [] }
 }
 
+/** The type of an argument, or of what a function gives, for a reason: as it is written, or as the compiler says it, on one line and not too long. */
+function typeText({ ts, checker }, node) {
+  if (!node) return ""
+  const text = (node.type?.getText() ?? checker.typeToString(ts.isParameter(node) ? checker.getTypeAtLocation(node) : checker.getSignatureFromDeclaration(node).getReturnType())).replace(/\s+/g, " ")
+  return text.length > 60 ? text.slice(0, 57) + "..." : text
+}
+
 function described(p, f) {
   const { ts } = p, node = f.node
   const signature = signatureOf(p, f)
@@ -877,10 +884,11 @@ function described(p, f) {
   if (node.typeParameters) trouble = "is generic"
   if (node.asteriskToken || node.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword)) trouble = "is a generator or coroutine"
   const line = f.sf.getLineAndCharacterOfPosition(f.whole.getStart()).line
-  const params = outside(f, signature.params).map(x => ({ name: x.name, kind: x.kind ?? "" }))
+  const params = outside(f, signature.params).map((x, i) => ({ name: x.name, kind: x.kind ?? "", ...(x.kind ? {} : { written: typeText(p, node.parameters.find(y => y.name.getText() === x.name) ?? node.parameters[i]) }) }))
   const c = changesOf(p).get(f), back = c.names.length && !c.trouble ? { changes: outsideNames(f, c.names), gives: c.gives } : {}
+  const returns = withChanges(p, f, signature)?.kind ?? ""
   return { module: f.module, name: f.name, line: f.method?.line ?? line + 1, lines: f.method?.lines ?? f.sf.getLineAndCharacterOfPosition(f.whole.end).line - line + 1,
-    trouble, params, returns: withChanges(p, f, signature)?.kind ?? "", uses: uses(p, f), ...back, ...(f.listed ? { listed: true } : {}), ...(f.method ? { method: true, inside: f.method.inside } : isLocal(p, f) ? { local: true } : {}) }
+    trouble, params, returns, ...(returns ? {} : { written: typeText(p, node) }), uses: uses(p, f), ...back, ...(f.listed ? { listed: true } : {}), ...(f.method ? { method: true, inside: f.method.inside } : isLocal(p, f) ? { local: true } : {}) }
 }
 
 function facts(src) {

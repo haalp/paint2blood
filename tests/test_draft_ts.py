@@ -1120,6 +1120,16 @@ class DraftTypeScript(unittest.TestCase):
             # The keys that it names say that it is an object.
             self.assertIn("░ closed.read(Map<str, f64>, str) -> f64", out)
 
+    def test_reasons_name_the_type(self):
+        with tempfile.TemporaryDirectory() as d:
+            pathlib.Path(d, "named.ts").write_text("interface Foo { run(): void }\nexport function all(x: number, foos: Iterable<Foo>): number { return x }\n"
+                                                   "export function big(x: number): bigint { return BigInt(x) }\n"
+                                                   "export function long(f: (value: number, index: number, all: Array<Map<Foo, Foo>>) => Promise<void>): number { return f.length }\n")
+            out = run("scan", d).stdout
+        self.assertIn("· named.all: argument foos has an unsupported type: Iterable<Foo>\n", out)
+        self.assertIn("· named.big: return type is unsupported: bigint\n", out)
+        self.assertIn("argument f has an unsupported type: (value: number, index: number, all: Array<Map<Foo, Foo>>)...\n", out)
+
     def test_functions_that_give_back_a_function(self):
         port, out = self.draft("both", BOTH, "--seed", 5)
         self.assertIn("13 of 14 unwritten functions drafted", out)
@@ -1135,7 +1145,7 @@ class DraftTypeScript(unittest.TestCase):
             pathlib.Path(d, "kept.ts").write_text(KEPT)
             out = run("scan", d).stdout
         for name in re.findall(r"function (\w+)", KEPT):
-            self.assertIn(f"· kept.{name}: return type is missing or unsupported", out)
+            self.assertIn(f"· kept.{name}: return type is unsupported: ", out)
 
     def test_patterns_that_read_characters(self):
         port, out = self.draft("chars", CHARS, "--seed", 5)
@@ -1162,7 +1172,7 @@ class DraftTypeScript(unittest.TestCase):
         out = run("scan", port.parent / "classes.ts").stdout
         self.assertIn("░ classes.More_up(classes.More) -> (f64, classes.More)", out)
         self.assertIn("· classes.Hidden_next: is a method of a class with # names", out)
-        self.assertIn("· classes.Closed_later: return type is missing or unsupported", out)
+        self.assertIn("· classes.Closed_later: return type is unsupported: ", out)
         self.assertIn("· classes.Closed_whole: changes outer variables", out)
 
     def test_lists_and_trees(self):

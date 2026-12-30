@@ -1,8 +1,9 @@
 /// Which functions can be painted. An adapter reports facts about the source; the decisions are here.
 namespace rules
 
+/// `written`: a type without a kind, as the source has it.
 @derive(std.Json)
-pub struct Param { pub name: str, pub kind: str }
+pub struct Param { pub name: str, pub kind: str, pub written: str = "" }
 
 /// Something a body touches outside itself. `what` is one of outer, generator, concurrent, unsafe,
 /// import, mutates, function, module, constant, variable, builtin.
@@ -18,6 +19,8 @@ pub struct Function {
     pub lines: u64,
     pub params: Vec<Param>,
     pub returns: str,
+    /// The type of the result when it has no kind, as the source has it.
+    pub written: str = "",
     pub uses: Vec<Use>,
     /// Texts and numbers that are written in the body, as JSON. Inputs are made from them too.
     pub hints: Vec<str> = [],
@@ -101,9 +104,9 @@ fn library(language: str) -> Library {
 fn signature_problem(f: Function) -> str {
     if !f.trouble.is_empty() { return f.trouble.clone() }
     for p in f.params {
-        if p.kind.is_empty() { return "argument ${p.name} has a missing or unsupported type" }
+        if p.kind.is_empty() { return if p.written.is_empty() { "argument ${p.name} has a missing or unsupported type" } else { "argument ${p.name} has an unsupported type: ${p.written}" } }
     }
-    if f.returns.is_empty() { return "return type is missing or unsupported" }
+    if f.returns.is_empty() { return if f.written.is_empty() { "return type is missing or unsupported" } else { "return type is unsupported: ${f.written}" } }
     ""
 }
 
