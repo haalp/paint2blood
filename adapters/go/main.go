@@ -371,6 +371,8 @@ type project struct {
 	checked    *checker
 	besides    map[*ast.FuncDecl]string
 	tables     map[types.Object]ast.Expr // the variables that nothing changes
+	looked     int                       // how often those were looked for
+	extra      map[*ast.FuncDecl]bool    // generic functions for a second type, see second.go
 	failed     map[*ast.FuncDecl]string  // what this adapter can't handle, and why
 }
 
@@ -941,6 +943,15 @@ func (p *project) look(c *checker, k *pkg, f *ast.File, d *ast.FuncDecl, gives m
 }
 
 func (p *project) each(do func(k *pkg, f *ast.File, d *ast.FuncDecl)) {
+	p.every(func(k *pkg, f *ast.File, d *ast.FuncDecl) {
+		if !p.extra[d] {
+			do(k, f, d)
+		}
+	})
+}
+
+// every goes over the second readings of generic functions too.
+func (p *project) every(do func(k *pkg, f *ast.File, d *ast.FuncDecl)) {
 	for _, k := range p.pkgs {
 		taken := maps.Clone(k.functions)
 		for _, f := range k.files {

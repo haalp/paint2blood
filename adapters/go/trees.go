@@ -931,6 +931,13 @@ func (m *maker) call(e *ast.CallExpr) Node {
 		}
 		before := m.split
 		m.split = nil
+		if m.c.p.extra[d] {
+			if failing(f) {
+				no("a call to %s", f.Name())
+			}
+			m.split = before
+			return m.copied(d, e, "")
+		}
 		if coded && (m.c.errorful(f) || signature.Results().Len() > 0 && rawError(signature.Results().At(signature.Results().Len()-1).Type())) {
 			m.split = before
 			return m.copied(d, e, "_which")
@@ -2087,11 +2094,15 @@ func (p *project) check() *checker {
 		}
 		c.Import(path)
 	}
-	p.each(func(k *pkg, f *ast.File, d *ast.FuncDecl) {
+	p.every(func(k *pkg, f *ast.File, d *ast.FuncDecl) {
 		if o, ok := c.info.Defs[d.Name].(*types.Func); ok {
 			c.bodies[o] = d
 		}
 	})
+	if p.homes != nil && p.looked < 4 && p.seconds(c) {
+		p.looked++
+		return p.check() // once more, with those in it
+	}
 	p.checked = c
 	return c
 }

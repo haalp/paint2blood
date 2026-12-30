@@ -2604,6 +2604,19 @@ func Falling(n int) int {
 	return n
 }
 
+// Where is called with texts and with bytes.
+func where[T string | []byte](s T, c byte) int {
+	for i := 0; i < len(s); i++ {
+		if s[i] == c {
+			return i
+		}
+	}
+	return -1
+}
+func twice[T string | []byte](s T, c byte) int { return where(s, c) + where(s[len(s)/2:], c) }
+func InText(s string) int                      { return twice(s, 'a') }
+func InBytes(b []byte) int                     { return twice(b, 7) }
+
 func at(s string, c byte) int {
 	for i := range len(s) {
 		if s[i] == c {

@@ -142,7 +142,7 @@ func (p *project) effectsOf(d *ast.FuncDecl) *effects {
 		gives := map[*ast.FuncDecl]lead{}
 		for more := true; more; {
 			more = false
-			p.each(func(k *pkg, f *ast.File, d *ast.FuncDecl) {
+			p.every(func(k *pkg, f *ast.File, d *ast.FuncDecl) {
 				l := p.leadsOf(c, d, gives)
 				if r := l.returned(d.Type.Results, d.Body).or(gives[d]); r != gives[d] {
 					gives[d], more = r, true
@@ -153,7 +153,7 @@ func (p *project) effectsOf(d *ast.FuncDecl) *effects {
 			})
 		}
 		p.gives = gives
-		p.each(func(k *pkg, f *ast.File, d *ast.FuncDecl) {
+		p.every(func(k *pkg, f *ast.File, d *ast.FuncDecl) {
 			p.done[d] = &effects{uses: []Use{}}
 			p.done[d] = p.look(c, k, f, d, gives)
 		})
@@ -185,7 +185,7 @@ func (p *project) effectsOf(d *ast.FuncDecl) *effects {
 				}
 			}
 		}
-		p.each(func(k *pkg, f *ast.File, d *ast.FuncDecl) { p.splice(k, d, map[*ast.FuncDecl]bool{}) })
+		p.every(func(k *pkg, f *ast.File, d *ast.FuncDecl) { p.splice(k, d, map[*ast.FuncDecl]bool{}) })
 	}
 	return p.done[d]
 }
@@ -216,7 +216,7 @@ func (p *project) splice(k *pkg, d *ast.FuncDecl, open map[*ast.FuncDecl]bool) [
 			continue
 		}
 		at := p.methods[u.Name]
-		if at.home.fits(p, at.file, at.d) {
+		if !p.extra[at.d] && at.home.fits(p, at.file, at.d) {
 			out = append(out, Use{"function", called(at.d), at.home.from(k)})
 			continue
 		}
@@ -373,10 +373,10 @@ func fieldsOf(t *ast.StructType) []input {
 }
 
 // noteMethod notes a method of the project that is called or used as a value.
-// noteErrorful does the same for a function that is only in the way for the errors it takes or gives.
+// noteErrorful does the same for a function that is only in the way for the errors it takes or gives, and for a second reading.
 func (p *project) noteErrorful(c *checker, id *ast.Ident, note func(what, name, origin string)) bool {
 	f, ok := c.info.Uses[id].(*types.Func)
-	if !ok || c.bodies[f] == nil || !c.errorful(f) {
+	if !ok || c.bodies[f] == nil || !p.extra[c.bodies[f]] && !c.errorful(f) {
 		return false
 	}
 	at := p.homes[c.bodies[f]]
