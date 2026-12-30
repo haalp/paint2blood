@@ -278,7 +278,7 @@ fn sample(k: kinds.Kind, mut rng: std.rand.Rng, domain: std.json.Value, n: u64) 
     }
     if values.len() > 0 {
         let v = values[rng.below(values.len())].clone()
-        if kind == "f64" || kind == "f32" { return float(v.as_f64() ?? 0.0) }
+        if kind == "f64" || kind == "f32" { return float(within(kind, v.as_f64() ?? 0.0)) }
         return v.encode()
     }
     if broad(kind) && n > 20 && n % 5 == 0 && (domain.get("range") ?? .Null).is_null() {
@@ -289,7 +289,7 @@ fn sample(k: kinds.Kind, mut rng: std.rand.Rng, domain: std.json.Value, n: u64) 
         return text
     }
     if (whole(kind) || broad(kind) || kind == "f64" || kind == "f32") && hinted(k, mut rng, domain, n) is .Some(v) {
-        if kind == "f64" || kind == "f32" { return float(v.as_f64() ?? 0.0) }
+        if kind == "f64" || kind == "f32" { return float(within(kind, v.as_f64() ?? 0.0)) }
         // Right at a limit, or next to it.
         let (least, most) = limits(kind)
         let x = v.as_i64() ?? 0
@@ -360,6 +360,9 @@ fn with_hints(hints: Vec<str>, only: bool) -> std.json.Value {
     out.push("hints", std.json.Value.parse("[${std.text.join(hints, ",")}]") ?? .Null)
     out.finish()
 }
+
+/// A number of the source that is too large for an f32 is its largest one there.
+fn within(kind: str, x: f64) -> f64 { if kind == "f32" { std.num.max(-340282346638528859811704183484516925440.0, std.num.min(x, 340282346638528859811704183484516925440.0)) } else { x } }
 
 /// Small numbers and short lists, with the texts that are written in the original.
 fn small(hints: Vec<str>, most: u64, only: bool) -> std.json.Value {

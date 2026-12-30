@@ -517,9 +517,10 @@ impl<'b> Walk<'b> {
         let of: String = t.to_token_stream().to_string().chars().filter(|c| c.is_alphanumeric() || *c == '_').collect();
         let mut f = f;
         if let Some(FnArg::Receiver(r)) = f.sig.inputs.first() {
-            if r.reference.is_some() && r.mutability.is_some() { return no(format!("{name}(), which changes a number")) }
+            let changes = r.reference.is_some() && r.mutability.is_some();
+            if changes && a.first().is_none_or(|x| x.k != "mut") { return no(format!("{name}(), which changes a number")) }
             let m = &r.mutability;
-            f.sig.inputs[0] = parse_quote!(#m this: #t);
+            f.sig.inputs[0] = if changes { parse_quote!(this: &mut #t) } else { parse_quote!(#m this: #t) };
         }
         let f = parse2::<ItemFn>(plainly(f.to_token_stream(), Some(&Ident::new("Self", Span::call_site())), &HashMap::new())).map_err(|_| "this function")?;
         self.part(&format!("{of}_{name}"), f, names, a)

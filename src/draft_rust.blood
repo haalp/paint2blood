@@ -1237,12 +1237,13 @@ fn on_float(n: Node, depth: u64, mut m: Maker) -> Code fails { draft.Cannot } {
         if name == "recip" { return code("(1.0 / ${on(n.a[0], depth, mut m)?})") }
         if name == "is_sign_negative" || name == "is_sign_positive" { return code("(std.f32.to_bits($x) >> 31 == ${if name == "is_sign_negative" { "1" } else { "0" }})") }
         if name == "copysign" { return code("std.f64.copysign($x.to_f64(), ${typed(n.a[1], depth, mut m)?}.to_f64()).to_f32()") }
-        if name != "abs" && name != "sqrt" && name != "is_nan" && name != "to_bits" && name != "mul_add" { fail cannot("$name() on f32") }
+        if name != "abs" && name != "sqrt" && name != "is_nan" && name != "to_bits" && name != "mul_add" && name != "powi" && name != "is_normal" { fail cannot("$name() on f32") }
     }
     match name {
+        "is_normal" => code("rust.is_normal${if t == "f32" { "32" } else { "" }}($x)"),
         "sqrt" | "abs" | "floor" | "ceil" | "trunc" | "round" | "is_nan" | "is_finite" | "is_infinite" | "to_bits" => code("std.$t.$name($x)"),
         "mul_add" => code("std.$t.fma($x, ${typed(n.a[1], depth, mut m)?}, ${typed(n.a[2], depth, mut m)?})"),
-        "powi" => code("rust.powi($x, ${typed(n.a[1], depth, mut m)?})"),
+        "powi" => code("rust.powi${if t == "f32" { "32" } else { "" }}($x, ${typed(n.a[1], depth, mut m)?})"),
         "midpoint" => code("rust.midpoint($x, ${typed(n.a[1], depth, mut m)?})"),
         "fract" | "signum" | "to_radians" | "to_degrees" => code("rust.$name($x)"),
         "recip" => code("(1.0 / ${on(n.a[0], depth, mut m)?})"),

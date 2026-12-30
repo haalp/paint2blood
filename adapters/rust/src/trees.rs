@@ -1898,8 +1898,16 @@ impl Walk<'_> {
         // `Float::exponent(x)`.
         if parts.len() == 2 && self.scope.traits.contains(&parts[0]) && !args.is_empty() {
             let asks = match &p.path.segments[0].arguments { PathArguments::AngleBracketed(a) => a.args.iter().find_map(|a| if let GenericArgument::Type(t) = a { Some(t.clone()) } else { None }), _ => None };
-            let first = self.expr(args[0])?;
+            // `Invert::invert(self)` changes what it is handed.
+            let trait_ = self.file.items.iter().find_map(|i| if let Item::Trait(t) = i { (t.ident == parts[0]).then_some(t) } else { None });
+            let changes = trait_.is_some_and(|t| t.items.iter().any(|x| matches!(x, TraitItem::Fn(f) if f.sig.ident == name && f.sig.receiver().is_some_and(|r| r.reference.is_some() && r.mutability.is_some()))));
+            let first = if changes { let to = self.target(match args[0] { Expr::Reference(r) => &*r.expr, e => e })?; let t = to.t.clone(); node("mut", "", t, vec![to]) } else { self.expr(args[0])? };
             let t = first.t.clone();
+            // It has a name of its own, unless the type has a method with that name too.
+            if let Record(of) | Union(of) | Choice(of) = self.see(&t) {
+                let method = self.own_name(&of, &name);
+                if asks.is_none() && self.methods.get(&method).is_some_and(|m| m.of_trait) { return self.own(&method, &args) }
+            }
             return self.given_function(&t, &name, asks, Some(first), &args[1..])?.ok_or(format!("a call to {}", parts.join("::")));
         }
         self.library(c, parts, name, args)
@@ -2427,7 +2435,7 @@ impl Walk<'_> {
                 "powi" => simple(self, on, &[Num("i32")], t),
                 "powf" | "midpoint" | "atan2" | "hypot" | "copysign" | "rem_euclid" | "log" => simple(self, on, &[t.clone()], t),
                 "mul_add" => simple(self, on, &[t.clone(), t.clone()], t),
-                "is_nan" | "is_finite" | "is_infinite" | "is_sign_negative" | "is_sign_positive" => simple(self, on, &[], Bool),
+                "is_nan" | "is_finite" | "is_infinite" | "is_sign_negative" | "is_sign_positive" | "is_normal" => simple(self, on, &[], Bool),
                 "to_bits" if is_real(&t) => { let bits = Num(if t == Num("f64") { "u64" } else { "u32" }); simple(self, on, &[], bits) }
                 _ => no(format!("{name}() on a float")),
             },

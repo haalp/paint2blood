@@ -211,6 +211,27 @@ pub fn powi(x: f64, n: i32) -> f64 {
     }
     if n < 0 { 1.0 / out } else { out }
 }
+pub fn powi32(x: f32, n: i32) -> f32 {
+    let left = distance(n.to_i64(), 0)
+    let base = x
+    let out = 1.0f32
+    while true {
+        if left % 2 == 1 { out = out * base }
+        left = left / 2
+        if left == 0 { break }
+        base = base * base
+    }
+    if n < 0 { 1.0 / out } else { out }
+}
+/// Whether a float is one with all of its digits: not 0, not below the smallest of those, and finite.
+pub fn is_normal(x: f64) -> bool {
+    let e = (std.f64.to_bits(x) >> 52) % 2048
+    e != 0 && e != 2047
+}
+pub fn is_normal32(x: f32) -> bool {
+    let e = (std.f32.to_bits(x) >> 23) % 256
+    e != 0 && e != 255
+}
 /// A float as it is shown without a format: as few digits as tell it apart, and never an exponent.
 pub fn float_text(x: f64) -> str {
     if x != x { return "NaN" }

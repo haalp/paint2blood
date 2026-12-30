@@ -800,7 +800,7 @@ fn ident(e: &Expr) -> Option<Ident> {
 
 /// Where a function came from that was a method: its type, its own name, what its implementation starts with, and its
 /// source if that isn't the project's text. `shows` is the format that calls it, when it writes the value as text.
-pub struct Method { pub of: String, pub name: String, pub head: String, pub code: Option<String>, pub shows: Option<&'static str>, pub generic: Option<ItemFn> }
+pub struct Method { pub of: String, pub of_trait: bool, pub name: String, pub head: String, pub code: Option<String>, pub shows: Option<&'static str>, pub generic: Option<ItemFn> }
 
 /// Tokens with `self` as `this` and `Self` as the type. `named`: what the implementation says its own types are.
 pub fn plainly(tokens: TokenStream, of: Option<&Ident>, named: &HashMap<String, TokenStream>) -> TokenStream {
@@ -903,7 +903,7 @@ fn free_methods(file: &mut File, linked: &mut link::Linked, whole: &HashMap<usiz
                 sig.inputs[0] = own;
             }
             // A type's own method hides one of a trait that has its name.
-            if i.trait_.is_some() && inherent.contains(&free) { return false }
+            if i.trait_.is_some() && inherent.contains(&free) { return true }
             if is_test(&f.attrs) || taken.contains(&free) { return true }
             if i.trait_.is_none() { inherent.insert(free.clone()); }
             sig.ident = Ident::new(&free, f.sig.ident.span());
@@ -934,7 +934,7 @@ fn free_methods(file: &mut File, linked: &mut link::Linked, whole: &HashMap<usiz
             });
             if at >= linked.own { if let Some(home) = linked.homes.get(&of.to_string()).cloned() { linked.homes.insert(free.clone(), format!("{home}_{name}")); } }
             taken.insert(free.clone());
-            found.insert(free, Method { of: of.to_string(), name, head: head.clone(), code, shows, generic });
+            found.insert(free, Method { of: of.to_string(), of_trait: i.trait_.is_some(), name, head: head.clone(), code, shows, generic });
             freed.push(Item::Fn(whole));
             false
         });
@@ -1201,6 +1201,19 @@ impl Loops {
             Expr::MethodCall(m) if m.method == "enumerate" => (&*m.receiver, true),
             e => (e, false),
         };
+        // `xs.as_chunks_mut::<3>().0` are all of these parts too.
+        let exact: Expr;
+        let over = match over {
+            Expr::Field(ExprField { base, member: Member::Unnamed(Index { index: 0, .. }), .. }) => match &**base {
+                Expr::MethodCall(m) if m.method == "as_chunks_mut" && m.args.is_empty() => {
+                    let (xs, n) = (&m.receiver, m.turbofish.as_ref()?.args.first()?);
+                    exact = parse_quote!(#xs.chunks_exact_mut(#n));
+                    &exact
+                }
+                _ => return None,
+            },
+            e => e,
+        };
         let Expr::MethodCall(m) = over else { return None };
         let whole = m.method == "chunks_exact_mut";
         if !whole && m.method != "chunks_mut" { return None }
@@ -1220,7 +1233,9 @@ impl Loops {
             _ => return None,
         };
         if leaves.0 || f.label.is_some() { return None }
-        let (list, n, body) = (&m.receiver, &m.args[0], &f.body.stmts);
+        let (list, n, mut body) = (&m.receiver, &m.args[0], f.body.stmts.clone());
+        // More comes after its last line.
+        if let Some(Stmt::Expr(_, end @ None)) = body.last_mut() { *end = Some(Default::default()) }
         let first: Option<Stmt> = count.map(|p| parse_quote!(let #p = at;));
         let times: Expr = if whole { parse_quote!(#list.len() / size) } else { parse_quote!(#list.len().div_ceil(size)) };
         Some(parse_quote!({

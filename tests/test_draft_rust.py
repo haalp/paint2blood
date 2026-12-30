@@ -1221,6 +1221,22 @@ pub fn least<D: Dot>(a: D, b: D) -> D { if a.first() < b.first() { a } else { b 
 pub fn wider<I: View, J: View>(a: &I, b: &J) -> bool { a.wide() > b.wide() }
 """
 
+# Traits whose methods change what they are handed, whole powers and normal floats, and parts of a list in turn.
+SMALL = r"""pub trait Flip { fn flip(&mut self); fn mix(&mut self, other: &Self); }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Two<T>(pub [T; 2]);
+impl Flip for Two<u8> { fn flip(&mut self) { let x = self.0; *self = Two([255 - x[1], x[0]]) } fn mix(&mut self, other: &Two<u8>) { if other.0[1] == 0 { return } self.0[0] ^= other.0[0] } }
+impl Two<u8> { pub fn turn(&mut self) { Flip::flip(self) } pub fn blend(&mut self, by: &Two<u8>) { Flip::mix(self, by) } }
+pub fn cube(x: f32, n: i32) -> f32 { x.powi(3) + (x / 8.0).powi(n % 40) }
+pub fn square(x: f32) -> f32 { x.powi(2) - x.powi(-3) }
+pub fn normal(x: f32, y: f64) -> (bool, bool) { ((x / 1e38).is_normal(), (y / 1e300 / 1e8).is_normal()) }
+pub fn thirds(xs: &mut [u8]) { for p in xs.as_chunks_mut::<3>().0 { p.swap(0, 2); p[1] /= 2 } }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct One<T>(pub [T; 1]);
+impl Flip for One<u8> { fn flip(&mut self) { self.0[0] = 255 - self.0[0] } fn mix(&mut self, other: &One<u8>) { self.0[0] /= 2; self.0[0] += other.0[0] / 2 } }
+impl One<u8> { pub fn flip(&mut self) { Flip::flip(self); self.0[0] /= 3 } pub fn mix(&mut self, other: &One<u8>) { Flip::mix(self, other) } }
+"""
+
 CRASH = r"""pub trait Strange { fn strange(&self) -> i64; }
 #[derive(Clone, Debug)]
 pub enum Way { Left, Right(i64) }
@@ -1657,6 +1673,11 @@ pub fn put(n: u8) -> usize { let mut v: Vec<u8> = Vec::new(); let _ = v.write_al
         # What reads that part of the error can't be painted, and neither can those that call it.
         self.assertNotIn("asks(", (port / "src/views.blood").read_text())
         self.assertIn("pub fn least(a: GreyU8, b: GreyU8) -> GreyU8", (port / "src/views.blood").read_text())
+
+    def test_traits_that_change_and_powers_of_f32(self):
+        port, out = self.draft("small", SMALL, "--seed", 5)
+        self.assertIn("10 of 10 unwritten functions drafted and matching", out)
+        self.assertIn("10 painted, 0 differ", run("check", port, "--all", "--seed", 6).stdout)
 
     def test_a_compiler_that_crashes_on_a_copy(self):
         self.assertIn("Wrote 5 stubs", self.primed_with(None)[0])
