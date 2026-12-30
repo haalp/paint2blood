@@ -458,6 +458,9 @@ class Later:
 def let_go(node):
     """Write `rows.append(row)` as `rows.append(row[:])`, and `best = row` as `best = row[:]`, where `row` is a list of the function's own that no other
     name stands for and that isn't read again before `row` gets another one: then only one place is left for the list, and a copy is as good."""
+    for n in ast.walk(node):
+        if n is not node and isinstance(n, ast.FunctionDef):
+            let_go(n)
     args = {x.arg for x in ast.walk(node) if isinstance(x, ast.arg)} | {x for n in ast.walk(node) if isinstance(n, (ast.Global, ast.Nonlocal)) for x in n.names}
     closed = {x.id for n in ast.walk(node) if n is not node and isinstance(n, (ast.Lambda, ast.FunctionDef, ast.GeneratorExp)) for x in ast.walk(n) if isinstance(x, ast.Name)}
     parents = {id(child): n for n in ast.walk(node) for child in ast.iter_child_nodes(n)}

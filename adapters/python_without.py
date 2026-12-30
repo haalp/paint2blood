@@ -1,6 +1,6 @@
 """Arguments that a port does without: optional ones whose type has no counterpart, such as `too_short: Exception | None = None`, for python_classes.py."""
 import ast, copy
-from python_changes import defaults_of
+from python_changes import careful, defaults_of
 
 
 class Fixed(ast.NodeTransformer):
@@ -85,35 +85,41 @@ def leave_out(project, types):
              for f in [*p[2].values(), *p[6].values()] for n in ast.walk(f) if isinstance(n, ast.Call)]
     for module, _, functions, *_ in project:
         for name, node in functions.items():
-            if not isinstance(node, ast.FunctionDef) or hasattr(node, "method") or node.args.posonlyargs or node.args.kwarg or node.decorator_list:
-                continue
-            a, defaults = node.args, defaults_of(node)
-            rest, named = getattr(node, "spread", ("", []))
-            types.enter(module, node)
-            every = {x.arg: x for x in a.args}
-            stored = {x.id for x in ast.walk(node) if isinstance(x, ast.Name) and not isinstance(x.ctx, ast.Load)} | {x.arg for n in ast.walk(node) if n is not node and isinstance(n, (ast.Lambda, ast.FunctionDef)) for x in ast.walk(n.args) if isinstance(x, ast.arg)}
-            out = {}
-            for x, d in defaults.items():
-                mark = is_mark(d, module, homes)
-                nothing = isinstance(d, ast.Constant) and d.value is None and every[x].annotation is not None and not types.place(module, name, x, every[x].annotation)
-                if (mark or nothing) and x not in stored:
-                    out[x] = d
-            if not out or a.vararg or a.kwonlyargs or rest and any(x not in named for x in out):
-                continue
-            mine = [n for n, called in calls if called == name]
-            first = min([i for i, x in enumerate(a.args) if x.arg in out and x.arg not in named], default=len(a.args)) if set(out) - set(named) else len(a.args)
-            if any(isinstance(y, ast.Starred) for n in mine for y in n.args) or any(len(n.args) > first or any(k.arg is None or k.arg in out for k in n.keywords) for n in mine):
-                continue
-            made = copy.deepcopy(node)
-            fixed = Fixed(out)
-            made.body = ended([y for x in made.body for y in (lambda z: z if isinstance(z, list) else [z] if z else [])(fixed.visit(x))]) or [ast.copy_location(ast.Pass(), node)]
-            marks = {d.id for d in out.values() if isinstance(d, ast.Name)}
-            if any(isinstance(x, ast.Name) and x.id in marks for y in made.body for x in ast.walk(y)):
-                continue
-            node.body = [ast.fix_missing_locations(x) for x in made.body]
-            # The original gets what comes after one of these by its name.
-            left = [x for x in a.args if x.arg not in out]
-            node.spread = (rest, [x.arg for x in a.args[first:] if x.arg not in out and x.arg not in named] + [x for x in named if x not in out])
-            node.values = {x: d for x, d in defaults.items() if x not in out}
-            node.args = ast.arguments([], left, None, [], [], None, [])
-            node.without = list(out)
+            careful(module, name, node, lambda: leave_out_of(types, module, name, node, homes, calls))
+
+
+def leave_out_of(types, module, name, node, homes, calls):
+    """Do that for one function."""
+    if not isinstance(node, ast.FunctionDef) or hasattr(node, "method") or node.args.posonlyargs or node.args.kwarg or node.decorator_list:
+        return
+    a, defaults = node.args, defaults_of(node)
+    rest, named = getattr(node, "spread", ("", []))
+    types.enter(module, node)
+    every = {x.arg: x for x in a.args}
+    stored = {x.id for x in ast.walk(node) if isinstance(x, ast.Name) and not isinstance(x.ctx, ast.Load)} | {x.arg for n in ast.walk(node) if n is not node and isinstance(n, (ast.Lambda, ast.FunctionDef)) for x in ast.walk(n.args) if isinstance(x, ast.arg)}
+    out = {}
+    for x, d in defaults.items():
+        mark = is_mark(d, module, homes)
+        nothing = isinstance(d, ast.Constant) and d.value is None and every[x].annotation is not None and not types.lacks(module, every[x].annotation) \
+            and not types.place(module, name, x, every[x].annotation)
+        if (mark or nothing) and x not in stored:
+            out[x] = d
+    if not out or a.vararg or a.kwonlyargs or rest and any(x not in named for x in out):
+        return
+    mine = [n for n, called in calls if called == name]
+    first = min([i for i, x in enumerate(a.args) if x.arg in out and x.arg not in named], default=len(a.args)) if set(out) - set(named) else len(a.args)
+    if any(isinstance(y, ast.Starred) for n in mine for y in n.args) or any(len(n.args) > first or any(k.arg is None or k.arg in out for k in n.keywords) for n in mine):
+        return
+    made = copy.deepcopy(node)
+    fixed = Fixed(out)
+    made.body = ended([y for x in made.body for y in (lambda z: z if isinstance(z, list) else [z] if z else [])(fixed.visit(x))]) or [ast.copy_location(ast.Pass(), node)]
+    marks = {d.id for d in out.values() if isinstance(d, ast.Name)}
+    if any(isinstance(x, ast.Name) and x.id in marks for y in made.body for x in ast.walk(y)):
+        return
+    node.body = [ast.fix_missing_locations(x) for x in made.body]
+    # The original gets what comes after one of these by its name.
+    left = [x for x in a.args if x.arg not in out]
+    node.spread = (rest, [x.arg for x in a.args[first:] if x.arg not in out and x.arg not in named] + [x for x in named if x not in out])
+    node.values = {x: d for x, d in defaults.items() if x not in out}
+    node.args = ast.arguments([], left, None, [], [], None, [])
+    node.without = list(out)
