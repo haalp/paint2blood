@@ -50,6 +50,28 @@ def only() -> int:
     for i in range(1, 60):
         a *= i
     return a % 1000003
+
+
+def letters(s: str) -> int:
+    seen = 0
+    for c in s:
+        seen |= pow(2, ord(c))
+    return seen % 1000
+
+
+def longest(n: int) -> int:
+    return len(str(3 ** (n % 12000)))
+
+
+def below(n: int, k: int) -> int:
+    return 5 if abs(n) ** k < 1 else 6
+
+
+def listed(n: int) -> int:
+    row = [1, 1]
+    for i in range(n):
+        row.append(row[i] + row[i + 1])
+    return row[-1] % 7
 '''
 
 
@@ -65,8 +87,10 @@ class Wide(unittest.TestCase):
             for name in ("catalan", "lucas", "odds", "ways"):
                 self.assertRegex(out, rf"█ wide.{name} .*with 128 bits inside")
             self.assertRegex(out, r"█ wide.total .*results\n")  # nothing gets slower without need
-            self.assertRegex(out, r"▓ wide.rest .*as larger ones outgrow 64 bits")
-            self.assertRegex(out, r"░ wide.only .*differs")  # 59! needs more than 128 bits
+            for name in ("rest", "only", "letters", "longest"):  # 59! needs more than 128 bits
+                self.assertRegex(out, rf"█ wide.{name} .*with numbers of any size inside")
+            self.assertRegex(out, r"░ wide.below .*differs")  # a power below 0 is a float
+            self.assertRegex(out, r"▓ wide.listed .*as larger ones outgrow 64 bits")
             self.assertNotIn("I128", (root / "port/src/wide_.blood").read_text().split("pub fn total(")[1].split("}\n\n")[0])
             for seed in (101, 7):
                 self.assertIn(" 0 differ", run("check", root / "port", "--seed", seed, "--cases", 300))

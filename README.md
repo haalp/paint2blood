@@ -381,8 +381,8 @@ Blood from another language costs extra and isn't included. For larger pieces of
   matches on those, with seven seeds, it gets a ▓ and that as its domain, as below.
 - An input that hangs or stops the original is left out, twice at most. After that the function is tried again with small numbers and short lists
   only, and its line says so. `--seed` repeats a run.
-- A Python draft that outgrows 64 bits on the way, where Python's own numbers can't, gets numbers of 128 bits inside when its result still fits in 64; the others
-  stay as they are. When that isn't enough, it is tried with smaller numbers. When it matches on those, with
+- A Python draft that outgrows 64 bits on the way, where Python's own numbers can't, gets numbers of 128 bits inside when its result still fits in 64, or numbers of any size where
+  that isn't enough; the others stay as they are. When that isn't enough, it is tried with smaller numbers. When it matches on those, with
   three different seeds, `draft` keeps it and writes them into `paint.json` as the function's domain. That isn't a full match: its line starts with ▓ and
   says for which numbers it holds, the last line counts those functions apart from the ones that match, and `check` only tries numbers from that domain. An input that takes the original more memory than there is says nothing.
 - A Python function that calls itself fails with `RecursionError` at the same depth as in Python, 1000 calls, instead of ending the process.

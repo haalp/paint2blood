@@ -1,0 +1,318 @@
+// Written by paint2blood draft. Edits here are overwritten.
+/// Python's whole numbers of any size, for drafts whose numbers outgrow 128 bits on the way to a result that doesn't. `draft` copies this
+/// next to py.blood where a draft uses it. It has the functions of wides.blood.
+namespace bigs
+
+/// Digits of 32 bits, the smallest first, without zeros at the end. 0 has none and is never below 0.
+@derive(std.Eq)
+pub struct Int { below: bool, digits: Vec<u32> }
+
+fn known(ok: bool) requires ok {}
+const BASE: u64 = 4_294_967_296
+
+fn made(below: bool, move digits: Vec<u32>) -> Int {
+    while digits.len() > 0 && digits[digits.len() - 1] == 0 { digits.pop() ?? 0 }
+    // A program that goes on growing its numbers should stop before the memory does.
+    known(digits.len() < 100_000)
+    let some = digits.len() > 0
+    Int { below: below && some, digits }
+}
+pub fn Int.of(x: u64) -> Int { made(false, [(x % BASE).to_u32(), (x / BASE).to_u32()]) }
+pub fn Int.of_signed(x: i64) -> Int {
+    let out = Int.of(if x < 0 { (~x.to_u64()).wrapping_add(1) } else { x.to_u64() })
+    out.below = x < 0
+    out
+}
+pub fn Int.is_zero(a: Int) -> bool { a.digits.is_empty() }
+pub fn Int.neg(a: Int) -> Int { made(!a.below, a.digits.clone()) }
+
+/// Below 0, 0 or above it, as `a` is less than, equal to or more than `b`, without the signs.
+fn sizes(a: Vec<u32>, b: Vec<u32>) -> i64 {
+    if a.len() != b.len() { return if a.len() < b.len() { -1 } else { 1 } }
+    for k in 0..a.len() {
+        let i = a.len() - 1 - k
+        if a[i] != b[i] { return if a[i] < b[i] { -1 } else { 1 } }
+    }
+    0
+}
+/// The same with the signs.
+pub fn Int.compare(a: Int, b: Int) -> i64 {
+    if a.below != b.below { return if a.below { -1 } else { 1 } }
+    let by = sizes(a.digits, b.digits)
+    if a.below { -by } else { by }
+}
+
+fn plus(a: Vec<u32>, b: Vec<u32>) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(std.num.max(a.len(), b.len()) + 1)
+    let carry: u64 = 0
+    for i in 0..std.num.max(a.len(), b.len()) {
+        if i < a.len() { carry += a[i].to_u64() }
+        if i < b.len() { carry += b[i].to_u64() }
+        out.push((carry % BASE).to_u32())
+        carry /= BASE
+    }
+    out.push(carry.to_u32())
+    out
+}
+/// `a - b` for a `b` that isn't more.
+fn minus(a: Vec<u32>, b: Vec<u32>) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(a.len())
+    let borrow: u64 = 0
+    for i in 0..a.len() {
+        let take = borrow + if i < b.len() { b[i].to_u64() } else { 0 }
+        let have = a[i].to_u64()
+        borrow = if have < take { 1 } else { 0 }
+        out.push((have + borrow * BASE - take).to_u32())
+    }
+    out
+}
+pub fn Int.add(a: Int, b: Int) -> Int {
+    if a.below == b.below { return made(a.below, plus(a.digits, b.digits)) }
+    if sizes(a.digits, b.digits) >= 0 { made(a.below, minus(a.digits, b.digits)) } else { made(b.below, minus(b.digits, a.digits)) }
+}
+pub fn Int.sub(a: Int, b: Int) -> Int { a.add(b.neg()) }
+pub fn Int.mul(a: Int, b: Int) -> Int {
+    let out = Vec.filled(a.digits.len() + b.digits.len(), 0u32)
+    for i in 0..a.digits.len() {
+        let carry: u64 = 0
+        let x = a.digits[i].to_u64()
+        for j in 0..b.digits.len() {
+            carry += x * b.digits[j].to_u64() + out[i + j].to_u64()
+            out[i + j] = (carry % BASE).to_u32()
+            carry /= BASE
+        }
+        out[i + b.digits.len()] = carry.to_u32()
+    }
+    made(a.below != b.below, out)
+}
+
+fn by_digit(a: Vec<u32>, b: u64) -> (Vec<u32>, u64) {
+    let out = Vec.filled(a.len(), 0u32)
+    let rest: u64 = 0
+    for k in 0..a.len() {
+        let i = a.len() - 1 - k
+        rest = rest * BASE + a[i].to_u64()
+        out[i] = (rest / b).to_u32()
+        rest %= b
+    }
+    (out, rest)
+}
+fn raised(a: Vec<u32>, by: u64) -> Vec<u32> {
+    let out = Vec.filled(by / 32, 0u32)
+    let part = by % 32
+    let carry: u64 = 0
+    for x in a {
+        carry += x.to_u64() << part
+        out.push((carry % BASE).to_u32())
+        carry /= BASE
+    }
+    out.push(carry.to_u32())
+    out
+}
+fn lowered(a: Vec<u32>, by: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let part = by % 32
+    for i in by / 32..a.len() {
+        let above = if i + 1 < a.len() { a[i + 1].to_u64() } else { 0 }
+        out.push(((above * BASE + a[i].to_u64() >> part) % BASE).to_u32())
+    }
+    out
+}
+/// How often `b` fits in `a`, and what is left, without signs. `b` isn't 0. Knuth's algorithm D.
+fn parts(a: Int, b: Int) -> (Int, Int) {
+    if sizes(a.digits, b.digits) < 0 { return (Int.of(0), made(false, a.digits.clone())) }
+    if b.digits.len() == 1 {
+        let (whole, rest) = by_digit(a.digits, b.digits[0].to_u64())
+        return (made(false, whole), Int.of(rest))
+    }
+    let shift = b.digits[b.digits.len() - 1].leading_zeros().to_u64()
+    let v = made(false, raised(b.digits, shift)).digits.clone()
+    let u = raised(a.digits, shift)
+    let n = v.len()
+    let out = Vec.filled(u.len() - n, 0u32)
+    for k in 0..u.len() - n {
+        let j = u.len() - n - 1 - k
+        let top = u[j + n].to_u64() * BASE + u[j + n - 1].to_u64()
+        let (q, r) = (top / v[n - 1].to_u64(), top % v[n - 1].to_u64())
+        while q >= BASE || q * v[n - 2].to_u64() > r * BASE + u[j + n - 2].to_u64() {
+            q -= 1
+            r += v[n - 1].to_u64()
+            if r >= BASE { break }
+        }
+        let carry: u64 = 0
+        let borrow: u64 = 0
+        for i in 0..n + 1 {
+            carry += if i < n { q * v[i].to_u64() } else { 0 }
+            let take = carry % BASE + borrow
+            carry /= BASE
+            let have = u[i + j].to_u64()
+            borrow = if have < take { 1 } else { 0 }
+            u[i + j] = (have + borrow * BASE - take).to_u32()
+        }
+        if borrow > 0 {
+            // One too many.
+            q -= 1
+            let back: u64 = 0
+            for i in 0..n + 1 {
+                back += u[i + j].to_u64() + if i < n { v[i].to_u64() } else { 0 }
+                u[i + j] = (back % BASE).to_u32()
+                back /= BASE
+            }
+        }
+        out[j] = q.to_u32()
+    }
+    (made(false, out), made(false, lowered(made(false, u).digits, shift)))
+}
+
+/// Back to 64 bits. A number that needs more stops the program, as it does everywhere else.
+pub fn narrow(a: Int) -> i64 {
+    known(a.digits.len() < 3)
+    let size: u64 = 0
+    for k in 0..a.digits.len() { size += a.digits[k].to_u64() << (32 * k) }
+    known(size < 9_223_372_036_854_775_808 || (a.below && size == 9_223_372_036_854_775_808))
+    if a.below { (~size).wrapping_add(1).to_i64() } else { size.to_i64() }
+}
+
+/// `//` and `%` round down.
+pub fn floor_div(a: Int, b: Int) -> Int fails { paint.Raise } {
+    if b.is_zero() { fail paint.Raise { kind: "ZeroDivisionError" } }
+    let (whole, rest) = parts(a, b)
+    if a.below == b.below { return whole }
+    if rest.is_zero() { whole.neg() } else { whole.add(Int.of(1)).neg() }
+}
+pub fn floor_mod(a: Int, b: Int) -> Int fails { paint.Raise } {
+    if b.is_zero() { fail paint.Raise { kind: "ZeroDivisionError" } }
+    let rest = parts(a, b).1
+    if rest.is_zero() { return rest }
+    let signed = if a.below { rest.neg() } else { rest }
+    if a.below != b.below { signed.add(b) } else { signed }
+}
+
+pub fn power(a: Int, b: i64) -> Int {
+    known(b >= 0)  // below 0 it is a float
+    if !a.below && a.digits.len() == 1 && a.digits[0] == 2 {
+        known(b < 3_000_000)
+        return made(false, raised([1], b.to_u64()))
+    }
+    let out = Int.of(1)
+    let square = a.clone()
+    let left = b
+    while left > 0 {
+        if left % 2 == 1 { out = out.mul(square) }
+        left /= 2
+        if left > 0 { square = square.mul(square) }
+    }
+    out
+}
+pub fn shift_left(a: Int, n: i64) -> Int fails { paint.Raise } {
+    if n < 0 { fail paint.Raise { kind: "ValueError" } }
+    if a.is_zero() { return a.clone() }
+    known(n < 3_000_000)
+    made(a.below, raised(a.digits, n.to_u64()))
+}
+pub fn shift_right(a: Int, n: i64) -> Int fails { paint.Raise } {
+    if n < 0 { fail paint.Raise { kind: "ValueError" } }
+    if n.to_u64() / 32 >= a.digits.len() { return Int.of_signed(if a.below { -1 } else { 0 }) }
+    if !a.below { return made(false, lowered(a.digits, n.to_u64())) }
+    // Down, also below 0.
+    let one = Int.of(1)
+    made(false, lowered(a.neg().sub(one).digits, n.to_u64())).add(one).neg()
+}
+
+fn bits(a: Int) -> u64 { if a.is_zero() { 0 } else { a.digits.len() * 32 - a.digits[a.digits.len() - 1].leading_zeros().to_u64() } }
+/// The nearest float, times 2 ** `scale`; `more` says that there is something after the last digit.
+fn rounded(a: Int, more: bool, scale: i64) -> f64 {
+    let size = bits(a)
+    // 64 bits, the last of which says whether anything came after them.
+    let (top, rest, by) = (a.clone(), more, scale)
+    if size > 64 {
+        let cut = size - 64
+        top = made(false, lowered(a.digits, cut))
+        if sizes(raised(top.digits, cut), a.digits) != 0 || !same(made(false, raised(top.digits, cut)), a) { rest = true }
+        by += cut.to_i64()
+    }
+    let whole: u64 = 0
+    for k in 0..top.digits.len() { whole += top.digits[k].to_u64() << (32 * k) }
+    if rest { whole |= 1 }
+    let out = whole.to_f64()
+    while by > 0 && !std.f64.is_infinite(out) {
+        out = out * 2.0
+        by -= 1
+    }
+    while by < 0 && out != 0.0 {
+        out = out / 2.0
+        by += 1
+    }
+    out
+}
+fn same(a: Int, b: Int) -> bool { sizes(a.digits, b.digits) == 0 }
+/// float(a), which there is none of for a number that is too large.
+pub fn float(a: Int) -> f64 fails { paint.Raise } {
+    let out = rounded(a, false, 0)
+    if std.f64.is_infinite(out) { fail paint.Raise { kind: "OverflowError" } }
+    if a.below { -out } else { out }
+}
+/// abs(a)
+pub fn size(a: Int) -> Int { made(false, a.digits.clone()) }
+/// `a / b`, rounded once.
+pub fn ratio(a: Int, b: Int) -> f64 fails { paint.Raise } {
+    if b.is_zero() { fail paint.Raise { kind: "ZeroDivisionError" } }
+    if a.is_zero() { return if b.below { -0.0 } else { 0.0 } }
+    // Enough digits after the point for a float and one more.
+    let (x, y) = (bits(a), bits(b))
+    let shift: u64 = if x > y + 66 { 0 } else { y + 66 - x }
+    let (whole, rest) = parts(made(false, raised(a.digits, shift)), b)
+    let out = rounded(whole, !rest.is_zero(), -shift.to_i64())
+    if std.f64.is_infinite(out) { fail paint.Raise { kind: "OverflowError" } }
+    known(out > 1.0e-300)  // there a float has fewer digits
+    if a.below != b.below { -out } else { out }
+}
+
+fn logic(a: Int, b: Int, op: |u32, u32| -> u32) -> Int {
+    known(!a.below && !b.below)
+    let out: Vec<u32> = []
+    for i in 0..std.num.max(a.digits.len(), b.digits.len()) { out.push(op(if i < a.digits.len() { a.digits[i] } else { 0 }, if i < b.digits.len() { b.digits[i] } else { 0 })) }
+    made(false, out)
+}
+pub fn Int.and(a: Int, b: Int) -> Int { logic(a, b) { x, y => x & y } }
+pub fn Int.or(a: Int, b: Int) -> Int { logic(a, b) { x, y => x | y } }
+pub fn Int.xor(a: Int, b: Int) -> Int { logic(a, b) { x, y => x ^ y } }
+
+/// str(a), which Python refuses for more than 4300 digits.
+pub fn text(a: Int) -> str fails { paint.Raise } {
+    if a.is_zero() { return "0" }
+    if a.digits.len() > 447 { fail paint.Raise { kind: "ValueError" } }
+    let groups: Vec<str> = []
+    let left = a.digits.clone()
+    while !left.is_empty() {
+        let (whole, rest) = by_digit(left, 1_000_000_000)
+        left = made(false, whole).digits.clone()
+        let part = "$rest"
+        groups.push(if left.is_empty() { part } else { "${"0".repeat(9 - part.len())}$part" })
+    }
+    let out = ""
+    for k in 0..groups.len() { out.push(groups[groups.len() - 1 - k]) }
+    if out.len() > 4300 { fail paint.Raise { kind: "ValueError" } }
+    if a.below { "-$out" } else { out }
+}
+
+pub fn factorial(n: i64) -> Int fails { paint.Raise } {
+    if n < 0 { fail paint.Raise { kind: "ValueError" } }
+    let out = Int.of(1)
+    for i in 2..n + 1 { out = out.mul(Int.of_signed(i)) }
+    out
+}
+pub fn perm(n: i64, k: i64) -> Int fails { paint.Raise } {
+    if n < 0 || k < 0 { fail paint.Raise { kind: "ValueError" } }
+    if k > n { return Int.of(0) }
+    let out = Int.of(1)
+    for i in 0..k { out = out.mul(Int.of_signed(n - i)) }
+    out
+}
+pub fn comb(n: i64, k: i64) -> Int fails { paint.Raise } {
+    if n < 0 || k < 0 { fail paint.Raise { kind: "ValueError" } }
+    if k > n { return Int.of(0) }
+    let out = Int.of(1)
+    for i in 0..std.num.min(k, n - k) { out = parts(out.mul(Int.of_signed(n - i)), Int.of_signed(i + 1)).0 }
+    out
+}

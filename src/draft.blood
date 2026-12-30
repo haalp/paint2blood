@@ -10,9 +10,9 @@ pub struct Body { pub key: str, pub problem: str, pub body: Node }
 
 /// What a draft may do with floats. `tolerant`: the last digits may differ. `powers`: this machine's powers, exponentials and
 /// logarithms are the ones in libm.blood, and `logs` the same for logarithms to 2 and 10. `carries`: this Python's sum() carries along what it rounds off. `wide`: whole numbers that are
-/// worked out have 128 bits, which only a draft that needs them is given.
+/// worked out have 128 bits, which only a draft that needs them is given, or with `big` as many as they need.
 @derive(std.Json)
-pub struct Digits { pub tolerant: bool, pub powers: bool, pub carries: bool, pub wide: bool = false, pub logs: bool = false }
+pub struct Digits { pub tolerant: bool, pub powers: bool, pub carries: bool, pub wide: bool = false, pub big: bool = false, pub logs: bool = false }
 
 /// The kind of such a number while a draft is being written, and what it is called in the end.
 const WIDE: str = "i128"
@@ -444,7 +444,7 @@ fn constant(n: Node, size: u64) -> Option<u64> {
 }
 
 fn number(kind: str) -> bool { kind == "i64" || kind == "f64" }
-fn copies(kind: str) -> bool { number(kind) || kind == WIDE || is_link(kind) || kind == "bool" || (kind.starts_with("Option<") && copies(inside(kind, "Option"))) }
+fn copies(kind: str) -> bool { number(kind) || is_link(kind) || kind == "bool" || (kind.starts_with("Option<") && copies(inside(kind, "Option"))) }
 fn tight(c: Code) -> str { if c.loose { "(${c.t})" } else { c.t.clone() } }
 /// Whether `n` is a list of plain values that are written out, such as a constant table.
 fn table(n: Node) -> bool {
@@ -483,7 +483,7 @@ fn quoted(text: str) -> str {
 /// Convert to the wanted type, the way Python would treat the value.
 fn fit(c: Code, want: str) -> Code fails { Cannot } {
     if c.kind == WIDE && want != WIDE {
-        if want == "f64" { return code("${tight(c)}.to_f64()", "f64") }
+        if want == "f64" { return code("wides.float(${c.t})?", "f64") }
         return fit(code("wides.narrow(${c.t})", "i64"), want)?
     }
     if want.is_empty() || c.kind == want { return c.clone() }
@@ -845,7 +845,10 @@ fn compare(n: Node, mut m: Maker) -> Code fails { Cannot } {
     if m.digits.wide && op != "in" && op != "not in" && op != "is" && op != "is not" && right.k != "none" {
         let (x, y) = (broad(n.a[0], "", mut m)?, broad(right, "", mut m)?)
         let whole_ones = (x.kind == WIDE || x.kind == "i64") && (y.kind == WIDE || y.kind == "i64")
-        if whole_ones && (x.kind == WIDE || y.kind == WIDE) { return loose("${tight(fit(x, WIDE)?)} $op ${tight(fit(y, WIDE)?)}", "bool") }
+        if whole_ones && (x.kind == WIDE || y.kind == WIDE) { 
+            if m.digits.big { return loose("${tight(fit(x, WIDE)?)}.compare(${fit(y, WIDE)?.t}) $op 0", "bool") }
+            return loose("${tight(fit(x, WIDE)?)} $op ${tight(fit(y, WIDE)?)}", "bool")
+        }
     }
     let a = expr(n.a[0], "", mut m)?
     if op != "is" && op != "is not" && (without_equality(a.kind, m) || right.k != "none" && !m.tree.v.is_empty() && without_equality(try { expr(right, "", mut m)?.kind.clone() } catch { Cannot { .. } => "" }, m)) && !(a.kind.starts_with("Option<") && right.k == "none") {
@@ -1315,9 +1318,29 @@ fn first_of(n: Node, mut m: Maker) -> Code fails { Cannot } {
     code("$out$last\n}", kind)
 }
 
+/// sum() of numbers that may each outgrow 64 bits, or nothing when they don't.
+fn wide_sum(n: Node, mut m: Maker) -> Option<Code> fails { Cannot } {
+    m.temporaries += 1
+    let total = "total_${m.temporaries}"
+    let l = open(n, mut m)?
+    let x = broad(n.a[0], "", mut m)?
+    close(l, mut m)
+    if x.kind != WIDE { return .None }
+    let out = "{\nlet $total = wide.I128.of(0)\n${l.head}$total = $total.add(${x.t})\n"
+    for t in l.tails { out.push(t) }
+    .Some(code("$out$total\n}", WIDE))
+}
+
 fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
     let name = n.v.clone()
     let count = n.a.len()
+    if m.digits.wide && count == 1 && (name == "str" || name == "int" || name == "abs") {
+        let c = broad(n.a[0], "", mut m)?
+        if c.kind == WIDE { return if name == "str" { code("wides.text(${c.t})?", "str") } else if name == "int" { c } else { code("wides.size(${c.t})", WIDE) } }
+    }
+    if m.digits.wide && count == 1 && name == "sum" && (n.a[0].k == "lazy" || n.a[0].k == "comp") {
+        if wide_sum(if n.a[0].k == "lazy" { n.a[0].a[0].clone() } else { n.a[0].clone() }, mut m)? is .Some(c) { return c }
+    }
     if (name == "any" || name == "all") && count == 1 && n.a[0].k == "comp" {
         let c = expr(n.a[0], "Vec<bool>", mut m)?
         return code("py.$name(${c.t})", "bool")
@@ -3029,7 +3052,8 @@ fn set_names(n: Node, mut out: Set<str>) {
 pub fn body(item: rules.Item, tree: Node, known: Map<str, rules.Function>, records: Map<str, Vec<(str, str)>>, digits: Digits, linked: Vec<str>) -> str fails { Cannot } {
     if digits.wide {
         if !linked.is_empty() && links_to(item.f) { fail Cannot { why: "numbers of 128 bits next to linked records" } }
-        return tidy(rough_body(item, tree, known, records, digits)?.replace(": $WIDE", ": $WIDE_NAME"))
+        let body = rough_body(item, tree, known, records, digits)?.replace(": $WIDE", ": $WIDE_NAME")
+        return tidy(if digits.big { body.replace("wide.I128", "bigs.Int").replace("wides.", "bigs.") } else { body })
     }
     if linked.is_empty() { return tidy(rough_body(item, tree, known, records, digits)?) }
     let tree = tree_with_links(tree, linked)
@@ -3240,6 +3264,11 @@ fn attempt(item: rules.Item, tree: Node, known: Map<str, rules.Function>, record
         let shown = prime.function_name(p.name)
         m.kinds.insert(p.name.clone(), p.kind.clone())
         m.names.insert(p.name.clone(), shown.clone())
+        if digits.wide && p.kind == "i64" && sets(tree, p.name) && !this_changes.contains(p.name) {
+            m.kinds.insert(p.name.clone(), WIDE.clone())
+            out.push("    let $shown = wide.I128.of_signed($shown)\n")
+            continue
+        }
         if sets(tree, p.name) && (is_link(p.kind) || !this_changes.contains(p.name)) { out.push("    let $shown = $shown${if copies(p.kind) { "" } else { ".clone()" }}\n") }
     }
     set_names(tree, mut m.locals)

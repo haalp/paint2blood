@@ -13,6 +13,12 @@ pub fn narrow(a: wide.I128) -> i64 {
     small
 }
 
+pub fn float(a: wide.I128) -> f64 fails { paint.Raise } { a.to_f64() }
+/// str(a)
+pub fn text(a: wide.I128) -> str fails { paint.Raise } { a.text() }
+/// abs(a)
+pub fn size(a: wide.I128) -> wide.I128 { a.abs() }
+
 /// `//` and `%` round down.
 pub fn floor_div(a: wide.I128, b: wide.I128) -> wide.I128 fails { paint.Raise } {
     if b.is_zero() { fail paint.Raise { kind: "ZeroDivisionError" } }

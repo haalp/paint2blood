@@ -617,7 +617,7 @@ class Draft(unittest.TestCase):
         self.assertIn("Unpainted", self.body("other"))
 
     def test_what_differs_goes_back_to_a_stub_with_its_callers(self):
-        self.prime("def big(x: int) -> int:\n    return (10 ** 60 + x) % 7\n\ndef calls(x: int) -> int:\n    return big(x) * 0 + x\n\n"
+        self.prime("def big(x: int) -> int:\n    return 1 if 2 ** -abs(x) < 1 else 0\n\ndef calls(x: int) -> int:\n    return big(x) * 0 + x\n\n"
                    "def closure(x: int) -> int:\n    f = lambda y: y\n    return f(x)\n\ndef fine(x: int) -> int:\n    return x * 3\n")
         out = self.draft()
         self.assertRegex(out, r"░ m\.big .*translated, but it differs: big\(")
