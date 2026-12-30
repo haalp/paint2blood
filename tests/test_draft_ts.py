@@ -830,6 +830,176 @@ export function never(): unknown { return wrong(minus, arguments) }
 ''',
 }
 
+# Lists taken apart with what is left, ways into an object, a number or an object with names, and helpers with the lazy form before the count.
+REST = {
+    "purry.ts": r'''
+type DataFirst = (...args: any) => unknown
+export const last1 = (f: DataFirst, a: unknown) => (data: unknown): unknown => f(data, a)
+export const last2 = (f: DataFirst, a: unknown, b: unknown) => (data: unknown): unknown => f(data, a, b)
+export const purry1 = (f: DataFirst, count: number, data: unknown): unknown => count >= 1 ? f(data) : f
+export const purry2 = (f: DataFirst, count: number, data: unknown, a: unknown): unknown => count >= 2 ? f(data, a) : last1(f, data)
+export const purry3 = (f: DataFirst, count: number, data: unknown, a: unknown, b: unknown): unknown => count >= 3 ? f(data, a, b) : last2(f, data, a)
+export const purryWithLazy2 = (f: DataFirst, lazy: DataFirst, count: number, data: unknown, a: unknown): unknown => count >= 2 ? f(data, a) : Object.assign(last1(f, data), { lazy, lazyArgs: [data] })
+export function swapInPlace(data: unknown[], i: number, j: number): void { ;[data[i], data[j]] = [data[j], data[i]] }
+export const makeStoppable = <T extends DataFirst>(f: T): T => Object.assign(f, { stoppable: true })
+export type IterableContainer<T = unknown> = readonly T[] | readonly []
+export type CompareFunction<T> = (a: T, b: T) => number
+export const purryWithLazy1 = (f: DataFirst, lazy: DataFirst, count: number, data: unknown): unknown => count >= 1 ? f(data) : Object.assign(f, { lazy })
+export type ArrayCallback<T extends IterableContainer = IterableContainer, V = unknown> = (value: T[number], index: number, data: T) => V
+''',
+    "left.ts": r'''
+import { purry1, purry2, purry3, purryWithLazy2, makeStoppable, swapInPlace, type IterableContainer, type ArrayCallback } from "./purry"
+type Limits = { readonly min?: number; readonly max?: number }
+export function clamp(valueOrLimits: number | Limits, limits?: Limits): unknown {
+  return purry2(clampImplementation, arguments.length, valueOrLimits, limits)
+}
+const clampImplementation = (value: number, { min, max }: Limits): number =>
+  min !== undefined && value < min ? min : max !== undefined && value > max ? max : value
+
+export function isPair(maybe: unknown): maybe is [unknown, unknown] {
+  if (!Array.isArray(maybe)) {
+    return false
+  }
+  const [when, then, ...rest] = maybe as readonly unknown[]
+  return typeof when === "function" && when.length <= 1 && typeof then === "function" && then.length <= 1 && rest.length === 0
+}
+
+export function median(data?: IterableContainer<number>): unknown {
+  return purry1(medianImplementation, arguments.length, data)
+}
+const byNumber = (a: number, b: number): number => a - b
+function medianImplementation<T extends IterableContainer<number>>(data: T): T[number] | undefined {
+  if (data.length === 0) {
+    return undefined
+  }
+  const sorted = data.concat().sort(byNumber)
+  if (sorted.length % 2 !== 0) {
+    return sorted[(sorted.length - 1) / 2]
+  }
+  const middle = sorted.length / 2
+  return (sorted[middle]! + sorted[middle - 1]!) / 2
+}
+
+type Zipped<L extends IterableContainer, R extends IterableContainer> = L extends readonly [] ? [] : R extends readonly [] ? []
+  : L extends readonly [infer H, ...infer T] ? R extends readonly [infer I, ...infer U] ? [[H, I], ...Zipped<T, U>] : [[H, R[number]], ...Zipped<T, R>]
+  : R extends readonly [infer I, ...infer U] ? [[L[number], I], ...Zipped<L, U>] : [L[number], R[number]][]
+export function zip(dataOrOther: IterableContainer, other?: IterableContainer): unknown {
+  return purryWithLazy2(zipImplementation, lazyZip, arguments.length, dataOrOther, other)
+}
+const zipImplementation = <T extends IterableContainer, S extends IterableContainer>(data: T, other: S): Zipped<T, S> =>
+  (data.length < other.length ? data.map((item, index) => [item, other[index]]) : other.map((item, index) => [data[index], item])) as Zipped<T, S>
+const lazyZip = makeStoppable(<T extends IterableContainer>(other: T) => (value: unknown, index: number) => [value, other[index]])
+
+const DEFAULT_STEP = 1
+const NEAR = 1e-12
+type RangeOptions = { readonly end: number; readonly step: number }
+export function range(startOrEnd: number | RangeOptions, endOrOptions?: number | RangeOptions): unknown {
+  return purry2(rangeImplementation, arguments.length, startOrEnd, endOrOptions)
+}
+function rangeImplementation(start: number, endOrOptions: number | RangeOptions): number[] {
+  const step = typeof endOrOptions === "object" ? endOrOptions.step : DEFAULT_STEP
+  if (step === 0) {
+    throw new RangeError("range: step cannot be zero (0)!")
+  }
+  const end = typeof endOrOptions === "object" ? endOrOptions.end : endOrOptions
+  const length = up((end - start) / step)
+  if (length > 1000) throw new RangeError("too long")
+  const result: number[] = []
+  for (let index = 0; index < length; index++) {
+    result.push(index === 0 ? start : start + index * step)
+  }
+  return result
+}
+function up(raw: number): number {
+  if (raw === 0) {
+    return 0
+  }
+  const rounded = Math.round(raw)
+  return Math.abs(raw - rounded) / Math.abs(raw) < NEAR ? rounded : Math.ceil(raw)
+}
+
+export function setPath(dataOrPath: unknown, pathOrValue?: unknown, value?: unknown): unknown {
+  return purry3(setPathImplementation, arguments.length, dataOrPath, pathOrValue, value)
+}
+function setPathImplementation(data: unknown, path: readonly PropertyKey[], value: unknown): unknown {
+  const [pivot, ...rest] = path
+  if (pivot === undefined) {
+    return value
+  }
+  if (Array.isArray(data)) {
+    const copy = data.concat()
+    copy[pivot as number] = setPathImplementation(data[pivot as number], rest, value)
+    return copy
+  }
+  const { [pivot]: current, ...others } = data as Record<PropertyKey, unknown>
+  return { ...others, [pivot]: setPathImplementation(current, rest, value) }
+}
+export function intersection(dataOrOther: readonly unknown[], other?: readonly unknown[]): unknown {
+  return purryWithLazy2(intersectionImplementation, lazyIntersection, arguments.length, dataOrOther, other)
+}
+function intersectionImplementation<T, S>(data: readonly T[], other: readonly S[]): (T & S)[] {
+  const remaining = new Map<T | S, number>()
+  for (const value of other) {
+    remaining.set(value, (remaining.get(value) ?? 0) + 1)
+  }
+  const result: (T & S)[] = []
+  for (const value of data) {
+    if (remaining.size === 0) {
+      return result
+    }
+    const copies = remaining.get(value)
+    if (copies === undefined) {
+      continue
+    }
+    result.push(
+      // @ts-expect-error [ts2345] -- it is in both
+      value,
+    )
+    if (copies === 1) {
+      remaining.delete(value)
+    } else {
+      remaining.set(value, copies - 1)
+    }
+  }
+  return result
+}
+const lazyIntersection = makeStoppable(<T>(other: readonly T[]) => (value: T) => other.includes(value))
+export function partition(dataOrPredicate: IterableContainer | ArrayCallback<IterableContainer, boolean>, predicate?: ArrayCallback<IterableContainer, boolean>): unknown {
+  return typeof dataOrPredicate === "function" ? lastPartition(dataOrPredicate) : partitionImplementation(dataOrPredicate, predicate!)
+}
+const lastPartition = (predicate: any) => (data: any) => partitionImplementation(data, predicate)
+const partitionImplementation = <T>(data: readonly T[], predicate: (value: T, index: number, data: readonly T[]) => boolean): [T[], T[]] => {
+  const ret: [T[], T[]] = [[], []]
+  data.forEach((item, index) => {
+    if (predicate(item, index, data)) {
+      ret[0].push(item)
+    } else {
+      ret[1].push(item)
+    }
+  })
+  return ret
+}
+export function pair(maybe: unknown): number {
+  if (!Array.isArray(maybe)) return -1
+  const [a, , b, ...rest] = maybe as readonly unknown[]
+  return (typeof a === "string" ? 1 : a === undefined ? 2 : 3) + (b === undefined ? 10 : 20) + 100 * rest.length
+}
+export function flipped(xs: number[]): number[] { const out = xs.slice(1); swapInPlace(out, 0, 1); return out }
+export function size(x: number | { width: number; name: string }): string { return typeof x === "number" ? "n" + x : x.name + x.width }
+export function ask(x: unknown): unknown { return typeof x === "object" && x !== null ? (x as any).colour : "no" }
+export function cut(x: unknown, key: string): unknown { const { [key]: gone, ...rest } = x as Record<string, unknown>; return [gone, rest] }
+export function reversed(xs: number[]): number { return total(xs.slice(0), 1) }
+function total(xs: number[], by: number): number { xs.push(by); return xs.reduce((a, b) => a + b, 0) }
+export function alias(xs: number[], ys: number[]): number { return total(xs.length > 2 ? xs : ys, 1) + xs.length }
+export function sort(xs: string[]): string[] { return [...xs].sort(byLength) }
+const byLength = (a: string, b: string) => a.length - b.length || (a < b ? -1 : 1)
+export function twice(x: unknown): boolean { return isSame(x, x) }
+const isSame = (a: unknown, b: unknown): boolean => a === b
+export function wrap(x: unknown): unknown { return both(x, x) }
+const both = (a: unknown, b: unknown): unknown[] => [a, b]
+''',
+}
+
 # Functions that hand on what they don't know, and numbers that could be a bigint.
 HANDED_ON = {
     "types.ts": r'''
@@ -1758,6 +1928,22 @@ export function twice(n: number): number { return n * 2 }
             self.assertIn(" 0 differ", done)
             # Its type has a name that only the other file knows.
             self.assertRegex(done, r"· e\.hidden +can't be painted")
+
+    def test_what_is_left_of_a_list_or_an_object(self):
+        with tempfile.TemporaryDirectory() as d:
+            src, port = pathlib.Path(d) / "left", pathlib.Path(d) / "port"
+            src.mkdir()
+            for name, text in REST.items():
+                (src / name).write_text(text)
+            run("prime", src, port)
+            out = run("draft", port, "--seed", 5).stdout
+            for name in ["clamp", "median", "zip", "range", "setPath", "intersection", "partition", "pair", "flipped", "size", "ask", "cut", "reversed", "sort", "wrap"]:
+                with self.subTest(name):
+                    self.assertRegex(out, rf"█ left\.{name} +drafted")
+            # No input is a list of functions.
+            self.assertRegex(out, r"▒ left\.isPair +drafted, not checked: every input gives")
+            self.assertRegex(out, r"░ left\.twice +can't translate two values of any type that may be the same one")
+            self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
 
     def test_lists_of_functions(self):
         port, out = self.draft("checks", CHECKS, "--seed", 5)

@@ -12,6 +12,9 @@ const cannot = why => { throw new Cannot(why) }
 // it goes over its keys in another order. `R:` stands before the name of an object type, which is only read or given back; when that
 // isn't enough, the function is read again with `L:`, see `isObject`.
 const SIMPLE = ["f64", "str", "bool"]
+/** What texts, lists, numbers and the like have under a name without having it themselves. */
+const OF_ITS_OWN = new Set([Object, Function, String, Array, Number, Boolean, Symbol, BigInt, Date, RegExp, Map, Set, Promise, Error, ArrayBuffer, Uint8Array, Object.getPrototypeOf(Uint8Array)].flatMap(x => Object.getOwnPropertyNames(x.prototype)))
+for (const x of ["length", "size", "name", "message"]) OF_ITS_OWN.delete(x)
 /** What a map or an object used as one can hold, and a tuple. */
 const held = t => SIMPLE.includes(t) || isObject(t) || (t.startsWith("Vec<") && (SIMPLE.includes(t.slice(4, -1)) || isObject(t.slice(4, -1))))
 /** An object with a place in the list of its type: a value of this type is that place, so two names for one object stay that. */
@@ -418,6 +421,7 @@ function lower(p, f, tools, linked = false) {
       if (key.t === "Any") return any("property?", "Any", on, any("key", "str", key))
       return isString(key.t) ? any("property?", "Any", on, fit(key, "str")) : key.t === "f64" ? any("at?", "Any", on, key) : cannot("an element of any value")
     }
+    if (on.t === "Vec<Any>" && kindAt(strip(e.argumentExpression)) === "str") return any("property?", "Any", wrapped(on), propertyName(strip(e.argumentExpression)))
     const at = num(e.argumentExpression)
     if (on.t === "Vec<Any>") return any("item", "Any", on, at)
     if (isTuple(on.t)) return at.k === "num" && [...SIMPLE, "Any"].includes(partsOf(on.t)[at.v]) ? node("part", at.v, partsOf(on.t)[at.v], [on]) : cannot("a tuple at a position that varies")
@@ -570,6 +574,11 @@ function lower(p, f, tools, linked = false) {
   const always = list => list.some(s => ts.isReturnStatement(s) || (ts.isBlock(s) && always([...s.statements])) ||
     (ts.isIfStatement(s) && s.elseStatement && always([s.thenStatement]) && always([s.elseStatement])))
 
+  /** Whether there is a call in it to a function that changes what it is given. */
+  const changesSome = e => {
+    const target = ts.isCallExpression(e) && ownFunction(strip(e.expression))
+    return !!target && !!p.changesOf(p).get(target)?.names.length || !ts.isFunctionLike(e) && !!ts.forEachChild(e, changesSome)
+  }
   const ownFunction = e => {
     const s = symbolOf(e), d = s && p.declarationOf(s)
     return d && p.functions.find(g => g.whole === d || g.node === d || (ts.isVariableDeclaration(d) && g.node === d.initializer))
@@ -644,12 +653,14 @@ function lower(p, f, tools, linked = false) {
       if (i + 1 < params.length && ts.isIdentifier(x.name)) stands.set(checker.getSymbolAtLocation(x.name), n)
       return n
     })
-    apartFrom(all)
+    if (tellsApart(target)) apartFrom(all)
     const c = p.changesOf(p).get(target)
     if (c.trouble) cannot(`a call to ${target.name}, which changes its argument`)
     for (const name of c.names) {
       const i = params.findIndex(x => ts.isIdentifier(x.name) && x.name.text === name)
       if (isObject(bare(all[i].t)) && !c.moved.has(name)) continue
+      // A list that is made for the call.
+      if (args[i] && pre && isVec(all[i].t) && (all[i].k === "list" || all[i].k === "call" && all[i].v === "array.slice")) all[i] = temporary("made", all[i])
       if (!args[i] || all[i].k !== "name") cannot(`a call to ${target.name}, which changes what has no name here`)
       all[i] = node("lend", "", all[i].t, [all[i]])
     }
@@ -844,6 +855,23 @@ function lower(p, f, tools, linked = false) {
       seen.add(x)
     }
   }
+  /** Whether it matters to a function that two values it gets are one object: it compares them, looks for one, or changes it. */
+  const tellsApart = (g, seen = new Set()) => {
+    if (seen.has(g)) return false
+    seen.add(g)
+    if (p.changesOf(p).get(g)?.names.length) return true
+    const plainly = x => !!(checker.getTypeAtLocation(x).flags & (F.StringLike | F.NumberLike | F.BooleanLike | F.Undefined | F.Null))
+    const visit = n => {
+      if (ts.isBinaryExpression(n) && /^[!=]==?$/.test(n.operatorToken.getText()) && !plainly(n.left) && !plainly(n.right) || ts.isSwitchStatement(n) && !plainly(n.expression) || ts.isNewExpression(n)) return true
+      if (ts.isIdentifier(n) && ownFunction(n)) return tellsApart(ownFunction(n), seen)
+      if (ts.isCallExpression(n)) {
+        const on = strip(n.expression)
+        if (!(ts.isIdentifier(on) && ownFunction(on)) && (!ts.isPropertyAccessExpression(on) || !/^(isArray|keys|values|entries|hasOwn|concat|slice|push|map|filter|forEach|some|every|join|toString|floor|isInteger|isFinite|isNaN)$/.test(on.name.text))) return true
+      }
+      return !!ts.forEachChild(n, visit)
+    }
+    return visit(g.node.body)
+  }
   /** What an argument of any type is once a statement of the function itself gave it a value: `x = String(x)`. */
   const settledIn = (s, e) => {
     if (e.parent && ts.isBinaryExpression(e.parent) && e.parent.left === e && e.parent.operatorToken.kind === K.EqualsToken || !ts.isBlock(f.node.body)) return ""
@@ -1006,6 +1034,8 @@ function lower(p, f, tools, linked = false) {
         return [node("do", "dict.set", "", [on, propertyName(l.argumentExpression), fit(sure(value), pair(on.t)[1])])]
       }
       if (isTuple(on.t)) cannot("a change to a tuple")
+      // list[name] = value, where the name is that of a place.
+      if (on.t === "Vec<Any>" && on.k === "name" && kindAt(strip(l.argumentExpression)) === "str") return [node("set", "", on.t, [on, any("placed", on.t, on, propertyName(l.argumentExpression), fit(sure(value), "Any"))])]
     }
     // o.name = v
     if (ts.isPropertyAccessExpression(l) && ts.isIdentifier(strip(l.expression)) && isDict(variables.get(symbolOf(strip(l.expression)))?.type ?? "")) {
@@ -1574,7 +1604,9 @@ function lower(p, f, tools, linked = false) {
       if (!plain(it)) { if (!pre) cannot("such a sort()"); it = temporary("unsorted", it) }
       return node("cond", "", it.t, [node("isnone", "", "bool", [node("name", by.name, by.type)]), sorted(it, []), sorted(it, args, true)])
     }
-    const g = callback(args[0], [of, of], undefined, there)
+    // const byNumber = (a, b) => a - b
+    const named = ownFunction(strip(args[0]))?.node
+    const g = callback(named && ts.isArrowFunction(named) && !ts.isBlock(named.body) && !by ? named : args[0], [of, of], undefined, there)
     if (g.names.length !== 2 || g.body.t !== "f64" || !plainDeep(g.body)) cannot("such a sort()")
     const [a, b] = g.names, x = g.body
     const direct = (l, r) => x.k === "bin" && x.v === "-" && x.a[0].k === "name" && x.a[0].v === l.name && x.a[1].k === "name" && x.a[1].v === r.name
@@ -1815,7 +1847,7 @@ function lower(p, f, tools, linked = false) {
       // What is asked of a property that isn't there.
       if (e.questionDotToken && ts.isCallExpression(on) && on.expression.getText() === "Object.getOwnPropertyDescriptor") return ex(on)
       const n = ts.isIdentifier(on) && variables.has(symbolOf(on)) || e.name.text === "size" ? receiver(on) : node("none")
-      if (n.t === "Any") return e.questionDotToken || !["length", "size", "nodeType", "message", "name"].includes(e.name.text) ? cannot(`the property ${e.name.text} of any value`) : any("property?", "Any", n, node("str", e.name.text, "str"))
+      if (n.t === "Any") return e.questionDotToken || OF_ITS_OWN.has(e.name.text) ? cannot(`the property ${e.name.text} of any value`) : any("property?", "Any", n, node("str", e.name.text, "str"))
       if (e.name.text === "size" && (isSet(n.t) || isMap(n.t))) return node("call", "size", "f64", [n])
       const read = n.t.startsWith("R:") && p.methodOf(p, e)
       if (read) return read.method.how === "get" ? own(read, [n]) : cannot("a method as a value")
@@ -1971,10 +2003,15 @@ function lower(p, f, tools, linked = false) {
       if (isTuple(from.t) && !partsOf(from.t).every(t => SIMPLE.includes(t))) cannot("an array taken out of a tuple")
       // Past the end there is undefined, where something asks for it.
       const asked = x => { const s = x && ts.isIdentifier(x.name) && checker.getSymbolAtLocation(x.name), look = n => ts.isIdentifier(n) && symbolOf(n) === s && n !== x.name && (ts.isBinaryExpression(n.parent) && [K.EqualsEqualsEqualsToken, K.ExclamationEqualsEqualsToken, K.EqualsEqualsToken, K.ExclamationEqualsToken, K.QuestionQuestionToken].includes(n.parent.operatorToken.kind) || n.parent.questionDotToken) || !!ts.forEachChild(n, look); return !!s && look(f.node.body) }
-      const part = i => (isVec(from.t) ? asked(d.name.elements[i]) && isString(inner(from.t)) ? node("at", "maybe", `Option<${inner(from.t)}>`, [from, number(i)]) : node("at", "", inner(from.t), [from, number(i)]) : node("part", String(i), partsOf(from.t)[i], [from]))
+      const part = i => (from.t === "Vec<Any>" ? node("cond", "", "Any", [node("cmp", "<", "bool", [number(i), node("length", "", "f64", [from])]), node("at", "", "Any", [from, number(i)]), any("nothing", "Any")]) : isVec(from.t) ? asked(d.name.elements[i]) && isString(inner(from.t)) ? node("at", "maybe", `Option<${inner(from.t)}>`, [from, number(i)]) : node("at", "", inner(from.t), [from, number(i)]) : node("part", String(i), partsOf(from.t)[i], [from]))
       return d.name.elements.flatMap((x, i) => {
         if (ts.isOmittedExpression(x)) return []
-        if (x.dotDotDotToken || x.initializer || !ts.isIdentifier(x.name)) cannot("such a destructuring")
+        if (x.initializer || !ts.isIdentifier(x.name)) cannot("such a destructuring")
+        if (x.dotDotDotToken) {
+          if (!isVec(from.t)) cannot("such a destructuring")
+          const v = declare(x.name, from.t)
+          return [node("let", v.name, v.type, [fit(node("call", "array.slice", from.t, [from, number(i), number(Infinity)]), v.type)])]
+        }
         const v = declare(x.name, part(i).t)
         return [node("let", v.name, v.type, [fit(part(i), v.type)])]
       })
@@ -2137,13 +2174,20 @@ function lower(p, f, tools, linked = false) {
     return [node("for", "", "", [xs, node("name", item, t), node("skip"), node("block", "", "", [...start, does])])]
   })
   const never = n => (n.k === "bool" && n.v === "false") || (n.k === "and" && never(n.a[0]))
+  /** return e, and of `test ? a : b` only the side that is asked for where the other would change something. */
+  const giveBack = e => {
+    const c = strip(e)
+    if (!ts.isConditionalExpression(c) || ![c.whenTrue, c.whenFalse].some(changesSome)) return simple(() => given(e))
+    const [before, check] = whole(() => condition(c.condition))
+    return [...before, node("if", "", "", [check, node("block", "", "", giveBack(c.whenTrue)), node("block", "", "", giveBack(c.whenFalse))])]
+  }
   const statement = s => {
     if (ts.isEmptyStatement(s) || ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s)) return []
     if (ts.isBlock(s)) return block(s)
     if (ts.isVariableStatement(s)) return declarations(s.declarationList)
     if (ts.isReturnStatement(s)) {
       if (!s.expression) return gives === "none" ? [node("return")] : gives.startsWith("Option<") ? [node("return", "", "", [node("none", "", gives)])] : cannot("a return without a value")
-      return simple(() => given(s.expression))
+      return giveBack(s.expression)
     }
     if (ts.isThrowStatement(s)) {
       const e = strip(s.expression)
@@ -2254,6 +2298,11 @@ function lower(p, f, tools, linked = false) {
           return node("block", "", "", [node("do", "push", "", [node("part", i, t, [on]), ...e.arguments.map(y => (ts.isSpreadElement(y) ? cannot("a tuple at a position that varies") : fit(sure(ex(y)), inner(t))))])])
         })
         return [node("if", "", "", [test, a, b])]
+      })
+      if (name === "push" && ts.isElementAccessExpression(at) && ts.isNumericLiteral(strip(at.argumentExpression)) && ts.isIdentifier(strip(at.expression)) && isTuple(kindAt(at.expression))) return simple(() => {
+        const on = ex(at.expression), i = strip(at.argumentExpression).text, t = partsOf(on.t)[i] ?? ""
+        if (!isVec(t) || on.k !== "name" || e.arguments.some(ts.isSpreadElement)) cannot("such a change to a tuple")
+        return [node("do", "push", "", [node("part", i, t, [on]), ...e.arguments.map(y => fit(sure(ex(y)), inner(t)))])]
       })
       if (name === "push" && ts.isElementAccessExpression(at) && !ts.isNumericLiteral(strip(at.argumentExpression)) && ts.isIdentifier(strip(at.expression)) && isTuple(kindAt(at.expression)) && kindAt(at.argumentExpression) === "f64") return simple(() => {
         const on = ex(at.expression), parts = partsOf(on.t), i = temporary("place", num(at.argumentExpression))
@@ -2446,7 +2495,7 @@ function lower(p, f, tools, linked = false) {
     loops = []
     pre = undefined
     const start = opened.flatMap(open)
-    const out = ts.isBlock(f.node.body) ? block(f.node.body) : simple(() => given(f.node.body))
+    const out = ts.isBlock(f.node.body) ? block(f.node.body) : giveBack(f.node.body)
     if (!changed) {
       const writes = (n, name) => (n.k === "set" || n.k === "do" ? n.a.slice(0, 1) : n.k === "sets" ? n.a.slice(0, n.a.length / 2) : n.k === "take" ? n.a : [])
         .some(x => { while (x.k === "at") x = x.a[0]; return x.v === name }) || n.a.some(x => writes(x, name))

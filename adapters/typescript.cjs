@@ -54,13 +54,13 @@ function withConstants(ts, sf, version) {
   const isGlobal = e => ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.BarBarToken
     ? isGlobal(bare(e.left)) : /^typeof globalThis === (['"])object\1 && globalThis$/.test(e.getText(sf))
   /** What names a pattern gives to parts of `on`, as declarations, and what is left for `...rest`; nothing when one has a default or a pattern in it. */
-  const parts = (pattern, on) => {
+  const parts = (pattern, on, type) => {
     const out = [], said = x => x.getText(sf), gone = []
     for (const [i, x] of pattern.elements.entries()) {
       if (ts.isOmittedExpression(x)) continue
       if (!ts.isIdentifier(x.name) || x.initializer) return
       if (ts.isArrayBindingPattern(pattern)) { out.push(`${said(x.name)} = ${on}${x.dotDotDotToken ? `.slice(${i})` : `[${i}]`}`); continue }
-      if (x.dotDotDotToken) { out.push(`${said(x.name)} = { ...${on} }`); gone.push(...pattern.elements.filter(y => y !== x).map(y => `delete ${said(x.name)}${place(y)}`)); continue }
+      if (x.dotDotDotToken) { out.push(`${said(x.name)}${type ? `: ${type}` : ""} = { ...${on} }`); gone.push(...pattern.elements.filter(y => y !== x).map(y => `delete ${said(x.name)}${place(y)}`)); continue }
       if (x.propertyName && ts.isComputedPropertyName(x.propertyName) && !ts.isIdentifier(x.propertyName.expression) && !ts.isStringLiteralLike(x.propertyName.expression)) return
       out.push(`${said(x.name)} = ${on}${place(x)}`)
     }
@@ -72,7 +72,8 @@ function withConstants(ts, sf, version) {
     // const { [key]: value, ...rest } = data
     if (ts.isVariableStatement(n) && n.declarationList.flags & ts.NodeFlags.Const && n.declarationList.declarations.length === 1) {
       const d = n.declarationList.declarations[0]
-      if (ts.isObjectBindingPattern(d.name) && !d.type && d.initializer && ts.isIdentifier(d.initializer) && d.name.elements.some(x => x.dotDotDotToken || x.propertyName && ts.isComputedPropertyName(x.propertyName))) by = parts(d.name, d.initializer.text)
+      const from = d.initializer && bare(d.initializer)
+      if (ts.isObjectBindingPattern(d.name) && !d.type && from && ts.isIdentifier(from) && (from === d.initializer || d.name.elements.length > 1) && d.name.elements.some(x => x.dotDotDotToken || x.propertyName && ts.isComputedPropertyName(x.propertyName))) by = parts(d.name, from === d.initializer ? from.text : `(${d.initializer.getText(sf).replace(/\s+/g, " ")})`, ts.isAsExpression(d.initializer) && d.initializer.type.getText(sf).replace(/\s+/g, " "))
     }
     // A function that takes its list apart where it gets it.
     if (ts.isFunctionLike(n) && n.body && !n.parameters.some(x => /^arg\d/.test(x.name.getText(sf))) && n.parameters.some(x => ts.isArrayBindingPattern(x.name) && x.type && !x.initializer && !x.dotDotDotToken)) {
@@ -196,8 +197,10 @@ function withTypes(ts, sf, version, parsed, taken) {
       for (const t of f.typeParameters) if (!chosen.get(t.name.text)) chosen.set(t.name.text, choose(t.constraint, chosen))
     // One whose keys or values the types of the function name is an object.
     const written = [...f.parameters.map(x => x.type), f.type, ...f.typeParameters.map(t => t.constraint)].filter(Boolean)
+    // (T & S)[] is a list of what is in both lists.
+    const inBoth = n => { let up = n.parent; while (ts.isParenthesizedTypeNode(up)) up = up.parent; return ts.isArrayTypeNode(up) && n.types.every(x => f.typeParameters.some(t => named(x, t.name.text))) }
     for (const t of f.typeParameters) {
-      const name = t.name.text, is = n => named(n, name), says = n => ts.isTypeOperatorNode(n) && n.operator === K.KeyOfKeyword && is(n.type) || named(n, /^(Partial|Pick|Omit)$/) && is(n.typeArguments?.[0]) || ts.isIntersectionTypeNode(n) && n.types.some(is) || !!ts.forEachChild(n, says)
+      const name = t.name.text, is = n => named(n, name), says = n => ts.isTypeOperatorNode(n) && n.operator === K.KeyOfKeyword && is(n.type) || named(n, /^(Partial|Pick|Omit)$/) && is(n.typeArguments?.[0]) || ts.isIntersectionTypeNode(n) && n.types.some(is) && !inBoth(n) || !!ts.forEachChild(n, says)
       if (!["number", "unknown"].includes(chosen.get(name)) || t.constraint && !(ts.isTypeLiteralNode(t.constraint) && !t.constraint.members.length) || !written.some(says)) continue
       chosen.set(name, OBJECT)
       for (const k of f.typeParameters) if (k !== t && k.constraint && says(k.constraint)) chosen.set(k.name.text, "string")
@@ -425,7 +428,7 @@ const OTHERS = { function: () => () => {}, symbol: () => Symbol(), Map: () => ne
 const ANY = { shape: { is: "any" }, kind: `js.Value{Undefined{}, Null{}, Flag{f0: bool}, Number{f0: f64}, Text{f0: str}, Items{f0: Vec<js.Value>}, Object{f0: Map<str, js.Value>}, Other{f0: str{${Object.keys(OTHERS).map(x => JSON.stringify(x)).join(", ")}}}}` }
 
 /** What a union of different types can be, such as `string | string[]`: a value of any type that is one of these. Nothing for any other type. */
-function mixed(p, type) {
+function mixed(p, type, given = false) {
   const { ts, checker } = p, F = ts.TypeFlags
   // `object`, with or without null: what is in it can be anything.
   if ([type, ...(type.types ?? [])].some(t => t.flags & F.NonPrimitive)) return ANY
@@ -436,14 +439,16 @@ function mixed(p, type) {
   if (all.some(nested)) return { ...ANY, kind: `js.Value{${[...(all.some(t => t.flags & F.Undefined) ? ["Undefined{}"] : []), ...(all.some(t => t.flags & F.Null) ? ["Null{}"] : []), "Items{f0: Vec<js.Value>}"].join(", ")}}` }
   if (!type.isUnion() || isKey(ts, type)) return
   const kinds = new Set(type.types.filter(t => !(t.flags & (F.Null | F.Undefined))).map(t => (t.flags & F.BooleanLike ? "b" : t.flags & F.NumberLike ? "n" : t.flags & F.StringLike ? "s" : t.flags & F.ESSymbolLike ? "y" : t)))
-  const kind = kinds.size > 1 && someOf(p, [type])
+  const kind = kinds.size > 1 && someOf(p, [type], 0, given)
   return kind ? { ...ANY, kind } : undefined
 }
 const SIMPLEST = { Undefined: "Undefined{}", Null: "Null{}", Flag: "Flag{f0: bool}", Number: "Number{f0: f64}", Text: "Text{f0: str}" }
 /** The kind of a value that is of one of these types, or "". Types that go on for ever, such as `type Deep = string | Deep[]`, have none. */
-function someOf(p, types, depth = 0) {
+function someOf(p, types, depth = 0, given = false) {
   if (depth > 6) return ""
   const { ts, checker } = p, F = ts.TypeFlags, found = new Set(), others = new Set(), items = [], values = []
+  // number | { end: number; step: number }: an argument has all of them, as whoever calls it has to give them.
+  let whole = ""
   const lib = t => t.symbol?.declarations?.some(d => p.program.isSourceFileDefaultLibrary(d.getSourceFile()) && ts.isInterfaceDeclaration(d))
   const add = t => {
     if (t.isUnion()) return t.types.every(add)
@@ -457,6 +462,8 @@ function someOf(p, types, depth = 0) {
     if (checker.isTupleType(t)) return items.push(...checker.getTypeArguments(t)) > 0
     const table = checker.getIndexInfosOfType(t)
     if (table.length && !checker.getPropertiesOfType(t).length) return values.push(...table.map(x => x.type)) > 0
+    const kinds = checker.getPropertiesOfType(t).map(x => [x.name, checker.getTypeOfSymbol(x).flags & F.Number ? "Number" : checker.getTypeOfSymbol(x).flags & F.String ? "Text" : ""])
+    if (given && !depth && !values.length && kinds.length && kinds.every(x => x[1])) whole = `Object{f0: (${kinds.map(([name, is]) => `(str{${JSON.stringify(name)}}, js.Value{${SIMPLEST[is]}})`).join(", ")})}`
     // Any other object: what is in it is left open.
     return !lib(t) && values.push(undefined) > 0
   }
@@ -464,7 +471,7 @@ function someOf(p, types, depth = 0) {
   if (found.has("everything")) return ANY.kind
   const [item, value] = [items, values].map(all => (all.length ? someOf(p, all, depth + 1) : "-"))
   if (!item || !value) return ""
-  return `js.Value{${[...Object.keys(SIMPLEST).filter(x => found.has(x)).map(x => SIMPLEST[x]), ...(items.length ? [`Items{f0: Vec<${item}>}`] : []), ...(values.length ? [`Object{f0: Map<str, ${value}>}`] : []),
+  return `js.Value{${[...Object.keys(SIMPLEST).filter(x => found.has(x)).map(x => SIMPLEST[x]), ...(items.length ? [`Items{f0: Vec<${item}>}`] : []), ...(values.length ? [values.length === 1 && whole || `Object{f0: Map<str, ${value}>}`] : []),
     ...(others.size ? [`Other{f0: str{${[...others].sort().map(x => JSON.stringify(x)).join(", ")}}}`] : [])].join(", ")}}`
 }
 /** What an object has under any name. `Record<PropertyKey, T>` says that for texts, numbers and symbols, which are all texts in a port. */
@@ -517,7 +524,7 @@ function describeType(c, type, name) {
   if (type.isUnion() && isKey(ts, type)) return leaf("str")
   // Not a type that couldn't be found.
   if (type.flags & (F.Any | F.Unknown)) return type.intrinsicName === "error" ? undefined : ANY
-  const several = mixed(c.p, type)
+  const several = mixed(c.p, type, !c.result)
   if (several) return several
   const all = type.isUnion() ? type.types : [type], parts = all.filter(t => !(t.flags & (F.Null | F.Undefined)))
   if (!parts.length) return
@@ -1087,6 +1094,8 @@ function flat(shape, v) {
     if (v === undefined || v === null) return { [v === null ? "Null" : "Undefined"]: {} }
     if (typeof v === "object" && within.has(v)) return undefined
     if (["boolean", "number", "string"].includes(typeof v)) return as({ boolean: "Flag", number: "Number", string: "Text" }[typeof v], flat({ is: "leaf" }, v))
+    // A list with a name of its own, as `list["a"] = 1` gives it, isn't only a list.
+    if (Array.isArray(v) && Object.keys(v).some(x => !/^(\d+|index|input|groups|indices)$/.test(x))) return undefined
     within.add(v)
     const items = Array.isArray(v) ? as("Items", every(Array.from(v, x => flat(shape, x)))) : object(v) && !Object.getOwnPropertySymbols(v).length ? as("Object", pairs(Object.entries(v), shape)) : undefined
     within.delete(v)
