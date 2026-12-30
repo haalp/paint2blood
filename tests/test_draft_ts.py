@@ -853,6 +853,18 @@ export function big(xs: readonly bigint[]): bigint { return xs[0]! }
 ''',
 }
 
+# Objects with a few names more, and what any object has.
+MORE = r'''
+export const swapProps = <T extends object, A extends keyof T, B extends keyof T>(data: T, a: A, b: B): T => ({ ...data, [a]: data[b], [b]: data[a] })
+export const sum = (data: readonly number[]): number => { let out = typeof data[0] === "bigint" ? 0n : 0; for (const x of data) out += x as never; return out as number }
+export const values = (data: object): unknown[] => Object.values(data)
+export const entries = (data: object): [string, unknown][] => Object.entries(data)
+export const keysOf = (data: object): string[] => Object.keys(data)
+export const addProp = <T, K extends string, V>(data: T, prop: K, value: V): T & Record<K, V> => ({ ...data, [prop]: value })
+export function told(xs: number[], fn: (x: number, i: number) => void): number { for (const [i, x] of xs.entries()) fn(x, i); return xs.length }
+export function tap<T>(x: T, fn: (x: T) => void): T { fn(x); return x } // nothing shows what fn was given
+'''
+
 # What is asked of something that may be missing.
 ASKED = r'''
 export const capitalize = <T extends string>(data: T): Capitalize<T> => `${data[0]?.toUpperCase() ?? ""}${data.slice(1)}` as Capitalize<T>
@@ -1551,6 +1563,13 @@ export function twice(n: number): number { return n * 2 }
             # This one asks what it has.
             self.assertRegex(done, r"· on\.typed +can't be painted  argument test has an unsupported type: \(value: unknown\) => boolean")
             self.assertRegex(done, r"· on\.big +can't be painted")
+
+    def test_objects_with_a_few_names_more(self):
+        port, out = self.draft("more", MORE, "--seed", 5)
+        self.assertIn("6 of 6 unwritten functions drafted and matching the original", out)
+        done = run("check", port, "--all", "--seed", 6).stdout
+        self.assertIn("6 painted, 0 differ", done)
+        self.assertRegex(done, r"· more\.tap +can't be painted  argument fn has an unsupported type: \(x: T\) => void|· more\.tap +can't be painted  argument fn has an unsupported type: \(x: number\) => void")
 
     def test_lists_of_functions(self):
         port, out = self.draft("checks", CHECKS, "--seed", 5)

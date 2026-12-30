@@ -253,6 +253,12 @@ pub fn of_entries<V: Clone>(pairs: Vec<(str, V)>) -> Map<str, V> {
     for p in pairs { out.insert(p.0.clone(), p.1.clone()) }
     out
 }
+/// { ...o, [name]: value }
+pub fn with_entries<V: Clone>(o: Map<str, V>, names: Vec<str>, values: Vec<V>) -> Map<str, V> {
+    let out = o.clone()
+    for i in 0..names.len() { put_own(mut out, names[i], values[i].clone()) }
+    out
+}
 /// Object.assign(o, from)
 pub fn merge_own<V: Clone>(mut o: Map<str, V>, from: Map<str, V>) {
     for k in object_keys(from) { if from.lookup(k) is .Some(v) { put_own(mut o, k, v.clone()) } }

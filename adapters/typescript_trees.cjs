@@ -44,7 +44,7 @@ function kind(c, type) {
     const parts = checker.getTypeArguments(type).map(t => kind(c, t))
     return parts.length > 1 && parts.every(t => held(t) || t === "Any") && type.target.elementFlags.every(f => f === ts.ElementFlags.Required) ? `(${parts.join(", ")})` : ""
   }
-  if (!(type.flags & F.Object)) return ""
+  if (!(type.flags & F.Object) && !(type.flags & F.Intersection && !checker.getPropertiesOfType(type).length)) return ""
   if (c.mixed(c, type)) return "Any"
   const library = type.symbol?.declarations?.every(d => d.getSourceFile().hasNoDefaultLib || /[\\/]lib\.[^\\/]*\.d\.ts$/.test(d.getSourceFile().fileName))
   if (library && /^(ArrayLike|Iterable)$/.test(type.symbol.name)) {
@@ -881,6 +881,7 @@ function lower(p, f, tools, linked = false) {
       if (ts.isTypeOfExpression(a) && ts.isStringLiteralLike(b)) {
         if (isBuffer(a.expression)) return node("bool", String(b.text === "function"), "bool")
         const n = sure(maybe(a.expression)), t = isOption(n.t) ? inner(n.t) : n.t
+        if (b.text === "bigint" && t !== "Any") return node("bool", "false", "bool") // which nothing here is
         if (t === "Any") return any("is_type", "bool", n, node("str", b.text, "str"))
         const name = t === "f64" ? "number" : isString(t) ? "string" : t === "bool" ? "boolean" : isVec(t) ? "object" : isFunction(t) ? "function" : cannot("typeof")
         if (!isOption(n.t)) return node("bool", String(name === b.text), "bool")
@@ -1267,6 +1268,10 @@ function lower(p, f, tools, linked = false) {
     }
     // Only the language itself has properties with a symbol for a name here.
     if (on === "Object" && name === "getOwnPropertyDescriptor" && args.length === 2 && /^Symbol\.\w+$/.test(args[1].getText()) && unboxed(args[0]).t === "Any") return any("described?", "Any", unboxed(args[0]))
+    if (on === "Object" && name === "values" && args.length === 1) {
+      const n = unboxed(args[0])
+      if (n.t === "Any") return any("values?", "Vec<Any>", n)
+    }
     // Each name with its value.
     if (on === "Object" && name === "entries" && args.length === 1) {
       let o = unboxed(args[0])
@@ -1668,7 +1673,9 @@ function lower(p, f, tools, linked = false) {
       // One that is clear from the types, as in a copy for one caller.
       const sure = strip(e.condition).kind
       if (sure === K.TrueKeyword || sure === K.FalseKeyword) { const x = sure === K.TrueKeyword ? e.whenTrue : e.whenFalse; return nullable(x) ? maybe(x) : ex(x) }
-      const c = condition(e.condition), [a, b] = apart(() => [e.whenTrue, e.whenFalse].map(x => (nullable(x) ? maybe(x) : ex(x)))), t = join(a.t, b.t)
+      const c = condition(e.condition)
+      if (c.k === "bool") { const x = c.v === "true" ? e.whenTrue : e.whenFalse; return nullable(x) ? maybe(x) : ex(x) }
+      const [a, b] = apart(() => [e.whenTrue, e.whenFalse].map(x => (nullable(x) ? maybe(x) : ex(x)))), t = join(a.t, b.t)
       return node("cond", "", t, [c, fit(a, t), fit(b, t)])
     }
     if (ts.isBinaryExpression(e)) {
@@ -1776,6 +1783,11 @@ function lower(p, f, tools, linked = false) {
       const like = linked && alike(checker.getTypeAtLocation(e))
       if (like) return make(e, like)
       if (isDict(of) && !e.properties.length) return node("call", "map.new", of)
+      // { ...o, [name]: value } with values of one type.
+      if (isDict(of) && of !== ANYTHING && ts.isSpreadAssignment(e.properties[0]) && e.properties.length > 1 && e.properties.slice(1).every(ts.isPropertyAssignment)) {
+        const x = ex(e.properties[0].expression), more = e.properties.slice(1), v = pair(of)[1]
+        if (x.t === of) return node("call", "dict.with", of, [x, node("list", "", "Vec<str>", more.map(y => (ts.isComputedPropertyName(y.name) ? propertyName(y.name.expression) : node("str", y.name.text, "str")))), node("list", "", `Vec<${v}>`, more.map(y => fit(sure(ex(y.initializer)), v)))])
+      }
       // One of anything, by its names.
       const up = e.parent && ts.isPropertyAssignment(e.parent) && e.parent.parent
       if (["Any", ANYTHING].includes(of || (t ? kind(p, t) : up && anythings.has(up) && "Any"))) {

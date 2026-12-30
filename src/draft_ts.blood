@@ -601,6 +601,7 @@ fn key(of: str, n: Node, mut m: Maker) -> str fails { draft.Cannot } {
 fn keyed(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     let of = if n.a.is_empty() { "" } else { n.a[0].t.clone() }
     if n.v == "map.new" { return code(if n.t.starts_with("Set<") { "Set.new()" } else { "Map.new()" }) }
+    if n.v == "dict.with" { return code("ecma.with_entries(${expr(n.a[0], mut m)?.t}, ${array(n.a[1], mut m)?}, ${array(n.a[2], mut m)?})") }
     if n.v == "dict.of" { return code("ecma.of_entries(${expr(n.a[0], mut m)?.t})") }
     if n.v == "map.copied" { return code("${tight(expr(n.a[0], mut m)?)}.clone()") }
     if n.v == "set.of" { return code("ecma.set_of${if numeric(n.t) { "_numbers" } else { "" }}(${array(n.a[0], mut m)?})") }

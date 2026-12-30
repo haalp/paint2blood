@@ -168,7 +168,7 @@ function withTypes(ts, sf, version, parsed, taken) {
     // One whose keys or values the types of the function name is an object.
     const written = [...f.parameters.map(x => x.type), f.type, ...f.typeParameters.map(t => t.constraint)].filter(Boolean)
     for (const t of f.typeParameters) {
-      const name = t.name.text, is = n => named(n, name), says = n => ts.isTypeOperatorNode(n) && n.operator === K.KeyOfKeyword && is(n.type) || named(n, /^(Partial|Pick|Omit)$/) && is(n.typeArguments?.[0]) || !!ts.forEachChild(n, says)
+      const name = t.name.text, is = n => named(n, name), says = n => ts.isTypeOperatorNode(n) && n.operator === K.KeyOfKeyword && is(n.type) || named(n, /^(Partial|Pick|Omit)$/) && is(n.typeArguments?.[0]) || ts.isIntersectionTypeNode(n) && n.types.some(is) || !!ts.forEachChild(n, says)
       if (!["number", "unknown"].includes(chosen.get(name)) || t.constraint && !(ts.isTypeLiteralNode(t.constraint) && !t.constraint.members.length) || !written.some(says)) continue
       chosen.set(name, OBJECT)
       for (const k of f.typeParameters) if (k !== t && k.constraint && says(k.constraint)) chosen.set(k.name.text, "string")
@@ -366,6 +366,7 @@ function describeFunction(c, type) {
     // One that may give undefined can be one that never does.
     if (result && t.isUnion() && t.types.some(x => x.flags & F.Undefined)) t = checker.getNonNullableType(t)
     const parts = t.isUnion() ? t.types : [t]
+    // Not one that gives nothing: no result shows whether it was called with the right values.
     if (result && t.flags & F.Unknown) return "f64"
     if (parts.every(x => x.flags & F.NumberLike)) return "f64"
     if (parts.every(x => x.flags & F.BooleanLike)) return "bool"
@@ -474,7 +475,8 @@ function describeType(c, type, name) {
   if (type.flags & F.String) return leaf("str")
   if (type.flags & F.Boolean) return leaf("bool")
   if (type.flags & F.ESSymbolLike) return { ...ANY, kind: someOf(c.p, [type]) }
-  if (!(type.flags & F.Object)) return
+  const both = type.flags & F.Intersection && !checker.getPropertiesOfType(type).length && tableOf(c.p, type)
+  if (!(type.flags & F.Object) && both?.length !== 1) return
   if (c.open.includes(type)) { const known = c.p.objects.get(type); return known && { kind: known.name, shape: { is: "again", name: known.name } } }
   c = { ...c, open: [...c.open, type] }
   if (checker.isArrayType(type)) {

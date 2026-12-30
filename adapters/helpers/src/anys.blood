@@ -349,6 +349,12 @@ pub fn keys(v: js.Value) -> Vec<str> fails { paint.Raise } {
         _ => [],
     }
 }
+/// Object.values(v)
+pub fn values(v: js.Value) -> Vec<js.Value> fails { paint.Raise } {
+    let out: Vec<js.Value> = []
+    for k in keys(v)? { out.push(property(v, k)?) }
+    out
+}
 /// Reflect.ownKeys(v), which has no symbols here.
 pub fn own_keys(v: js.Value) -> Vec<str> fails { paint.Raise } {
     let out = keys(v)?
