@@ -2653,6 +2653,8 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
             let held: Vec<Code> = []
             let moved = true
             for i in 0..half { if n.a[i].k != "name" || !names_from(n, half).contains(n.a[i].v) { moved = false } }
+            // So do rows[i], rows[j] = rows[j], rows[i].
+            if half == 2 && n.a[0].k == "index" && n.a[1].k == "index" && std.json.encode(n.a[0]) == std.json.encode(n.a[3]) && std.json.encode(n.a[1]) == std.json.encode(n.a[2]) { moved = true }
             for i in 0..half {
                 let c = broad(n.a[half + i], "", mut m)?
                 if n.a[i].k == "name" { note_real(n.a[i].v, n.a[half + i], c, mut m) }

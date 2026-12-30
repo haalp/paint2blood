@@ -359,32 +359,117 @@ def with_steps(node, homes, others):
             return with_steps(node, homes, others)
 
 
+class Later:
+    """Which names a function may still read after each of its statements, before they get another value: `after`, by the id of the statement."""
+
+    def __init__(self, node):
+        self.after = {}
+        self.block(node.body, set(), set(), set())
+
+    def block(self, body, out, leave, again):
+        for n in reversed(body):
+            out = self.statement(n, out, leave, again)
+        return out
+
+    def statement(self, n, out, leave, again):
+        """What may be read from here on, when `out` may be after it, `leave` after the loop around it and `again` in its next round."""
+        self.after.setdefault(id(n), set()).update(out)
+        read = {x.id for x in names_in(n, ast.Load)}
+        if isinstance(n, (ast.Return, ast.Raise)):
+            return read
+        if isinstance(n, (ast.Break, ast.Continue)):
+            return set(leave if isinstance(n, ast.Break) else again)
+        if isinstance(n, ast.If):
+            return {x.id for x in names_in(n.test, ast.Load)} | self.block(n.body, out, leave, again) | self.block(n.orelse, out, leave, again)
+        if isinstance(n, (ast.While, ast.For)):
+            head = {x.id for x in names_in(n.test if isinstance(n, ast.While) else n.iter, ast.Load)} | self.block(n.orelse, out, leave, again)
+            while not self.block(n.body, head, out, head) <= head:
+                head |= self.block(n.body, head, out, head)
+            return head | out
+        if isinstance(n, (ast.Assign, ast.AnnAssign)):
+            return out - {t.id for t in (n.targets if isinstance(n, ast.Assign) else [n.target]) if isinstance(t, ast.Name)} | read
+        if isinstance(n, ast.AugAssign):
+            return out | read | {x.id for x in names_in(n.target, ast.Store)}
+        for x in ast.walk(n):  # what is in here may stop anywhere
+            for part in ("body", "orelse", "finalbody"):
+                if isinstance(getattr(x, part, None), list):
+                    self.block(getattr(x, part), out | read, leave | out | read, again | out | read)
+        return out | read
+
+
 def let_go(node):
-    """Write `rows.append(row)` as `rows.append(row[:])` where `row` is a list that is made, filled and kept in one block, and that no other
-    place in the function uses: then nothing changes it afterwards, and a copy is as good."""
-    names = names_in(node, (ast.Store, ast.Del, ast.Load))
-    args = {x.arg for x in ast.walk(node) if isinstance(x, ast.arg)}
-    blocks = [getattr(n, part) for n in ast.walk(node) for part in ("body", "orelse") if isinstance(getattr(n, part, None), list)]
-    for block in blocks:
-        for at, n in enumerate(block):
-            call = n.value if isinstance(n, ast.Expr) else None
-            if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute) or call.func.attr != "append" or len(call.args) != 1 or not isinstance(call.args[0], ast.Name):
+    """Write `rows.append(row)` as `rows.append(row[:])`, and `best = row` as `best = row[:]`, where `row` is a list of the function's own that no other
+    name stands for and that isn't read again before `row` gets another one: then only one place is left for the list, and a copy is as good."""
+    args = {x.arg for x in ast.walk(node) if isinstance(x, ast.arg)} | {x for n in ast.walk(node) if isinstance(n, (ast.Global, ast.Nonlocal)) for x in n.names}
+    closed = {x.id for n in ast.walk(node) if n is not node and isinstance(n, (ast.Lambda, ast.FunctionDef, ast.GeneratorExp)) for x in ast.walk(n) if isinstance(x, ast.Name)}
+    parents = {id(child): n for n in ast.walk(node) for child in ast.iter_child_nodes(n)}
+    uses = {}
+    for x in names_in(node, (ast.Store, ast.Del, ast.Load)):
+        uses.setdefault(x.id, []).append(x)
+    after, lists = None, ("append", "extend", "insert", "sort", "reverse")
+
+    def changed(name):
+        """The methods that change what this name stands for, and "put" for an item that is stored."""
+        for x in uses.get(name, []):
+            up = parents[id(x)]
+            if isinstance(up, ast.Attribute) and isinstance(parents[id(up)], ast.Call) and up.attr in lists + ("pop", "remove", "clear"):
+                yield up.attr
+            if isinstance(up, ast.Subscript) and up.value is x and isinstance(up.ctx, (ast.Store, ast.Del)):
+                yield "put"
+
+    def is_list(n):
+        return isinstance(n, (ast.List, ast.ListComp)) or isinstance(n, ast.BinOp) and isinstance(n.op, ast.Mult) and (is_list(n.left) or is_list(n.right)) \
+            or isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ("list", "sorted")
+
+    for name, found in uses.items():
+        if name in args or name in closed:
+            continue
+        given, stores, fine = [], [], True
+        for x in found:
+            up = parents[id(x)]
+            if isinstance(x.ctx, ast.Store):
+                fine = fine and isinstance(up, (ast.Assign, ast.AnnAssign)) and (isinstance(up, ast.AnnAssign) or len(up.targets) == 1) and up.value is not None
+                stores.append(up)
+            elif isinstance(up, ast.Assign) and up.value is x and len(up.targets) == 1 or isinstance(up, ast.Yield) and isinstance(parents[id(up)], ast.Expr) \
+                    or isinstance(up, ast.Call) and up.args[-1:] == [x] and isinstance(up.func, ast.Attribute) and up.func.attr in ("append", "insert", "appendleft") and isinstance(parents[id(up)], ast.Expr):
+                given.append(x)
+            elif isinstance(up, ast.Call) and x in up.args and isinstance(up.func, ast.Name):
+                # A function of the module may give back what it got.
+                to = parents[id(up)]
+                fine = fine and (up.func.id in READS or isinstance(to, ast.Assign) and [ast.unparse(t) for t in to.targets] == [name])
+            else:
+                fine = fine and (isinstance(up, (ast.Return, ast.Compare)) or isinstance(up, ast.Attribute) and isinstance(parents[id(up)], ast.Call) and parents[id(up)].func is up
+                                 or isinstance(up, ast.Subscript) and up.value is x or isinstance(up, (ast.For, ast.comprehension)) and up.iter is x or isinstance(up, (ast.If, ast.While, ast.UnaryOp)))
+        if not fine or not given or not stores:
+            continue
+        own = [isinstance(n.value, ast.Call) and isinstance(n.value.func, ast.Name) and all(isinstance(x, ast.Name) and x.id == name or isinstance(x, (ast.Constant, ast.BinOp)) for x in n.value.args)
+               and not n.value.keywords for n in stores]
+        if not all(is_new(n.value) or mine for n, mine in zip(stores, own)):
+            continue
+        how = set(changed(name))
+        table = all(isinstance(n.value, (ast.Dict, ast.DictComp)) for n in stores)
+        if not table and not any(is_list(n.value) for n in stores) and not how & set(lists):
+            continue
+        after = after or Later(node).after
+        places = []
+        for x in given:
+            at = parents[id(x)]
+            while id(at) not in after:
+                at = parents[id(at)]
+            places.append((x, at))
+        if any(name in after[id(at)] or sum(y.id == name for y in names_in(at, ast.Load)) != 1 for _, at in places):
+            continue
+        for x, at in places:
+            to = at.targets[0].id if isinstance(at, ast.Assign) and isinstance(at.targets[0], ast.Name) else ""
+            if to == name or not how and not (to and set(changed(to))):
                 continue
-            name = call.args[0].id
-            begin = next((i for i, x in enumerate(block[:at]) if isinstance(x, ast.Assign) and [ast.unparse(t) for t in x.targets] == [name]), None)
-            if begin is None or not is_new(block[begin].value) or name in args or any(isinstance(x, ast.Name) and x.id == name for x in ast.walk(block[begin].value)) or ast.unparse(call.func.value) == name:
-                continue
-            here = [x for y in block[begin:at + 1] for x in ast.walk(y) if isinstance(x, ast.Name) and x.id == name]
-            stores = [x for x in here if not isinstance(x.ctx, ast.Load)]
-            changed = any(isinstance(x, ast.Call) and isinstance(x.func, ast.Attribute) and x.func.attr in ("append", "extend", "insert", "sort", "reverse") and ast.unparse(x.func.value) == name
-                          for y in block[begin:at] for x in ast.walk(y))
-            inner = any(isinstance(x, (ast.Lambda, ast.FunctionDef, ast.GeneratorExp)) for y in block[begin:at + 1] for x in ast.walk(y))
-            looked = {id(y) for z in block[begin:at + 1] for x in ast.walk(z) for y in
-                      ([x.value] if isinstance(x, (ast.Attribute, ast.Subscript)) else [x.left, *x.comparators] if isinstance(x, ast.Compare)
-                       else x.args if isinstance(x, ast.Call) and isinstance(x.func, ast.Name) and x.func.id in ("len", "sum", "min", "max", "any", "all") else [])}
-            inner = inner or any(id(x) not in looked for x in here if x not in stores and x is not call.args[0])  # another name for it, perhaps
-            if changed and not inner and len(stores) == 1 and len(here) == sum(x.id == name for x in names) and sum(x is not call.args[0] for x in here) == len(here) - 1:
-                call.args[0] = ast.fix_missing_locations(ast.copy_location(ast.Subscript(call.args[0], ast.Slice(None, None, None), ast.Load()), call.args[0]))
+            copied = ast.Call(ast.Attribute(x, "copy", ast.Load()), [], []) if table else ast.Subscript(x, ast.Slice(None, None, None), ast.Load())
+            up = parents[id(x)]
+            ast.fix_missing_locations(ast.copy_location(copied, x))
+            if isinstance(up, ast.Call):
+                up.args[-1] = copied
+            else:
+                up.value = copied
 
 
 def simplify(node, homes, others):
