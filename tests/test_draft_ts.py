@@ -865,6 +865,73 @@ export function told(xs: number[], fn: (x: number, i: number) => void): number {
 export function tap<T>(x: T, fn: (x: T) => void): T { fn(x); return x } // nothing shows what fn was given
 '''
 
+# The data first or last, by how many arguments there are or by what the first one is.
+FORMS = {
+    "internal/byArity.ts": r'''
+import { later1, later2 } from "./later"
+type First<R> = (...given: any) => R
+export const purry1 = <R>(first: First<R>, count: number, data: unknown): R | First<R> =>
+  count >= 1
+    ? first(
+        // @ts-expect-error [ts2769] -- the number of arguments picks the form.
+        data,
+      )
+    : first // nothing around it
+export const purry2 = <R>(first: First<R>, count: number, dataOrArgument: unknown, argument: unknown): R | First<R> => count >= 2 ? first(dataOrArgument, argument) : later1(first, dataOrArgument)
+export const purry3 = <R>(first: First<R>, count: number, a: unknown, b: unknown, c: unknown): R | First<R> => count >= 3 ? first(a, b, c) : later2(first, a, b)
+export const turned = <R>(first: First<R>, count: number, a: unknown, b: unknown): R | First<R> => count >= 2 ? first(b, a) : later1(first, a)
+''',
+    "internal/later.ts": r'''
+export const later1 = (first: (...given: any) => any, a: unknown) => (data: unknown) => first(data, a)
+export const later2 = (first: (...given: any) => any, a: unknown, b: unknown) => (data: unknown) => first(data, a, b)
+''',
+    "internal/swap.ts": r'''
+export function swapInPlace(
+  // changed in place
+  data: unknown[], i: number, j: number,
+): void {
+  // without a variable
+  [data[i], data[j]] = [data[j], data[i]];
+}
+''',
+    "forms.ts": r'''
+import { purry1, purry2, turned } from "./internal/byArity"
+import { swapInPlace } from "./internal/swap"
+type List<T = unknown> = readonly T[] | readonly []
+type By<T = unknown> = (a: T, b: T) => number
+type Callback<T extends List = List, V = unknown> = (value: T[number], index: number, data: T) => V
+export function add(value: bigint, addend: bigint): bigint
+export function add(value: number, addend: number): number
+export function add(addend: number): (value: number) => number
+export function add(
+  valueOrAddend: bigint | number,
+  addend?: bigint | number,
+): unknown {
+  return purry2(addImplementation, arguments.length, valueOrAddend, addend)
+}
+// only for numbers
+const addImplementation = (value: number, addend: number): number => value + addend
+export function reversed(data?: List): unknown { return purry1(reversedImplementation, arguments.length, data) }
+function reversedImplementation<T>(data: readonly T[]): T[] { return data.concat().reverse() }
+export function map(dataOrCallback: List | Callback, callback?: Callback): unknown {
+  return typeof dataOrCallback === "function"
+    ? mapLast(dataOrCallback as never)
+    : mapImplementation(
+        dataOrCallback,
+        // @ts-expect-error [ts2345] -- only the first one is narrowed.
+        callback,
+      )
+}
+const mapLast = (callback: (value: unknown, index: number, data: readonly unknown[]) => unknown) => (data: readonly unknown[]) => mapImplementation(data, callback)
+const mapImplementation = <T, U>(data: readonly T[], callback: (value: T, index: number, data: readonly T[]) => U): U[] => data.map(callback)
+export function sort(dataOrBy: List | By, by?: By): unknown { return typeof dataOrBy === "function" ? (data: List) => sortImplementation(data, dataOrBy) : sortImplementation(dataOrBy, by!) }
+function sortImplementation<T extends List>(data: T, by: (a: T[number], b: T[number]) => number): T[number][] { const out = data.concat(); out.sort(by); return out }
+export function less(a: number, b?: number): unknown { return turned(lessImplementation, arguments.length, a, b) } // the other way around
+const lessImplementation = (a: number, b: number): number => a - b
+export function swapIndices(data: readonly number[], i: number, j: number): number[] { const out = [...data]; if (Number.isInteger(i) && Number.isInteger(j) && i >= 0 && j >= 0 && i < out.length && j < out.length) swapInPlace(out, i, j); return out }
+''',
+}
+
 # What is asked of something that may be missing.
 ASKED = r'''
 export const capitalize = <T extends string>(data: T): Capitalize<T> => `${data[0]?.toUpperCase() ?? ""}${data.slice(1)}` as Capitalize<T>
@@ -1570,6 +1637,28 @@ export function twice(n: number): number { return n * 2 }
         done = run("check", port, "--all", "--seed", 6).stdout
         self.assertIn("6 painted, 0 differ", done)
         self.assertRegex(done, r"· more\.tap +can't be painted  argument fn has an unsupported type: \(x: T\) => void|· more\.tap +can't be painted  argument fn has an unsupported type: \(x: number\) => void")
+
+    def forms(self, d, last):
+        src, port = pathlib.Path(d) / "forms", pathlib.Path(d) / "port"
+        for name, text in {**FORMS, "forms.ts": last}.items():
+            (src / name).parent.mkdir(parents=True, exist_ok=True)
+            (src / name).write_text(text)
+        run("prime", src, port)
+        return port, run("draft", port, "--seed", 5).stdout
+
+    def test_the_form_with_all_arguments(self):
+        with tempfile.TemporaryDirectory() as d:
+            port, out = self.forms(d, FORMS["forms.ts"])
+            for name in ["add", "reversed", "map", "sort", "swapIndices"]:
+                with self.subTest(name):
+                    self.assertRegex(out, rf"█ forms\.{name} +drafted")
+            done = run("check", port, "--all", "--seed", 6).stdout
+            self.assertIn(" 0 differ", done)
+            # This one hands its arguments on the other way around.
+            self.assertRegex(done, r"· forms\.less +can't be painted")
+            text = (port / "src/forms.blood").read_text()
+            self.assertIn("of the original; the form that takes its data last is left out\npub fn add(value: f64, addend: f64) -> f64", text)
+            self.assertIn("by only tried with functions that don't contradict themselves\npub fn sort(", text)
 
     def test_lists_of_functions(self):
         port, out = self.draft("checks", CHECKS, "--seed", 5)

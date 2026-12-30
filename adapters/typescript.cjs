@@ -217,6 +217,8 @@ function withTypes(ts, sf, version, parsed, taken) {
       let type = x.type
       while (type && ts.isParenthesizedTypeNode(type)) type = type.type
       if (!type) continue
+      // A list of anything that the function changes in place.
+      if (ts.isArrayTypeNode(type) && type.elementType.kind === K.UnknownKeyword) given.set(type, "number[]")
       let text = "", made = type
       if (ts.isFunctionTypeNode(type)) text = flat(type)
       else if (ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName)) {
@@ -272,7 +274,7 @@ function load(src, again) {
   const host = ts.createCompilerHost(options, true), read = host.readFile, given = new Set(files.map(f => path.resolve(f)))
   const unread = new Set(again?.unread)
   const parse = (name, text, version) => attempt(() => ts.createSourceFile(name, text, version, true), () => { unread.add(path.resolve(name)); return ts.createSourceFile(name, "", version, true) })
-  const written = new Map(), split = new Map(), iterators = new Map(), listed = new Map(), classes = new Map()
+  const written = new Map(), split = new Map(), iterators = new Map(), listed = new Map(), eithers = new Map(), classes = new Map()
   /** A file of the project as it is written, also for its path without the ending. */
   const parsed = name => {
     const file = [name, name + ".ts", name + ".tsx", name + ".mts", name + ".cts", path.join(name, "index.ts")].find(f => given.has(f))
@@ -283,7 +285,7 @@ function load(src, again) {
   const used = new Map()
   if (files.some(f => /\bclass\s/.test(read(f) ?? ""))) for (const f of files) attempt(() => namesOf(ts, parsed(path.resolve(f)), used), () => {})
   const generic = new Map(), chosen = new Map()
-  if (again) for (const [all, before] of [[split, again.split], [iterators, again.iterators], [listed, again.listed], [classes, again.classes], [generic, again.generic], [chosen, again.chosen]]) before.forEach((v, k) => all.set(k, v))
+  if (again) for (const [all, before] of [[split, again.split], [iterators, again.iterators], [listed, again.listed], [eithers, again.eithers], [classes, again.classes], [generic, again.generic], [chosen, again.chosen]]) before.forEach((v, k) => all.set(k, v))
   host.getSourceFile = (name, version) => {
     if (again) {
       const old = again.program.getSourceFile(name), text = again.texts.get(path.resolve(name))
@@ -299,6 +301,7 @@ function load(src, again) {
     classes.set(path.resolve(name), free === sf ? { ...loose, methods: new Map() } : loose)
     // Not methods: a function that one gives back sees what happens to its object later.
     const both = attempt(() => either(ts, free, declaredIn, parsed), () => ({ found: new Set() })), taken = both.found.size ? changed(free, both.text) : free
+    eithers.set(path.resolve(name), taken === free ? new Set() : both.found)
     const one = attempt(() => uncurry(ts, taken, (ts, s) => declaredIn(ts, s).filter(([x]) => !loose.methods.has(x)), parsed), () => ({ split: new Map() })), flat = one.split.size ? changed(taken, one.text) : taken
     split.set(path.resolve(name), flat === taken ? new Map() : one.split)
     const whole = attempt(() => lister(ts, flat, declaredIn, parsed), () => ({ found: new Set() })), full = whole.found.size ? changed(flat, whole.text) : flat
@@ -317,10 +320,10 @@ function load(src, again) {
     const module = moduleOf(root, file)
     left.push(...classes.get(path.resolve(file)).left.map(x => ({ module, ...x })))
     for (const s of sf.statements) {
-      for (const [name, node] of declaredIn(ts, s)) functions.push({ module, name, node, whole: s, sf, split: split.get(path.resolve(file)).get(name), iterators: iterators.get(path.resolve(file)).get(name), listed: listed.get(path.resolve(file)).has(name), method: classes.get(path.resolve(file)).methods.get(name) })
+      for (const [name, node] of declaredIn(ts, s)) functions.push({ module, name, node, whole: s, sf, split: split.get(path.resolve(file)).get(name), iterators: iterators.get(path.resolve(file)).get(name), listed: listed.get(path.resolve(file)).has(name), either: eithers.get(path.resolve(file)).has(name), method: classes.get(path.resolve(file)).methods.get(name) })
     }
   }
-  const p = { ts, root, files, program, checker, functions, left, own, classes, unread, split, iterators, listed, generic, chosen, declaredIn, texts: again?.texts ?? new Map(), born: again?.born ?? new Map(), shared: again?.shared ?? new Set(), objects: new Map(), named: new Map(), shapes: {} }
+  const p = { ts, root, files, program, checker, functions, left, own, classes, unread, split, iterators, listed, eithers, generic, chosen, declaredIn, texts: again?.texts ?? new Map(), born: again?.born ?? new Map(), shared: again?.shared ?? new Set(), objects: new Map(), named: new Map(), shapes: {} }
   // Types get their names in the same order each time.
   functions.forEach(f => signatureOf(p, f))
   return p
@@ -339,7 +342,7 @@ const GIVEN = {
   "fn(bool) -> f64": { one: x => x ? 1 : 0 },
   "fn(bool) -> str": { word: x => x ? "yes" : "no" },
   "fn(bool) -> bool": { not: x => !x, same: x => x },
-  "fn(f64, f64) -> f64": { sum: (x, y) => x + y, least: (x, y) => x < y ? x : y, after: (x, y) => x - y, half: (x, y) => x / 2 },
+  "fn(f64, f64) -> f64": { sum: (x, y) => x + y, least: (x, y) => x < y ? x : y, after: (x, y) => x - y, half: (x, y) => x / 2, before: (x, y) => y - x, tens: (x, y) => Math.floor(x / 10) - Math.floor(y / 10) },
   "fn(f64, f64) -> str": { size: (x, y) => x < 0 ? "b" : x < 10 ? "10" : "2", later: (x, y) => y > 2 ? "1" : "a" },
   "fn(f64, f64) -> bool": { less: (x, y) => x < y, near: (x, y) => x - y < 5 && y - x < 5, above: (x, y) => x > 3 },
   "fn(str, f64) -> f64": { length: (x, y) => x.length, place: (x, y) => y },
@@ -352,6 +355,9 @@ const GIVEN = {
   "fn(f64, f64, f64) -> bool": { less: (x, y, z) => x < y, near: (x, y, z) => x - y < 5 && z < 9 },
   "fn(f64, f64, f64) -> str": { size: (x, y, z) => x < z ? "b" : "2" },
 }
+
+/** Those that a sort can go by, and which of them nothing else gets. */
+const ORDERS = { "fn(f64, f64) -> f64": ["after", "before", "tens"], "fn(str, str) -> f64": ["lengths"] }, ONLY = new Set(["before", "tens"])
 
 const isKey = (ts, type) => type.types.length === 3 && [ts.TypeFlags.String, ts.TypeFlags.Number, ts.TypeFlags.ESSymbol].every(flag => type.types.some(t => t.flags & flag))
 
@@ -379,7 +385,7 @@ function describeFunction(c, type) {
   if (!back || params.slice(end).some(Boolean)) return
   for (let n = Math.min(end, 3); n > 0; n--) {
     const kind = `fn(${params.slice(0, n).join(", ")}) -> ${back}`
-    if (GIVEN[kind]) return { kind: `${kind}{${Object.keys(GIVEN[kind]).map(x => JSON.stringify(x)).join(", ")}}`, shape: { is: "function", of: kind } }
+    if (GIVEN[kind]) return { kind: `${kind}{${Object.keys(GIVEN[kind]).filter(x => !ORDERS[kind]?.includes(x) || !ONLY.has(x)).map(x => JSON.stringify(x)).join(", ")}}`, shape: { is: "function", of: kind } }
   }
 }
 
@@ -436,6 +442,29 @@ function someOf(p, types, depth = 0) {
 function tableOf({ ts, checker }, type) {
   const all = checker.getIndexInfosOfType(type), text = all.find(x => x.keyType.flags & ts.TypeFlags.String)
   return text && all.every(x => x.type === text.type) ? [text] : all
+}
+/** Whether all that a function does with an argument is to sort by it, also in one that it hands it to. What a sort gives by a function that contradicts itself is left open. */
+function sorts(p, f, x, seen = new Set()) {
+  const { ts, checker } = p, s = ts.isIdentifier(x.name) && checker.getSymbolAtLocation(x.name)
+  if (!s || seen.has(x) || !checker.getNonNullableType(checker.getTypeAtLocation(x)).getCallSignatures().length) return false
+  seen.add(x)
+  let uses = 0, by = 0
+  const look = n => {
+    if (ts.isIdentifier(n) && n !== x.name && checker.getSymbolAtLocation(n) === s) {
+      uses++
+      const call = n.parent
+      if (ts.isCallExpression(call) && call.arguments.includes(n)) {
+        if (ts.isPropertyAccessExpression(call.expression) && /^(sort|toSorted)$/.test(call.expression.name.text)) by++
+        else if (ts.isIdentifier(call.expression)) {
+          const to = checker.getSymbolAtLocation(call.expression), d = to && declarationOf(to.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(to) : to), g = d && p.functions.find(g => g.whole === d || g.node === d || ts.isVariableDeclaration(d) && g.node === d.initializer), y = g?.node.parameters[call.arguments.indexOf(n)]
+          if (y && attempt(() => sorts(p, g, y, seen), () => false)) by++
+        }
+      }
+    }
+    ts.forEachChild(n, look)
+  }
+  look(f.node.body)
+  return uses > 0 && uses === by
 }
 /** Whether an argument is a key of an object and the function asks which type it has. Any other key is a string in a port. */
 function sortsKeys({ ts, checker }, f, x) {
@@ -607,6 +636,8 @@ function readSignature(p, f) {
   const names = f.node.parameters.map((x, i) => (p.ts.isIdentifier(x.name) ? x.name.text : `arg${i}`))
   const params = f.node.parameters.map((x, i) => {
     const found = sortsKeys(p, f, x) ? { ...ANY, kind: 'js.Value{Number{f0: f64}, Text{f0: str}, Other{f0: str{"symbol"}}}' } : describeType(c, checker.getTypeAtLocation(x), capital(f.name) + capital(names[i]))
+    const orders = found?.shape.is === "function" && ORDERS[found.shape.of]
+    if (orders && sorts(p, f, x)) found.kind = `${found.shape.of}{${orders.map(x => JSON.stringify(x)).join(", ")}}`
     // An argument with a default or a question mark is left out, not null.
     if (found && x.questionToken && found.shape.is === "maybe") found.shape.undefined = true
     // The original gets an iterator over the list.
@@ -920,6 +951,12 @@ function typeText({ ts, checker }, node) {
   return text.length > 60 ? text.slice(0, 57) + "..." : text
 }
 
+/** What a stub says of how its original is taken. */
+function notesOf(p, f) {
+  const by = f.node.parameters.filter(x => sorts(p, f, x)).map(x => x.name.text)
+  return [...(f.either ? ["the form that takes its data last is left out"] : []), ...(by.length ? [`${by.join(" and ")} only tried with functions that don't contradict themselves`] : [])]
+}
+
 function described(p, f) {
   const { ts } = p, node = f.node
   const signature = signatureOf(p, f)
@@ -931,7 +968,7 @@ function described(p, f) {
   const c = changesOf(p).get(f), back = c.names.length && !c.trouble ? { changes: outsideNames(f, c.names), gives: c.gives } : {}
   const returns = withChanges(p, f, signature)?.kind ?? ""
   return { module: f.module, name: f.name, line: f.method?.line ?? line + 1, lines: f.method?.lines ?? f.sf.getLineAndCharacterOfPosition(f.whole.end).line - line + 1,
-    trouble, params, returns, ...(returns ? {} : { written: typeText(p, node) }), uses: uses(p, f), ...back, ...(f.listed ? { listed: true } : {}), ...(f.method ? { method: true, inside: f.method.inside } : isLocal(p, f) ? { local: true } : {}) }
+    trouble, params, returns, ...(returns ? {} : { written: typeText(p, node) }), uses: uses(p, f), ...back, ...(notesOf(p, f).length ? { note: notesOf(p, f).join("; ") } : {}), ...(f.listed ? { listed: true } : {}), ...(f.method ? { method: true, inside: f.method.inside } : isLocal(p, f) ? { local: true } : {}) }
 }
 
 function facts(src) {

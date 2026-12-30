@@ -56,6 +56,8 @@ pub fn bool_bool_same(x: bool) -> bool { x }
 pub fn f64_f64_f64_sum(x: f64, y: f64) -> f64 { x + y }
 pub fn f64_f64_f64_least(x: f64, y: f64) -> f64 { if x < y { x } else { y } }
 pub fn f64_f64_f64_after(x: f64, y: f64) -> f64 { x - y }
+pub fn f64_f64_f64_before(x: f64, y: f64) -> f64 { y - x }
+pub fn f64_f64_f64_tens(x: f64, y: f64) -> f64 { std.f64.floor(x / 10.0) - std.f64.floor(y / 10.0) }
 pub fn f64_f64_f64_half(x: f64, y: f64) -> f64 { x / 2.0 }
 pub fn f64_f64_str_size(x: f64, y: f64) -> str { if x < 0.0 { "b" } else if x < 10.0 { "10" } else { "2" } }
 pub fn f64_f64_str_later(x: f64, y: f64) -> str { if y > 2.0 { "1" } else { "a" } }

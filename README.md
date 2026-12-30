@@ -235,7 +235,7 @@ A generic function is taken for `number`, for `string` where it makes keys, and 
 When its types name the keys of such a type, `keyof T`, that is a `Record<string, number>` too, and `Record<PropertyKey, T>` is a `Record<string, T>`.
 So is a function that hands `unknown` values to one that it is given, unless it asks what they are. Of `number | bigint` only the number is taken.
 A list that is never empty, `[T, ...T[]]`, is a list, and so is one under a name of the project, `T extends IterableContainer`.
-A function that takes its data first or last, as with remeda's `purry(impl, arguments)`, is the one that takes it first.
+A function that takes its data first or last, by how many arguments it gets or by what the first one is, is the one that gets them all; its stub says so. A function to sort by is only tried with ones that don't contradict themselves, as JavaScript leaves open what comes out then.
 `unknown`, `any` and unions such as `string | string[]` are a `js.Value`, an enum of what JavaScript has. What it does with one of those is in the port's `src/anys.blood`, and anything that isn't sure traps, such as the text of a `Date`. An object that is made in a function can have any names, with any of these under them.
 An `Iterable` argument is a list, and so is an `Iterator` that is only read with `next()` or handed on once; one of a function's own is a list too, with everything that it gives, whether the function is a generator, returns an object with `next()` or
 passes on what `Iterator.from(..).map(..)` or another function makes. Its stub says so, and one that may never end stays out.

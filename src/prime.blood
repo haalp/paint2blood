@@ -108,7 +108,7 @@ fn stub(item: rules.Item) -> str {
     // A record of the same module needs no prefix there.
     let own = "${module_namespace(item.f.module)}."
     let params = std.text.join(["${function_name(p.name)}: ${bare(type_text(p.kind), own)}" for p in item.f.params], ", ")
-    let out = "\n// ${item.key}, line ${item.f.line} of the original${if item.f.typed.is_empty() { "" } else { "; ${rules.typed(item.f)}" }}${if item.f.listed { "; a list of all that it yields" } else { "" }}\n"
+    let out = "\n// ${item.key}, line ${item.f.line} of the original${if item.f.typed.is_empty() { "" } else { "; ${rules.typed(item.f)}" }}${if item.f.listed { "; a list of all that it yields" } else { "" }}${if item.f.note.is_empty() { "" } else { "; ${item.f.note}" }}\n"
     out.push("pub fn ${function_name(item.f.name)}($params) -> ${bare(type_text(item.f.returns), own)} fails { paint.Raise } {\n")
     out.push("    fail paint.Raise { kind: \"Unpainted\" }\n}\n")
     out
@@ -164,7 +164,7 @@ const ANY: str = "js.Value{Undefined{}, Null{}, Flag{f0: bool}, Number{f0: f64},
 fn codec(mut c: Codec, some: kinds.Kind) -> u64 {
     let k = whole(some)
     let name = kinds.blood(k)
-    let key = if k.shape == .Tuple && k.parts.len() == 1 { "($name)" } else { name.clone() }
+    let key = if k.shape == .Tuple && k.parts.len() == 1 { "($name)" } else if k.name.starts_with("fn(") { "$name{${std.text.join(k.names, ",")}}" } else { name.clone() }
     if c.made.lookup(key) is .Some(n) { return n }
     let n = c.made.len()
     c.made.insert(key, n)
