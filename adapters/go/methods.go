@@ -362,7 +362,10 @@ func (p *project) setters(k *pkg) string {
 	p.at = k
 	cases := ""
 	names := []string{}
-	for name := range k.types {
+	for name, t := range k.types {
+		if t.inside {
+			continue
+		}
 		names = append(names, name)
 	}
 	slices.Sort(names)

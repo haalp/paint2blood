@@ -1077,6 +1077,9 @@ func (m *maker) failure(e ast.Expr) bool {
 	if m.c.fixed(e) {
 		return true
 	}
+	if t := m.c.info.TypeOf(e); t != nil && !types.IsInterface(t) && m.c.info.Types[e].Value != nil {
+		return true // a constant of a type of its own
+	}
 	made := e
 	if u, ok := e.(*ast.UnaryExpr); ok && u.Op == token.AND {
 		made = u.X
@@ -1512,6 +1515,9 @@ func (m *maker) stated(s ast.Stmt) Node {
 	case *ast.BranchStmt:
 		if s.Tok == token.GOTO {
 			return m.block(m.ending(s))
+		}
+		if s.Label != nil && s.Label.Name == innermost {
+			return node("break", "", "")
 		}
 		if s.Label != nil || s.Tok != token.BREAK && s.Tok != token.CONTINUE {
 			no("a jump to a label")
@@ -2003,14 +2009,24 @@ func trees(src string) {
 	out := json.NewEncoder(os.Stdout)
 	out.SetEscapeHTML(false)
 	p.each(func(k *pkg, f *ast.File, d *ast.FuncDecl) {
-		m := &maker{c: c, names: map[types.Object]string{}, taken: map[string]bool{}, nonnil: map[types.Object]bool{}, firm: map[types.Object]bool{}, mixed: map[types.Object]bool{}, breaks: []string{""},
-			inners: map[types.Object]*inner{}, lifts: &[]Node{}, first: &[]Node{}}
-		for _, name := range reserved {
-			m.taken[name] = true
+		start := func() *maker {
+			m := &maker{c: c, names: map[types.Object]string{}, taken: map[string]bool{}, nonnil: map[types.Object]bool{}, firm: map[types.Object]bool{}, mixed: map[types.Object]bool{}, breaks: []string{""},
+				inners: map[types.Object]*inner{}, lifts: &[]Node{}, first: &[]Node{}}
+			for _, name := range reserved {
+				m.taken[name] = true
+			}
+			return m
 		}
+		m := start()
 		made, problem, changes, gives, takes := node("block", "", ""), "", []string{}, "", []string{}
 		p.try(d, func() {
 			made, problem = m.body(d)
+			if slices.Contains([]string{"a jump to a label", "a label", "a break out of a switch", "fallthrough"}, problem) {
+				as := d.Body
+				m = start()
+				made, problem = m.straight(d)
+				d.Body = as
+			}
 			for _, i := range p.changed(d) {
 				changes = append(changes, inputs(d)[i].name)
 			}

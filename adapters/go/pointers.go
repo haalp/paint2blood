@@ -548,6 +548,10 @@ func (m *maker) arguments(e *ast.CallExpr, d *ast.FuncDecl) []Node {
 			out = append(out, m.value(x, wanted[i]))
 			continue
 		}
+		if i < len(wanted) && m.c.info.Types[x].IsNil() && strings.HasPrefix(wanted[i], "Vec<") && !m.c.p.effectsOf(d).nils[i] {
+			out = append(out, shared(node("zero", "", wanted[i]), slices.Contains(changed, i))) // it never asks whether that is nil
+			continue
+		}
 		if i >= len(params) || !isPointer(params[i].kind) {
 			out = append(out, shared(m.one(x), slices.Contains(changed, i)))
 			continue

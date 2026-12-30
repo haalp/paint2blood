@@ -4,6 +4,7 @@ package main
 
 import (
 	"go/ast"
+	"go/token"
 	"reflect"
 	"strings"
 )
@@ -46,6 +47,38 @@ func (p *project) settle() {
 				}
 				swap(d.Type, to)
 				swap(d.Body, to)
+			}
+		}
+	}
+}
+
+// raise moves a struct that is declared inside a function next to it, when nothing else in the package has its name.
+func (p *project) raise() {
+	for _, k := range p.pkgs {
+		for _, f := range k.files {
+			for _, decl := range f.Decls {
+				d, ok := decl.(*ast.FuncDecl)
+				if !ok || d.Body == nil || d.Type.TypeParams != nil {
+					continue
+				}
+				for i, s := range d.Body.List {
+					one, ok := s.(*ast.DeclStmt)
+					if !ok {
+						continue
+					}
+					g := one.Decl.(*ast.GenDecl)
+					if g.Tok != token.TYPE || len(g.Specs) != 1 {
+						continue
+					}
+					spec := g.Specs[0].(*ast.TypeSpec)
+					name := spec.Name.Name
+					if _, ok := spec.Type.(*ast.StructType); !ok || spec.TypeParams != nil || k.types[name] != nil || k.functions[name] || k.vars[name] || k.constants[name] || k.errors[name] {
+						continue
+					}
+					k.types[name] = &declared{spec: spec, file: f, inside: true}
+					f.Decls = append(f.Decls, g)
+					d.Body.List[i] = &ast.EmptyStmt{Semicolon: s.Pos()}
+				}
 			}
 		}
 	}

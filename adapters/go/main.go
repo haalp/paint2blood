@@ -46,6 +46,8 @@ type Function struct {
 	Uses    []Use   `json:"uses"`
 	// Inputs that are worth a try, each as JSON.
 	Hints []string `json:"hints,omitempty"`
+	// The structs that only the body has a value of.
+	Within []string `json:"within,omitempty"`
 }
 
 var scalars = map[string]string{"int": "i64", "int64": "i64", "int32": "i32", "rune": "i32", "int16": "i16", "int8": "i8",
@@ -324,8 +326,9 @@ func isError(e ast.Expr) bool {
 }
 
 type declared struct {
-	spec *ast.TypeSpec
-	file *ast.File
+	spec   *ast.TypeSpec
+	file   *ast.File
+	inside bool // a function declares it
 }
 
 type pkg struct {
@@ -454,6 +457,7 @@ func load(src string) *project {
 		k.declare()
 	}
 	p.settle()
+	p.raise()
 	p.homes, p.methods = map[*ast.FuncDecl]method{}, map[string]method{}
 	p.each(func(k *pkg, f *ast.File, d *ast.FuncDecl) {
 		p.homes[d] = method{k, f, d}
@@ -480,7 +484,7 @@ func (k *pkg) declare() {
 			case *ast.GenDecl:
 				for _, s := range d.Specs {
 					if t, ok := s.(*ast.TypeSpec); ok {
-						k.types[t.Name.Name] = &declared{t, f}
+						k.types[t.Name.Name] = &declared{spec: t, file: f}
 					}
 					if v, ok := s.(*ast.ValueSpec); ok {
 						for i, n := range v.Names {
@@ -1046,6 +1050,48 @@ func written(c *checker, d *ast.FuncDecl) []string {
 	return out
 }
 
+// within are the kinds of the structs that the body has values of.
+func (p *project) within(c *checker, d *ast.FuncDecl) []string {
+	out := []string{}
+	var add func(t types.Type, deep int)
+	add = func(t types.Type, deep int) {
+		if t == nil || deep > 4 {
+			return
+		}
+		switch t := types.Unalias(t).(type) {
+		case *types.Pointer:
+			add(t.Elem(), deep+1)
+		case *types.Slice:
+			add(t.Elem(), deep+1)
+		case *types.Array:
+			add(t.Elem(), deep+1)
+		case *types.Map:
+			add(t.Elem(), deep+1)
+		case *types.Named:
+			if t.Obj().Pkg() == nil || !strings.HasPrefix(c.blood(t), "struct ") {
+				return
+			}
+			k := p.imported(t.Obj().Pkg().Path())
+			if k == nil || k.types[t.Obj().Name()] == nil {
+				return
+			}
+			kind := p.named(k, k.types[t.Obj().Name()], nil)
+			if kind != "" && !slices.Contains(out, kind) {
+				out = append(out, kind)
+			}
+		}
+	}
+	ast.Inspect(d.Body, func(n ast.Node) bool {
+		if e, ok := n.(ast.Expr); ok {
+			if t := c.info.TypeOf(e); t != nil {
+				add(t, 0)
+			}
+		}
+		return true
+	})
+	return out
+}
+
 func facts(src string) {
 	p := load(src)
 	found := []Function{}
@@ -1059,7 +1105,7 @@ func facts(src string) {
 		if why := p.failed[d]; why != "" {
 			fn.Trouble = why
 		}
-		p.try(d, func() { fn.Hints = hints(p.check(), d) })
+		p.try(d, func() { fn.Hints, fn.Within = hints(p.check(), d), p.within(p.check(), d) })
 		found = append(found, fn)
 	})
 	if p.skipped == nil {

@@ -362,6 +362,7 @@ fn shared(items: Vec<rules.Item>) -> str {
     for i in items {
         for p in i.f.params { kinds.records(kinds.read(p.kind), mut found) }
         kinds.records(kinds.read(i.f.returns), mut found)
+        for t in i.f.within { kinds.records(kinds.read(t), mut found) }
     }
     let seen: Set<str> = Set.new()
     for some in found {

@@ -2479,6 +2479,142 @@ func Woven(a, b, c string) bool {
 }
 '''
 
+JUMPS = r'''package jumps
+
+import "strconv"
+
+type code int
+
+const (
+	_ code = iota
+	short
+	odd
+)
+
+func (c code) Error() string { return "code " + strconv.Itoa(int(c)) }
+
+func Even(xs []int) (int, error) {
+	if len(xs) == 0 {
+		return 0, short
+	}
+	if xs[0]%2 != 0 {
+		return 0, odd
+	}
+	return xs[0] / 2, nil
+}
+
+// Pairs counts rows whose numbers are all below n, up to one that has a 0.
+func Pairs(rows [][]int, n int) (count, seen int) {
+rows:
+	for i, row := range rows {
+		for _, x := range row {
+			switch {
+			case x >= n:
+				continue rows
+			case x == 0:
+				break rows
+			}
+			seen += i
+		}
+		count++
+	}
+	return count, seen
+}
+
+func Class(n int) (out int) {
+	for i := 0; i < 3; i++ {
+		switch n & 7 {
+		case 0, 1:
+			out += 1
+			fallthrough
+		case 2:
+			if i == 1 {
+				break
+			}
+			out += 10
+			if i == 2 {
+				continue
+			}
+			out += 5
+		case 3:
+			out += 100
+		default:
+			if n < 0 {
+				return -1
+			}
+			out--
+		}
+		out *= 2
+	}
+	return out
+}
+
+// Find looks for the last letter first, and gives up after three that nearly fit.
+func Find(s, of string) int {
+	if len(of) == 0 {
+		return 0
+	}
+	last, fails := len(of)-1, 0
+	i := last
+	for i < len(s) {
+		for j := 0; j < len(of); j++ {
+			if s[i-j] != of[last-j] {
+				goto next
+			}
+		}
+		return i - last
+	next:
+		fails++
+		i++
+		if fails > 3 {
+			goto slow
+		}
+	}
+	return -1
+
+slow:
+	for ; i < len(s); i++ {
+		if s[i-last:i+1] == of {
+			return i - last
+		}
+	}
+	return -1
+}
+
+type limits struct{ low, high int }
+
+var known = [3]limits{{0, 9}, {10, 99}, {100, 999}}
+
+func Digits(n int) int {
+	for i, l := range known {
+		if n >= l.low && n <= l.high {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+func Runs(xs []int) int {
+	type run struct{ from, to int }
+	runs := []run{}
+	for i, x := range xs {
+		if i > 0 && xs[i-1] == x {
+			runs[len(runs)-1].to = i
+			continue
+		}
+		runs = append(runs, run{i, i})
+	}
+	longest := 0
+	for _, r := range runs {
+		longest = max(longest, r.to-r.from+1)
+	}
+	return longest
+}
+
+func joined(to []int, xs []int) []int { return append(to, xs...) }
+func Again(xs []int) []int            { return joined(nil, xs) }
+'''
+
 UNREAD = r'''package unread
 
 import "encoding/json"
@@ -2647,6 +2783,9 @@ class DraftGo(unittest.TestCase):
     def test_errors_and_json_that_is_read(self):
         self.drafts_all("read", READ)
         self.refuses_all("unread", UNREAD)
+
+    def test_jumps_and_what_only_bodies_have(self):
+        self.drafts_all("jumps", JUMPS)
 
     def test_bytes_and_characters(self):
         self.drafts_all("signs", BYTES)

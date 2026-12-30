@@ -90,7 +90,7 @@ fn adapter(language: str) -> Vec<str> needs { std.sys.Env } fails { Stop } {
     let dir = "${env_or("PAINT2BLOOD_HOME", ".")}/adapters"
     match language {
         "python" => [env_or("PYTHON", "python3"), "$dir/python.py"],
-        "go" => ["go", "run", "$dir/go/main.go", "$dir/go/alias.go", "$dir/go/closures.go", "$dir/go/fixed.go", "$dir/go/generic.go", "$dir/go/library.go", "$dir/go/methods.go", "$dir/go/patterns.go", "$dir/go/pointers.go", "$dir/go/trees.go"],
+        "go" => ["go", "run", "$dir/go/main.go", "$dir/go/alias.go", "$dir/go/closures.go", "$dir/go/fixed.go", "$dir/go/generic.go", "$dir/go/jumps.go", "$dir/go/library.go", "$dir/go/methods.go", "$dir/go/patterns.go", "$dir/go/pointers.go", "$dir/go/trees.go"],
         "typescript" => ["node", "$dir/typescript.cjs"],
         "rust" => ["cargo", "run", "-q", "--release", "--manifest-path", "$dir/rust/Cargo.toml", "--target-dir",
             "${env_or("PAINT2BLOOD_CACHE", "/tmp/paint2blood")}/rust", "--"],
@@ -782,6 +782,7 @@ fn record_fields(items: Vec<rules.Item>) -> Map<str, Vec<(str, str)>> {
     for i in items {
         for p in i.f.params { kinds.records(kinds.read(p.kind), mut found) }
         kinds.records(kinds.read(i.f.returns), mut found)
+        for t in i.f.within { kinds.records(kinds.read(t), mut found) }
     }
     let out: Map<str, Vec<(str, str)>> = Map.new()
     for r in found { out.insert(kinds.record_name(r.name), [(r.names[n].clone(), kinds.blood(r.parts[n])) for n in 0..r.names.len()]) }
