@@ -2404,6 +2404,7 @@ BYTES = r'''package signs
 
 import (
 	"cmp"
+	"errors"
 	"math/bits"
 	"unicode"
 	"unicode/utf8"
@@ -2440,6 +2441,18 @@ func where(s []rune, test func(rune) bool) int {
 }
 func Blank(s string) int        { return where([]rune(s), unicode.IsSpace) }
 func At(s string) int           { return where([]rune(s), func(x rune) bool { return x == 'a' || x > 200 }) }
+
+const mark = "ok:"
+
+func Read(b []byte) (int, error) {
+	if string(b[:min(len(b), len(mark))]) != mark {
+		return 0, errors.New("mark")
+	}
+	if len(b) != len(mark)+4 {
+		return 0, errors.New("size")
+	}
+	return int(b[3]) + int(b[6]), nil
+}
 
 // All gives those characters that the test takes, changed.
 func All(s string, test func(rune) bool, change func(rune) rune) string {

@@ -539,6 +539,11 @@ pub fn tiny(item: rules.Item, count: u64, seed: u64) -> Vec<Vec<str>> {
     let rng = std.rand.seeded(own ^ 3)
     let texts: Vec<str> = ["\"a\"", "\"b\"", "\"ab\"", "\"ba\"", "\"abc\"", "\"\""]
     for h in item.f.hints { if h.starts_with("\"") { texts.push(h.clone()) } }
+    let sizes: Vec<u64> = []
+    for h in item.f.hints {
+        let size: u64 = std.num.parse_u64(h) ?? 0
+        if size > 0 { sizes.push(size) }
+    }
     let seen: Set<str> = Set.new()
     let out: Vec<Vec<str>> = []
     for n in 0..count * 4 {
@@ -551,7 +556,8 @@ pub fn tiny(item: rules.Item, count: u64, seed: u64) -> Vec<Vec<str>> {
             if p.kind == "Vec<u8>" && n % 2 == 0 {
                 let text = (std.json.Value.parse(texts[rng.below(texts.len())]) ?? .Null).as_str() ?? ""
                 let items = ["$b" for b in std.bytes.of_str(text)]
-                for _i in 0..rng.below(4) { items.push("${between(mut rng, 97, 99)}") }
+                let to = if n % 4 == 0 && !sizes.is_empty() { sizes[rng.below(sizes.len())] } else { items.len() + rng.below(4) }
+                for _i in items.len()..std.num.max(std.num.min(to, 256), items.len()) { items.push("${between(mut rng, 97, 99)}") }
                 args.push("[${std.text.join(items, ", ")}]")
                 continue
             }

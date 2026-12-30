@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/build"
+	"go/constant"
 	"go/parser"
 	"go/token"
 	"go/types"
@@ -952,8 +953,8 @@ func (p *project) each(do func(k *pkg, f *ast.File, d *ast.FuncDecl)) {
 
 // hints are the texts and characters that the function compares with something and the lengths that it asks for, and lists
 // written as JSON for one that reads those: bytes by chance are hardly ever JSON.
-func hints(d *ast.FuncDecl) []string {
-	texts, out := written(d), []string{}
+func hints(c *checker, d *ast.FuncDecl) []string {
+	texts, out := written(c, d), []string{}
 	ast.Inspect(d, func(n ast.Node) bool {
 		if s, ok := n.(*ast.SelectorExpr); !ok || s.Sel.Name != "Unmarshal" || asIdent(s.X) == nil || asIdent(s.X).Name != "json" || len(out) > 0 {
 			return true
@@ -980,33 +981,39 @@ func hints(d *ast.FuncDecl) []string {
 	return append(out, texts...)
 }
 
-func written(d *ast.FuncDecl) []string {
+// quoted is a short text as JSON, or "" for one that is no hint.
+func quoted(text string) string {
+	if text == "" || len(text) > 40 || !utf8.ValidString(text) {
+		return ""
+	}
+	made, _ := json.Marshal(text)
+	return string(made)
+}
+
+func written(c *checker, d *ast.FuncDecl) []string {
 	out := []string{}
 	add := func(e ast.Expr, size bool) {
-		b, ok := ast.Unparen(e).(*ast.BasicLit)
-		if !ok || size != (b.Kind == token.INT) || len(out) > 20 {
+		e = ast.Unparen(e)
+		v := c.info.Types[e].Value
+		if v == nil || len(out) > 20 {
 			return
 		}
-		hint := b.Value
-		if b.Kind == token.CHAR {
-			c, _, _, _ := strconv.UnquoteChar(b.Value[1:], '\'')
-			hint = strconv.Quote(string(c))
-		}
-		if b.Kind == token.INT {
-			n, err := strconv.ParseInt(b.Value, 0, 64)
-			if err != nil || n < 2 {
+		b, _ := e.(*ast.BasicLit)
+		hint := ""
+		switch {
+		case size && v.Kind() == constant.Int:
+			n, exact := constant.Int64Val(v)
+			if !exact || n < 2 {
 				return
 			}
 			hint = strconv.FormatInt(n, 10)
-		} else {
-			text, err := strconv.Unquote(hint)
-			if err != nil || text == "" || len(text) > 40 || !utf8.ValidString(text) {
-				return
-			}
-			made, _ := json.Marshal(text)
-			hint = string(made)
+		case !size && v.Kind() == constant.String:
+			hint = quoted(constant.StringVal(v))
+		case !size && b != nil && b.Kind == token.CHAR:
+			n, _ := constant.Int64Val(v)
+			hint = quoted(string(rune(n)))
 		}
-		if !slices.Contains(out, hint) {
+		if hint != "" && !slices.Contains(out, hint) {
 			out = append(out, hint)
 		}
 	}
@@ -1052,7 +1059,7 @@ func facts(src string) {
 		if why := p.failed[d]; why != "" {
 			fn.Trouble = why
 		}
-		fn.Hints = hints(d)
+		p.try(d, func() { fn.Hints = hints(p.check(), d) })
 		found = append(found, fn)
 	})
 	if p.skipped == nil {
