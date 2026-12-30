@@ -2905,6 +2905,14 @@ func Text(s string) (n int, ok bool) {
 }
 '''
 
+UNNIL = r'''package unnil
+
+type box struct{ xs []int }
+
+func Boxed(xs []int) *box { return &box{xs} }
+func Empty(b box) bool    { return b.xs == nil }
+'''
+
 UNERRORS = r'''package unwhich
 
 import (
@@ -3104,6 +3112,9 @@ class DraftGo(unittest.TestCase):
         source = re.sub(r"(?m)^func (\(f \*Fault\) Error|wrapped|short)\(", r"func  \1(", ERRORS)
         self.drafts_all("which", source)
         self.refuses_all("unwhich", UNERRORS)
+        _, out = self.draft("unnil", UNNIL)
+        self.assertRegex(out, r"░ unnil\.Empty +can't translate a comparison with nil")
+        self.assertRegex(out, r"█ unnil\.Boxed +drafted")
 
     def test_bytes_and_characters(self):
         self.drafts_all("signs", BYTES)

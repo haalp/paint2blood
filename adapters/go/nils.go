@@ -35,6 +35,42 @@ func (p *project) asked(c *checker) map[*types.Var]bool {
 			return true
 		})
 	})
+	// Where a field gets what the function was handed, an empty one that isn't nil is as good as any: that can't be told.
+	p.every(func(k *pkg, f *ast.File, d *ast.FuncDecl) {
+		given := c.given(d)
+		drop := func(v *types.Var, value ast.Expr) {
+			if id := asIdent(ast.Unparen(value)); v != nil && id != nil && c.info.Uses[id] != nil && slices.Contains(given, c.info.Uses[id]) {
+				delete(p.nils, v.Origin())
+			}
+		}
+		ast.Inspect(d.Body, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.AssignStmt:
+				for i := range n.Lhs {
+					if len(n.Lhs) == len(n.Rhs) {
+						drop(c.listField(n.Lhs[i]), n.Rhs[i])
+					}
+				}
+			case *ast.CompositeLit:
+				t := c.info.TypeOf(n)
+				if t == nil {
+					return true
+				}
+				s, ok := t.Underlying().(*types.Struct)
+				for i, x := range n.Elts {
+					if pair, keyed := x.(*ast.KeyValueExpr); keyed {
+						if id := asIdent(pair.Key); ok && id != nil {
+							v, _ := c.info.Uses[id].(*types.Var)
+							drop(v, pair.Value)
+						}
+					} else if ok {
+						drop(s.Field(i), x)
+					}
+				}
+			}
+			return true
+		})
+	})
 	return p.nils
 }
 
