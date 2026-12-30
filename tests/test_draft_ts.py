@@ -1000,6 +1000,32 @@ const both = (a: unknown, b: unknown): unknown[] => [a, b]
 ''',
 }
 
+# What a list lacks when it is taken apart, and Math[how].
+LACKS = r'''
+export function decimalAdjust(type: "round" | "floor" | "ceil", number: number | string, precision: number | string = 0): number {
+  number = Number(number)
+  if (Object.is(number, -0)) {
+    number = "-0"
+  }
+  precision = Math.min(Math.trunc(Number(precision)) || 0, 292)
+  if (precision && Number.isFinite(Number(number))) {
+    const [magnitude, exponent = 0] = number.toString().split("e")
+    let adjusted: string | number = Math[type](Number(`${magnitude}e${Number(exponent) + precision}`))
+    if (Object.is(adjusted, -0)) {
+      adjusted = "-0"
+    }
+    const [next, power = 0] = adjusted.toString().split("e")
+    return Number(`${next}e${Number(power) - precision}`)
+  }
+  return Math[type](Number(number))
+}
+export function floor(number: number, precision = 0): number { return decimalAdjust("floor", number, precision) }
+export function parts(s: string): string { const [a = "none", b = "x"] = s.split(","); return b + a }
+export function first(xs: number[]): number { const [a = 5] = xs; return a }
+export function bound(how: "min" | "max", a: number, b: number): number { return Math[how](a, b) }
+export function names(xs: unknown[]): unknown { const [a = 1] = xs; return a }
+'''
+
 # The keys of anything, by way of what made it, and Object(x).
 OPENED = r'''
 export function isPrototype(value: object) {
@@ -2056,6 +2082,11 @@ export function twice(n: number): number { return n * 2 }
             with self.subTest(name):
                 self.assertRegex(out, rf"░ placed\.{name} +can't translate an assignment inside Any")
         self.assertRegex(out, r"░ placed\.outer +can't translate a call to back, which changes what may have another name")
+        self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+
+    def test_what_a_list_lacks_when_it_is_taken_apart(self):
+        port, out = self.draft("lacks", LACKS, "--seed", 5)
+        self.assertIn("6 of 6 unwritten functions drafted and matching the original", out)
         self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
 
     def test_lists_of_functions(self):

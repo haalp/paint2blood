@@ -1174,6 +1174,12 @@ function lower(p, f, tools, linked = false) {
       const n = element(f, "maybe")
       if (isOption(n.t) && isFunction(inner(n.t))) return callGiven(Object.assign(node("must", "called", inner(n.t), [n]), { type: inner(n.t) }), passed([...e.arguments]))
     }
+    // Math[how](x), where the type of `how` names all that it can be.
+    if (ts.isElementAccessExpression(f) && f.expression.getText() === "Math" && args.length && args.every(x => !ts.isSpreadElement(x))) {
+      const all = parts(f.argumentExpression), how = ex(f.argumentExpression)
+      if (!all.every(t => t.isStringLiteral() && (MATH[t.value] ?? args.length) === args.length && (MATH[t.value] || /^(min|max)$/.test(t.value))) || !plain(how)) cannot("a call to a computed function")
+      return all.map(t => [t.value, library("Math", t.value, args, e)]).reduceRight((other, [name, n]) => (other ? node("cond", "", "f64", [node("cmp", "==", "bool", [how, node("str", name, "str")]), n, other]) : n), undefined)
+    }
     if (!ts.isPropertyAccessExpression(f)) cannot("a call to a computed function")
     const name = f.name.text, on = strip(f.expression)
     if (ts.isIdentifier(on) && !variables.has(symbolOf(on)) && ["Math", "Number", "String", "Array", "Object"].includes(on.text)) return library(on.text, name, args, e)
@@ -2063,7 +2069,15 @@ function lower(p, f, tools, linked = false) {
       const part = i => (from.t === "Vec<Any>" ? node("cond", "", "Any", [node("cmp", "<", "bool", [number(i), node("length", "", "f64", [from])]), node("at", "", "Any", [from, number(i)]), any("nothing", "Any")]) : isVec(from.t) ? asked(d.name.elements[i]) && isString(inner(from.t)) ? node("at", "maybe", `Option<${inner(from.t)}>`, [from, number(i)]) : node("at", "", inner(from.t), [from, number(i)]) : node("part", String(i), partsOf(from.t)[i], [from]))
       return d.name.elements.flatMap((x, i) => {
         if (ts.isOmittedExpression(x)) return []
-        if (x.initializer || !ts.isIdentifier(x.name)) cannot("such a destructuring")
+        if (!ts.isIdentifier(x.name)) cannot("such a destructuring")
+        if (x.initializer) {
+          // const [a, b = 0] = list, where nothing in the list is undefined.
+          const other = ex(x.initializer), of = inner(from.t)
+          if (!isVec(from.t) || !["f64", "str", "text"].includes(of) || !["num", "str"].includes(other.k)) cannot("such a destructuring")
+          const t = isString(of) && isString(other.t) || of === other.t ? of : "Any", at = node("at", "", of, [from, number(i)])
+          const v = declare(x.name, t)
+          return [node("let", v.name, v.type, [fit(node("cond", "", t, [node("cmp", "<", "bool", [number(i), node("length", "", "f64", [from])]), fit(at, t), fit(other, t)]), v.type)])]
+        }
         if (x.dotDotDotToken) {
           if (!isVec(from.t)) cannot("such a destructuring")
           const v = declare(x.name, from.t)
