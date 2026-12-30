@@ -43,9 +43,16 @@ class Plain(ast.NodeTransformer):
     def is_bound(self, node, name, found):
         """Whether a name only stands for a method, as in `add = seen.add`, of something that keeps its name, and is only called."""
         value = found[0].value
-        if len(found) != 1 or not isinstance(value, ast.Attribute) or not isinstance(value.value, ast.Name):
+        if len(found) != 1 or not isinstance(value, ast.Attribute):
             return False
-        on = value.value.id
+        within = value.value
+        if isinstance(within, ast.Attribute):  # pop = self.items.pop, of a field that keeps its value
+            if any(isinstance(x, ast.Attribute) and x.attr == within.attr and not isinstance(x.ctx, ast.Load) for x in ast.walk(node)):
+                return False
+            within = within.value
+        if not isinstance(within, ast.Name):
+            return False
+        on = within.id
         times = sum(x.id == on for x in names_in(node, (ast.Store, ast.Del))) + (on in self.args)
         used = names_in(node, ast.Load)
         return on in self.local and times == 1 and all(isinstance(self.parents[id(x)], ast.Call) and self.parents[id(x)].func is x for x in used if x.id == name)
@@ -212,8 +219,22 @@ class Plain(ast.NodeTransformer):
                 return False
         return above is home
 
+    def visit_FormattedValue(self, n):
+        n = self.generic_visit(n)
+        inner = n.value
+        if not n.format_spec and isinstance(inner, ast.Call) and self.builtin(inner.func, "tuple") and len(inner.args) == 1 and not inner.keywords:
+            inner.row_text, n.conversion = True, -1
+        return n
+
     def visit_Call(self, n):
         n = self.generic_visit(n)
+        if len(n.args) == 1 and not n.keywords and (self.builtin(n.func, "tuple") or self.reads(n.func)) and isinstance(n.args[0], ast.Call) and self.builtin(n.args[0].func, "iter") \
+                and len(n.args[0].args) == 1:
+            n.args = n.args[0].args  # len(tuple(iter(self)))
+        if (self.builtin(n.func, "str") or self.builtin(n.func, "repr")) and len(n.args) == 1 and isinstance(n.args[0], ast.Call) and self.builtin(n.args[0].func, "tuple") \
+                and len(n.args[0].args) == 1 and not n.keywords:
+            n.args[0].row_text = True
+            return n.args[0]
         if (self.builtin(n.func, "max") or self.builtin(n.func, "min")) and len(n.args) > 1 and [k.arg for k in n.keywords] == ["key"] and not any(isinstance(x, ast.Starred) for x in n.args):
             n.args = [self.like(ast.List(n.args, ast.Load()), n)]  # max(a, b, key=f)
             return n

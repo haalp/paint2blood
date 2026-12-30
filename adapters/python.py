@@ -1208,6 +1208,8 @@ class Trees:
     def expr(self, n):
         if hasattr(n, "unclear"):
             self.no(n, n.unclear)
+        if hasattr(n, "row_text"):
+            return tree("call", "row_text", self.expr(ast.copy_location(ast.Call(ast.Name("list", ast.Load()), n.args, []), n)))
         if hasattr(n, "known"):
             return tree("call", "known", tree("name", n.known), tree("name", n.id))
         if hasattr(n, "sized"):

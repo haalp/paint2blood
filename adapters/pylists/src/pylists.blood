@@ -543,6 +543,19 @@ pub fn whole(x: f64) -> i64 fails { paint.Raise } {
     x.to_i64()
 }
 
+/// d.get(key, float("inf")), where d holds whole numbers.
+pub fn or_infinite(found: Option<i64>, below: bool) -> f64 {
+    if found is .Some(n) { n.to_f64() } else if below { -std.f64.INFINITY } else { std.f64.INFINITY }
+}
+pub fn whole_values<K: Hash + Eq + Clone>(d: Map<K, f64>) -> Map<K, i64> fails { paint.Raise } {
+    let out: Map<K, i64> = Map.new()
+    for (key, x) in d.entries() { out.insert(key.clone(), whole(x)?) }
+    out
+}
+
+/// str(tuple(xs))
+pub fn row_text<T: Shown>(xs: Vec<T>) -> str { "(${std.text.join([x.shown() for x in xs], ", ")}${if xs.len() == 1 { "," } else { "" }})" }
+
 /// Where islice() starts or stops.
 pub fn place(n: i64) -> i64 fails { paint.Raise } {
     if n < 0 { fail paint.Raise { kind: "ValueError" } }

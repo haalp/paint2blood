@@ -493,6 +493,7 @@ fn fit(c: Code, want: str) -> Code fails { Cannot } {
     if want == "f64" && c.kind == "i64" && whole(c.t) { return Code { t: "${c.t}.0", kind: "f64", place: false, loose: c.loose } }
     if want == "f64" && c.kind == "i64" { return code("${tight(c)}.to_f64()", "f64") }
     if want == "i64" && c.kind == "bool" { return loose("if ${c.t} { 1i64 } else { 0 }", "i64") }
+    if want.starts_with("Vec<") && c.kind == "Vec<Option<${inside(want, "Vec")}>>" { return code("[py.some(each)? for each in ${c.t}]", want) }
     if want.starts_with("Option<") {
         if c.kind == "none" { return code(".None", want) }
         return code(".Some(${owned(fit(c, inside(want, "Option"))?)})", want)
@@ -942,6 +943,10 @@ fn compare(n: Node, mut m: Maker) -> Code fails { Cannot } {
         if is_set(a.kind) { return code("${if op == "==" { "" } else { "!" }}(${tight(a)}.len() == ${tight(b)}.len() && Set.is_subset(${a.t}, ${b.t}))", "bool") }
         if is_table(a.kind) { return code("${if op == "==" { "" } else { "!" }}pylists.same_table(${a.t}, ${b.t})", "bool") }
     }
+    if (op == "==" || op == "!=") && is_link(a.kind) && a.kind == b.kind {
+        // Without an __eq__, two objects are equal when they are the same one.
+        for name in std.text.split_whitespace(m.tree.v) { if inside(a.kind, "Link") == kinds.record_name(name) { return compare(Node { v: if op == "==" { "is" } else { "is not" }, ..n.clone() }, mut m)? } }
+    }
     if (op == "==" || op == "!=") && (is_table(a.kind) || is_set(a.kind) || a.kind.contains("Link<")) { fail wrong(op, a) }
     if op == "==" || op == "!=" {
         if a.kind.starts_with("Option<") && !b.kind.starts_with("Option<") {
@@ -1387,6 +1392,7 @@ fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
         if listed(name, a) is .Some(c) { return c }
         fail Cannot { why: "$name() with these arguments" }
     }
+    if name == "row_text" && is_shown(a[0].kind) && a[0].kind.starts_with("Vec<") { return code("pylists.row_text(${a[0].t})", "str") }
     if name == "known" { return code("pylists.known(${a[0].t}, ${a[1].t})?", a[1].kind) }
     if name == "sized" { return code("pylists.sized(${fit(a[0], "i64")?.t})?", "i64") }
     if name == "len" && count == 1 && n.a[0].k != "list" && is_tuple(a[0].kind) { return after(a[0], "${parts_of(a[0].kind, "(").len()}", "i64", mut m) }
@@ -1766,6 +1772,9 @@ fn method(n: Node, mut m: Maker) -> Code fails { Cannot } {
     if is_table(on.kind) && !on.kind.contains("?") {
         let pair = draft_rust.inside(on.kind)
         if n.v == "get" && count == 1 { return or_none("${tight(on)}.lookup(${fit(a[0], pair[0])?.t})", pair[1]) }
+        if n.v == "get" && count == 2 && pair[1] == "i64" && infinite(n.a[2]) {
+            return code("pylists.or_infinite(${tight(on)}.lookup(${fit(a[0], pair[0])?.t}), ${n.a[2].k == "neg"})", "f64")
+        }
         if n.v == "get" && count == 2 {
             let other = expr(n.a[2], if n.a[2].k == "none" { "" } else { pair[1] }, mut m)?
             if other.kind == "none" { return or_none("${tight(on)}.lookup(${fit(a[0], pair[0])?.t})", pair[1]) }
@@ -1799,6 +1808,12 @@ fn method(n: Node, mut m: Maker) -> Code fails { Cannot } {
 fn expr(n: Node, want: str, mut m: Maker) -> Code fails { Cannot } {
     let c = plain(n, want, mut m)?
     if n.k == "name" && c.kind == "f64" && want == "i64" && whole_or_infinite(n.v, m) { return code("pylists.whole(${c.t})?", "i64") }
+    if (n.k == "name" || n.k == "index") && c.kind.contains("f64") && want != c.kind && want == c.kind.replace("f64", "i64") && m.asking.is_empty() && wholesome(n, m, []) {
+        if want == "i64" { return code("pylists.whole(${c.t})?", want) }
+        if want == "Vec<i64>" { return code("[pylists.whole(x)? for x in ${c.t}]", want) }
+        if want == "Vec<Vec<i64>>" { return code("[[pylists.whole(x)? for x in row] for row in ${c.t}]", want) }
+        if is_table(want) && want.ends_with(", i64>") { return code("pylists.whole_values(${c.t})?", want) }
+    }
     fit(c, want)?
 }
 
@@ -1809,6 +1824,41 @@ fn whole_or_infinite(name: str, m: Maker) -> bool {
     for v in values { if infinite(v) { return true } }
     false
 }
+/// Whether a value is made of whole numbers and infinity alone, though it is kept as a float. `seen`: the names that were asked about already.
+fn wholesome(n: Node, m: Maker, seen: Vec<str>) -> bool {
+    if n.k == "int" || infinite(n) { return true }
+    if n.k == "index" || n.k == "neg" { return wholesome(n.a[0], m, seen) }
+    if n.k == "bin" { return (n.v == "+" || n.v == "-" || n.v == "*") && wholesome(n.a[0], m, seen) && wholesome(n.a[1], m, seen) }
+    if n.k == "list" || n.k == "call" && (n.v == "min" || n.v == "max") && n.a.len() > 1 { return [x.clone() for x in n.a if !wholesome(x, m, seen)].is_empty() }
+    if n.k == "comp" || n.k == "comps" { return wholesome(n.a[0], m, seen) }
+    if n.k == "call" && (n.v == "len" || n.v == "int") { return true }
+    if n.k == "method" && n.v == "get" && n.a.len() == 3 { return wholesome(n.a[0], m, seen) && wholesome(n.a[2], m, seen) }
+    if n.k != "name" { return false }
+    let kind = m.kinds.lookup(n.v) ?? (m.past.lookup(n.v) ?? "")
+    if !kind.contains("f64") { return !kind.is_empty() && kind.contains("i64") }
+    if seen.contains(n.v) { return true }
+    let next = seen.clone()
+    next.push(n.v.clone())
+    let values: Vec<Node> = []
+    if [x.clone() for x in m.item.f.params if x.name == n.v].len() > 0 || !values_of(m.tree, n.v, mut values) || !put_in(m.tree, n.v, mut values) || values.is_empty() { return false }
+    [x.clone() for x in values if !wholesome(x, m, next)].is_empty()
+}
+
+fn gives_back(n: Node, name: str) -> bool {
+    if n.k == "return" && !n.a.is_empty() && n.a[0].k == "name" && n.a[0].v == name { return true }
+    for x in n.a { if gives_back(x, name) { return true } }
+    false
+}
+
+/// Every value that is put into the list or dict of this name. False when it changes in another way.
+fn put_in(n: Node, name: str, mut out: Vec<Node>) -> bool {
+    if n.k == "put" && roots(n.a[0]).contains(name) { out.push(n.a[2].clone()) }
+    else if n.k == "method" && n.v == "append" && roots(n.a[0]).contains(name) { out.push(n.a[1].clone()) }
+    else if (n.k == "method" || n.k == "handed" || n.k == "refill" || n.k == "change" || n.k == "swap" || n.k == "unpack") && mutated(Node { a: [x.clone() for x in n.a if x.k != "block"], ..n.clone() }, name, false) { return false }
+    for x in n.a { if !put_in(x, name, mut out) { return false } }
+    true
+}
+
 /// Remember that a name got a float other than infinity. min(best, x) is one or the other.
 fn note_real(name: str, value: Node, c: Code, mut m: Maker) {
     if c.kind != "f64" || infinite(value) { return }
@@ -2619,6 +2669,28 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
             let value = n.a[1].clone()
             // A tuple of one type is a row that can be gone over; any other keeps its parts apart.
             if value.k == "list" && value.v == "tuple" && !is_tuple(hint) && steady_row(value, mut m) { value = row(value) }
+            if hint.is_empty() && value.k == "bin" && value.v == "*" && value.a[0].k == "list" && value.a[0].a.len() == 1 && value.a[0].a[0].k == "none" {
+                // [None] * n holds what is put into it later, or what the function gives back.
+                let later: Vec<Node> = []
+                let _all = put_in(m.tree, n.a[0].v, mut later)
+                for x in later {
+                    let of = try { expr(x, "", mut m)?.kind.clone() } catch { Cannot { .. } => "" }
+                    if !of.is_empty() && of != "none" && !of.contains("?") {
+                        hint = "Vec<${if of.starts_with("Option<") { of } else { "Option<$of>" }}>"
+                        break
+                    }
+                }
+                let back = inside(m.item.f.returns, "Vec")
+                if hint.is_empty() && !back.is_empty() && !back.contains("?") && gives_back(m.tree, n.a[0].v) { hint = "Vec<${if back.starts_with("Option<") { back } else { "Option<$back>" }}>" }
+            }
+            if hint.is_empty() && (value.k == "comp" || value.k == "comps" || value.k == "bin" || value.k == "list") {
+                // A list of whole numbers that gets an infinite one later.
+                let later: Vec<Node> = []
+                if put_in(m.tree, n.a[0].v, mut later) && ![x.clone() for x in later if infinite(x)].is_empty() {
+                    let of = expr(value, "", mut m)?.kind.clone()
+                    if of.starts_with("Vec<") && of.contains("i64") && !of.contains("(") { hint = of.replace("i64", "f64") }
+                }
+            }
             let c = broad(value, hint, mut m)?
             if value.k == "list" && value.v.is_empty() && !c.kind.contains("?") { c = expr(value, c.kind, mut m)? }
             let made = value.k == "list" || value.k == "comp" || value.k == "comps" || value.k == "table" || value.k == "set of" || value.k == "record"
