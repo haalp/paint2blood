@@ -1334,6 +1334,19 @@ fn wide_sum(n: Node, mut m: Maker) -> Option<Code> fails { Cannot } {
 fn call(n: Node, mut m: Maker) -> Code fails { Cannot } {
     let name = n.v.clone()
     let count = n.a.len()
+    if count == 1 && " any all set len sum min max ".contains(" $name ") {
+        // These come out the same in any order, unless it says where they stop with an error or how floats are rounded.
+        let made = if n.a[0].k == "lazy" { n.a[0].a[0].clone() } else { n.a[0].clone() }
+        if made.k == "comp" && made.a[1].k != "free" {
+            let over = unordered(made.a[1], mut m)
+            if over.k == "free" {
+                made.a[1] = over
+                let c = call(Node { a: [if n.a[0].k == "lazy" { Node { k: "lazy", v: n.a[0].v.clone(), a: [made] } } else { made }], ..n.clone() }, mut m)?
+                if c.kind == "f64" || (name == "any" || name == "all") && risky(c.t) { fail Cannot { why: "going over a set, whose order varies" } }
+                return c
+            }
+        }
+    }
     if m.digits.wide && count == 1 && (name == "str" || name == "int" || name == "abs") {
         let c = broad(n.a[0], "", mut m)?
         if c.kind == WIDE { return if name == "str" { code("wides.text(${c.t})?", "str") } else if name == "int" { c } else { code("wides.size(${c.t})", WIDE) } }
@@ -2270,6 +2283,10 @@ fn walk(n: Node, mut m: Maker) -> (str, str) fails { Cannot } {
         if n.a.len() == 1 { return (if whole(first.t) { "0i64..${tight(first)}" } else { "0..${tight(first)}" }, "i64") }
         return ("${if whole(first.t) { "(${first.t}i64)" } else { tight(first) }}..${tight(expr(n.a[1], "i64", mut m)?)}", "i64")
     }
+    if n.k == "free" {
+        let on = expr(n.a[0], "", mut m)?
+        return ("${tight(on)}.items()", inside(on.kind, "Set"))
+    }
     let on = sure(expr(if n.k == "lazy" { n.a[0].clone() } else { row(n) }, "", mut m)?)?
     if n.k == "lazy" && risky(on.t) { fail Cannot { why: "a loop over a generator that can fail" } }
     if on.kind == "str" { return ("py.chars(${on.t})", "str") }
@@ -2885,6 +2902,11 @@ fn stays(n: Node, name: str, field: str, inner: bool) -> bool {
     true
 }
 
+/// The start of a loop over a list that changes on the way.
+fn grown(step: str, list: str, id: u64, gap: str) -> str {
+    "${gap}let at_$id: u64 = 0\n${gap}while at_$id < $list.len() {\n$gap    let $step = $list[at_$id].clone()\n$gap    at_$id += 1\n"
+}
+
 /// The start of a loop. Rows of product() are made one at a time, as there can be very many.
 fn loop_head(step: str, range: str, of: str, id: u64, gap: str) -> str {
     let bare = range.strip_suffix(".clone()") ?? range
@@ -2893,17 +2915,129 @@ fn loop_head(step: str, range: str, of: str, id: u64, gap: str) -> str {
     "${gap}let lists_$id: Vec<$of> = $lists\n${gap}for row_$id in 0..pylists.rows(lists_$id) {\n$gap    let $step = pylists.row_at(lists_$id, row_$id)\n"
 }
 
+/// How many keys and fields lead from a name to this part of it.
+fn steps(n: Node) -> u64 { if n.k == "name" || n.a.is_empty() { 0 } else { 1 + steps(n.a[0]) } }
+
+/// Whether what changes in `name` leaves the list or dict that is `from` steps inside it in its place, though that may change itself.
+/// `key`: of a dict, only what is kept for this key gets another value.
+fn in_place(n: Node, name: str, from: u64, key: str) -> bool {
+    if n.k == "handed" && held_by(n).contains(name) { return from == 0 && key.is_empty() }
+    if n.k == "swap" || n.k == "unpack" || n.k == "refill" || n.k == "change" {
+        if mutated(Node { a: [x.clone() for x in n.a], ..n.clone() }, name, false) { return from == 0 && key.is_empty() }
+    }
+    if (n.k == "method" || n.k == "put") && !n.a.is_empty() && roots(n.a[0]).contains(name) && mutated(Node { a: [n.a[0].clone()], ..n.clone() }, name, false) {
+        let at = steps(n.a[0])
+        if at < from { return false }
+        if !key.is_empty() && at == from && !(n.k == "put" && n.a[1].k == "name" && n.a[1].v == key) { return false }
+    }
+    for x in n.a { if !in_place(x, name, from, key) { return false } }
+    true
+}
+
+/// A list or dict that has a name, or a place in one that names and numbers lead to.
+fn is_place(n: Node) -> bool {
+    if n.k == "name" { return true }
+    if n.k == "field" { return is_place(n.a[0]) }
+    n.k == "index" && is_place(n.a[0]) && (n.a[1].k == "name" || n.a[1].k == "int" || n.a[1].k == "str")
+}
+
+/// Whether a name gets its value in this block before anything there reads it.
+fn settled(block: Node, name: str) -> bool {
+    for x in block.a {
+        if mentions(x, name) == 0 { continue }
+        if x.k == "set" && x.a[0].v == name { return mentions(x.a[1], name) == 0 }
+        if x.k == "for" { for i in 2..x.a.len() { if x.a[i].v == name { return mentions(x.a[0], name) == 0 } } }
+        for inside in x.a { if inside.k == "block" && mentions(inside, name) == mentions(block, name) { return settled(inside, name) } }
+        return false
+    }
+    false
+}
+
+/// The names that a loop only adds to, each with how often: whole numbers with `+=` and the like, and sets with add(). None when a round of
+/// the loop does something else that a later one, or what comes after the loop, can tell.
+fn gathered(n: Node, whole: Node, inner: bool, mut found: Vec<str>, m: Maker) -> bool {
+    let own = mentions(m.tree, n.v) == 0
+    if n.k == "block" {
+        for x in n.a { if !gathered(x, whole, inner, mut found, m) { return false } }
+        return true
+    }
+    if n.k == "set" || n.k == "change" {
+        let name = n.a[0].v.clone()
+        if n.a[0].k != "name" { return false }
+        if mentions(m.tree, name) == mentions(whole, name) && settled(whole.a[1], name) { return !hands(n.a[1]) }
+        if n.k == "set" || m.kinds.lookup(name) != .Some("i64") || !(n.v == "+" || n.v == "-" || n.v == "*" || n.v == "|" || n.v == "&" || n.v == "^") { return false }
+        found.push(name)
+        return !hands(n.a[1])
+    }
+    if n.k == "do" {
+        let call = n.a[0].clone()
+        if call.k != "method" || call.v != "add" || call.a.len() != 2 || call.a[0].k != "name" || !is_set(m.kinds.lookup(call.a[0].v) ?? "") { return false }
+        found.push(call.a[0].v.clone())
+        return !hands(call.a[1])
+    }
+    if n.k == "if" { return !hands(n.a[0]) && gathered(n.a[1], whole, inner, mut found, m) && gathered(n.a[2], whole, inner, mut found, m) }
+    if n.k == "while" { return !hands(n.a[0]) && gathered(n.a[1], whole, true, mut found, m) }
+    if n.k == "for" {
+        for i in 2..n.a.len() { if mentions(m.tree, n.a[i].v) != mentions(whole, n.a[i].v) { return false } }
+        return !hands(n.a[0]) && gathered(n.a[1], whole, true, mut found, m)
+    }
+    n.k == "continue" || n.k == "break" && inner
+}
+
+/// Whether working this out may change something.
+fn hands(n: Node) -> bool {
+    if n.k == "handed" || n.k == "inner" || n.k == "walrus" { return true }
+    if n.k == "method" { for c in CHANGERS { if c == n.v { return true } } }
+    for x in n.a { if hands(x) { return true } }
+    false
+}
+
+/// Whether the order in which this loop goes over a set makes no difference.
+fn order_free(n: Node, m: Maker) -> bool {
+    for i in 2..n.a.len() { if mentions(m.tree, n.a[i].v) != mentions(n, n.a[i].v) { return false } }
+    let found: Vec<str> = []
+    if !gathered(n.a[1], n, false, mut found, m) { return false }
+    for name in found { if mentions(n, name) != [x.clone() for x in found if x == name].len() { return false } }
+    true
+}
+
+/// A set to go over where the order makes no difference, and anything else as it is.
+fn unordered(over: Node, mut m: Maker) -> Node {
+    if over.k != "name" && over.k != "field" && over.k != "call" && over.k != "own" && over.k != "set of" && over.k != "bin" && over.k != "index" { return over.clone() }
+    let of = try { expr(over, "", mut m)?.kind.clone() } catch { Cannot { .. } => "" }
+    if is_set(of) && !of.contains("?") { Node { k: "free", v: "", a: [over.clone()] } } else { over.clone() }
+}
+
 fn for_loop(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
     let gap = pad(depth)
     let over = n.a[0].clone()
     let names = [n.a[i].v.clone() for i in 2..n.a.len()]
+    if names.len() == 1 && order_free(n, m) { over = unordered(over, mut m) }
     let ranged = over.k == "call" && over.v == "range"
     let rebound = false
+    let growing = false
     if !ranged && !made_new(over) {
         for r in held_by(over) {
             if holds(m.kinds.lookup(r) ?? "") && mutated(n.a[1], r, false) && stays(n.a[1], r, field_of(over, r), over.k == "index" || over.k == "method" && over.v == "missing") {
                 rebound = true
                 continue
+            }
+            if holds(m.kinds.lookup(r) ?? "") && mutated(n.a[1], r, false) {
+                // The result of a function that only looks at it is made once.
+                if over.k == "own" && [y.clone() for y in over.a if roots(y).contains(r)].is_empty() { continue }
+                let base = if over.k == "method" && over.v == "items" { over.a[0].clone() } else { over.clone() }
+                if is_place(base) && roots(base) == [r.clone()] && !(m.kinds.lookup(r) ?? "").contains("Link<") && [x.clone() for x in held_by(base) if sets(n.a[1], x)].is_empty() {
+                    let of = expr(base, "", mut m)?.kind.clone()
+                    // Python looks at a list again for each step, and the keys of a dict stay as they are.
+                    if of.starts_with("Vec<") && base.k == over.k && in_place(n.a[1], r, steps(base), "") {
+                        growing = true
+                        continue
+                    }
+                    if is_table(of) && !sets(n.a[1], names[0]) && !(over.k == "method" && mutated(n.a[1], r, true)) && in_place(n.a[1], r, steps(base), names[0]) {
+                        rebound = true
+                        continue
+                    }
+                }
             }
             if holds(m.kinds.lookup(r) ?? "") && mutated(n.a[1], r, false) { fail Cannot { why: "a loop over $r, which changes in it" } }
             if sets(n.a[1], r) { rebound = true }
@@ -2940,7 +3074,7 @@ fn for_loop(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
             if !all.is_empty() {
                 if all.len() != names.len() { fail Cannot { why: "a loop over several names" } }
                 for i in 0..names.len() { inner.push(assign(names[i], Code { t: "step_$id.${all[i].0}", kind: all[i].1.clone(), place: true, loose: false }, "", depth + 1, mut m)?) }
-                return "$out${gap}for step_$id in $range${if rebound { ".clone()" } else { "" }} {\n$inner${part(n.a[1], depth + 1, true, mut m)?}$gap}\n"
+                return "$out${if growing { grown("step_$id", range, id, gap) } else { "${gap}for step_$id in $range${if rebound { ".clone()" } else { "" }} {\n" }}$inner${part(n.a[1], depth + 1, true, mut m)?}$gap}\n"
             }
             let item = inside(of, "Vec")
             if item.is_empty() || item.starts_with("Vec<") { fail Cannot { why: "a loop over several names" } }
@@ -2962,6 +3096,7 @@ fn for_loop(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
         return "$out${gap}for at_$id in 0..$size {\n$inner${part(n.a[1], depth + 1, true, mut m)?}$gap}\n"
     }
     let (range, of) = walk(over, mut m)?
+    if growing && names.len() != 1 && !of.starts_with("(") { fail Cannot { why: "a loop over a list that changes in it" } }
     let name = names[0].clone()
     let private = !loose_name(m.tree, name) && !sets(n.a[1], name) && m.kinds.lookup(name).is_none()
     let step = if name == "_" { "_step" } else if private { prime.function_name(name) } else { "step_$id" }
@@ -2970,7 +3105,7 @@ fn for_loop(n: Node, depth: u64, mut m: Maker) -> str fails { Cannot } {
         m.kinds.insert(name.clone(), of.clone())
         m.names.insert(name.clone(), step.clone())
     } else { inner.push(assign(name, Code { t: step.clone(), kind: of.clone(), place: true, loose: false }, "", depth + 1, mut m)?) }
-    let text = "${loop_head(step, range, of, id, gap)}$inner${part(n.a[1], depth + 1, true, mut m)?}$gap}\n"
+    let text = "${if growing { grown(step, range, id, gap) } else { loop_head(step, range, of, id, gap) }}$inner${part(n.a[1], depth + 1, true, mut m)?}$gap}\n"
     if private { if m.kinds.remove(name) is .Some(of) { m.past.insert(name.clone(), of) } }
     text
 }
