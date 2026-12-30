@@ -36,11 +36,40 @@ func isPointer(e ast.Expr) bool { return pointed(e) != ast.Unparen(e) }
 
 // called is the name a function gets: the method Len of Stack is Stack_Len.
 func called(d *ast.FuncDecl) string {
+	name := d.Name.Name + besides[d]
 	if d.Recv == nil {
-		return d.Name.Name
+		return name
 	}
 	of, _ := receiver(d)
-	return of + "_" + d.Name.Name
+	return of + "_" + name
+}
+
+// besides is what comes after the name of a function that would get the same Blood name as an exported one: indexFunc and IndexFunc.
+var besides = map[*ast.FuncDecl]string{}
+
+func (k *pkg) tellApart() {
+	k.inner = map[string]string{}
+	groups := map[string][]*ast.FuncDecl{}
+	for _, f := range k.files {
+		for _, decl := range f.Decls {
+			if d, ok := decl.(*ast.FuncDecl); ok && d.Body != nil {
+				groups[squeeze(called(d))] = append(groups[squeeze(called(d))], d)
+			}
+		}
+	}
+	for name, all := range groups {
+		if len(all) != 2 || all[0].Name.IsExported() == all[1].Name.IsExported() || groups[name+"inner"] != nil {
+			continue
+		}
+		d := all[0]
+		if d.Name.IsExported() {
+			d = all[1]
+		}
+		besides[d] = "Inner"
+		if d.Recv == nil {
+			k.inner[d.Name.Name] = "Inner"
+		}
+	}
 }
 
 type input struct {

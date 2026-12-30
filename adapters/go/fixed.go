@@ -3,6 +3,7 @@ package main
 
 import (
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 )
@@ -23,6 +24,11 @@ func (p *project) steady(c *checker) map[types.Object]ast.Expr {
 				for _, s := range g.Specs {
 					v := s.(*ast.ValueSpec)
 					for i, n := range v.Names {
+						if o := c.info.Defs[n]; o != nil && len(v.Values) == 0 {
+							if zero := c.nothing(o.Type()); zero != nil {
+								p.tables[o] = zero
+							}
+						}
 						if len(v.Names) == len(v.Values) && c.written(v.Values[i]) && c.info.Defs[n] != nil {
 							p.tables[c.info.Defs[n]] = v.Values[i]
 						}
@@ -50,6 +56,29 @@ func (p *project) steady(c *checker) map[types.Object]ast.Expr {
 		}
 	}
 	return p.tables
+}
+
+// nothing is what a number, text or bool is without a value, or nil for another type.
+func (c *checker) nothing(t types.Type) ast.Expr {
+	b, ok := t.Underlying().(*types.Basic)
+	if !ok {
+		return nil
+	}
+	e, v := &ast.BasicLit{Kind: token.INT, Value: "0"}, constant.Value(nil)
+	switch {
+	case b.Info()&types.IsInteger != 0:
+		v = constant.MakeInt64(0)
+	case b.Info()&types.IsFloat != 0:
+		v = constant.MakeFloat64(0)
+	case b.Info()&types.IsString != 0:
+		v = constant.MakeString("")
+	case b.Info()&types.IsBoolean != 0:
+		v = constant.MakeBool(false)
+	default:
+		return nil
+	}
+	c.info.Types[e] = types.TypeAndValue{Type: t, Value: v}
+	return e
 }
 
 // written: a value that is all there in the source.

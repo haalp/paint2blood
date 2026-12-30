@@ -332,6 +332,7 @@ type declared struct {
 }
 
 type pkg struct {
+	inner           map[string]string // what the names of some functions have after them, see tellApart
 	types           map[string]*declared
 	dir, module     string
 	functions       map[string]bool
@@ -455,6 +456,7 @@ func load(src string) *project {
 	slices.SortFunc(p.pkgs, func(a, b *pkg) int { return strings.Compare(a.dir, b.dir) })
 	for _, k := range p.pkgs {
 		k.declare()
+		k.tellApart()
 	}
 	p.settle()
 	p.raise()
@@ -918,7 +920,7 @@ func (p *project) look(c *checker, k *pkg, f *ast.File, d *ast.FuncDecl, gives m
 			switch {
 			case local[n.Name]:
 			case k.functions[n.Name]:
-				note("function", n.Name, "")
+				note("function", n.Name+k.inner[n.Name], "")
 			case k.constants[n.Name]:
 				note("constant", n.Name, "")
 			case k.errors[n.Name] || p.steadily(c, n):

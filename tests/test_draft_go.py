@@ -2546,6 +2546,17 @@ func Changed(xs []int, by int) []int {
 	})
 }
 
+// Nothing sets this one, and the two names are one in Blood.
+var limit int
+
+func Sum(xs []int) int { return sum(xs) + limit }
+func sum(xs []int) (t int) {
+	for _, x := range xs {
+		t += x
+	}
+	return t
+}
+
 func at(s string, c byte) int {
 	for i := range len(s) {
 		if s[i] == c {
