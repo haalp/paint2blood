@@ -2582,8 +2582,23 @@ func (p *page) Write(line string) (int, error) {
 	p.lines = append(p.lines, line)
 	return len(line), nil
 }
+func room(n int) []string { return make([]string, n) }
+func (p *page) grow(n int) {
+	lines := room(2*cap(p.lines) + n)[:len(p.lines)]
+	copy(lines, p.lines)
+	p.lines = lines
+}
+func (p *page) Grow(n int) {
+	if n < 0 {
+		panic("negative")
+	}
+	if cap(p.lines)-len(p.lines) < n {
+		p.grow(n)
+	}
+}
 func Pages(xs []string) []string {
 	var p page
+	p.Grow(len(xs))
 	for _, x := range xs {
 		p.Write(x)
 	}

@@ -718,6 +718,10 @@ func (m *maker) passes(d *ast.FuncDecl, from map[types.Object]bool, depth int) b
 					}
 					from[m.c.info.ObjectOf(id)] = true
 				}
+			case *ast.SliceExpr:
+				if call, is := ast.Unparen(n.X).(*ast.CallExpr); is && n.Low == nil && n.High != nil && !has(n.High) && m.room(call) {
+					return false // room(2*cap(xs) + n)[:len(xs)]
+				}
 			case *ast.CompositeLit, *ast.SendStmt, *ast.FuncLit:
 				ok = ok && !has(n)
 			case *ast.CallExpr:
@@ -743,6 +747,20 @@ func (m *maker) passes(d *ast.FuncDecl, from map[types.Object]bool, depth int) b
 		})
 	}
 	return ok
+}
+
+// room: the function only makes a list of this length.
+func (m *maker) room(e *ast.CallExpr) bool {
+	f := m.function(e)
+	if f == nil || m.c.bodies[f] == nil || m.c.bodies[f].Recv != nil || len(m.c.bodies[f].Body.List) != 1 || len(e.Args) != 1 {
+		return false
+	}
+	back, ok := m.c.bodies[f].Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(back.Results) != 1 {
+		return false
+	}
+	made, ok := back.Results[0].(*ast.CallExpr)
+	return ok && asIdent(made.Fun) != nil && asIdent(made.Fun).Name == "make" && m.c.info.Types[made.Fun].IsBuiltin() && len(made.Args) == 2 && asIdent(made.Args[1]) != nil
 }
 
 // spread is f(g()), where g gives several numbers or texts: those get names.
