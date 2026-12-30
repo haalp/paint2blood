@@ -1778,7 +1778,7 @@ class DraftTypeScript(unittest.TestCase):
             with self.subTest(name):
                 self.assertRegex(out, rf"█ any\.{name} +drafted")
         self.assertRegex(out, r"[█▓] any\.reach +drafted")
-        for name, why in [("open", "seen, which changes and could be the same as graph"), ("hidden", "a, which changes and could be the same as b"), ("shared", "a call to visit, which changes what has no name here")]:
+        for name, why in [("open", "seen, which changes and could be the same as graph"), ("hidden", "a, which changes and could be the same as b"), ("shared", "arrays that may be the same one and change: row, graph")]:
             with self.subTest(name):
                 self.assertRegex(out, rf"░ any\.{name} +can't translate {why}")
         self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
