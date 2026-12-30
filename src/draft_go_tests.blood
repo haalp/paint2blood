@@ -116,7 +116,10 @@ test "a loop's variable shares memory only inside the loop" {
     let over = part("range", [name("a", rows), part("skip", []), new("row", LIST), part("block", [read.clone()])])
     assert written(args, [fresh.clone(), write.clone(), over, gives(int("1"))]).contains("for row in a {")
     let inside = part("range", [name("a", rows), part("skip", []), new("row", LIST), part("block", [write.clone(), read.clone()])])
-    assert written(args, [fresh.clone(), inside, gives(int("1"))]).starts_with("cannot: slices that share memory and change")
+    // Another row in a's place leaves the one that the loop is at alone; writing into a row doesn't.
+    assert written(args, [fresh.clone(), inside, gives(int("1"))]).contains("let row = a[")
+    let into = part("range", [name("a", rows), part("skip", []), new("row", LIST), part("block", [put_first("row"), read.clone()])])
+    assert written(args, [fresh.clone(), into, gives(int("1"))]).starts_with("cannot: slices that share memory and change")
     let kept = part("range", [name("a", rows), part("skip", []), new("row", LIST), part("block", [part("set", [new("c", LIST), name("row", LIST)]), put_first("c")])])
     assert written(args, [fresh, kept, gives(int("1"))]).starts_with("cannot: slices that share memory and change")
 }

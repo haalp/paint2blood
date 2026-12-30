@@ -557,6 +557,7 @@ pub fn tiny(item: rules.Item, count: u64, seed: u64) -> Vec<Vec<str>> {
     // A text may be a number in one of these bases.
     let numbers = item.f.numbers.clone()
     if !numbers.is_empty() && [p.kind == "str" for p in item.f.params].contains(true) { for x in [10i64, 10, 16, 0, 64] { numbers.push(x) } }
+    let based = [whole(p.kind) for p in item.f.params].contains(true)
     let sizes: Vec<u64> = []
     for h in item.f.hints {
         let size: u64 = std.num.parse_u64(h) ?? 0
@@ -592,7 +593,7 @@ pub fn tiny(item: rules.Item, count: u64, seed: u64) -> Vec<Vec<str>> {
                 args.push(float((rng.unit() - 0.5) * [1.0f64, 100.0, 1.0e9, 1.0e-6][rng.below(4)]))
                 continue
             }
-            if p.kind == "str" && n % 4 >= 2 {
+            if p.kind == "str" && (n % 4 == 3 || (n % 4 == 2 && based)) {
                 args.push(std.json.encode(numeral(mut rng)))
                 continue
             }

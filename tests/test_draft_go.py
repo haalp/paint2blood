@@ -2956,6 +2956,17 @@ func Split(xs []int, by int) [][]int {
 	out[at] = xs
 	return out[:at+1]
 }
+func Replaced(xs []int, n int) (t int) {
+	a := [][]int{xs, {1, 2}, {3}}
+	for _, row := range a {
+		a[1] = []int{n, n, n}
+		a[0] = nil
+		if len(row) > 0 {
+			t = t*3 + row[0] + len(row)
+		}
+	}
+	return t
+}
 func Lines(b []byte) [][]byte {
 	out := [][]byte{}
 	from := 0
