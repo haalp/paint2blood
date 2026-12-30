@@ -531,6 +531,21 @@ pub fn lived(items: Vec<rules.Item>, kind: str, replies: Vec<str>) -> Lived fail
     out
 }
 
+/// A number as a text, mostly one that programs can read.
+fn numeral(mut rng: std.rand.Rng) -> str {
+    let out = ["", "", "", "-", "+"][rng.below(5)].clone()
+    let how = rng.below(10)
+    if how == 0 { out.push(["0x", "0b", "0o", "0"][rng.below(4)]) }
+    for _i in 0..(if how == 1 { between(mut rng, 17, 24) } else { between(mut rng, 1, 5) }) { out.push("${if how == 0 { rng.below(2) } else { rng.below(10) }}") }
+    if how == 2 { out.push("_1") }
+    if how >= 7 {
+        out.push(".")
+        for _i in 0..rng.below(6) { out.push("${rng.below(10)}") }
+    }
+    if how >= 8 { out.push("e${rng.range_i64(-45, 45)}") }
+    out
+}
+
 /// Up to `count` distinct argument lists of very small values: numbers up to 3, lists that are mostly of one length, and texts of a few
 /// letters with characters among those. They pass checks that others hardly ever do, such as that three things fit together.
 pub fn tiny(item: rules.Item, count: u64, seed: u64) -> Vec<Vec<str>> {
@@ -538,8 +553,10 @@ pub fn tiny(item: rules.Item, count: u64, seed: u64) -> Vec<Vec<str>> {
     for b in std.bytes.of_str(item.key) { own = std.rand.splitmix_mix(own ^ b.to_u64()) }
     let rng = std.rand.seeded(own ^ 3)
     let texts: Vec<str> = ["\"a\"", "\"b\"", "\"ab\"", "\"ba\"", "\"abc\"", "\"\""]
-    let numbers: Vec<str> = ["\"1\"", "\"10\"", "\"-2\"", "\"0x1f\""]
     for h in item.f.hints { if h.starts_with("\"") { texts.push(h.clone()) } }
+    // A text may be a number in one of these bases.
+    let numbers = item.f.numbers.clone()
+    if !numbers.is_empty() && [p.kind == "str" for p in item.f.params].contains(true) { for x in [10i64, 10, 16, 0, 64] { numbers.push(x) } }
     let sizes: Vec<u64> = []
     for h in item.f.hints {
         let size: u64 = std.num.parse_u64(h) ?? 0
@@ -562,8 +579,25 @@ pub fn tiny(item: rules.Item, count: u64, seed: u64) -> Vec<Vec<str>> {
                 args.push("[${std.text.join(items, ", ")}]")
                 continue
             }
+            // A number that the original compares with something, or one next to it.
+            if whole(p.kind) && !numbers.is_empty() && rng.below(4) > 0 {
+                let (low, high) = limits(p.kind)
+                let x = numbers[rng.below(numbers.len())] + if rng.below(6) == 0 { rng.range_i64(-1, 1) } else { 0 }
+                if x >= low && x <= high {
+                    args.push("$x")
+                    continue
+                }
+            }
+            if p.kind == "f64" && n % 2 == 1 {
+                args.push(float((rng.unit() - 0.5) * [1.0f64, 100.0, 1.0e9, 1.0e-6][rng.below(4)]))
+                continue
+            }
+            if p.kind == "str" && n % 4 >= 2 {
+                args.push(std.json.encode(numeral(mut rng)))
+                continue
+            }
             let range = if p.kind == "i32" || p.kind == "u8" || p.kind == "Vec<u8>" { "[97, 99]" } else { "[0, 3]" }
-            let domain = std.json.Value.parse("{\"range\": $range, \"whole\": true, \"length\": [$least, $size], \"only\": true, \"hints\": [${std.text.join(if n % 4 == 3 { numbers } else { texts }, ", ")}]}") ?? .Null
+            let domain = std.json.Value.parse("{\"range\": $range, \"whole\": true, \"length\": [$least, $size], \"only\": true, \"hints\": [${std.text.join(texts, ", ")}]}") ?? .Null
             let at = PAST + rng.below(40)
             args.push(sample(kinds.read(p.kind), mut rng, domain, at))
         }

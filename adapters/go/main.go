@@ -46,6 +46,8 @@ type Function struct {
 	Uses    []Use   `json:"uses"`
 	// Inputs that are worth a try, each as JSON.
 	Hints []string `json:"hints,omitempty"`
+	// Small whole numbers and characters that the body compares with something or sets something to.
+	Numbers []int64 `json:"numbers,omitempty"`
 	// The structs that only the body has a value of.
 	Within []string `json:"within,omitempty"`
 }
@@ -1006,6 +1008,38 @@ func hints(c *checker, d *ast.FuncDecl) []string {
 	return append(out, texts...)
 }
 
+func numbers(c *checker, d *ast.FuncDecl) []int64 {
+	out := []int64{}
+	add := func(e ast.Expr) {
+		v := c.info.Types[ast.Unparen(e)].Value
+		if v == nil || v.Kind() != constant.Int || len(out) > 24 {
+			return
+		}
+		if n, exact := constant.Int64Val(v); exact && n > -4096 && n < 4096 && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	ast.Inspect(d, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.BinaryExpr:
+			if n.Op.Precedence() == token.EQL.Precedence() {
+				add(n.X)
+				add(n.Y)
+			}
+		case *ast.CaseClause:
+			for _, x := range n.List {
+				add(x)
+			}
+		case *ast.AssignStmt:
+			for _, x := range n.Rhs {
+				add(x)
+			}
+		}
+		return true
+	})
+	return out
+}
+
 // quoted is a short text as JSON, or "" for one that is no hint.
 func quoted(text string) string {
 	if text == "" || len(text) > 40 || !utf8.ValidString(text) {
@@ -1126,7 +1160,9 @@ func facts(src string) {
 		if why := p.failed[d]; why != "" {
 			fn.Trouble = why
 		}
-		p.try(d, func() { fn.Hints, fn.Within = hints(p.check(), d), p.within(p.check(), d) })
+		p.try(d, func() {
+			fn.Hints, fn.Numbers, fn.Within = hints(p.check(), d), numbers(p.check(), d), p.within(p.check(), d)
+		})
 		found = append(found, fn)
 	})
 	if p.skipped == nil {

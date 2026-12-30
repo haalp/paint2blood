@@ -574,11 +574,11 @@ fn attempt(p: Project, o: Options, binary: str, item: rules.Item, given: Vec<Vec
     Tried { row, inputs, wants, gots, problem: asked.problem.clone() }
 }
 
-/// Whether there are errors among the answers, and only one other.
+/// Whether there are errors among the answers, and only a few others.
 fn few(wants: Vec<str>) -> bool {
     let found: Set<str> = Set.new()
     for w in wants { found.insert(if w.starts_with("{\"error\"") { "" } else { w.clone() }) }
-    found.contains("") && found.len() <= 2
+    found.contains("") && found.len() <= 8
 }
 
 /// Fewer than this many different inputs with objects that a class makes say too little.

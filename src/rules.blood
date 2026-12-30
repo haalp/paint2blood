@@ -24,6 +24,8 @@ pub struct Function {
     pub uses: Vec<Use>,
     /// Texts and numbers that are written in the body, as JSON. Inputs are made from them too.
     pub hints: Vec<str> = [],
+    /// Whole numbers that are written in the body, for inputs that are tried where others tell little.
+    pub numbers: Vec<i64> = [],
     /// The kinds of records that only the body has.
     pub within: Vec<str> = [],
     /// Arguments that the function changes: `returns` has them after its own result, if it has any. `gives` is one of
@@ -229,6 +231,7 @@ pub fn judge(facts: Facts, language: str) -> Vec<Item> {
         for callee in items[i].calls {
             let .Some(j) = at.lookup(callee) else { continue }
             for h in items[j].f.hints.clone() { if items[i].f.hints.len() < 60 && !items[i].f.hints.contains(h) { items[i].f.hints.push(h.clone()) } }
+            for h in items[j].f.numbers.clone() { if items[i].f.numbers.len() < 40 && !items[i].f.numbers.contains(h) { items[i].f.numbers.push(h) } }
         }
     }
     let outside: Set<str> = Set.new()
