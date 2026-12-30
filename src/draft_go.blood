@@ -201,9 +201,22 @@ fn pieces(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
     "$${${c.t}}"
 }
 
+/// The bytes of a text that may start or end inside a character, which no str can hold: a part of one, or what was made of bytes.
+/// "" for any other.
+fn raw(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
+    if n.t != "str" { return "" }
+    if n.k == "slice" && !(n.a[1].k == "none" && n.a[2].k == "none") { return bytes(n, mut m)? }
+    if n.k == "convert" && n.a[0].t == "Vec<u8>" { return expr(n.a[0], mut m)?.t }
+    ""
+}
+
 fn convert(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     let from = n.a[0].t.clone()
     let to = n.t.clone()
+    if to == "Vec<u8>" || to == "Vec<i32>" {
+        let whole = raw(n.a[0], mut m)?
+        if !whole.is_empty() { return code(if to == "Vec<u8>" { "golang.part_from($whole, 0)" } else { "golang.runes_in($whole)" }) }
+    }
     let x = expr(n.a[0], mut m)?
     if from == to { return x }
     if whole(from) && (whole(to) || floating(to)) || floating(from) && floating(to) { return code("${tight(x)}.to_$to()") }
@@ -571,6 +584,12 @@ fn library(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
 
 fn call(n: Node, mut m: Maker) -> Code fails { draft.Cannot } {
     let name = n.v.clone()
+    if name == "len" || name == "unicode/utf8.DecodeRuneInString" || name == "unicode/utf8.DecodeLastRuneInString" || name == "unicode/utf8.RuneCountInString" {
+        let whole = raw(n.a[0], mut m)?
+        if !whole.is_empty() {
+            return code(match name { "len" => "$whole.len().to_i64()", "unicode/utf8.DecodeRuneInString" => "golang.first_rune_of($whole)", "unicode/utf8.DecodeLastRuneInString" => "golang.last_rune_of($whole)", _ => "golang.rune_count($whole)" })
+        }
+    }
     if name == "len" {
         let before = m.empties
         if n.a[0].k == "index" && n.a[0].t.starts_with("Map<") { m.empties = true }
@@ -1163,7 +1182,8 @@ fn range_loop(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
         let name = root(over)
         let nil = m.empties
         if over.k == "index" && over.a[0].t.starts_with("Map<") { m.empties = true }
-        let from = expr(over, mut m)?
+        let whole = raw(over, mut m)?
+        let from = if whole.is_empty() { expr(over, mut m)? } else { code("golang.places_in($whole)") }
         m.empties = nil
         if over.k == "index" && (over.t.starts_with("Map<") || over.t.starts_with("Set<")) {
             let held = fresh("over", mut m)
@@ -1200,8 +1220,13 @@ fn range_loop(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
         if over.t == "str" {
             let c = fresh("c", mut m)
             let kept = item.k == "new"
-            if kept { first.push("${deeper}let ${prime.function_name(item.v)} = $c.to_i32()\n") }
-            if key.k == "new" {
+            if !whole.is_empty() {
+                let at = fresh("byte", mut m)
+                head = "for (${if key.k == "new" { at } else { "_" }}, ${if kept { c } else { "_" }}) in ${from.t}"
+                if key.k == "new" { first.push("${deeper}let ${prime.function_name(key.v)} = $at.to_i64()\n") }
+                if kept { first.push("${deeper}let ${prime.function_name(item.v)} = $c\n") }
+            } else if kept { first.push("${deeper}let ${prime.function_name(item.v)} = $c.to_i32()\n") }
+            if !whole.is_empty() {} else if key.k == "new" {
                 let at = fresh("byte", mut m)
                 head = "for ($at, $c) in ${tight(from)}.char_indices()"
                 first = "${deeper}let ${prime.function_name(key.v)} = $at.to_i64()\n"
@@ -1473,6 +1498,8 @@ fn statement(n: Node, depth: u64, mut m: Maker) -> str fails { draft.Cannot } {
                     let held = fresh("held", mut m)
                     return "${gap}let $held = ${owned(expr(n.a[1], mut m)?, n.a[1].t)}\n${gap}golang.copy(mut $on, $held)\n"
                 }
+                let whole = raw(n.a[1], mut m)?
+                if !whole.is_empty() { return "${gap}golang.copy(mut $on, $whole)\n" }
                 return "${gap}golang.copy(mut $on, ${if n.a[1].t == "str" { "std.bytes.of_str($from)" } else { from }})\n"
             }
             if n.v == "add" { return "${gap}let ${fresh("new", mut m)} = $on.insert(${owned(expr(n.a[1], mut m)?, n.a[1].t)})\n" }

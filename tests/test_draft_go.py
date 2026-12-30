@@ -2481,7 +2481,10 @@ func Woven(a, b, c string) bool {
 
 JUMPS = r'''package jumps
 
-import "strconv"
+import (
+	"strconv"
+	"unicode/utf8"
+)
 
 type code int
 
@@ -2492,6 +2495,26 @@ const (
 )
 
 func (c code) Error() string { return "code " + strconv.Itoa(int(c)) }
+
+func Cut(s string, i int) (int, int, []rune) {
+	c, size := utf8.DecodeRuneInString(s[i:])
+	total := 0
+	for at, r := range s[i:] {
+		total += at * int(r)
+	}
+	return int(c), size + total + utf8.RuneCountInString(s[i:]), []rune(s[i:])
+}
+
+func Bytes(b, to []byte, s string, i int) (n int, at int) {
+	n = copy(to, s[i:])
+	for range string(b) {
+		n++
+	}
+	for _, c := range string(b) {
+		at = at*3 + int(c)
+	}
+	return n + utf8.RuneCount(b), at
+}
 
 func Even(xs []int) (int, error) {
 	if len(xs) == 0 {

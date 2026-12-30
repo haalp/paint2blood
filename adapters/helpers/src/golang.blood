@@ -695,7 +695,19 @@ pub fn rune_len(c: i32) -> i64 {
     if c < 0 || c > 0x10FFFF || (c >= 0xD800 && c < 0xE000) { return -1 }
     if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
 }
-pub fn rune_count(b: Vec<u8>) -> i64 { std.text.char_count(text(b)).to_i64() }
+/// The characters of bytes that may be no text, and where they are.
+pub fn places_in(b: [u8]) -> Vec<(u64, i32)> {
+    let out: Vec<(u64, i32)> = []
+    let at: u64 = 0
+    while at < b.len() {
+        let (c, size) = first_rune_of(b[at..b.len()])
+        out.push((at, c))
+        at += size.to_u64()
+    }
+    out
+}
+pub fn runes_in(b: [u8]) -> Vec<i32> { [p.1 for p in places_in(b)] }
+pub fn rune_count(b: [u8]) -> i64 { places_in(b).len().to_i64() }
 pub fn valid(s: str) -> bool { s.len() == s.len() }
 pub fn first_rune(s: str) -> (i32, i64) {
     for c in s.chars() { return (c.to_i32(), std.text.from_scalar(c).len().to_i64()) }
