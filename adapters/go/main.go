@@ -895,6 +895,9 @@ func (p *project) look(c *checker, k *pkg, f *ast.File, d *ast.FuncDecl, gives m
 				if path == "unsafe" {
 					note("unsafe", "", "")
 				} else if path == p.path || strings.HasPrefix(path, p.path+"/") {
+					if p.noteErrorful(c, n.Sel, note) {
+						return false
+					}
 					origin := strings.TrimPrefix(strings.TrimPrefix(path, p.path), "/")
 					if of := p.imported(path); of != nil {
 						origin = of.from(k)
@@ -919,6 +922,7 @@ func (p *project) look(c *checker, k *pkg, f *ast.File, d *ast.FuncDecl, gives m
 		case *ast.Ident:
 			switch {
 			case local[n.Name]:
+			case k.functions[n.Name] && p.noteErrorful(c, n, note):
 			case k.functions[n.Name]:
 				note("function", n.Name+k.inner[n.Name], "")
 			case k.constants[n.Name]:

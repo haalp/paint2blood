@@ -90,7 +90,7 @@ fn adapter(language: str) -> Vec<str> needs { std.sys.Env } fails { Stop } {
     let dir = "${env_or("PAINT2BLOOD_HOME", ".")}/adapters"
     match language {
         "python" => [env_or("PYTHON", "python3"), "$dir/python.py"],
-        "go" => ["go", "run", "$dir/go/main.go", "$dir/go/alias.go", "$dir/go/bytewise.go", "$dir/go/closures.go", "$dir/go/fixed.go", "$dir/go/generic.go", "$dir/go/jumps.go", "$dir/go/library.go", "$dir/go/methods.go", "$dir/go/patterns.go", "$dir/go/pointers.go", "$dir/go/trees.go"],
+        "go" => ["go", "run", "$dir/go/main.go", "$dir/go/alias.go", "$dir/go/bytewise.go", "$dir/go/closures.go", "$dir/go/fixed.go", "$dir/go/generic.go", "$dir/go/jumps.go", "$dir/go/library.go", "$dir/go/methods.go", "$dir/go/patterns.go", "$dir/go/pointers.go", "$dir/go/trees.go", "$dir/go/which.go"],
         "typescript" => ["node", "$dir/typescript.cjs"],
         "rust" => ["cargo", "run", "-q", "--release", "--manifest-path", "$dir/rust/Cargo.toml", "--target-dir",
             "${env_or("PAINT2BLOOD_CACHE", "/tmp/paint2blood")}/rust", "--"],
@@ -566,6 +566,13 @@ fn attempt(p: Project, o: Options, binary: str, item: rules.Item, given: Vec<Vec
     Tried { row, inputs, wants, gots, problem: asked.problem.clone() }
 }
 
+/// Whether there are errors among the answers, and only one other.
+fn few(wants: Vec<str>) -> bool {
+    let found: Set<str> = Set.new()
+    for w in wants { found.insert(if w.starts_with("{\"error\"") { "" } else { w.clone() }) }
+    found.contains("") && found.len() <= 2
+}
+
 /// Fewer than this many different inputs with objects that a class makes say too little.
 const ENOUGH: u64 = 16
 
@@ -625,6 +632,13 @@ fn compare(p: Project, o: Options, seed: u64, mut timings: str, mut speeds: Vec<
                 tried = again
                 small = true
             }
+        }
+        // One answer beside the errors says little: the small ones have to match too.
+        if p.language == "go" && tried.row.status == .Painted && !item.f.params.is_empty() && few(tried.wants) && (p.domains.get(item.key) ?? .Null).is_null() {
+            let more = tried.inputs.clone()
+            for x in fuzz.tiny(item, o.cases, seed) { more.push(x.clone()) }
+            let again = attempt(p, o, binary, item, more, ask_original(item, more, p.language, p.root, p.scratch, o.timeout, 2, 1)?)?
+            if again.row.status == .Painted || again.row.status == .Wrong { tried = again }
         }
         let Tried { row, inputs, wants, gots, .. } = tried
         if small && row.status == .Painted { row.detail.push(", with small numbers and short lists") }

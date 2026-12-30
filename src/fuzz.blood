@@ -537,7 +537,7 @@ pub fn tiny(item: rules.Item, count: u64, seed: u64) -> Vec<Vec<str>> {
     let own = seed
     for b in std.bytes.of_str(item.key) { own = std.rand.splitmix_mix(own ^ b.to_u64()) }
     let rng = std.rand.seeded(own ^ 3)
-    let texts: Vec<str> = ["\"a\"", "\"b\"", "\"ab\"", "\"ba\"", "\"abc\"", "\"\""]
+    let texts: Vec<str> = ["\"a\"", "\"b\"", "\"ab\"", "\"ba\"", "\"abc\"", "\"\"", "\"1\"", "\"10\"", "\"-2\"", "\"0x1f\""]
     for h in item.f.hints { if h.starts_with("\"") { texts.push(h.clone()) } }
     let sizes: Vec<u64> = []
     for h in item.f.hints {

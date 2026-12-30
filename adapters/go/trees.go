@@ -55,6 +55,9 @@ type checker struct {
 	// Every function's declaration, and whether it appends to its arguments once that is known.
 	bodies  map[*types.Func]*ast.FuncDecl
 	growing map[*types.Func]bool
+	// The numbers of errors, see which.go, and whether one may hold another and something looks into that.
+	codes          map[string]int64
+	wraps, unwraps bool
 }
 
 func (c *checker) Import(path string) (*types.Package, error) {
@@ -195,7 +198,7 @@ func (c *checker) fixed(e ast.Expr) bool {
 	}
 	path := v.Pkg().Path()
 	if path != c.p.path && !strings.HasPrefix(path, c.p.path+"/") {
-		return isErrorType(v.Type()) && !strings.Contains(path, ".") // only the standard library's
+		return rawError(v.Type()) && !strings.Contains(path, ".") // only the standard library's
 	}
 	of := c.p.imported(path)
 	return of != nil && of.errors[v.Name()]
@@ -220,6 +223,8 @@ type maker struct {
 	depth   int
 	late    *types.Var                // a named result that the first statement sets
 	first   *[]Node                   // the package's tables that the function reads, or nil in one that is written inside
+	outer   bool                      // it is the function itself that is read, not one inside or a copy
+	copying []*ast.FuncDecl           // the functions that are being copied, one for the other
 	bytes   map[types.Object]bool     // texts that are held as bytes, in the copy of a function that takes those
 	early   *[]Node                   // what goes before the statement that is being read
 	counted ast.Expr                  // the first thing that the statement works out: n = copy(xs, ys)
@@ -229,6 +234,9 @@ type maker struct {
 // blood is the Blood type for a Go type, or "". Arrays keep their length, because Go copies them.
 func (c *checker) blood(t types.Type) string {
 	t = types.Unalias(t)
+	if coded && (rawError(t) || isPointerType(t) && c.makesError(t)) {
+		return "i64"
+	}
 	if p, ok := t.(*types.Pointer); ok {
 		if c.linkTo(p.Elem()) {
 			if of := c.record(types.Unalias(p.Elem()).(*types.Named)); of != "" {
@@ -253,6 +261,9 @@ func (c *checker) blood(t types.Type) string {
 		}
 	}
 	inner := func(t types.Type) string {
+		if rawError(t) || coded && c.makesError(t) {
+			return ""
+		}
 		if k := c.blood(t); k != "builder" && k != "error" {
 			return k
 		}
@@ -388,6 +399,9 @@ func literal(v constant.Value, t string) Node {
 }
 
 func (m *maker) expr(e ast.Expr) Node {
+	if coded && rawError(m.c.info.TypeOf(e)) {
+		return m.code(e)
+	}
 	if tv, ok := m.c.info.Types[e]; ok && tv.Value != nil {
 		return literal(tv.Value, m.kind(e))
 	}
@@ -441,6 +455,12 @@ func (m *maker) expr(e ast.Expr) Node {
 		}
 		return node(k, "", m.kind(e), m.expr(e.X))
 	case *ast.BinaryExpr:
+		if coded && (rawError(m.c.info.TypeOf(e.X)) || rawError(m.c.info.TypeOf(e.Y))) {
+			return m.told(e)
+		}
+		if isErrorType(m.c.info.TypeOf(e.X)) && !m.c.info.Types[e.Y].IsNil() || isErrorType(m.c.info.TypeOf(e.Y)) && !m.c.info.Types[e.X].IsNil() {
+			no("a comparison of errors")
+		}
 		if a, b := m.bytesOf(e.X), m.bytesOf(e.Y); (a != nil || b != nil) && (e.Op == token.EQL || e.Op == token.NEQ) { // string(a) == string(b)
 			side := func(list, text ast.Expr) Node {
 				if list == nil {
@@ -865,6 +885,14 @@ func (m *maker) call(e *ast.CallExpr) Node {
 	}
 	signature := f.Type().(*types.Signature)
 	d := m.c.bodies[f]
+	if coded && d == nil {
+		if made, ok := m.asked(e, f); ok {
+			return made
+		}
+		if n := signature.Results().Len(); n > 0 && rawError(signature.Results().At(n-1).Type()) {
+			no("an error of %s", f.Name())
+		}
+	}
 	if signature.Recv() != nil && d == nil {
 		s, ok := ast.Unparen(e.Fun).(*ast.SelectorExpr)
 		if ok {
@@ -903,6 +931,10 @@ func (m *maker) call(e *ast.CallExpr) Node {
 		}
 		before := m.split
 		m.split = nil
+		if coded && (m.c.errorful(f) || signature.Results().Len() > 0 && rawError(signature.Results().At(signature.Results().Len()-1).Type())) {
+			m.split = before
+			return m.copied(d, e, "_which")
+		}
 		if made, ok := m.carried(d, e); ok {
 			m.split = before
 			return made
@@ -1046,7 +1078,7 @@ func (m *maker) one(e ast.Expr) Node {
 	return m.expr(e)
 }
 
-func isErrorType(t types.Type) bool { return t != nil && t.String() == "error" }
+func isErrorType(t types.Type) bool { return !coded && rawError(t) }
 
 // harmless: working this out can't panic, so leaving it out changes nothing.
 func (m *maker) harmless(e ast.Expr) bool {
@@ -1331,6 +1363,9 @@ func (m *maker) returned(s *ast.ReturnStmt) Node {
 		}
 		return node("return", "several", "", values...)
 	}
+	if coded && m.fails {
+		return m.gave(s, give)
+	}
 	if len(s.Results) == 0 {
 		if len(m.results) == 0 {
 			return node("return", "", "")
@@ -1418,12 +1453,14 @@ func (m *maker) returned(s *ast.ReturnStmt) Node {
 	}
 	values := []Node{}
 	for i, x := range s.Results[:count] {
-		if isPointerType(m.results[i].Type()) {
+		if isPointerType(m.results[i].Type()) && !(coded && m.c.makesError(m.results[i].Type())) {
 			values = append(values, m.optional(x, m.c.blood(m.results[i].Type())))
 		} else if t := m.c.blood(m.results[i].Type()); m.c.info.Types[x].IsNil() && (strings.HasPrefix(t, "Vec<") || strings.HasPrefix(t, "Map<") || strings.HasPrefix(t, "Set<")) {
 			nothing := node("zero", "", t) // JSON has no nil slices and maps, only empty ones
 			nothing.S = "read"
 			values = append(values, nothing)
+		} else if coded && (rawError(m.results[i].Type()) || m.c.makesError(m.results[i].Type())) {
+			values = append(values, m.code(x))
 		} else {
 			values = append(values, m.one(x))
 		}
@@ -1730,6 +1767,11 @@ func (m *maker) assigned(s *ast.AssignStmt) Node {
 		return node("change", op, "", m.target(s.Lhs[0], s.Tok), m.one(s.Rhs[0]))
 	}
 	if call, ok := ast.Unparen(s.Rhs[0]).(*ast.CallExpr); ok && len(s.Rhs) == 1 && len(s.Lhs) > 1 {
+		if coded {
+			if made, ok := m.read(call, s); ok {
+				return made
+			}
+		}
 		if results, ok := m.typeOf(call).(*types.Tuple); ok && !isErrorType(results.At(results.Len()-1).Type()) {
 			parts := []Node{m.expr(call)}
 			for _, x := range s.Lhs {
@@ -1749,7 +1791,9 @@ func (m *maker) assigned(s *ast.AssignStmt) Node {
 	}
 	targets, values := []Node{}, []Node{}
 	for i := range s.Lhs {
-		if m.c.info.Types[s.Rhs[i]].IsNil() {
+		if coded && rawError(m.lhsType(s.Lhs[i])) {
+			values = append(values, m.code(s.Rhs[i]))
+		} else if m.c.info.Types[s.Rhs[i]].IsNil() {
 			values = append(values, node("zero", "", m.kind(s.Lhs[i])))
 		} else {
 			want := ""
@@ -1909,7 +1953,17 @@ func (m *maker) choice(s *ast.SwitchStmt) Node {
 		if c.List == nil {
 			what = "default"
 		}
-		out = append(out, node(what, "", "", node("list", "", "", m.all(c.List)...), m.inside("switch", c.Body)))
+		given := []Node{}
+		for _, x := range c.List {
+			if coded && s.Tag != nil && rawError(m.c.info.TypeOf(s.Tag)) {
+				if given = append(given, m.code(x)); given[len(given)-1].V == "-1" {
+					no("a comparison of two errors that are made somewhere")
+				}
+			} else {
+				given = append(given, m.one(x))
+			}
+		}
+		out = append(out, node(what, "", "", node("list", "", "", given...), m.inside("switch", c.Body)))
 	}
 	made := node("switch", "", "", out...)
 	if s.Init != nil {
@@ -1963,7 +2017,7 @@ func (m *maker) whole(signature *types.Signature, body *ast.BlockStmt) Node {
 		v := signature.Results().At(i)
 		m.results = append(m.results, v)
 		if i == signature.Results().Len()-1 {
-			m.fails = isErrorType(v.Type())
+			m.fails = isErrorType(v.Type()) || coded && m.outer && rawError(v.Type())
 		}
 		if k := m.c.blood(v.Type()); v.Name() != "" && v.Name() != "_" {
 			if k == "" {
@@ -2064,11 +2118,25 @@ func trees(src string) {
 		made, problem, changes, gives, takes := node("block", "", ""), "", []string{}, "", []string{}
 		p.try(d, func() {
 			made, problem = m.body(d)
-			if slices.Contains([]string{"a jump to a label", "a label", "a break out of a switch", "fallthrough"}, problem) {
-				as := d.Body
+			as, jumps := d.Body, []string{"a jump to a label", "a label", "a break out of a switch", "fallthrough"}
+			if slices.Contains(jumps, problem) {
 				m = start()
 				made, problem = m.straight(d)
 				d.Body = as
+			}
+			if problem != "" && m.tellsErrors(d) {
+				m = start()
+				again, why := m.decided(d, false)
+				if slices.Contains(jumps, why) {
+					m = start()
+					again, why = m.decided(d, true)
+					d.Body = as
+				}
+				if why == "" {
+					made, problem = again, ""
+				} else if slices.Contains([]string{"an error that may or may not be set", "an error used as a value", "a comparison of errors", "a result kept although its error is ignored"}, problem) {
+					problem = why
+				}
 			}
 			for _, i := range p.changed(d) {
 				changes = append(changes, inputs(d)[i].name)

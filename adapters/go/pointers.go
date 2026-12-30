@@ -544,6 +544,10 @@ func (m *maker) arguments(e *ast.CallExpr, d *ast.FuncDecl) []Node {
 				continue
 			}
 		}
+		if at := i - (len(wanted) - sort.Params().Len()); coded && at >= 0 && at < sort.Params().Len() && rawError(sort.Params().At(at).Type()) {
+			out = append(out, m.code(x))
+			continue
+		}
 		if i < len(wanted) && isLink(wanted[i]) {
 			out = append(out, m.value(x, wanted[i]))
 			continue

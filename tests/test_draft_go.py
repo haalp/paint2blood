@@ -2742,6 +2742,135 @@ func joined(to []int, xs []int) []int { return append(to, xs...) }
 func Again(xs []int) []int            { return joined(nil, xs) }
 '''
 
+ERRORS = r'''package which
+
+import (
+	"errors"
+	"fmt"
+	"strconv"
+)
+
+type code int
+
+const (
+	ErrShort code = iota + 1
+	ErrLong
+)
+
+func (c code) Error() string { return "code " + strconv.Itoa(int(c)) }
+
+var (
+	ErrOdd  = errors.New("odd")
+	errSame = ErrOdd
+	ErrNone = errors.New("none")
+)
+
+type Fault struct {
+	Text string
+	Err  error
+}
+
+func (f *Fault) Error() string { return f.Text + ": " + f.Err.Error() }
+
+// Read gives a number beside some errors.
+func Read(xs []int, n int) (int, error) {
+	switch {
+	case len(xs) == 0:
+		return 0, ErrShort
+	case len(xs) > 6:
+		return len(xs), ErrLong
+	case n%2 != 0:
+		return n, errSame
+	case n < 0:
+		return -1, fmt.Errorf("%d is below 0", n)
+	}
+	return xs[0], nil
+}
+
+func Most(xs []int, n int) (int, error) {
+	x, err := Read(xs, n)
+	if err != nil && err != ErrLong {
+		return 0, err
+	}
+	if err == ErrLong {
+		x *= 2
+	}
+	return x + 1, nil
+}
+
+func Kind(xs []int, n int) string {
+	_, err := Read(xs, n)
+	switch err {
+	case nil:
+		return "fine"
+	case ErrShort, ErrLong:
+		return "length"
+	case ErrOdd:
+		return "odd"
+	}
+	return "other"
+}
+
+func wrapped(what string, n int, err error) error {
+	switch err {
+	case ErrShort:
+		return short(what)
+	case ErrNone:
+		return nil
+	}
+	return err
+}
+func short(what string) *Fault { return &Fault{what + strconv.Itoa(len(what)), ErrShort} }
+
+func Both(xs []int, n int) (int, error) {
+	x, err := Read(xs, n)
+	if err != nil {
+		return x, wrapped("both", n, err)
+	}
+	return x, nil
+}
+
+func Last(xs []int, n int) (int, bool) {
+	var last error
+	total := 0
+	for i := range n % 5 {
+		x, err := Read(xs, n+i)
+		if errors.Is(err, ErrOdd) {
+			total += x
+			continue
+		}
+		last = err
+	}
+	return total, last == ErrShort
+}
+func Text(s string) (n int, ok bool) {
+	n, err := strconv.Atoi(s)
+	return n, err != ErrNone && err == nil
+}
+'''
+
+UNERRORS = r'''package unwhich
+
+import (
+	"errors"
+	"fmt"
+)
+
+type fault struct{ text string }
+
+func (f fault) Error() string { return f.text }
+
+var ErrA = fault{"a"}
+var ErrB = errors.New("b")
+
+func give(n int) error { if n > 3 { return fault{"a"} }; return nil }
+func wrap(n int) error { if n > 3 { return fmt.Errorf("more: %w", ErrB) }; return nil }
+func fresh(n int) error { return errors.New("x") }
+func Alike(n int) bool { return give(n) == ErrA } // an error whose origin isn't known
+func Inside(n int) bool { return errors.Is(wrap(n), ErrB) } // an error whose origin isn't known
+func Two(n int) bool { a, b := fresh(n), fresh(n); return a == b } // a comparison of two errors that are made somewhere
+'''
+
 UNREAD = r'''package unread
 
 import "encoding/json"
@@ -2913,6 +3042,10 @@ class DraftGo(unittest.TestCase):
 
     def test_jumps_and_what_only_bodies_have(self):
         self.drafts_all("jumps", JUMPS)
+
+    def test_which_error_it_is(self):
+        self.drafts_all("which", ERRORS)
+        self.refuses_all("unwhich", UNERRORS)
 
     def test_bytes_and_characters(self):
         self.drafts_all("signs", BYTES)

@@ -373,6 +373,19 @@ func fieldsOf(t *ast.StructType) []input {
 }
 
 // noteMethod notes a method of the project that is called or used as a value.
+// noteErrorful does the same for a function that is only in the way for the errors it takes or gives.
+func (p *project) noteErrorful(c *checker, id *ast.Ident, note func(what, name, origin string)) bool {
+	f, ok := c.info.Uses[id].(*types.Func)
+	if !ok || c.bodies[f] == nil || !c.errorful(f) {
+		return false
+	}
+	at := p.homes[c.bodies[f]]
+	key := at.home.dir + " " + called(at.d)
+	p.methods[key] = at
+	note(inside, key, "")
+	return true
+}
+
 func (p *project) noteMethod(c *checker, n *ast.SelectorExpr, note func(what, name, origin string)) {
 	g, ok := c.info.Uses[n.Sel].(*types.Func)
 	if !ok || g.Type().(*types.Signature).Recv() == nil {

@@ -407,6 +407,7 @@ func (m *maker) lift(f *inner) {
 	f.busy = true
 	sub := *m
 	sub.first = nil
+	sub.outer = false
 	sub.results, sub.fails, sub.breaks, sub.nonnil = nil, false, []string{""}, map[types.Object]bool{}
 	s := m.typeOf(f.lit).(*types.Signature)
 	params, sets := []Node{}, []Node{}
