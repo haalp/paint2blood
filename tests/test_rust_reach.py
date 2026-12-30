@@ -203,6 +203,8 @@ impl Part for u8 { fn most() -> u8 { 255 } }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dot { pub x: u32, pub y: u32 }
+macro_rules! steps { ($name:ident) => { impl $name { pub fn step(&self) -> u32 { 7 } } } }
+steps!(Dot);
 impl Dot { pub fn turned(&self) -> Dot { Dot { x: self.y, y: self.x } } }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -231,6 +233,9 @@ pub fn wide(d: &Dot) -> u32 { d.x.max(d.y) }
 pub fn top(g: &Grid<u8>) -> u8 { g.iter().copied().max().unwrap_or(0) }
 pub fn turn(d: &Dot) -> Dot { d.turned() }
 pub fn plain(n: u32) -> u32 { n / 2 }
+pub struct Walk { pub n: u32 }
+macro_rules! steps { ($name:ident) => { impl $name { pub fn step(&self) -> u32 { self.n / 3 } } } }
+steps!(Walk);
 pub fn far(s: &Star) -> u32 { s.n }
 pub fn first(s: far_away::Sky) -> u32 { s.n }
 pub fn scripted(d: &scripted::Done) -> u8 { d.n }
@@ -667,12 +672,14 @@ class RustReach(unittest.TestCase):
             # This one is there, and what its build script does isn't known.
             self.assertRegex(said, r"lib.scripted: (?!needs the source)")
             self.assertNotIn("turned", said)
-            self.assertIn("4 of 7 functions can be painted", said)
+            self.assertIn("5 of 8 functions can be painted", said)
             done = run("prime", root / "user/src", root / "port", CARGO_HOME=home)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-            self.assertIn("4 stubs", done.stdout)
+            self.assertIn("5 stubs", done.stdout)
             done = run("draft", root / "port", "--seed", 5, CARGO_HOME=home)
-            self.assertIn("2 of 4 unwritten functions drafted and matching the original", done.stdout, done.stdout + done.stderr)
+            self.assertIn("3 of 5 unwritten functions drafted and matching the original", done.stdout, done.stdout + done.stderr)
+            # Both crates have a macro with this name.
+            self.assertIn("n / 3", (root / "port/src/lib.blood").read_text())
 
     def test_a_generic_type_that_others_use(self): self.all_drafted(APART)
 

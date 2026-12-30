@@ -196,6 +196,51 @@ fn bound(b: &Bound, out: &mut HashSet<String>) {
     match b { Bound::One(t) => names(t.clone(), out), Bound::Many(all) => all.iter().flat_map(|one| one.values()).for_each(|b| bound(b, out)) }
 }
 
+/// Other names for the macros of each file, where several files have different ones under one name: a crate sees its own,
+/// and the project keeps the name. Where it isn't clear which one is meant, the name leads nowhere.
+pub fn apart(files: &[(&str, &File)]) -> Vec<HashMap<String, String>> {
+    let mut all: HashMap<String, Vec<(usize, String)>> = HashMap::new();
+    for (n, (_, f)) in files.iter().enumerate() {
+        for i in &f.items { if let Item::Macro(ItemMacro { ident: Some(name), mac, .. }) = i { all.entry(name.to_string()).or_default().push((n, mac.tokens.to_string())) } }
+    }
+    let mut out = vec![HashMap::new(); files.len()];
+    for (name, of) in all.iter().filter(|(_, of)| of.iter().any(|x| x.1 != of[0].1)) {
+        for (n, (krate, _)) in files.iter().enumerate() {
+            let near: Vec<usize> = of.iter().filter(|x| files[x.0].0 == *krate).map(|x| x.0).collect();
+            let same = near.iter().all(|x| of.iter().filter(|y| near.contains(&y.0)).all(|y| y.0 == *x || of.iter().any(|z| z.0 == *x && z.1 == y.1)));
+            let to = match near.first() {
+                None => continue,
+                Some(_) if same && krate.is_empty() => continue,
+                Some(first) if same => format!("{name}_{first}"),
+                Some(_) if near.contains(&n) => format!("{name}_{n}"),
+                Some(_) => format!("{name}_unclear"),
+            };
+            out[n].insert(name.clone(), to);
+        }
+    }
+    out
+}
+
+/// A file's text with other names for macros, where they are made and where they are used.
+pub fn renamed(text: &str, names: &HashMap<String, String>) -> String {
+    fn find(all: TokenStream, names: &HashMap<String, String>, out: &mut Vec<(std::ops::Range<usize>, String)>) {
+        let all: Vec<TokenTree> = all.into_iter().collect();
+        for (i, t) in all.iter().enumerate() {
+            match t {
+                TokenTree::Group(g) => find(g.stream(), names, out),
+                TokenTree::Ident(n) if is(all.get(i + 1), '!') && !is(all.get(i + 2), '=') || i > 1 && is(all.get(i - 1), '!') && matches!(&all[i - 2], TokenTree::Ident(m) if m == "macro_rules") => {
+                    if let Some(to) = names.get(&n.to_string()) { out.push((n.span().byte_range(), to.clone())) }
+                }
+                _ => {}
+            }
+        }
+    }
+    let (mut out, mut at) = (text.to_string(), vec![]);
+    if let Ok(all) = text.parse() { find(all, names, &mut at) }
+    for (place, to) in at.into_iter().rev() { out.replace_range(place, &to) }
+    out
+}
+
 pub struct Macros<'b> { all: HashMap<String, Rules>, depth: usize, build: &'b cfg::Build }
 
 /// Tokens as text, where an argument that is a calculation gets brackets.

@@ -429,6 +429,13 @@ fn load(src: &str) -> (Vec<Module>, Vec<String>) {
         }
     }
     let build = &crates[0].3;
+    let others = macros::apart(&sources.iter().map(|s| (s.krate.as_str(), &s.file)).collect::<Vec<_>>());
+    for (s, names) in sources.iter_mut().zip(&others).filter(|(_, names)| !names.is_empty()) {
+        let text = macros::renamed(&s.text, names);
+        let Ok(mut file) = parse_file(&text) else { continue };
+        syn::visit_mut::VisitMut::visit_file_mut(&mut cfg::Only(crates.iter().find(|c| c.0 == s.krate).map_or(build, |c| &c.3)), &mut file);
+        (s.text, s.file) = (text, file);
+    }
     let macros: Vec<String> = sources.iter().flat_map(|s| s.file.items.iter().filter_map(|i| match i {
         Item::Macro(m) if m.ident.is_some() && !is_test(&m.attrs) => Some(source(&s.text, m.mac.path.span().join(m.span()).unwrap_or(m.span())).to_string()),
         _ => None,
