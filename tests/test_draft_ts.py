@@ -1000,6 +1000,100 @@ const both = (a: unknown, b: unknown): unknown[] => [a, b]
 ''',
 }
 
+# The keys of anything, by way of what made it, and Object(x).
+OPENED = r'''
+export function isPrototype(value: object) {
+  const constructor = value?.constructor
+  const prototype = typeof constructor === "function" ? constructor.prototype : Object.prototype
+  return value === prototype
+}
+export function isArrayLike(value?: any): value is { length: number } { return value != null && typeof value !== "function" && Number.isSafeInteger((value as ArrayLike<unknown>).length) }
+export function keys(object?: any): string[] {
+  if (isArrayLike(object)) return placesOf(object)
+  const result = Object.keys(Object(object))
+  if (!isPrototype(object)) {
+    return result
+  }
+  return result.filter(key => key !== "constructor")
+}
+function placesOf(object: ArrayLike<any>): string[] {
+  const places = times(object.length, index => `${index}`)
+  const more = Object.keys(object).filter(key => !places.includes(key))
+  if (Array.isArray(object)) return [...places, ...more]
+  return [...places.filter(index => Object.hasOwn(object, index)), ...more]
+}
+function times<R = number>(n: number, f?: (i: number) => R): R[] { const out = new Array(n); for (let i = 0; i < n; i++) out[i] = typeof f === "function" ? f(i) : i; return out }
+export function keysIn(object?: any): string[] {
+  if (object == null) return []
+  switch (typeof object) {
+    case "object":
+    case "function": {
+      if (isPrototype(object)) return all(object).filter(key => key !== "constructor")
+      return all(object).filter(key => key !== "constructor" || Object.hasOwn(object, key))
+    }
+    default: {
+      return all(Object(object))
+    }
+  }
+}
+function all(object: object): string[] {
+  const result: string[] = []
+  for (const key in object) result.push(key)
+  return result
+}
+export function values(object: any): any[] {
+  if (object == null) return []
+  const names = keys(object)
+  const result = new Array(names.length)
+  for (let i = 0; i < names.length; i++) result[i] = object[names[i]]
+  return result
+}
+export function kindOf(x: unknown): string { return typeof Object(x) }
+export function made(x: unknown): unknown { return Object(x) }
+export function same(x: any, y: any): boolean { return x.constructor === y.constructor }
+export function hasMessage(x: unknown): number { return !(x instanceof Error) && x != null && typeof (x as any).message === "string" ? 1 : Array.isArray(x) ? 2 : 3 }
+'''
+
+# Values of any type that change where they are.
+PLACED = r'''
+export function eq(a: any, b: any): boolean { return a === b || (Number.isNaN(a) && Number.isNaN(b)) }
+export function assign(object: any, ...sources: any[]): any {
+  object = Object(object)
+  for (let i = 0; i < sources.length; i++) {
+    assignOne(object, sources[i])
+  }
+  return object
+}
+function assignOne(object: any, source: any): any {
+  const keys = Object.keys(source)
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]
+    if (!(key in object) || !eq(object[key], source[key])) {
+      object[key] = source[key]
+    }
+  }
+}
+export const put = (object: any, key: PropertyKey, value: any): void => {
+  const old = object[key]
+  if (!(Object.hasOwn(object, key) && eq(old, value)) || (value === undefined && !(key in object))) {
+    object[key] = value
+  }
+}
+export function fresh(key: string, value: any): any { const out: any = {}; out[key] = value; put(out, "b", 1); return out }
+export function back(o: any, key: string): any { o[key] = 1; return o }
+export function alias(o: any, key: string): any { const p = o; p[key] = 1; return o }
+export function inner(o: any, key: string): any { const p = o[key]; p[key] = 1; return o }
+export function held(o: any, key: string): any { const all = [o]; o[key] = 1; return all }
+export function part(o: any, key: string): any { const p = o[key]; o[key] = 1; return [p, o[key]] }
+export function itself(o: any, key: string): any { o[key] = o; return o }
+export function outer(o: any, key: string): any { const q = o.a; back(q, key); return o }
+export function both(a: any, b: any): any { return [a, b] }
+export function kept(o: any, v: any): any { const r = both(o, 1); o["a"] = 1; return r }
+export function stored(o: any, v: any): any { back(o, "a"); put(o, "v", v); v["a"] = 1; return o }
+export function twice(o: any, key: string): number { put(o, key, 1); put(o, "b", 2); return Object.keys(o).length }
+export function swapped(o: any, a: string, b: string): any { const old = o[a]; o[a] = o[b]; o[b] = old; return o }
+'''
+
 # Functions that hand on what they don't know, and numbers that could be a bigint.
 HANDED_ON = {
     "types.ts": r'''
@@ -1944,6 +2038,25 @@ export function twice(n: number): number { return n * 2 }
             self.assertRegex(out, r"▒ left\.isPair +drafted, not checked: every input gives")
             self.assertRegex(out, r"░ left\.twice +can't translate two values of any type that may be the same one")
             self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+
+    def test_keys_of_anything(self):
+        port, out = self.draft("opened", OPENED, "--seed", 5)
+        for name in ["isArrayLike", "placesOf", "keys", "keysIn", "all", "values", "kindOf", "made", "same", "hasMessage"]:
+            with self.subTest(name):
+                self.assertRegex(out, rf"[█▓] opened\.{name} +drafted")
+        self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
+
+    def test_values_of_any_type_that_change(self):
+        port, out = self.draft("placed", PLACED, "--seed", 5)
+        for name in ["assignOne", "put", "back", "part", "twice", "swapped"]:
+            with self.subTest(name):
+                self.assertRegex(out, rf"█ placed\.{name} +drafted")
+        # What changes could be there under another name, or in something else.
+        for name in ["alias", "inner", "held", "itself", "kept", "stored"]:
+            with self.subTest(name):
+                self.assertRegex(out, rf"░ placed\.{name} +can't translate an assignment inside Any")
+        self.assertRegex(out, r"░ placed\.outer +can't translate a call to back, which changes what may have another name")
+        self.assertIn(" 0 differ", run("check", port, "--seed", 6).stdout)
 
     def test_lists_of_functions(self):
         port, out = self.draft("checks", CHECKS, "--seed", 5)

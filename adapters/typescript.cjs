@@ -94,6 +94,8 @@ function withConstants(ts, sf, version) {
       const rest = n.elements.find(ts.isRestTypeNode), one = n.elements.find(x => x !== rest)
       if (ts.isArrayTypeNode(rest.type) && text(only(rest.type.elementType)) === text(only(one))) by = `(${text(one)})[]`
     }
+    // Where it asks whether it has an array, a text is the other thing with a length and places.
+    if (ts.isTypeReferenceNode(n) && ts.isParameter(n.parent) && /^ArrayLike<(any|unknown)>$/.test(text(n)) && n.parent.parent.body && new RegExp(`\\bisArray\\(${n.parent.name.getText(sf)}\\)`).test(n.parent.parent.body.getText(sf))) by = `string | readonly ${text(n.typeArguments[0])}[]`
     if (ts.isUnionTypeNode(n)) {
       const some = n.types.filter(x => !(ts.isTupleTypeNode(only(x)) && !only(x).elements.length))
       if (some.length === 1 && n.types.length > 1 && ts.isArrayTypeNode(only(some[0]))) by = text(some[0])

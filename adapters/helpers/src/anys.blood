@@ -81,6 +81,23 @@ pub fn placed(xs: Vec<js.Value>, name: str, v: js.Value) -> Vec<js.Value> {
     if at == xs.len().to_i64() { out.push(v.clone()) } else { out[at.to_u64()] = v.clone() }
     out
 }
+/// v[name] = x, as strict code does it. What has names besides its own content afterwards isn't a value of a port.
+pub fn put(v: js.Value, name: str, x: js.Value) -> js.Value fails { paint.Raise } {
+    assert name != "__proto__"
+    match v {
+        .Object { f0 } => {
+            let out = f0.clone()
+            ecma.put_own(mut out, name, x.clone())
+            of_object(out)
+        },
+        .Items { f0 } => of_items(placed(f0, name, x)),
+        .Other { f0 } => {
+            assert is_unclear(v) || f0 == "symbol"
+            fail paint.Raise { kind: "TypeError" }
+        },
+        _ => fail paint.Raise { kind: "TypeError" },
+    }
+}
 /// What an object has under a name, or undefined.
 pub fn or_nothing(v: Option<js.Value>) -> js.Value { if v is .Some(x) { x.clone() } else { js.Value.Undefined } }
 pub fn number_object(v: js.Value) -> Map<str, f64> {
@@ -103,7 +120,7 @@ pub fn type_of(v: js.Value) -> str {
         .Flag { .. } => "boolean",
         .Number { .. } => "number",
         .Text { .. } => "string",
-        .Other { f0 } => if f0 == "function" || f0 == "symbol" { f0.clone() } else if f0 == HALF { "string" } else { "object" },
+        .Other { f0 } => if is_constructor(v) { "function" } else if f0 == "function" || f0 == "symbol" { f0.clone() } else if f0 == HALF { "string" } else { "object" },
         _ => "object",
     }
 }
@@ -137,7 +154,7 @@ pub fn instance(v: js.Value, name: str) -> bool {
 }
 /// Object.prototype.toString.call(v)
 pub fn tag(v: js.Value) -> str {
-    assert !is_unclear(v) && !is_prototype(v)
+    assert !is_unclear(v) && !is_prototype(v) && !is_constructor(v) && !(inside(v) is .Some(_))
     let name: str = match v {
         .Undefined => "Undefined",
         .Null => "Null",
@@ -154,6 +171,7 @@ pub fn tag(v: js.Value) -> str {
 pub fn proto(v: js.Value) -> str fails { paint.Raise } {
     if is_nil(v) { fail paint.Raise { kind: "TypeError" } }
     if v is .Object { .. } { return "Object" }
+    assert !is_constructor(v)
     if v is .Other { f0 } { if is_prototype(v) { return proto_of_proto(f0[0..f0.len() - 10].clone()) } }
     tag(v)
 }
@@ -213,7 +231,7 @@ pub fn strict(a: js.Value, b: js.Value) -> bool {
         .Flag { f0 } => if b is .Flag { f0: y } { f0 == y } else { false },
         .Number { f0 } => if b is .Number { f0: y } { f0 == y } else { false },
         .Text { f0 } => if b is .Text { f0: y } { f0 == y } else { false },
-        .Other { f0 } => if b is .Other { f0: y } { f0 == y && is_prototype(a) } else { false },
+        .Other { f0 } => if b is .Other { f0: y } { f0 == y && (is_prototype(a) || is_constructor(a)) } else { false },
         _ => false,
     }
 }
@@ -272,6 +290,8 @@ fn may_share(v: js.Value, name: str) -> bool {
         for i in 0..12 { if SHARED[i] == name { return true } }
         return false
     }
+    // Only an error and a function have these.
+    if name == "message" || name == "name" { return if v is .Other { f0 } { f0 == "Error" || (f0 == "function" && name == "name") } else { false } }
     is_shared(name)
 }
 fn is_shared(name: str) -> bool {
@@ -310,6 +330,34 @@ pub fn described(v: js.Value) -> js.Value fails { paint.Raise } {
 /// What Object.getPrototypeOf gave, among other values: by the name of what it is the prototype of.
 pub fn of_proto(name: str) -> js.Value { if name == "null" { js.Value.Null } else { js.Value.Other { f0: "$name.prototype" } } }
 fn is_prototype(v: js.Value) -> bool { if v is .Other { f0 } { f0.ends_with(".prototype") } else { false } }
+/// v.constructor, where v has none of its own: by its name, as `Array()`.
+fn constructor(v: js.Value) -> js.Value {
+    let name = if v is .Other { f0 } && is_prototype(v) { f0[0..f0.len() - 10].clone() } else { let said = tag(inside(v) ?? v); said[8..said.len() - 1].clone() }
+    js.Value.Other { f0: "$name()" }
+}
+fn is_constructor(v: js.Value) -> bool { if v is .Other { f0 } { f0.ends_with("()") } else { false } }
+/// Object(v): a text, a number or a boolean gets an object of its own around it.
+pub fn boxed(v: js.Value) -> js.Value {
+    assert !is_half(v)
+    match v {
+        .Undefined | .Null => js.Value.Object { f0: Map.new() },
+        .Flag { .. } | .Number { .. } | .Text { .. } => js.Value.Other { f0: "new ${type_of(v)} ${to_text(v)}" },
+        .Other { f0 } => if is_unclear(v) { js.Value.Object { f0: Map.new() } } else if f0 == "symbol" { js.Value.Other { f0: "new symbol " } } else { v.clone() },
+        _ => v.clone(),
+    }
+}
+/// What a caller has under its own name after `v = Object(v)`: `was` where that made a new object.
+pub fn unboxed(v: js.Value, was: js.Value) -> js.Value { if is_nil(was) || inside(boxed(was)) is .Some(_) { was.clone() } else { v.clone() } }
+/// What such an object is around.
+fn inside(v: js.Value) -> Option<js.Value> {
+    let .Other { f0 } = v else { return .None }
+    if !f0.starts_with("new ") { return .None }
+    let all = f0[4..f0.len()].clone()
+    let at = all.find(" ") ?? 0
+    let text = all[at + 1..all.len()].clone()
+    let kind = all[0..at].clone()
+    .Some(if kind == "string" { of_text(text) } else if kind == "number" { of_number(ecma.number(text)) } else if kind == "boolean" { of_flag(text == "true") } else { js.Value.Other { f0: kind } })
+}
 
 /// Half of a character, which no text of a port can be. It is only known to be a text of length 1; what would have to show it traps.
 const HALF: str = "half"
@@ -323,8 +371,11 @@ fn unit(s: str, i: f64) -> js.Value {
 /// v[name]
 pub fn property(v: js.Value, name: str) -> js.Value fails { paint.Raise } {
     if is_nil(v) { fail paint.Raise { kind: "TypeError" } }
-    assert !is_prototype(v)
     if v is .Object { f0 } { if f0.lookup(name) is .Some(x) { return x.clone() } }
+    if name == "constructor" { return constructor(v) }
+    if name == "prototype" && v is .Other { f0 } && is_constructor(v) { return of_proto(f0[0..f0.len() - 2].clone()) }
+    assert !is_prototype(v) && !is_constructor(v)
+    if inside(v) is .Some(x) { return property(x, name)? }
     if name == "size" && has_size(v) { return of_number(0.0) }
     assert name == "size" || !may_share(v, name)
     let i = place(name)
@@ -356,8 +407,9 @@ pub fn at(v: js.Value, i: f64) -> js.Value fails { paint.Raise } {
 }
 /// Object.keys(v)
 pub fn keys(v: js.Value) -> Vec<str> fails { paint.Raise } {
-    assert !is_prototype(v)
+    assert !is_prototype(v) && !is_constructor(v)
     if is_half(v) { return ["0"] }
+    if inside(v) is .Some(x) { return keys(x)? }
     match v {
         .Undefined | .Null => fail paint.Raise { kind: "TypeError" },
         .Object { f0 } => ecma.object_keys(f0),
@@ -421,7 +473,8 @@ pub fn has_own(v: js.Value, name: str) -> bool fails { paint.Raise } {
         .Items { f0 } => name == "length" || (if i is .Some(at) { at < f0.len().to_f64() } else { false }),
         .Text { f0 } => name == "length" || (if i is .Some(at) { at < ecma.length(f0) } else { false }),
         .Other { f0 } => {
-            assert !is_unclear(v) && !is_prototype(v)
+            assert !is_unclear(v) && !is_prototype(v) && !is_constructor(v)
+            if inside(v) is .Some(x) { return has_own(x, name)? }
             if is_half(v) { return name == "length" || name == "0" }
             (f0 == "function" && (name == "length" || name == "name")) || (f0 == "RegExp" && name == "lastIndex") || (f0 == "Error" && name == "stack")
         },

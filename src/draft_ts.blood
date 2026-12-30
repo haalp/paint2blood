@@ -629,6 +629,9 @@ fn keyed_change(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
     let on = place(n.a[0], mut m)?
     let of = n.a[0].t.clone()
     if n.v.ends_with(".clear") { return "$on.clear()\n" }
+    if n.v == "any.box" { return "$on = anys.boxed($on)\n" }
+    if n.v == "any.unbox" { return "$on = anys.unboxed($on, ${expr(n.a[1], mut m)?.t})\n" }
+    if n.v == "any.put" { return "$on = anys.put($on, ${expr(n.a[1], mut m)?.t}, ${expr(n.a[2], mut m)?.t})?\n" }
     if n.v == "dict.define" { return "$on.insert(${owned(n.a[1], mut m)?}, ${owned(n.a[2], mut m)?})\n" }
     if n.v == "dict.merge" { return "ecma.merge_own(mut $on, ${expr(n.a[1], mut m)?.t})\n" }
     let out = ""
@@ -1167,7 +1170,7 @@ fn set(to: Node, value: Node, mut m: Maker) -> str fails { draft.Cannot } {
 }
 
 fn action(n: Node, mut m: Maker) -> str fails { draft.Cannot } {
-    if n.v.starts_with("set.") || n.v.starts_with("map.") || n.v.starts_with("dict.") { return keyed_change(n, mut m)? }
+    if n.v.starts_with("set.") || n.v.starts_with("map.") || n.v.starts_with("dict.") || n.v.starts_with("any.") { return keyed_change(n, mut m)? }
     let on = place(n.a[0], mut m)?
     let of = inside(n.a[0].t)
     let more: Vec<Node> = [n.a[i].clone() for i in 1..n.a.len()]
