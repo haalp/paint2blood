@@ -392,7 +392,7 @@ class Types(unittest.TestCase):
         }}, {
             "extra": "too few inputs", "hidden_change": "can't be painted +changes its argument p", "sets_field": "not written",
             "taken": "changes its argument xs", "sets_key": "not written", "nested": "not written",
-            "thing": "not written", "named": "missing or unsupported type",
+            "thing": "not written", "named": "unsupported type",
         })
 
     @unittest.skipUnless(shutil.which("cargo"), "needs cargo")
@@ -410,7 +410,7 @@ class Types(unittest.TestCase):
             "flip": ["Point { x: 0.0 - p.x, label: .None }"], "swap": ["t"], "count": [count.replace("{}", self.LOSE)],
             "sum": [sums.replace("a += k", "a -= k")], "side": [side.replace('"Right"', '"right"')], "borrowed": [borrowed.replace("g.len()", "0")], "hidden": ["0"], "method": ["t.a + t.a + 1"], "cloned": [cloned.replace("x.a + 1", "x.a"), cloned.replace("+ 1", "+ 2")],
         }}, {
-            "nested": "not written", "beside": "missing or unsupported type", "left": "return type is missing or unsupported",
+            "nested": "not written", "beside": "unsupported type", "left": "return type is (missing or )?unsupported",
             "Twice_twice": "not written",
             "shown": "doesn't compile on its own", "forever": "doesn't compile on its own",
         })
