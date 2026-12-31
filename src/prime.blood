@@ -2,9 +2,9 @@
 namespace prime
 
 /// Written into a new port when the compiler doesn't say which one it is.
-const TOOLCHAIN: str = "0.0.27"
+const TOOLCHAIN: str = "0.0.28"
 
-/// The version in what `blood --version` prints, such as "blood 0.0.27 (#304e45c1)", or "".
+/// The version in what `blood --version` prints, such as "blood 0.0.28 (#de7e0ab5)", or "".
 pub fn version_in(text: str) -> str {
     let words = text.trim().split(" ")
     if words.len() < 2 || words[0] != "blood" { return "" }
