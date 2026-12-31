@@ -1,3 +1,5 @@
+[![BloodPkg](https://bloodpkg.org/badge/haalp/paint2blood.svg)](https://bloodpkg.org/pkg/haalp/paint2blood/)
+
 <h1><img src="assets/logo.png" alt="paint2blood" width="100%"></h1>
 
 **Port your Python, Go, TypeScript and Rust to [Blood](https://github.com/anomalyco/blood). It writes the functions, runs them against the originals, and keeps only what matches.**
