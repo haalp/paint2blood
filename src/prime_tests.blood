@@ -41,7 +41,7 @@ test "a second function with the same Blood name is set aside" {
 }
 
 test "the version is read from what blood says" {
-    assert version_in("blood 0.0.27 (#304e45c1, store vintage #ce5d0f30)\n") == "0.0.27"
+    assert version_in("blood 0.0.28 (#de7e0ab5, store vintage #b6a0044a)\n") == "0.0.28"
     assert version_in("blood dev") == "" && version_in("") == "" && version_in("zig 0.13.0") == ""
 }
 
