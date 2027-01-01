@@ -1,5 +1,5 @@
 #!/bin/sh
-# Compare three pure parts of mergeone in Go, Rust and Blood. Needs go, cargo, python3, git and blood 0.0.27.
+# Compare three pure parts of mergeone in Go, Rust and Blood. Needs go, cargo, python3, git and blood 0.0.30.
 # usage: ./run.sh [WORK_DIR]
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
